@@ -558,7 +558,7 @@ fn facet_built_from_classic_matches_its_map() {
                     let index = index as u32;
                     let (x, y) = (pos.x * block_side + index % block_side, pos.y * block_side + index / block_side);
                     let tile = &decoded.tiles[sector_square(x - origin_x, y - origin_y)];
-                    assert_eq!((tile.land_graphic, tile.z), (cell.id, cell.z), "square ({x}, {y})");
+                    assert_eq!((tile.land_graphic, i16::from(tile.z)), (cell.id, cell.z), "square ({x}, {y})");
                     compared += 1;
                 }
             }

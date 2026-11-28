@@ -71,6 +71,15 @@ For EC-specific content, remember that the UOP source set is mixed and semantic:
 
 Classic map packages use dense ids for 32x32-tile map chunks, then one final dense-id metadata record after the chunk records.
 
+A chunk is 1024 cells of 4 bytes, row by row (`[Rg16u; 32 * 32]`, 4096 bytes before compression):
+
+| Offset | Type | Name | Description |
+|--------|------|------|-------------|
+| 0x00 | `u16` | `r` | Classic land id. |
+| 0x02 | `u16` | `g` | The cell's z as `(z + 128) mod 2^16` (`udd_assets::map_metadata::encode_map_cell_z`); a reader takes `(g as i16) - 128` and rejects a z outside the world's range. |
+
+The z lies within the world's 10-bit range, -512..=511 (`uocf::world_z`). For the `i8` z of the client files, `g` is the biased byte with a zero high byte: the bytes the packages held when `g` was a biased `i8` and a zero flags byte, so those packages read unchanged.
+
 ### 1.1 Map Metadata Record
 
 The final dense id has data type `Metadata` and stores:
@@ -83,14 +92,18 @@ The final dense id has data type `Metadata` and stores:
 | 0x0C | `u32` | `width_tiles` | Map width in tiles. |
 | 0x10 | `u32` | `height_tiles` | Map height in tiles. |
 | 0x14 | `u32` | `chunk_count` | Number of 32x32 chunk records before the metadata record. |
+| 0x18 | `i16` | `min_z` | The lowest z of the map's land and statics. |
+| 0x1A | `i16` | `max_z` | The highest z of the map's land and statics. |
 
 Runtime loading requires this metadata; map dimensions are no longer configured through TOML.
+
+The packer takes `min_z` and `max_z` from the land and, when the facet has them, the statics; the renderer's streaming pad follows them. A record must hold `min_z <= max_z`, both within the world's range. A record of 24 bytes, without the z bounds, was written before them: it declares the client files' range, -128..=127, so those packages read unchanged.
 
 The version was a `u16` followed by a zero `u16` until 2026-11-12. Version 1 has the same bytes either way, so map packages written before then still load.
 
 ### 1.2 `staticsN.uddp`
 
-Dense ids hold the 32x32-tile statics chunks: arrays of 8-byte `StaticTile` records (`u16` graphic, `u8` x and y offsets within the chunk, `i8` z, `u8` padding, `u16` hue). An empty chunk is an empty entry. The ids run column-major like the map's: `chunk_x * height_chunks + chunk_y`.
+Dense ids hold the 32x32-tile statics chunks: arrays of 8-byte `StaticTile` records (`u16` graphic, `u8` x and y offsets within the chunk, `i16` z, `u16` hue, little endian). The z lies within the world's range, -512..=511; a reader rejects a record outside it. Packages from before the 10-bit z held an `i8` z and a zero padding byte there, which reads wrong for a negative z: repack them. An empty chunk is an empty entry. The ids run column-major like the map's: `chunk_x * height_chunks + chunk_y`.
 
 The final dense id (= the chunk count) has data type `Metadata` and stores:
 

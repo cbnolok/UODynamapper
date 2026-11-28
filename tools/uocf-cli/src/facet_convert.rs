@@ -284,7 +284,7 @@ pub fn run_convert(args: ConvertArgs) -> eyre::Result<()> {
         size: args.size.as_deref().map(parse_size).transpose(),
         fill: args.fill_land.as_deref().map(parse_number::<u16>).transpose().map(|land| LandFill {
             land: land.unwrap_or(VOID_LAND_ID),
-            z: args.fill_z.unwrap_or(VOID_LAND_Z),
+            z: args.fill_z.map_or(VOID_LAND_Z, i16::from),
         }),
     };
     let target = match args.to {
@@ -361,18 +361,18 @@ pub fn run_patch_classic(args: PatchClassicArgs) -> eyre::Result<()> {
     if args.land.is_some() || args.z.is_some() {
         let (land, z) = world.map.cell(x, y)?;
         let land = args.land.as_deref().map(parse_number::<u16>).transpose()?.unwrap_or(land);
-        world.map.set_cell(x, y, land, args.z.unwrap_or(z))?;
+        world.map.set_cell(x, y, land, args.z.map_or(z, i16::from))?;
     }
     for index in args.remove_static {
         world.statics.remove_static(x, y, index)?;
     }
     for item in &args.set_static {
         let [index, graphic, z, hue] = parse_list::<SET_STATIC_FIELDS>(item)?;
-        world.statics.set_static(x, y, to_index(index)?, to_u16(graphic, "graphic")?, to_z(z)?, to_u16(hue, "hue")?)?;
+        world.statics.set_static(x, y, to_index(index)?, to_u16(graphic, "graphic")?, to_z(z)?.into(), to_u16(hue, "hue")?)?;
     }
     for item in &args.add_static {
         let [graphic, z, hue] = parse_list::<STATIC_FIELDS>(item)?;
-        world.statics.add_static(x, y, to_u16(graphic, "graphic")?, to_z(z)?, to_u16(hue, "hue")?)?;
+        world.statics.add_static(x, y, to_u16(graphic, "graphic")?, to_z(z)?.into(), to_u16(hue, "hue")?)?;
     }
 
     std::fs::create_dir_all(&args.output_dir).wrap_err_with(|| format!("create {}", args.output_dir.display()))?;
@@ -489,8 +489,8 @@ mod tests {
     const SIDE: u32 = 64;
     const FACET: &str = "4";
     const SIZE: &str = "64x64";
-    const EDITED: [(u32, u32, u16, i8); 3] = [(0, 0, 3, 5), (40, 9, 0x10, -4), (63, 63, 0x50, 0)];
-    const STATICS: [(u32, u32, u16, i8, u16); 3] = [(1, 1, 0x0E75, 2, 0), (1, 1, 0x0E76, 9, 0x21), (60, 30, 0x1BA4, 0, 0)];
+    const EDITED: [(u32, u32, u16, i16); 3] = [(0, 0, 3, 5), (40, 9, 0x10, -4), (63, 63, 0x50, 0)];
+    const STATICS: [(u32, u32, u16, i16, u16); 3] = [(1, 1, 0x0E75, 2, 0), (1, 1, 0x0E76, 9, 0x21), (60, 30, 0x1BA4, 0, 0)];
 
     #[derive(Parser)]
     struct Cli {

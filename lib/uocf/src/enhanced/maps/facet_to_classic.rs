@@ -35,7 +35,7 @@ crate::eyre_imports!();
 /// Classic map blocks along a sector side.
 const BLOCKS_PER_SECTOR_SIDE: u32 = SECTOR_SIDE / MapBlock::CELLS_PER_ROW;
 /// The land of the cells of a missing sector.
-const MISSING_SECTOR_FILL: LandFill = LandFill { land: PADDING_LAND_ID, z: PADDING_LAND_Z };
+const MISSING_SECTOR_FILL: LandFill = LandFill { land: PADDING_LAND_ID, z: PADDING_LAND_Z as i16 };
 /// How many missing sectors [`FacetClassicLosses::describe`] lists.
 const LISTED_MISSING_SECTORS: usize = 16;
 
@@ -165,7 +165,7 @@ pub fn facet_to_classic(package: &EcFacetPackage, kr_land: Option<&KrLandMap>) -
                     continue;
                 }
                 let classic = tile.classic_land_id();
-                world.map.set_cell(x, y, classic, tile.z)?;
+                world.map.set_cell(x, y, classic, i16::from(tile.z))?;
                 stored_land[stored_index(x, y)] = tile.land_graphic;
                 if let Some(land_map) = land_map {
                     let derived = land_map.square_land(classic).ok();
@@ -195,7 +195,8 @@ pub fn facet_to_classic(package: &EcFacetPackage, kr_land: Option<&KrLandMap>) -
                             losses.graphic_overflow += u64::from(graphic.is_err());
                             losses.hue_overflow += u64::from(hue.is_err());
                             if let (Ok(graphic), Ok(hue)) = (graphic, hue) {
-                                records.push(StaticRecord { graphic, x: cell_x as u8, y: cell_y as u8, z: item.z, hue });
+                                let (x, y, z) = (cell_x as u8, cell_y as u8, i16::from(item.z));
+                                records.push(StaticRecord { graphic, x, y, z, hue });
                             }
                         }
                     }
@@ -220,7 +221,7 @@ pub fn facet_to_classic(package: &EcFacetPackage, kr_land: Option<&KrLandMap>) -
                 let tile = &decoded.tiles[square_index(local_x, local_y)];
                 let expected = expected_delimiters(&geometry, x, y, |nx, ny| {
                     let (_, z) = world.map.cell(nx, ny).expect("a neighbour inside the facet");
-                    (z, stored_land[stored_index(nx, ny)])
+                    (i8::try_from(z).expect("the cells hold the package's i8 z"), stored_land[stored_index(nx, ny)])
                 });
                 losses.delimiters_off_rule += u64::from(tile.delimiters != expected);
             }

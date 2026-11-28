@@ -421,7 +421,7 @@ fn tile_details(ui: &mut egui::Ui, loaded: &mut LoadedFacet, x: u32, y: u32) {
         ui.weak("no statics");
     }
     for tile in statics {
-        let (graphic, z, hue) = (tile.graphic, tile.z, tile.hue);
+        let (graphic, z, hue) = (tile.graphic, tile.z(), tile.hue);
         let item = tiledata.as_deref().and_then(|t| t.item_tiles().get(usize::from(graphic)));
         let (name, height) = item.map_or(("", 0), |item| (item.name_ascii(), item.height_raw()));
         ui.monospace(format!("static 0x{graphic:04X} z {z} h {height} hue {hue} {name}"));

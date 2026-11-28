@@ -74,12 +74,11 @@ pub fn render_map_block_preview(block_id: u32, data: &[u8]) -> String {
     for (index, cell) in cells.iter().enumerate() {
         let x = index % PACKAGE_MAP_CHUNK_TILE_DIM;
         let y = index / PACKAGE_MAP_CHUNK_TILE_DIM;
-        let z = ((cell.packed_meta & 0x00FF) as i16 - 128) as i8;
-        let mode = (cell.packed_meta >> 8) as u8;
-        text.push_str(&format!(
-            "({x},{y}) tile={} z={} mode={}\n",
-            cell.tile_id, z, mode
-        ));
+        let z = match udd_assets::map_metadata::decode_map_cell_z(cell.packed_meta) {
+            Ok(z) => z.to_string(),
+            Err(error) => error,
+        };
+        text.push_str(&format!("({x},{y}) tile={} z={z}\n", cell.tile_id));
     }
     text
 }
@@ -103,8 +102,7 @@ pub fn render_static_block_preview(block_id: u32, data: &[u8]) -> String {
         let graphic = u16::from_le_bytes([data[base], data[base + 1]]);
         let x_offset = data[base + 2];
         let y_offset = data[base + 3];
-        let z = data[base + 4] as i8;
-        // Padding byte at data[base + 5]
+        let z = i16::from_le_bytes([data[base + 4], data[base + 5]]);
         let hue = u16::from_le_bytes([data[base + 6], data[base + 7]]);
         text.push_str(&format!(
             "#{i}: graphic={graphic} offset=({x_offset}, {y_offset}) z={z} hue={hue}\n",
@@ -129,6 +127,6 @@ mod tests {
         let preview = render_map_block_preview(9, bytemuck::cast_slice(&cells));
 
         assert!(preview.contains("Map Chunk 9"));
-        assert!(preview.contains("(0,0) tile=5 z=0 mode=0"));
+        assert!(preview.contains("(0,0) tile=5 z=0\n"));
     }
 }

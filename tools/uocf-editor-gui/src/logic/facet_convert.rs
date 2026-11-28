@@ -210,7 +210,7 @@ mod tests {
     const GROWN_WIDTH: u32 = 16;
     const UNALIGNED_WIDTH: u32 = 12;
     const LAND: u16 = 3;
-    const LAND_Z: i8 = 1;
+    const LAND_Z: i16 = 1;
     const FILL: LandFill = LandFill { land: 5, z: 2 };
     const FELUCCA: u8 = 0;
     const OLD_FELUCCA: MapSizeCells = MapSizeCells { width: PRE_ML_FELUCCA_WIDTH, height: FELUCCA_HEIGHT };
@@ -445,7 +445,7 @@ mod tests {
     fn a_target_client_that_draws_the_image_gets_it_in_step_with_the_map() {
         /// A tile inside Tokuno, and a land z it does not have.
         const TILE: (u32, u32) = (724, 724);
-        const RAISED_Z: i8 = 100;
+        const RAISED_Z: i16 = 100;
         let image_name = facet_image_file_name(u32::from(SMALL_FACET));
         let (mut drawing, mut not_drawing) = (0, 0);
         for root in client_roots(CLASSIC_CLIENT_ROOTS_ENV) {

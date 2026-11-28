@@ -170,11 +170,11 @@ impl FacetImageRenderer {
     }
 
     /// The radar colour of a tile before shading: its highest static reaching the land, else the land.
-    fn base_colour(&self, land: u16, land_z: i8, statics: &[StaticRecord]) -> u16 {
+    fn base_colour(&self, land: u16, land_z: i16, statics: &[StaticRecord]) -> u16 {
         let height = |graphic: u16| i16::from(self.item_heights.get(usize::from(graphic)).copied().unwrap_or(0));
         let top = radar_top_static(statics, |record| (record.graphic, record.z), height);
         let item = top
-            .filter(|&(_, top)| top >= i16::from(land_z))
+            .filter(|&(_, top)| top >= land_z)
             .and_then(|(record, _)| self.radarcol.get(RADARCOL_ITEM_BASE + usize::from(record.graphic)));
         item.or_else(|| self.radarcol.get(usize::from(land))).copied().unwrap_or(0)
     }
@@ -198,7 +198,7 @@ impl FacetImageRenderer {
         );
         let (w, h) = (usize::from(width), usize::from(height));
         let mut base = vec![0u16; w * h];
-        let mut z = vec![0i8; w * h];
+        let mut z = vec![0i16; w * h];
         let height_blocks = world.map.size_blocks().height as usize;
         let mut cell_statics: Vec<Vec<StaticRecord>> = vec![Vec::new(); CELLS_PER_BLOCK];
         for block in 0..world.map.block_count() {
@@ -386,7 +386,7 @@ mod tests {
     const LAND_COLOUR: u16 = 10 << RED_SHIFT | 10 << GREEN_SHIFT | 10;
     const ITEM_COLOUR: u16 = 20 << RED_SHIFT | 5 << GREEN_SHIFT | 1;
     const ITEM_HEIGHT: i8 = 5;
-    const HILL_Z: i8 = 10;
+    const HILL_Z: i16 = 10;
 
     fn renderer() -> FacetImageRenderer {
         let mut radarcol = vec![0u16; RADARCOL_ITEM_BASE + usize::from(ITEM) + 1];
@@ -413,9 +413,9 @@ mod tests {
         assert_eq!(renderer.tile_colour(&world, 5, 3).unwrap(), shifted_colour(LAND_COLOUR, FALLING_SHIFT));
         assert_eq!(renderer.tile_colour(&world, 8, 8).unwrap(), shifted_colour(LAND_COLOUR, FLAT_SHIFT));
         // A static under the land is not seen; one reaching it is.
-        world.statics.add_static(8, 8, ITEM, -ITEM_HEIGHT - 1, 0).unwrap();
+        world.statics.add_static(8, 8, ITEM, -i16::from(ITEM_HEIGHT) - 1, 0).unwrap();
         assert_eq!(renderer.tile_colour(&world, 8, 8).unwrap(), shifted_colour(LAND_COLOUR, FLAT_SHIFT));
-        world.statics.add_static(8, 8, ITEM, -ITEM_HEIGHT, 0).unwrap();
+        world.statics.add_static(8, 8, ITEM, -i16::from(ITEM_HEIGHT), 0).unwrap();
         assert_eq!(renderer.tile_colour(&world, 8, 8).unwrap(), shifted_colour(ITEM_COLOUR, FLAT_SHIFT));
         let image = renderer.render(&world).unwrap();
         let pixels = image.pixels();

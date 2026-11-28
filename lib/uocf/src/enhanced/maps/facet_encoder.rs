@@ -16,6 +16,7 @@ use crate::classic::map::{MapBlock, MapBlockRelPos, MapCell, MapPlane, MapSizeCe
 use crate::classic::statics::{StaticTile as ClassicStaticTile, StaticsReader};
 use crate::classic::world::ClassicWorld;
 use crate::map_edition::MapEdition;
+use crate::world_z::client_file_z;
 use crate::enhanced::client_dialect::ClientDialect;
 use crate::enhanced::facet_decoder::{DecodedEcFacet, EcFacetDelimiter, KrSquareLand, StaticTile};
 use crate::enhanced::facet_package::EcFacetPackage;
@@ -83,7 +84,7 @@ impl ClassicFacetSource for &ClassicWorld {
 
     fn cell(&mut self, x: u32, y: u32) -> eyre::Result<MapCell> {
         let (id, z) = self.map.cell(x, y)?;
-        Ok(MapCell { id, z, _pad: 0 })
+        Ok(MapCell { id, z })
     }
 
     fn block_statics(&self, block_x: u32, block_y: u32) -> eyre::Result<Vec<ClassicStaticTile>> {
@@ -203,19 +204,23 @@ fn classic_sector(
                     for (direction, nx, ny) in delimiter_targets(geometry, x, y) {
                         let neighbour = source.cell(nx, ny)?;
                         let (land, _) = land_of(neighbour.id)?;
-                        delimiters.push(EcFacetDelimiter { direction, z: neighbour.z, graphic_id: u32::from(land) });
+                        let z = client_file_z(neighbour.z).wrap_err_with(|| format!("square ({nx}, {ny})"))?;
+                        delimiters.push(EcFacetDelimiter { direction, z, graphic_id: u32::from(land) });
                     }
                     let square_statics: Vec<StaticTile> = block_statics
                         .iter()
                         .filter(|item| u32::from(item.x_offset) == cell_x && u32::from(item.y_offset) == cell_y)
-                        .map(|item: &ClassicStaticTile| StaticTile {
-                            graphic_id: u32::from(item.graphic),
-                            x: local_x as u8,
-                            y: local_y as u8,
-                            z: item.z,
-                            hue: u32::from(item.hue),
+                        .map(|item: &ClassicStaticTile| {
+                            Ok(StaticTile {
+                                graphic_id: u32::from(item.graphic),
+                                x: local_x as u8,
+                                y: local_y as u8,
+                                z: client_file_z(item.z)
+                                    .wrap_err_with(|| format!("the static {:#06x} at ({x}, {y})", item.graphic))?,
+                                hue: u32::from(item.hue),
+                            })
                         })
-                        .collect();
+                        .collect::<eyre::Result<_>>()?;
                     if square_statics.len() > MAX_SQUARE_RECORDS {
                         eyre::bail!(
                             "square ({x}, {y}) has {} statics, at most {MAX_SQUARE_RECORDS}",
@@ -223,7 +228,7 @@ fn classic_sector(
                         );
                     }
                     let tile = &mut decoded.tiles[square_index(local_x, local_y)];
-                    tile.z = cell.z;
+                    tile.z = client_file_z(cell.z).wrap_err_with(|| format!("square ({x}, {y})"))?;
                     (tile.land_graphic, tile.kr) = land_of(cell.id)?;
                     tile.delimiters = delimiters;
                     tile.statics = square_statics;

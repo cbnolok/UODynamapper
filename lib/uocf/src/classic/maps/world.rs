@@ -21,7 +21,7 @@ crate::eyre_imports!();
 /// The land id the shipped Classic maps hold where they have nothing (the black "void" tile).
 pub const VOID_LAND_ID: u16 = 0x244;
 /// The z of [`VOID_LAND_ID`] in the empty parts of the shipped maps.
-pub const VOID_LAND_Z: i8 = 0;
+pub const VOID_LAND_Z: i16 = 0;
 /// How many dropped cells and statics a [`ResizeReport`] lists by position.
 pub const RESIZE_REPORT_EXAMPLES: usize = 8;
 
@@ -29,7 +29,8 @@ pub const RESIZE_REPORT_EXAMPLES: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LandFill {
     pub land: u16,
-    pub z: i8,
+    /// Within the world's range ([`crate::world_z`]).
+    pub z: i16,
 }
 
 impl LandFill {
@@ -72,7 +73,7 @@ pub struct ResizeReport {
     /// The cells of both, when there are any.
     pub dropped_area: Option<CellRect>,
     /// The first dropped land cells, as (x, y, land, z).
-    pub land_examples: Vec<(u32, u32, u16, i8)>,
+    pub land_examples: Vec<(u32, u32, u16, i16)>,
     /// The first dropped statics, as (x, y, static).
     pub static_examples: Vec<(u32, u32, StaticRecord)>,
     /// Cells added with the fill.

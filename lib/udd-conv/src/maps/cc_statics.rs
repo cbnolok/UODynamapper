@@ -176,8 +176,7 @@ fn convert_statics_mul_to_uddp_from_resolved_sources_with_dimensions(
                             graphic: p.graphic,
                             x_offset: block_offset_x + p.x_offset(),
                             y_offset: block_offset_y + p.y_offset(),
-                            z: p.z,
-                            _pad: 0,
+                            z: p.z(),
                             hue: p.hue,
                         });
                     }

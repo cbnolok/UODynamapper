@@ -310,7 +310,7 @@ pub fn decode_facet_bin(data: &[u8]) -> eyre::Result<DecodedFacet> {
                 .cell_as_mut(cell_x, cell_y)
             {
                 cell.id = land_graphic;
-                cell.z = z;
+                cell.z = i16::from(z);
             }
 
             // --- Delimiters (Ignored) ---

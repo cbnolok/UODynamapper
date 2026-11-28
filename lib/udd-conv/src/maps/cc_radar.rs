@@ -53,7 +53,7 @@ pub struct RadarBuildOptions {
 }
 
 fn radar_static_top_z(statics_tile: PackedStaticTile, height: i8) -> i16 {
-    i16::from(statics_tile.z) + i16::from(height)
+    statics_tile.z() + i16::from(height)
 }
 
 // Classic radar selection is based on the rendered top of a static, not only its base Z.
@@ -81,7 +81,7 @@ where
                 let previous_top = radar_static_top_z(previous, item_height(previous.graphic));
 
                 if candidate_top > previous_top
-                    || (statics_tile.z > previous.z && candidate_top >= previous_top)
+                    || (statics_tile.z() > previous.z() && candidate_top >= previous_top)
                 {
                     highest_static = Some(statics_tile);
                 }
@@ -341,13 +341,8 @@ fn build_radar_bc7_from_rgba(
 mod tests {
     use super::*;
 
-    fn static_tile(graphic: u16, x: u8, y: u8, z: i8) -> PackedStaticTile {
-        PackedStaticTile {
-            graphic,
-            xy_packed: (x & 0x07) | ((y & 0x07) << 3),
-            z,
-            hue: 0,
-        }
+    fn static_tile(graphic: u16, x: u8, y: u8, z: i16) -> PackedStaticTile {
+        PackedStaticTile::new(graphic, x, y, z, 0)
     }
 
     fn height_for(graphic: u16) -> i8 {

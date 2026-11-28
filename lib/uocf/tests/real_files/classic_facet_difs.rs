@@ -48,20 +48,20 @@ fn last_patches(lookup: &[u8]) -> (usize, HashMap<u32, usize>) {
 }
 
 /// The (id, z) cells of a 196-byte map block.
-fn dif_cells(blocks: &[u8], index: usize) -> Vec<(u16, i8)> {
+fn dif_cells(blocks: &[u8], index: usize) -> Vec<(u16, i16)> {
     let block = &blocks[index * MapBlock::PACKED_SIZE..(index + 1) * MapBlock::PACKED_SIZE];
     block[MAP_BLOCK_HEADER_SIZE..]
         .chunks_exact(MAP_CELL_SIZE)
-        .map(|cell| (u16::from_le_bytes([cell[0], cell[1]]), cell[2] as i8))
+        .map(|cell| (u16::from_le_bytes([cell[0], cell[1]]), i16::from(cell[2] as i8)))
         .collect()
 }
 
-fn plane_cells(cells: &[MapCell]) -> Vec<(u16, i8)> {
+fn plane_cells(cells: &[MapCell]) -> Vec<(u16, i16)> {
     cells.iter().map(|cell| (cell.id, cell.z)).collect()
 }
 
 /// (graphic, x, y, z, hue) of each static.
-type StaticKey = (u16, u8, u8, i8, u16);
+type StaticKey = (u16, u8, u8, i16, u16);
 
 fn dif_statics(index: &[u8], statics: &[u8], entry: usize) -> Vec<StaticKey> {
     let offset = entry * INDEX_ENTRY_SIZE;
@@ -72,7 +72,7 @@ fn dif_statics(index: &[u8], statics: &[u8], entry: usize) -> Vec<StaticKey> {
     let start = lookup as usize;
     statics[start..start + length as usize]
         .chunks_exact(StaticTile::RAW_SIZE)
-        .map(|raw| (u16::from_le_bytes([raw[0], raw[1]]), raw[2] & 0x07, raw[3] & 0x07, raw[4] as i8, u16::from_le_bytes([raw[5], raw[6]])))
+        .map(|raw| (u16::from_le_bytes([raw[0], raw[1]]), raw[2] & 0x07, raw[3] & 0x07, i16::from(raw[4] as i8), u16::from_le_bytes([raw[5], raw[6]])))
         .collect()
 }
 
@@ -80,7 +80,7 @@ fn store_statics(store: &StaticsStore, block_x: u32, block_y: u32) -> Vec<Static
     store
         .block_tiles(block_x, block_y)
         .iter()
-        .map(|tile| (tile.graphic, tile.x_offset(), tile.y_offset(), tile.z, tile.hue))
+        .map(|tile| (tile.graphic, tile.x_offset(), tile.y_offset(), tile.z(), tile.hue))
         .collect()
 }
 

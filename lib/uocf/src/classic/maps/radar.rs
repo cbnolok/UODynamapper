@@ -31,14 +31,14 @@ const CHANNEL_REFILL_SHIFT: u32 = 2;
 /// then the highest `z`; the later static on a tie. `graphic_and_z` reads a static's graphic and `z`.
 pub fn radar_top_static<T>(
     statics: impl IntoIterator<Item = T>,
-    graphic_and_z: impl Fn(&T) -> (u16, i8),
+    graphic_and_z: impl Fn(&T) -> (u16, i16),
     height: impl Fn(u16) -> i16,
 ) -> Option<(T, i16)> {
     statics
         .into_iter()
         .map(|item| {
             let (graphic, z) = graphic_and_z(&item);
-            let top = i16::from(z) + height(graphic);
+            let top = z + height(graphic);
             (item, top, z)
         })
         .max_by_key(|&(_, top, z)| (top, z))
@@ -72,9 +72,9 @@ impl RadarColours {
 
     /// The radar colour of a tile of land `land` at `land_z` with `statics` on it (module docs); `None` when
     /// `radarcol.mul` has no colour for the land or static drawn.
-    pub fn tile_colour(&self, land: u16, land_z: i8, statics: impl IntoIterator<Item = PackedStaticTile>) -> Option<Rgb555> {
-        match radar_top_static(statics, |tile| (tile.graphic, tile.z), |graphic| self.item_height(graphic)) {
-            Some((tile, top)) if top >= i16::from(land_z) => {
+    pub fn tile_colour(&self, land: u16, land_z: i16, statics: impl IntoIterator<Item = PackedStaticTile>) -> Option<Rgb555> {
+        match radar_top_static(statics, |tile| (tile.graphic, tile.z()), |graphic| self.item_height(graphic)) {
+            Some((tile, top)) if top >= land_z => {
                 self.radarcol.get(RADARCOL_ITEM_BASE + usize::from(tile.graphic)).copied()
             }
             _ => self.radarcol.get(usize::from(land)).copied(),
@@ -170,7 +170,7 @@ mod tests {
     /// An item id past the end of the test `radarcol.mul`.
     const UNCOLOURED_ITEM: u16 = 0x40;
     const ITEM_HEIGHT: i8 = 5;
-    const HILL_Z: i8 = 10;
+    const HILL_Z: i16 = 10;
     const RED_SHIFT: u16 = 10;
     const GREEN_SHIFT: u16 = 5;
     const LAND_COLOUR: u16 = rgb555(10, 10, 10);
@@ -199,8 +199,8 @@ mod tests {
         radar_rgba(Some(Rgb555::new_from_val(value)))
     }
 
-    fn static_tile(graphic: u16, z: i8) -> PackedStaticTile {
-        PackedStaticTile { graphic, xy_packed: 0, z, hue: 0 }
+    fn static_tile(graphic: u16, z: i16) -> PackedStaticTile {
+        PackedStaticTile::new(graphic, 0, 0, z, 0)
     }
 
     #[test]
@@ -215,7 +215,7 @@ mod tests {
         let colours = colours();
         let height = |graphic| colours.item_height(graphic);
         let pick = |tiles: &[PackedStaticTile]| {
-            radar_top_static(tiles.iter().copied(), |tile| (tile.graphic, tile.z), height).map(|(tile, top)| (tile.graphic, top))
+            radar_top_static(tiles.iter().copied(), |tile| (tile.graphic, tile.z()), height).map(|(tile, top)| (tile.graphic, top))
         };
         // ITEM at 0 tops out at 5, above OTHER_ITEM at 4.
         assert_eq!(pick(&[static_tile(ITEM, 0), static_tile(OTHER_ITEM, 4)]), Some((ITEM, 5)));
@@ -234,9 +234,9 @@ mod tests {
         world.map.set_cell(1, 0, LAND, HILL_Z).unwrap();
         world.map.set_cell(2, 0, OTHER_LAND, 0).unwrap();
         // Below the hill: not drawn.
-        world.statics.add_static(1, 0, ITEM, HILL_Z - ITEM_HEIGHT - 1, 0).unwrap();
+        world.statics.add_static(1, 0, ITEM, HILL_Z - i16::from(ITEM_HEIGHT) - 1, 0).unwrap();
         // Its top reaches the land: drawn.
-        world.statics.add_static(3, 0, ITEM, -ITEM_HEIGHT, 0).unwrap();
+        world.statics.add_static(3, 0, ITEM, -i16::from(ITEM_HEIGHT), 0).unwrap();
         // The higher top wins over the higher z.
         world.statics.add_static(4, 2, OTHER_ITEM, 4, 0).unwrap();
         world.statics.add_static(4, 2, ITEM, 0, 0).unwrap();

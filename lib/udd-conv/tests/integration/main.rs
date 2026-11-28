@@ -11,6 +11,7 @@ mod ec_art_trim_client;
 mod effects_ec_package_client;
 mod kr_delta_client;
 mod kr_world_windows_client;
+mod map_package_z;
 mod map_statics_retrieval;
 mod mobile_anim_codec;
 mod mobile_anim_custom_mul;

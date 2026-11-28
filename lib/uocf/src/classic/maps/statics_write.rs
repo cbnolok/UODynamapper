@@ -7,7 +7,8 @@
 //! - `staidxN.mul`: one 12-byte entry per map block, in map order: `u32` lookup, `u32` length, `u32` extra. An
 //!   empty block is `0xFFFFFFFF` three times; a non-empty one points at its records, with extra `0xAAAAAAAA`.
 //! - `staticsN.mul`: the records of the non-empty blocks in index order, back to back from offset 0, nothing
-//!   after the last. A record is 7 bytes: `u16` graphic, `u8` x, `u8` y (in the block), `i8` z, `u16` hue.
+//!   after the last. A record is 7 bytes: `u16` graphic, `u8` x, `u8` y (in the block), `i8` z, `u16` hue. The
+//!   records in memory hold the world's wider z ([`crate::world_z`]); a write refuses one outside `i8`.
 //! - A block's records keep their order. In the shipped files they are sorted by (y, x), the statics of one cell
 //!   in their own order (not by z), so [`ClassicStaticsBlocks::add_static`] puts a new static after the others of
 //!   its cell, keeping that order.
@@ -26,6 +27,7 @@ use crate::classic::map::{MapBlock, MapSizeBlocks, MapSizeCells};
 use crate::classic::map_write::size_in_blocks;
 use crate::classic::statics::StaticTile;
 use crate::utils::output_file::write_through_temp;
+use crate::world_z::{client_file_z, world_z};
 
 crate::eyre_imports!();
 
@@ -48,13 +50,14 @@ pub struct ClassicStaticsBlocks {
     blocks: Vec<Vec<StaticRecord>>,
 }
 
-/// One static record, as the file stores it: `x` and `y` are its cell in the block (0..8).
+/// One static record, as the file stores it: `x` and `y` are its cell in the block (0..8). `z` lies in the world's
+/// range ([`crate::world_z`]), wider than the file's `i8`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct StaticRecord {
     pub graphic: u16,
     pub x: u8,
     pub y: u8,
-    pub z: i8,
+    pub z: i16,
     pub hue: u16,
 }
 
@@ -64,22 +67,25 @@ impl StaticRecord {
             graphic: u16::from_le_bytes([bytes[0], bytes[1]]),
             x: bytes[2],
             y: bytes[3],
-            z: bytes[4] as i8,
+            z: i16::from(bytes[4] as i8),
             hue: u16::from_le_bytes([bytes[5], bytes[6]]),
         }
     }
 
-    fn write(&self, out: &mut Vec<u8>) {
+    /// Appends the record's 7 bytes; fails when its z does not fit the file's `i8`.
+    fn write(&self, out: &mut Vec<u8>) -> eyre::Result<()> {
+        let z = client_file_z(self.z)?;
         out.extend_from_slice(&self.graphic.to_le_bytes());
         out.push(self.x);
         out.push(self.y);
-        out.push(self.z as u8);
+        out.push(z as u8);
         out.extend_from_slice(&self.hue.to_le_bytes());
+        Ok(())
     }
 
     /// The record as [`StaticTile`] (the readers' type).
     pub fn to_tile(self) -> StaticTile {
-        StaticTile { graphic: self.graphic, x_offset: self.x, y_offset: self.y, z: self.z, _pad: 0, hue: self.hue }
+        StaticTile { graphic: self.graphic, x_offset: self.x, y_offset: self.y, z: self.z, hue: self.hue }
     }
 }
 
@@ -181,7 +187,7 @@ impl ClassicStaticsBlocks {
         &self.blocks[block_index]
     }
 
-    /// Replaces the records of block `block_index`; each must lie in the block.
+    /// Replaces the records of block `block_index`; each must lie in the block and in the world's z range.
     pub fn set_block(&mut self, block_index: usize, records: Vec<StaticRecord>) -> eyre::Result<()> {
         let count = self.block_count();
         let slot = self
@@ -192,6 +198,9 @@ impl ClassicStaticsBlocks {
             u32::from(record.x) >= MapBlock::CELLS_PER_ROW || u32::from(record.y) >= MapBlock::CELLS_PER_COLUMN
         }) {
             eyre::bail!("block {block_index}: a static at cell ({}, {}) is outside the block", record.x, record.y);
+        }
+        for record in &records {
+            world_z(i32::from(record.z)).wrap_err_with(|| format!("block {block_index}: a static"))?;
         }
         *slot = records;
         Ok(())
@@ -227,8 +236,10 @@ impl ClassicStaticsBlocks {
     }
 
     /// Adds a static to map cell `(x, y)`: after the cell's other statics, before the first record of a later
-    /// cell in (y, x) order (the order of the shipped blocks). Returns its index among the cell's statics.
-    pub fn add_static(&mut self, x: u32, y: u32, graphic: u16, z: i8, hue: u16) -> eyre::Result<usize> {
+    /// cell in (y, x) order (the order of the shipped blocks). Returns its index among the cell's statics. `z` must
+    /// lie in the world's range ([`crate::world_z`]).
+    pub fn add_static(&mut self, x: u32, y: u32, graphic: u16, z: i16, hue: u16) -> eyre::Result<usize> {
+        world_z(i32::from(z)).wrap_err_with(|| format!("a static at ({x}, {y})"))?;
         let (block, cell_x, cell_y) = self.locate(x, y)?;
         let records = &mut self.blocks[block];
         let position = records
@@ -248,8 +259,9 @@ impl ClassicStaticsBlocks {
         Ok(self.blocks[block].remove(position))
     }
 
-    /// Changes static `index` of map cell `(x, y)`.
-    pub fn set_static(&mut self, x: u32, y: u32, index: usize, graphic: u16, z: i8, hue: u16) -> eyre::Result<()> {
+    /// Changes static `index` of map cell `(x, y)`. `z` must lie in the world's range ([`crate::world_z`]).
+    pub fn set_static(&mut self, x: u32, y: u32, index: usize, graphic: u16, z: i16, hue: u16) -> eyre::Result<()> {
+        world_z(i32::from(z)).wrap_err_with(|| format!("a static at ({x}, {y})"))?;
         let (block, positions) = self.cell_positions(x, y)?;
         let position = *positions
             .get(index)
@@ -259,11 +271,12 @@ impl ClassicStaticsBlocks {
         Ok(())
     }
 
-    /// The `staidxN.mul` and `staticsN.mul` bytes, in the modern layout.
-    pub fn to_mul_bytes(&self) -> (Vec<u8>, Vec<u8>) {
+    /// The `staidxN.mul` and `staticsN.mul` bytes, in the modern layout. Fails when a static's z does not fit the
+    /// file's `i8`.
+    pub fn to_mul_bytes(&self) -> eyre::Result<(Vec<u8>, Vec<u8>)> {
         let mut index = Vec::with_capacity(self.block_count() * STATICS_INDEX_ENTRY_SIZE);
         let mut data = Vec::with_capacity(self.static_count() * StaticTile::RAW_SIZE);
-        for records in &self.blocks {
+        for (block, records) in self.blocks.iter().enumerate() {
             if records.is_empty() {
                 for _ in 0..STATICS_INDEX_ENTRY_SIZE / size_of::<u32>() {
                     index.extend_from_slice(&EMPTY_INDEX_FIELD.to_le_bytes());
@@ -274,16 +287,18 @@ impl ClassicStaticsBlocks {
             index.extend_from_slice(&((records.len() * StaticTile::RAW_SIZE) as u32).to_le_bytes());
             index.extend_from_slice(&MODERN_INDEX_EXTRA.to_le_bytes());
             for record in records {
-                record.write(&mut data);
+                record.write(&mut data).wrap_err_with(|| {
+                    format!("block {block}: the static {:#06x} at cell ({}, {})", record.graphic, record.x, record.y)
+                })?;
             }
         }
-        (index, data)
+        Ok((index, data))
     }
 
     /// Writes `staidxN.mul` and `staticsN.mul` (or their `x` editions), each through a temporary file. Both are
     /// written before either replaces anything, so a failed write leaves both existing files as they were.
     pub fn write_mul(&self, index_path: &Path, data_path: &Path) -> eyre::Result<()> {
-        let (index, data) = self.to_mul_bytes();
+        let (index, data) = self.to_mul_bytes()?;
         u32::try_from(data.len()).map_err(|_| eyre!("{} bytes of statics do not fit u32 lookups", data.len()))?;
         write_through_temp(index_path, |index_temp| {
             std::fs::write(index_temp, &index).wrap_err_with(|| format!("write {}", index_path.display()))?;
@@ -353,7 +368,7 @@ mod tests {
         let mut statics = ClassicStaticsBlocks::new(SIZE).unwrap();
         statics.add_static(1, 2, 0x100, 5, 0).unwrap();
         statics.add_static(9, 1, 0x200, -3, 0x21).unwrap();
-        let (index, data) = statics.to_mul_bytes();
+        let (index, data) = statics.to_mul_bytes().unwrap();
         assert_eq!(index.len(), 4 * STATICS_INDEX_ENTRY_SIZE);
         // Block 0: lookup 0, one record, the modern extra; block 1 (x 0, y 1) empty; block 2 (x 1, y 0) next.
         assert_eq!([u32_at(&index, 0), u32_at(&index, 4), u32_at(&index, 8)], [0, 7, MODERN_INDEX_EXTRA]);
@@ -361,6 +376,28 @@ mod tests {
         assert_eq!([u32_at(&index, 24), u32_at(&index, 28)], [7, 7]);
         assert_eq!(data.len(), 2 * StaticTile::RAW_SIZE);
         assert_eq!(ClassicStaticsBlocks::from_mul_bytes(&index, &data, SIZE).unwrap(), statics);
+    }
+
+    /// The records hold the world's z; the file takes only an i8, and a write past it fails instead of wrapping.
+    #[test]
+    fn wide_z_statics_stay_in_memory_and_refuse_the_file() {
+        use crate::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
+        let mut statics = ClassicStaticsBlocks::new(SIZE).unwrap();
+        for z in [WORLD_Z_MIN, -129, 128, WORLD_Z_MAX] {
+            statics.add_static(1, 2, 0x100, z, 0).unwrap();
+        }
+        let zs: Vec<i16> = statics.cell_statics(1, 2).unwrap().iter().map(|record| record.z).collect();
+        assert_eq!(zs, [WORLD_Z_MIN, -129, 128, WORLD_Z_MAX]);
+        assert!(statics.add_static(1, 2, 0x100, WORLD_Z_MAX + 1, 0).is_err());
+        assert!(statics.set_static(1, 2, 0, 0x100, WORLD_Z_MIN - 1, 0).is_err());
+        let error = format!("{:#}", statics.to_mul_bytes().unwrap_err());
+        assert!(error.contains("z -512 does not fit") && error.contains("block 0"), "{error}");
+
+        let mut narrow = ClassicStaticsBlocks::new(SIZE).unwrap();
+        narrow.add_static(1, 2, 0x100, i16::from(i8::MIN), 0).unwrap();
+        narrow.add_static(1, 2, 0x100, i16::from(i8::MAX), 0).unwrap();
+        let (index, data) = narrow.to_mul_bytes().unwrap();
+        assert_eq!(ClassicStaticsBlocks::from_mul_bytes(&index, &data, SIZE).unwrap(), narrow);
     }
 
     #[test]
@@ -385,7 +422,7 @@ mod tests {
         statics.add_static(0, 8, 1, 0, 0).unwrap();
         let record = |graphic: u16| {
             let mut bytes = Vec::new();
-            StaticRecord { graphic, x: 2, y: 3, z: 4, hue: 5 }.write(&mut bytes);
+            StaticRecord { graphic, x: 2, y: 3, z: 4, hue: 5 }.write(&mut bytes).unwrap();
             bytes
         };
         let data = [record(10), record(11)].concat();

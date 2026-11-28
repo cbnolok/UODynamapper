@@ -24,6 +24,7 @@ use std::path::Path;
 use crate::classic::indexed_mul::{IndexedEntry, IndexedMul};
 use crate::classic::statics_write::StaticRecord;
 use crate::utils::output_file::write_through_temp;
+use crate::world_z::client_file_z;
 
 /// Bytes of one listed block id.
 pub const DIF_LIST_ID_BYTES: usize = size_of::<u32>();
@@ -230,14 +231,17 @@ impl StaticDifFile {
     }
 
     /// Sets the statics of `block_id`, in its last listing when it has one, else in a new listing at the end. An
-    /// empty `records` empties the block (with the file's most common absent record).
-    pub fn set_block(&mut self, block_id: u32, records: &[StaticRecord]) {
+    /// empty `records` empties the block (with the file's most common absent record). Fails, changing nothing, when
+    /// a static's z does not fit the file's `i8`.
+    pub fn set_block(&mut self, block_id: u32, records: &[StaticRecord]) -> eyre::Result<()> {
         let entry = if records.is_empty() {
             self.statics.absent_record()
         } else {
             let extra = self.statics.entries.iter().find_map(IndexedEntry::extra).unwrap_or_default();
             let mut payload = Vec::with_capacity(records.len() * STATIC_RECORD_BYTES);
-            records.iter().for_each(|record| write_static(record, &mut payload));
+            for record in records {
+                write_static(record, &mut payload).wrap_err_with(|| format!("block {block_id}"))?;
+            }
             IndexedEntry::Present { extra, payload }
         };
         let position = self.last_position(block_id).unwrap_or_else(|| {
@@ -245,6 +249,7 @@ impl StaticDifFile {
             self.block_ids.len() - 1
         });
         self.statics.set(position, entry);
+        Ok(())
     }
 
     /// Removes every listing of `block_id`; returns how many there were.
@@ -271,17 +276,20 @@ fn read_static(bytes: &[u8]) -> StaticRecord {
         graphic: u16::from_le_bytes([bytes[0], bytes[1]]),
         x: bytes[2],
         y: bytes[3],
-        z: bytes[4] as i8,
+        z: i16::from(bytes[4] as i8),
         hue: u16::from_le_bytes([bytes[5], bytes[6]]),
     }
 }
 
-fn write_static(record: &StaticRecord, out: &mut Vec<u8>) {
+/// Appends the record's 7 bytes; fails when its z does not fit the file's `i8`.
+fn write_static(record: &StaticRecord, out: &mut Vec<u8>) -> eyre::Result<()> {
+    let z = client_file_z(record.z)?;
     out.extend_from_slice(&record.graphic.to_le_bytes());
     out.push(record.x);
     out.push(record.y);
-    out.push(record.z as u8);
+    out.push(z as u8);
     out.extend_from_slice(&record.hue.to_le_bytes());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -319,7 +327,7 @@ mod tests {
         for (id, records) in [(5u32, vec![record(10), record(11)]), (2, vec![]), (5, vec![record(12)])] {
             list.extend_from_slice(&id.to_le_bytes());
             let (lookup, size) = if records.is_empty() { (u32::MAX, u32::MAX) } else { (statics.len() as u32, (records.len() * STATIC_RECORD_BYTES) as u32) };
-            records.iter().for_each(|r| write_static(r, &mut statics));
+            records.iter().for_each(|r| write_static(r, &mut statics).unwrap());
             [lookup, size, 0xDEAD_0000 + id].iter().for_each(|field| index.extend_from_slice(&field.to_le_bytes()));
         }
         let mut file = StaticDifFile::from_bytes(&list, &index, &statics).unwrap();
@@ -327,8 +335,11 @@ mod tests {
         assert_eq!(file.block(5), Some(vec![record(12)]));
         assert_eq!(file.block(2), Some(Vec::new()), "an absent record empties the block");
         assert_eq!(file.block(9), None);
-        file.set_block(9, &[record(20)]);
-        file.set_block(2, &[record(21)]);
+        file.set_block(9, &[record(20)]).unwrap();
+        file.set_block(2, &[record(21)]).unwrap();
+        let wide = StaticRecord { z: i16::from(i8::MAX) + 1, ..record(22) };
+        assert!(format!("{:#}", file.set_block(9, &[wide]).unwrap_err()).contains("z 128 does not fit"));
+        assert_eq!(file.block(9), Some(vec![record(20)]), "a refused block changes nothing");
         assert_eq!(file.remove_block(5), 2);
         let (list, index, statics) = file.to_bytes().unwrap();
         let read = StaticDifFile::from_bytes(&list, &index, &statics).unwrap();

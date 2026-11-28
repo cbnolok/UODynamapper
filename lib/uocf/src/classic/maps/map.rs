@@ -17,9 +17,9 @@
 //!
 //! ## Design Choices
 //!
-//! - **4-Byte Alignment**: `MapCell` is aligned to 4 bytes in memory (using 1 byte of padding).
-//!   While the file format uses 3 bytes, 4-byte alignment significantly improves CPU cache performance
-//!   and enables more efficient SIMD processing during texture mapping.
+//! - **4-Byte Alignment**: `MapCell` is aligned to 4 bytes in memory, the file's `i8` z widened to an `i16`
+//!   (the world's range, [`crate::world_z`]). While the file format uses 3 bytes, 4-byte alignment significantly
+//!   improves CPU cache performance and enables more efficient SIMD processing during texture mapping.
 //! - **Inlined Cells**: `MapBlock` stores its cells in a fixed-size array instead of a `Box`.
 //!   This removes thousands of small heap allocations, reducing memory fragmentation and pressure on the allocator.
 //! - **Fast Parsing**: We use a `RawMapBlock` struct that matches the disk format for initial loading,
@@ -45,10 +45,9 @@ pub struct MapCell {
     // Cells are loaded from blocks in the mul file: left-to-right then top-to-bottom.
     /// The texture ID of the tile.
     pub id: u16,
-    /// The altitude of the tile.
-    pub z: i8,
-    /// Padding for 4-byte alignment
-    pub _pad: i8,
+    /// The altitude of the tile, within `WORLD_Z_MIN..=WORLD_Z_MAX` ([`crate::world_z`]); the client files hold an
+    /// `i8`.
+    pub z: i16,
 }
 impl MapCell {
     // Relative position of the cell inside the block
@@ -249,29 +248,25 @@ impl MapBlock {
             let base_in = (i << 2) + (i << 3); // Correctly calculate i * 12
             let base_out = i << 2; // i * 4
 
-            // Tile 0: Extract 2-byte ID and 1-byte Z. Skip 1-byte pad in output.
+            // Tile 0: Extract 2-byte ID and 1-byte Z, widened to the 2-byte Z of the output.
             out_cells[base_out] = MapCell {
                 id: u16::from_le_bytes([raw_bytes[base_in], raw_bytes[base_in + 1]]),
-                z: raw_bytes[base_in + 2] as i8,
-                _pad: 0,
+                z: i16::from(raw_bytes[base_in + 2] as i8),
             };
             // Tile 1
             out_cells[base_out + 1] = MapCell {
                 id: u16::from_le_bytes([raw_bytes[base_in + 3], raw_bytes[base_in + 4]]),
-                z: raw_bytes[base_in + 5] as i8,
-                _pad: 0,
+                z: i16::from(raw_bytes[base_in + 5] as i8),
             };
             // Tile 2
             out_cells[base_out + 2] = MapCell {
                 id: u16::from_le_bytes([raw_bytes[base_in + 6], raw_bytes[base_in + 7]]),
-                z: raw_bytes[base_in + 8] as i8,
-                _pad: 0,
+                z: i16::from(raw_bytes[base_in + 8] as i8),
             };
             // Tile 3
             out_cells[base_out + 3] = MapCell {
                 id: u16::from_le_bytes([raw_bytes[base_in + 9], raw_bytes[base_in + 10]]),
-                z: raw_bytes[base_in + 11] as i8,
-                _pad: 0,
+                z: i16::from(raw_bytes[base_in + 11] as i8),
             };
         }
 

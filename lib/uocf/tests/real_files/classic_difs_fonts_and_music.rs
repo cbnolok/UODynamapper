@@ -70,7 +70,7 @@ fn classic_map_and_static_difs_write_back_byte_for_byte() {
                 let id = *file.block_ids.last().unwrap();
                 let mut records = file.block(id).unwrap();
                 records.push(StaticRecord { graphic: 1, x: 0, y: 0, z: 0, hue: 0 });
-                file.set_block(id, &records);
+                file.set_block(id, &records).unwrap();
                 let (edited_list, edited_index, edited_statics) = file.to_bytes().unwrap();
                 assert_eq!(edited_list, list, "{client} stadifl{facet}: an edited block keeps the list");
                 let back = StaticDifFile::from_bytes(&edited_list, &edited_index, &edited_statics).unwrap();

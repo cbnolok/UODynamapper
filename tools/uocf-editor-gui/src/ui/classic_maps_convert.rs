@@ -13,6 +13,7 @@ use uocf::classic::map::{MapSizeCells, FELUCCA_HEIGHT, ML_FELUCCA_WIDTH, PRE_ML_
 use uocf::classic::world::{LandFill, VOID_LAND_ID, VOID_LAND_Z};
 use uocf::client::facet_dimensions::{FACET_SIDE_ALIGNMENT, MAX_FACET_SIDE};
 use uocf::map_edition::MapEdition;
+use uocf::world_z::{CLIENT_FILE_Z_MAX, CLIENT_FILE_Z_MIN};
 
 use crate::logic::facet_convert::{convert_facet, package_name_facet, ConvertRequest, DifChoice, FacetSource, FacetTarget};
 
@@ -64,7 +65,8 @@ pub(super) struct ConvertState {
     target_client: Option<PathBuf>,
     crop: bool,
     fill_land: u16,
-    fill_z: i8,
+    /// Within the client files' z, which every target stores.
+    fill_z: i16,
     allow_lossy: bool,
     use_kr_fallback: bool,
     kr_fallback_land: u16,
@@ -299,7 +301,7 @@ fn size_controls(state: &mut ConvertState, ui: &mut egui::Ui) {
         ui.label("Fill land").on_hover_text("What a larger size adds.");
         ui.add(egui::DragValue::new(&mut state.fill_land).hexadecimal(LAND_HEX_DIGITS, false, true).prefix("0x"));
         ui.label("z");
-        ui.add(egui::DragValue::new(&mut state.fill_z));
+        ui.add(egui::DragValue::new(&mut state.fill_z).range(CLIENT_FILE_Z_MIN..=CLIENT_FILE_Z_MAX));
     });
 }
 

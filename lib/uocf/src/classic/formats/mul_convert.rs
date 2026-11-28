@@ -326,7 +326,7 @@ mod tests {
     /// A map of three UOP entries: two whole ones and a partial last one (the trailing block appended to it).
     const SIZE: MapSizeCells = MapSizeCells { width: 8 * 144, height: 8 * 64 };
     const MAP_INDEX: u32 = 2;
-    const EDITED: (u32, u32, u16, i8) = (1000, 300, 0x77, -9);
+    const EDITED: (u32, u32, u16, i16) = (1000, 300, 0x77, -9);
 
     #[test]
     fn one_job_and_the_ready_set_use_the_same_plan() -> eyre::Result<()> {

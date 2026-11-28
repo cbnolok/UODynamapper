@@ -59,8 +59,8 @@ const CLASSIC_NODRAW_LAND: u16 = 2;
 /// The edit test: Tokuno, a cell and the static added there.
 const EDITED_FACET: u32 = 4;
 const EDITED_CELL: (u32, u32) = (700, 700);
-const EDITED_LAND: (u16, i8) = (0x0003, 7);
-const EDITED_STATIC: (u16, i8, u16) = (0x0E75, 9, 0x0021);
+const EDITED_LAND: (u16, i16) = (0x0003, 7);
+const EDITED_STATIC: (u16, i16, u16) = (0x0E75, 9, 0x0021);
 
 fn client_roots() -> Vec<PathBuf> {
     let roots = std::env::var_os(CLIENT_ROOTS_ENV).unwrap_or_else(|| panic!("set {CLIENT_ROOTS_ENV}"));
@@ -106,7 +106,7 @@ fn classic_maps_and_statics_write_back_mul_and_uop() {
                 let map = if let Some(path) = &mul {
                     let bytes = std::fs::read(path).unwrap();
                     let map = ClassicMapBlocks::from_mul_bytes(&bytes, facet, None).unwrap();
-                    let written = map.to_mul_bytes();
+                    let written = map.to_mul_bytes().unwrap();
                     println!(
                         "{name}: map{facet}{x}.mul {}x{}: {} bytes of {} differ when written back",
                         map.size_cells().width,
@@ -126,7 +126,7 @@ fn classic_maps_and_statics_write_back_mul_and_uop() {
                     let original = std::fs::read(path).unwrap();
                     let map = ClassicMapBlocks::read_uop(path, facet, None).unwrap();
                     // UOP -> MUL -> UOP over the shipped package as the template.
-                    let through_mul = ClassicMapBlocks::from_mul_bytes(&map.to_mul_bytes(), facet, None).unwrap();
+                    let through_mul = ClassicMapBlocks::from_mul_bytes(&map.to_mul_bytes().unwrap(), facet, None).unwrap();
                     let rewritten = out.join(format!("{name}_map{facet}{x}.uop"));
                     let report = through_mul.write_uop(&rewritten, facet, Some(UopPackage::load(path).unwrap())).unwrap();
                     let same = std::fs::read(&rewritten).unwrap() == original;
@@ -135,7 +135,7 @@ fn classic_maps_and_statics_write_back_mul_and_uop() {
                     through_mul.write_uop(&fresh, facet, None).unwrap();
                     let (shipped, ours) = (UopPackage::load(path).unwrap(), UopPackage::load(&fresh).unwrap());
                     let payloads_equal = shipped.file_count() == ours.file_count()
-                        && (0..through_mul.uop_entry_payloads().len() as u32).all(|entry| {
+                        && (0..through_mul.uop_entry_payloads().unwrap().len() as u32).all(|entry| {
                             let hash = uocf::uop_container::hash::hash_file_name_single(
                                 &uocf::classic::map::uop_map_entry_name(facet, entry),
                             );
@@ -180,7 +180,7 @@ fn classic_maps_and_statics_write_back_mul_and_uop() {
                 };
                 let (index_bytes, data_bytes) = (std::fs::read(&index).unwrap(), std::fs::read(&data).unwrap());
                 let statics = ClassicStaticsBlocks::from_mul_bytes(&index_bytes, &data_bytes, map.size_cells()).unwrap();
-                let (index_out, data_out) = statics.to_mul_bytes();
+                let (index_out, data_out) = statics.to_mul_bytes().unwrap();
                 println!(
                     "{name}: staidx{facet}{x}/statics{facet}{x}.mul ({} statics): {} index and {} data bytes differ when \
                      written back",
@@ -201,7 +201,7 @@ fn classic_maps_and_statics_write_back_mul_and_uop() {
     std::fs::remove_dir_all(out).unwrap();
 }
 
-fn tile_key(tile: StaticTile) -> (u16, u8, u8, i8, u16) {
+fn tile_key(tile: StaticTile) -> (u16, u8, u8, i16, u16) {
     (tile.graphic, tile.x_offset, tile.y_offset, tile.z, tile.hue)
 }
 

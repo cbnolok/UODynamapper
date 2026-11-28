@@ -58,7 +58,7 @@ pub fn decode_facet_bin(data: &[u8]) -> eyre::Result<DecodedFacet> {
         let decoded = &mut blocks[block_index];
         let cell = decoded.block.cell_as_mut(cell_x, cell_y)?;
         cell.id = tile.classic_land_id();
-        cell.z = tile.z;
+        cell.z = i16::from(tile.z);
         decoded.statics.extend(tile.statics.iter().map(|item| StaticTile {
             x: cell_x as u8,
             y: cell_y as u8,

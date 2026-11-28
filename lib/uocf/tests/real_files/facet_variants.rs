@@ -53,13 +53,13 @@ fn install(folder: &str) -> PathBuf {
 }
 
 /// (graphic, x, y, z, hue) of each static of a block, sorted.
-type StaticKey = (u16, u8, u8, i8, u16);
+type StaticKey = (u16, u8, u8, i16, u16);
 
 fn block_statics(store: &StaticsStore, block_x: u32, block_y: u32) -> Vec<StaticKey> {
     let mut statics: Vec<StaticKey> = store
         .block_tiles(block_x, block_y)
         .iter()
-        .map(|tile| (tile.graphic, tile.x_offset(), tile.y_offset(), tile.z, tile.hue))
+        .map(|tile| (tile.graphic, tile.x_offset(), tile.y_offset(), tile.z(), tile.hue))
         .collect();
     statics.sort_unstable();
     statics
@@ -135,7 +135,7 @@ fn classic_diff(dir: &Path, facet: u32) -> ClassicDiff {
         standard_plane.load_blocks(&mut column).expect("load standard column");
         variant_plane.load_blocks(&mut column).expect("load variant column");
         for pos in column {
-            let cells = |plane: &MapPlane| -> Vec<(u16, i8)> {
+            let cells = |plane: &MapPlane| -> Vec<(u16, i16)> {
                 plane.block_no_update(pos).expect("block").cells.iter().map(|cell| (cell.id, cell.z)).collect()
             };
             diff.land_blocks += usize::from(cells(&standard_plane) != cells(&variant_plane));

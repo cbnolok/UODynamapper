@@ -11,6 +11,9 @@
 //!   trailing block is an entry of its own holding a copy of the last block; otherwise it ends the last entry, all
 //!   zeros. Readers ([`ClassicMapBlocks::from_uop_package`]) drop it.
 //!
+//! The cells in memory hold the world's wider z ([`crate::world_z`]); a write refuses a cell whose z does not fit
+//! the file's `i8`.
+//!
 //! So a modern map file is fully determined by its cells. Reading keeps the cells only: the old clients (Mondain's
 //! Legacy, UO Gold) store arbitrary block headers, which a write replaces with the block index (a valid file, not
 //! the same bytes).
@@ -28,6 +31,7 @@ use crate::uop_container::file::CompressionFlag;
 use crate::uop_container::hash::hash_file_name_single;
 use crate::uop_container::package::{FileReplacement, NewEntryCompression, SaveLayout, UopPackage};
 use crate::utils::output_file::write_through_temp;
+use crate::world_z::{client_file_z, world_z};
 
 crate::eyre_imports!();
 
@@ -72,8 +76,9 @@ pub struct DifBake {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ClassicMapBlocks {
     size: MapSizeBlocks,
-    /// `CELLS_PER_BLOCK` cells per block, block by block; within a block row by row.
-    cells: Vec<(u16, i8)>,
+    /// `CELLS_PER_BLOCK` cells per block, block by block; within a block row by row. The z lies in the world's
+    /// range.
+    cells: Vec<(u16, i16)>,
 }
 
 impl std::fmt::Debug for ClassicMapBlocks {
@@ -168,7 +173,7 @@ impl ClassicMapBlocks {
     fn read_blocks(&mut self, bytes: &[u8]) {
         for (block, cells) in bytes.chunks_exact(MapBlock::PACKED_SIZE).zip(self.cells.chunks_exact_mut(CELLS_PER_BLOCK)) {
             for (cell, out) in block[BLOCK_HEADER_SIZE..].chunks_exact(CELL_FILE_SIZE).zip(cells) {
-                *out = (u16::from_le_bytes([cell[0], cell[1]]), cell[2] as i8);
+                *out = (u16::from_le_bytes([cell[0], cell[1]]), i16::from(cell[2] as i8));
             }
         }
     }
@@ -201,20 +206,21 @@ impl ClassicMapBlocks {
     }
 
     /// The land id and z of cell `(x, y)`.
-    pub fn cell(&self, x: u32, y: u32) -> eyre::Result<(u16, i8)> {
+    pub fn cell(&self, x: u32, y: u32) -> eyre::Result<(u16, i16)> {
         let (block, cell) = self.locate(x, y)?;
         Ok(self.cells[block * CELLS_PER_BLOCK + cell])
     }
 
-    /// Sets the land id and z of cell `(x, y)`.
-    pub fn set_cell(&mut self, x: u32, y: u32, land: u16, z: i8) -> eyre::Result<()> {
+    /// Sets the land id and z of cell `(x, y)`; `z` must lie in the world's range ([`crate::world_z`]).
+    pub fn set_cell(&mut self, x: u32, y: u32, land: u16, z: i16) -> eyre::Result<()> {
+        world_z(i32::from(z)).wrap_err_with(|| format!("cell ({x}, {y})"))?;
         let (block, cell) = self.locate(x, y)?;
         self.cells[block * CELLS_PER_BLOCK + cell] = (land, z);
         Ok(())
     }
 
     /// The cells of block `block_index` (column by column), row by row.
-    pub fn block_cells(&self, block_index: usize) -> &[(u16, i8)] {
+    pub fn block_cells(&self, block_index: usize) -> &[(u16, i16)] {
         &self.cells[block_index * CELLS_PER_BLOCK..(block_index + 1) * CELLS_PER_BLOCK]
     }
 
@@ -227,57 +233,60 @@ impl ClassicMapBlocks {
         let mut block = MapBlock::default();
         block.internal_coords = crate::classic::map::MapBlockRelPos { x: block_x, y: block_y };
         for (out, &(id, z)) in block.cells.iter_mut().zip(self.block_cells(index)) {
-            *out = MapCell { id, z, _pad: 0 };
+            *out = MapCell { id, z };
         }
         Ok(block)
     }
 
-    /// Writes block `index` (header = its index) into `out`.
-    fn write_block(&self, index: usize, out: &mut Vec<u8>) {
+    /// Writes block `index` (header = its index) into `out`; fails when a cell's z does not fit the file's `i8`.
+    fn write_block(&self, index: usize, out: &mut Vec<u8>) -> eyre::Result<()> {
         out.extend_from_slice(&(index as u32).to_le_bytes());
-        for &(id, z) in self.block_cells(index) {
+        for (cell, &(id, z)) in self.block_cells(index).iter().enumerate() {
+            let z = client_file_z(z).wrap_err_with(|| format!("block {index}, cell {cell}"))?;
             out.extend_from_slice(&id.to_le_bytes());
             out.push(z as u8);
         }
+        Ok(())
     }
 
-    /// The `mapN.mul` bytes, in the modern layout.
-    pub fn to_mul_bytes(&self) -> Vec<u8> {
+    /// The `mapN.mul` bytes, in the modern layout. Fails when a cell's z does not fit the file's `i8`.
+    pub fn to_mul_bytes(&self) -> eyre::Result<Vec<u8>> {
         let mut out = Vec::with_capacity(self.block_count() * MapBlock::PACKED_SIZE);
         for index in 0..self.block_count() {
-            self.write_block(index, &mut out);
+            self.write_block(index, &mut out)?;
         }
-        out
+        Ok(out)
     }
 
     /// Writes `mapN.mul` (or `mapNx.mul`), through a temporary file: a failed write leaves an existing one as it was.
     pub fn write_mul(&self, path: &Path) -> eyre::Result<()> {
-        let bytes = self.to_mul_bytes();
+        let bytes = self.to_mul_bytes()?;
         write_through_temp(path, |temp| std::fs::write(temp, &bytes).wrap_err_with(|| format!("write {}", path.display())))
     }
 
-    /// The payloads of the `mapNLegacyMUL.uop` entries, in entry order, with the trailing block.
-    pub fn uop_entry_payloads(&self) -> Vec<Vec<u8>> {
+    /// The payloads of the `mapNLegacyMUL.uop` entries, in entry order, with the trailing block. Fails when a cell's
+    /// z does not fit the file's `i8`.
+    pub fn uop_entry_payloads(&self) -> eyre::Result<Vec<Vec<u8>>> {
         let blocks_per_entry = UOP_MAP_BLOCKS_PER_ENTRY as usize;
         let mut entries = Vec::with_capacity(self.block_count().div_ceil(blocks_per_entry) + 1);
         for first in (0..self.block_count()).step_by(blocks_per_entry) {
             let last = (first + blocks_per_entry).min(self.block_count());
             let mut payload = Vec::with_capacity((last - first + 1) * MapBlock::PACKED_SIZE);
             for index in first..last {
-                self.write_block(index, &mut payload);
+                self.write_block(index, &mut payload)?;
             }
             entries.push(payload);
         }
         if self.block_count() % blocks_per_entry == 0 {
             // A copy of the last block, in an entry of its own.
             let mut trailing = Vec::with_capacity(MapBlock::PACKED_SIZE);
-            self.write_block(self.block_count() - 1, &mut trailing);
+            self.write_block(self.block_count() - 1, &mut trailing)?;
             entries.push(trailing);
         } else {
             let last = entries.last_mut().expect("a map has at least one block");
             last.resize(last.len() + MapBlock::PACKED_SIZE, 0);
         }
-        entries
+        Ok(entries)
     }
 
     /// Writes `path` as `map{map_index}LegacyMUL.uop` (the entry names of its `x` edition are the same). With
@@ -286,7 +295,7 @@ impl ClassicMapBlocks {
     /// past the new last one are removed. Without, a new package in the shipped layout (version 5, 1,000 entries
     /// per table, uncompressed entries in name order).
     pub fn write_uop(&self, path: &Path, map_index: u32, template: Option<UopPackage>) -> eyre::Result<MapUopWrite> {
-        let payloads = self.uop_entry_payloads();
+        let payloads = self.uop_entry_payloads()?;
         let mut report = MapUopWrite::default();
         let (mut package, layout) = match template {
             Some(package) => (package, SaveLayout::Preserve),
@@ -344,7 +353,7 @@ impl ClassicMapBlocks {
             let source = &blocks[dif_index * MapBlock::PACKED_SIZE..(dif_index + 1) * MapBlock::PACKED_SIZE];
             let cells = &mut self.cells[block * CELLS_PER_BLOCK..(block + 1) * CELLS_PER_BLOCK];
             for (cell, out) in source[BLOCK_HEADER_SIZE..].chunks_exact(CELL_FILE_SIZE).zip(cells) {
-                *out = (u16::from_le_bytes([cell[0], cell[1]]), cell[2] as i8);
+                *out = (u16::from_le_bytes([cell[0], cell[1]]), i16::from(cell[2] as i8));
             }
         }
         report.distinct = patched.len();
@@ -400,7 +409,8 @@ mod tests {
         let mut map = ClassicMapBlocks::new(size).unwrap();
         for x in 0..size.width {
             for y in 0..size.height {
-                map.set_cell(x, y, (x * 1000 + y) as u16, (x as i32 - y as i32) as i8).unwrap();
+                // The z the cells held as an i8 (the file's), wrapped on purpose: any byte is test data.
+                map.set_cell(x, y, (x * 1000 + y) as u16, i16::from((x as i32 - y as i32) as i8)).unwrap();
             }
         }
         map
@@ -409,7 +419,7 @@ mod tests {
     #[test]
     fn mul_bytes_hold_the_block_index_and_read_back() {
         let map = numbered(SMALL);
-        let bytes = map.to_mul_bytes();
+        let bytes = map.to_mul_bytes().unwrap();
         assert_eq!(bytes.len(), map.block_count() * MapBlock::PACKED_SIZE);
         for index in 0..map.block_count() {
             let header = &bytes[index * MapBlock::PACKED_SIZE..][..BLOCK_HEADER_SIZE];
@@ -425,14 +435,14 @@ mod tests {
     fn uop_entries_end_with_the_trailing_block_rule() {
         let map = numbered(SMALL);
         // 6 blocks: one partial entry, a zero block appended.
-        let entries = map.uop_entry_payloads();
+        let entries = map.uop_entry_payloads().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].len(), (map.block_count() + 1) * MapBlock::PACKED_SIZE);
         assert!(entries[0][map.block_count() * MapBlock::PACKED_SIZE..].iter().all(|&byte| byte == 0));
 
         // 4,096 blocks: a full entry, then a copy of the last block.
         let full = numbered(MapSizeCells { width: 8 * 8, height: 8 * 512 });
-        let entries = full.uop_entry_payloads();
+        let entries = full.uop_entry_payloads().unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1], entries[0][entries[0].len() - MapBlock::PACKED_SIZE..]);
     }
@@ -457,6 +467,30 @@ mod tests {
         assert_eq!(map.write_uop(&edited, 2, Some(template)).unwrap().written, 1);
         assert_eq!(ClassicMapBlocks::read_uop(&edited, 2, Some(SMALL)).unwrap().cell(3, 4).unwrap(), (0x1234, -5));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The cells hold the world's z; the files take only an i8, and a write past it fails instead of wrapping.
+    #[test]
+    fn wide_z_cells_stay_in_memory_and_refuse_the_files() {
+        use crate::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
+        let mut map = numbered(SMALL);
+        for (x, z) in [(0, WORLD_Z_MIN), (1, -129), (2, 128), (3, WORLD_Z_MAX)] {
+            map.set_cell(x, 0, 7, z).unwrap();
+            assert_eq!(map.cell(x, 0).unwrap(), (7, z));
+            assert_eq!(map.map_block(0, 0).unwrap().cells[x as usize].z, z);
+        }
+        assert!(map.set_cell(4, 0, 7, WORLD_Z_MAX + 1).is_err());
+        assert!(map.set_cell(4, 0, 7, WORLD_Z_MIN - 1).is_err());
+        for error in [map.to_mul_bytes().unwrap_err(), map.uop_entry_payloads().unwrap_err()] {
+            let error = format!("{error:#}");
+            assert!(error.contains("block 0, cell 0") && error.contains("z -512 does not fit"), "{error}");
+        }
+
+        let mut narrow = numbered(SMALL);
+        narrow.set_cell(0, 0, 7, i16::from(i8::MIN)).unwrap();
+        narrow.set_cell(1, 0, 7, i16::from(i8::MAX)).unwrap();
+        let bytes = narrow.to_mul_bytes().unwrap();
+        assert_eq!(ClassicMapBlocks::from_mul_bytes(&bytes, 0, Some(SMALL)).unwrap(), narrow);
     }
 
     #[test]

@@ -8,10 +8,10 @@
 //! - Each package chunk is 1024 tiles, laid out as a 32x32 texel grid.
 //! - Each tile is stored as a 4-byte `Rg16u` (matching the shader's `TileUniform`).
 //! - `Rg16u.r`: Initialized with the Classic `tile_id`.
-//! - `Rg16u.g`: Initialized with `[height_biased:low 8 | mode:high 8]`.
+//! - `Rg16u.g`: Initialized with the biased z, `(z + 128) mod 2^16` ([`encode_map_cell_z`]).
 //!
 //! //! At runtime, the loader only needs to replace the `r` field with the actual
-//! GPU texture layer and update the `mode` bits, without re-parsing the
+//! GPU texture layer and pack the z with the mode bits, without re-parsing the
 //! variable-length or misaligned original formats.
 //!
 //! ### Binary Specification (Map Chunk)
@@ -26,11 +26,12 @@
 //! | Offset | Size | Name | Content |
 //! | :--- | :--- | :--- | :--- |
 //! | 0 | 2 | `r` | **Graphic ID** (Classic Client 16-bit land ID). |
-//! | 2 | 1 | `g_low` | **Height Biased** (i8 height + 128 offset). |
-//! | 3 | 1 | `g_high` | **Flags** (Bit 7: IsWet, Bits 0-3: Texture Size Mode). |
+//! | 2 | 2 | `g` | **Z Biased**: `(z + 128) mod 2^16`, z within the world's 10-bit range. For the `i8` z of the client files this is the biased byte and a zero high byte. |
 //!
 //! Note: The `r` field is overwritten by the engine at runtime with the physical
 //! texture array layer after the page is resolved.
+//!
+//! The final `UMAP` record also carries the lowest and highest z of the map's land and statics.
 
 use color_eyre::eyre::{self};
 use crate::progress::{ProgressBar, ProgressStyle};
@@ -41,8 +42,9 @@ use crate::classic_patches::ClassicPatchOptions;
 use crate::classic_sources::{resolve_classic_map_source, SourceFormatPreference};
 use crate::package_progress::build_and_write_package;
 use log::info;
-use udd_assets::map_metadata::{encode_map_package_metadata, MapPackageMetadata};
+use udd_assets::map_metadata::{encode_map_cell_z, encode_map_package_metadata, MapPackageMetadata, MapZBounds};
 use udd_container::{AddFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder};
+use uocf::world_z::world_z;
 
 // We need Rg16u from dynamapper, but uddconv doesn't depend on dynamapper.
 // We'll redefine a compatible struct here or use a raw [u8; 4].
@@ -56,20 +58,10 @@ struct Rg16u {
 }
 
 impl Rg16u {
-    /// Packs tile ID, height, texture source mode, and is_wet flag into Rg16u format.
-    ///
-    /// This local definition mirrors `tile_atlas::Rg16u::pack` in the dynamapper crate.
-    /// G channel high-byte layout:
-    ///   bits 0-3: tex_size_bits (mode: 0=cc-small, 1=cc-big, 2=ec-atlas, 3=missing)
-    ///   bit  7:   is_wet (IsWet tiledata flag → animated water distortion in shader)
-    ///
-    /// During build-time map conversion (this tool) we always pass is_wet=false;
-    /// the runtime draw_mesh.rs fills the wet bit from TileMetaPackageRes.
-    fn pack(tile_id: u16, height_i8: i8, tex_size_bits: u16, is_wet: bool) -> Self {
-        let height_biased = (height_i8 as i16 + 128).clamp(0, 255) as u8;
-        let wet_bit: u16 = if is_wet { 0x80 } else { 0 };
-        let g = (height_biased as u16) | (((tex_size_bits & 0x0F) | wet_bit) << 8);
-        Self { r: tile_id, g }
+    /// A package cell: the tile ID and the biased z (see the module documentation). The runtime
+    /// (`tile_atlas::Rg16u::pack` in the dynamapper crate) repacks the z with the texture source mode and the wet flag.
+    const fn package_cell(tile_id: u16, z: i16) -> Self {
+        Self { r: tile_id, g: encode_map_cell_z(z) }
     }
 }
 
@@ -134,6 +126,7 @@ pub fn convert_map_mul_to_uddp_from_sources_with_patches(
     let total_chunks = width_chunks * height_chunks;
 
     let mut builder = UddpBuilder::new(LookupMode::DenseId);
+    let mut z_bounds: Option<MapZBounds> = None;
 
     let pb = ProgressBar::new(total_chunks as u64);
     pb.set_style(
@@ -175,7 +168,10 @@ pub fn convert_map_mul_to_uddp_from_sources_with_patches(
                     let local_y = cell_index >> 3;
                     let texel_index = (block_base_y + local_y) * PACKAGE_CHUNK_TILE_DIM
                         + (block_base_x + local_x);
-                    texels[texel_index] = Rg16u::pack(cell.id, cell.z, 0, false);
+                    let z = world_z(cell.z.into())
+                        .map_err(|error| eyre::eyre!("cell {cell_index} of block {},{}: {error}", pos.x, pos.y))?;
+                    z_bounds.get_or_insert(MapZBounds::of(z)).include(z);
+                    texels[texel_index] = Rg16u::package_cell(cell.id, z);
                 }
             }
 
@@ -198,11 +194,21 @@ pub fn convert_map_mul_to_uddp_from_sources_with_patches(
 
     pb.finish_with_message("Map chunks packed");
 
+    let mut z_bounds = z_bounds.ok_or_else(|| eyre::eyre!("map {map_id} has no cells"))?;
+    if map_source.facet.statics_files().is_ok() {
+        let statics = map_source.load_statics_reader(source_dirs, width_blocks * 8, height_blocks * 8, patch_options)?;
+        statics.load_all()?.tiles.iter().for_each(|tile| z_bounds.include(tile.z()));
+    } else {
+        println!("No statics for map{map_id}: its z bounds are the land's");
+    }
+    println!("Map{map_id} z bounds (land and statics): {}..={}", z_bounds.min, z_bounds.max);
+
     let metadata = encode_map_package_metadata(MapPackageMetadata::new(
         map_id,
         width_blocks * 8,
         height_blocks * 8,
         total_chunks,
+        z_bounds,
     ));
     builder.add_file(AddFileRequest {
         data_type: DataType::Metadata as u8,

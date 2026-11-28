@@ -64,7 +64,7 @@ fn write_static_difs(dir: &Path, facet: u32) {
 fn land(plane: &mut MapPlane, pos: MapBlockRelPos) -> (u16, i8) {
     plane.load_blocks(&mut [pos]).unwrap();
     let cell = plane.block_no_update(pos).unwrap().cell(0, 0).unwrap();
-    (cell.id, cell.z)
+    (cell.id, i8::try_from(cell.z).expect("a Classic file's i8 z"))
 }
 
 fn static_graphics(sources: &ClassicFacetSources) -> [Vec<u16>; 2] {
