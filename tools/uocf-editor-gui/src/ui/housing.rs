@@ -19,10 +19,10 @@ use uocf::enhanced::multis::MultiCollection;
 use crate::app::{concrete_art_tile_source, ArtSource, TileArtFileEntry, UocfEditorApp, ViewMode};
 use crate::logic::housing_editor::{
     add_piece, add_slot, add_tile_type, categories_of, delete_piece, duplicate_piece, entry_category_tooltip,
-    export_kdl, find_target, import_kdl, issue_target, kept_entry, move_piece, open_client_package,
-    open_housing_bin, parse_id,
-    remove_slot, remove_tile_type, save_housing_bin, save_multi_collection, HousingDocument, HousingDocumentSource,
-    HousingEditKey, HousingField, HousingIssueTarget, HousingPieceFilter, HousingSelection,
+    existing_classic_table_outputs, export_kdl, find_target, import_kdl, issue_target, kept_entry, move_piece,
+    open_classic_tables, open_client_package, open_housing_bin, parse_id, remove_slot, remove_tile_type,
+    save_classic_tables, save_housing_bin, save_multi_collection, HousingDocument, HousingDocumentSource, HousingEditKey,
+    HousingField, HousingIssueTarget, HousingPieceFilter, HousingSelection,
 };
 use crate::ui::unsaved_changes::TabEditor;
 use crate::ui::{multis, UOP_PATCHER_NOTE};
@@ -102,6 +102,7 @@ enum OpenRequest {
     Client,
     HousingBin(PathBuf),
     Kdl(PathBuf),
+    ClassicTables(PathBuf),
 }
 
 /// Cliloc texts by number, from the loaded cliloc file and localized strings.
@@ -213,7 +214,7 @@ pub fn ui_housing(app: &mut UocfEditorApp, ctx: &egui::Context, ui: &mut egui::U
             ui.centered_and_justified(|ui| {
                 ui.label(
                     "No housing.bin loaded. Load a client with a MultiCollection.uop (Search Paths), or open a \
-                     loose housing.bin or a KDL file.",
+                     loose housing.bin, a KDL file, or a folder of Classic housing tables.",
                 );
             });
         });
@@ -395,6 +396,7 @@ fn save_to_the_kind_opened(app: &mut UocfEditorApp) {
                 save(app, |pieces| export_kdl(pieces, &path), &path);
             }
         }
+        HousingDocumentSource::ClassicTables(_) => export_classic_table_folder(app),
     }
 }
 
@@ -420,6 +422,7 @@ fn perform_open(app: &mut UocfEditorApp, request: OpenRequest) {
         OpenRequest::Client => reopen_client_package(app),
         OpenRequest::HousingBin(path) => open_housing_bin(&path).map(|document| set_document(app, document, None)),
         OpenRequest::Kdl(path) => import_kdl(&path).map(|document| set_document(app, document, None)),
+        OpenRequest::ClassicTables(path) => open_classic_tables(&path).map(|document| set_document(app, document, None)),
     };
     if let Err(error) = result {
         app.housing_panel.error = Some(format!("Open failed: {error}"));
@@ -474,6 +477,14 @@ fn toolbar(app: &mut UocfEditorApp, ui: &mut egui::Ui) {
                 request_open(app, OpenRequest::Kdl(path));
             }
         }
+        if ui.button("Import Classic tables...")
+            .on_hover_text("Open the folder containing the seven Classic housing .txt files and optional housing-extra.kdl.")
+            .clicked()
+        {
+            if let Some(dir) = crate::dialog::pick_folder() {
+                request_open(app, OpenRequest::ClassicTables(dir));
+            }
+        }
 
         let has_document = app.housing_panel.document.is_some();
         ui.separator();
@@ -502,6 +513,12 @@ fn toolbar(app: &mut UocfEditorApp, ui: &mut egui::Ui) {
             if let Some(path) = save_file(KDL_FILTER, DEFAULT_KDL_FILE_NAME) {
                 save(app, |pieces| export_kdl(pieces, &path), &path);
             }
+        }
+        if ui.add_enabled(has_document, egui::Button::new("Export Classic tables..."))
+            .on_hover_text("Write the seven Classic housing .txt files and a lossless housing-extra.kdl companion.")
+            .clicked()
+        {
+            export_classic_table_folder(app);
         }
 
         let Some(document) = app.housing_panel.document.as_ref() else {
@@ -554,6 +571,31 @@ fn save_file((name, extensions): (&str, &[&str]), default_name: &str) -> Option<
         .add_filter(name, extensions)
         .set_file_name(default_name)
         .save_file()
+}
+
+fn export_classic_table_folder(app: &mut UocfEditorApp) {
+    use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
+
+    let Some(dir) = crate::dialog::pick_folder() else {
+        return;
+    };
+    let existing = match existing_classic_table_outputs(&dir) {
+        Ok(existing) => existing,
+        Err(error) => {
+            app.housing_panel.error = Some(format!("Save failed: {error}"));
+            return;
+        }
+    };
+    if !existing.is_empty() && crate::dialog::message_dialog()
+        .set_title("Replace existing housing tables?")
+        .set_level(MessageLevel::Warning)
+        .set_description(format!("Replace these files in {}?\n\n{}", dir.display(), existing.join("\n")))
+        .set_buttons(MessageButtons::YesNo)
+        .show() != MessageDialogResult::Yes
+    {
+        return;
+    }
+    save(app, |pieces| save_classic_tables(pieces, &dir), &dir);
 }
 
 fn save(app: &mut UocfEditorApp, write: impl FnOnce(&HousingPieces) -> Result<(), String>, path: &std::path::Path) {

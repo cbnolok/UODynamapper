@@ -64,6 +64,7 @@ pub enum ViewMode {
     ClassicMaps,
     ClassicFonts,
     ClassicDefs,
+    Convert,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Serialize, Deserialize)]
@@ -1960,6 +1961,7 @@ pub struct UocfEditorApp {
     pub multimap_zoom: f32,
     /// The Classic maps, fonts and def file views.
     pub classic_file_views: crate::ui::ClassicFileViews,
+    pub(crate) conversion: crate::ui::convert::ConvertPanel,
     pub ec_interface_textures: crate::ui::ec_interface_textures::EcInterfaceTexturesState,
 
     pub terrain_def_package: Option<Arc<uocf::enhanced::terrain_definition::TerrainDefinitionPackage>>,
@@ -2160,6 +2162,7 @@ impl UocfEditorApp {
             selected_cliloc_number: 0,
             multimap_zoom: 0.25,
             classic_file_views: Default::default(),
+            conversion: Default::default(),
             ec_interface_textures: Default::default(),
         };
 
@@ -4698,6 +4701,7 @@ pub(crate) mod tests {
             selected_cliloc_number: 0,
             multimap_zoom: 0.25,
             classic_file_views: Default::default(),
+            conversion: Default::default(),
             ec_interface_textures: Default::default(),
             terrain_def_package: None,
             terrain_def_files: None,

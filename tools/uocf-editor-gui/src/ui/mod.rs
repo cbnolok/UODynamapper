@@ -44,6 +44,7 @@ pub mod sounds;
 pub mod upscale_preview;
 pub mod classic_maps;
 mod classic_maps_convert;
+pub(crate) mod convert;
 pub mod classic_multi_editor;
 pub mod classic_music;
 pub mod ec_interface_textures;
@@ -799,6 +800,7 @@ mod tests {
 
 pub fn draw_ui(app: &mut UocfEditorApp, ctx: &egui::Context, ui: &mut egui::Ui) {
     app.report_gpu_errors();
+    app.conversion.poll();
     unsaved_changes::hold_app_close(app, ctx);
     unsaved_changes::hold_tab_switch(app);
     egui::Panel::top("top_panel").show(ui, |ui| {
@@ -810,6 +812,10 @@ pub fn draw_ui(app: &mut UocfEditorApp, ctx: &egui::Context, ui: &mut egui::Ui) 
                 }
                 if ui.button("Search Paths...").clicked() {
                     app.show_search_paths = true;
+                    ui.close_kind(egui::UiKind::Menu);
+                }
+                if ui.button("Convert Client Files...").clicked() {
+                    app.view_mode = crate::app::ViewMode::Convert;
                     ui.close_kind(egui::UiKind::Menu);
                 }
                 ui.separator();
@@ -827,6 +833,7 @@ pub fn draw_ui(app: &mut UocfEditorApp, ctx: &egui::Context, ui: &mut egui::Ui) 
             
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut app.view_mode, crate::app::ViewMode::Home, "Home");
+                ui.selectable_value(&mut app.view_mode, crate::app::ViewMode::Convert, "Convert");
                 if uop_browser::has_visible_uop_explorer_package(app) {
                     ui.selectable_value(&mut app.view_mode, crate::app::ViewMode::UopExplorer, "UOP Explorer");
                 }
@@ -1055,6 +1062,9 @@ pub fn draw_ui(app: &mut UocfEditorApp, ctx: &egui::Context, ui: &mut egui::Ui) 
         }
         crate::app::ViewMode::ClassicDefs => {
             classic_defs::ui_classic_defs(app, ctx, ui);
+        }
+        crate::app::ViewMode::Convert => {
+            app.conversion.show(ui, app.settings.cc_path.as_deref());
         }
     }
 

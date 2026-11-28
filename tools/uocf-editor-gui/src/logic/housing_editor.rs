@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+use uocf::classic::house_tables::{DOORS_FILE, FLOORS_FILE, MISC_FILE, ROOF_FILE, STAIRS_FILE, TELEPORTERS_FILE, WALLS_FILE};
+use uocf::enhanced::housing::classic_tables::{export_classic_tables, import_classic_tables};
 use uocf::enhanced::housing::{
     HousingIssue, HousingPiece, HousingPieceKey, HousingPieces, HousingSlot, HousingSlotList, HousingTileType,
     HOUSING_CLIENT_TILE_TYPES, HOUSING_FEATURE_NO_EXPANSION,
@@ -15,6 +17,9 @@ pub const HOUSING_UNDO_DEPTH: usize = 100;
 pub const HOUSING_FIRST_SLOT: u32 = 1;
 /// Feature mask of a new piece in a new category: always granted.
 pub const HOUSING_NEW_PIECE_FEATURE_MASK: u32 = HOUSING_FEATURE_NO_EXPANSION;
+const CLASSIC_TABLE_OUTPUTS: [&str; 8] = [
+    STAIRS_FILE, ROOF_FILE, DOORS_FILE, FLOORS_FILE, WALLS_FILE, TELEPORTERS_FILE, MISC_FILE, "housing-extra.kdl",
+];
 
 /// Where the edited pieces were opened from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +30,8 @@ pub enum HousingDocumentSource {
     HousingBin(PathBuf),
     /// A KDL text file.
     Kdl(PathBuf),
+    /// A folder of Classic tables and their optional KDL companion.
+    ClassicTables(PathBuf),
 }
 
 impl HousingDocumentSource {
@@ -33,6 +40,7 @@ impl HousingDocumentSource {
             Self::ClientPackage(path) => format!("client {}", path.display()),
             Self::HousingBin(path) => format!("housing.bin {}", path.display()),
             Self::Kdl(path) => format!("KDL {}", path.display()),
+            Self::ClassicTables(path) => format!("Classic tables in {}", path.display()),
         }
     }
 }
@@ -553,6 +561,32 @@ pub fn import_kdl(path: &Path) -> Result<HousingDocument, String> {
         .map_err(|error| format!("{error:#}"))
 }
 
+/// Opens the Classic text tables and their optional housing-extra.kdl companion.
+pub fn open_classic_tables(dir: &Path) -> Result<HousingDocument, String> {
+    import_classic_tables(dir)
+        .map(|pieces| HousingDocument::new(pieces, HousingDocumentSource::ClassicTables(dir.to_path_buf())))
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// Returns the existing outputs that the folder export would replace, or reports a path that prevents the export.
+pub fn existing_classic_table_outputs(dir: &Path) -> Result<Vec<&'static str>, String> {
+    let mut existing = Vec::new();
+    for name in CLASSIC_TABLE_OUTPUTS {
+        let path = dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() || metadata.file_type().is_symlink() => existing.push(name),
+            Ok(_) => return Err(format!("{} is not a file", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
+    Ok(existing)
+}
+
+pub fn save_classic_tables(pieces: &HousingPieces, dir: &Path) -> Result<(), String> {
+    export_classic_tables(pieces, dir).map_err(|error| format!("{error:#}"))
+}
+
 /// Writes a copy of the client's `MultiCollection.uop` (`source`) with only `housing.bin` replaced. Refuses
 /// to write over `source`.
 pub fn save_multi_collection(pieces: &HousingPieces, source: &Path, output: &Path) -> Result<(), String> {
@@ -937,6 +971,17 @@ mod tests {
         let kdl = dir.join("housing.kdl");
         export_kdl(&pieces, &kdl).unwrap();
         assert_eq!(import_kdl(&kdl).unwrap().pieces(), &pieces);
+
+        let tables = dir.join("classic");
+        assert!(existing_classic_table_outputs(&tables).unwrap().is_empty());
+        save_classic_tables(&pieces, &tables).unwrap();
+        assert_eq!(existing_classic_table_outputs(&tables).unwrap(), CLASSIC_TABLE_OUTPUTS);
+        let reopened = open_classic_tables(&tables).unwrap();
+        assert_eq!(reopened.pieces(), &pieces);
+        assert_eq!(reopened.source(), &HousingDocumentSource::ClassicTables(tables.clone()));
+        let invalid = dir.join("invalid");
+        std::fs::create_dir_all(invalid.join(STAIRS_FILE)).unwrap();
+        assert!(existing_classic_table_outputs(&invalid).unwrap_err().contains(STAIRS_FILE));
 
         std::fs::write(&kdl, "tile-type 1 {\n    piece category=0\n}\n").unwrap();
         let error = import_kdl(&kdl).unwrap_err();

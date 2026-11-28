@@ -64,7 +64,8 @@ UO_CC_CLIENT_DIR="$C/_Ultima Online Classic" cargo test --release -p uocf-cli --
   block order. What the client does with them is not traced. So the cells and statics of a Gold facet come back
   through the encoders, not the bytes; the inspector's Maps view copies the source files when
   nothing changes, and any changed save of an old client normalizes them.
-- **MUL/UOP repack**: `uocf-cli mul-convert extract|pack` (`tools/uocf-cli/src/legacy_mul`) preserves Classic art,
+- **MUL/UOP repack**: `uocf-cli mul-convert extract|pack` and the editor's Convert panel share
+  `uocf::classic::mul_convert`, which preserves Classic art,
   gump and sound payloads under their entry hashes on the 2024 and 2026 clients
   (`real_classic_packages_extract_and_pack_back_to_their_payloads`, `UO_CC_CLIENT_DIR`). Gump extraction accepts
   seven- and eight-digit paths. Packing uses the canonical eight-digit spelling unless the source package

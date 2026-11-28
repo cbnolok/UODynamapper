@@ -9,6 +9,7 @@ UO asset data during development and research.
 
 | View | Content |
 | ---- | ------- |
+| Convert | Whole-file Classic MUL ↔ UOP conversion for art, gumps, sound, multis and each map edition. Run one row or all ready rows. |
 | UOP Explorer | Browse any `.uop` package with optional `.dic` dictionary resolution. |
 | CC Art | Classic Client art tiles (`art.mul` / `artidx.mul`). |
 | CC Tiledata | Classic Client `tiledata.mul` land and item tile metadata. |
@@ -17,6 +18,7 @@ UO asset data during development and research.
 | Animated items | One tab with a switch: `AnimationDefinition.uop` (Enhanced Client, Kingdom Reborn) and `animdata.mul` (Classic), with the frames played in the chosen art source and hue. `Edit` changes an `animdata.mul` record and saves a copy. |
 | Gumps | CC or EC gump art (switchable source), and the Enhanced Client's own interface images: the DDS and TGA files of `Interface.uop` outside `gumpart`, by folder, with export and replace. |
 | Multis | Multi-tile structures from CC or EC sources. `Edit` on the `multi.mul` view changes, adds or deletes parts, adds a multi, and saves a copy of `multi.mul` and its index. |
+| Housing | Edit the customization catalog from `MultiCollection.uop` or `housing.bin`, or exchange it as full KDL or as Classic text tables with `housing-extra.kdl`. |
 | Hues | CC `hues.mul` or EC `hues.uop` hue tables (switchable source). `Edit` changes a hue's colours and name (`hues.mul` also its table start and end) and saves a copy; a saved `Hues.uop` changes only the edited hues, by the chosen ramp (interpolated or flat). `Convert` writes the file on the tab in the other format. |
 | Clilocs | Classic Client `Cliloc.*` and Enhanced Client `LocalizedStrings.uop` localized string tables. |
 | Terrain Definition | EC `TerrainDefinition.uop` material entries and texture references. `Edit TerrainDefinition.uop` opens the same editor as the UOP Explorer: every definition, saved to a copy of the package. |
@@ -37,6 +39,20 @@ no Kingdom Reborn folder is set. The tabs show one of the two Enhanced-format
 clients at a time, since their files name entries of each other; choosing the
 other one's button reloads every tab from its folder (unsaved edits hold it
 back). Multimap reads each client's `facetNN.dds` from its own folder.
+
+## Convert Classic files
+
+Open **Convert**, choose a source and output folder, and select **UOP to MUL** or
+**MUL to UOP**. **Convert All** processes every ready row in that direction. Use
+**Convert** on a row to process just that asset and its companion files. Standard
+and `x` maps are separate rows. Incomplete MUL pairs show the missing filename.
+The multis row extracts `housing.bin` when present and uses it beside the MUL
+pair when packing.
+
+When packing, an optional original UOP folder preserves map layouts, historical
+gump path aliases, and multi metadata. The **Multi MUL layout** control overrides
+auto-detection for multis. The panel asks before replacing existing outputs and
+shows the result of each job. It uses the same conversion code as `uocf-cli mul-convert`.
 
 ## Image export
 
