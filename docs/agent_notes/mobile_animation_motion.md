@@ -1679,7 +1679,59 @@ error and the block-edge excess.
   - A clamp of every partly covered sample to the colour range of the 1x texels with alpha in the 3x3 around it
     removes them: 4.1k → 0.3k, with the colours of partly covered texels inside that range.
   - The same clamp also removes the dark rim the network draws along the silhouette, so it was not adopted.
-  - Clamping only from above is the variant to try if the fringe is wanted gone.
+
+### The pale fringe at SPAN 2x, fixed (2026-11-28)
+
+`pixel.wgsl` now removes both parts of the fringe at run time, with no repack:
+- **The leaked alpha.** `prepare` takes a frame texel with less than 6 steps of alpha (`LEAKED_ALPHA_STEPS`) as
+  transparent. The Enhanced client's least partial alpha is 15 (its coverage is 255·f >> 4), and the leaked alpha is
+  1 to 28, mostly 4 and 8. The cut drops 75–86 % of the leaked texels on the daemon, dragon, ettin, ogre and giant
+  spider. It also drops 13–50 % of the client's alpha-15 texels, which the package had already brought down to 4 or 8.
+  Classic frames have no partial alpha, so the cut does not change them.
+- **The matte removal's fringe.** `finish` keeps each partly covered 4x sample no brighter, channel by channel, than
+  the brightest straight colour of the canvas texels with alpha in the 3x3 about its own (`ceiling_at`). The clamp
+  works only from above, so the dark rim stays. The ceiling is read once per 2x texel, and only when one of its
+  samples is partly covered.
+
+Variants measured with the scratch rig's `edges.py` on the packaged frames as drawn (SPAN, then the run-time
+UltraFast), with dev's SPAN of the client's lossless frame as the reference:
+- **Clamp to the 3x3's range, both sides.** This removes the fringe but also the rim: daemon 1109 → 802 rim texels,
+  ettin 549 → 423, spider 1082 → 321.
+- **Ceiling on the luma alone.** This leaves more of the fringe: 1840 texels over the ceiling on the daemon, against
+  186 with the per-channel ceiling.
+- **Ceiling over the covered texels only (alpha ≥ 0.5).** This leaves half of the fringe.
+
+The columns of the table below:
+- **pale**: texels of alpha 1–63 whose mean channel is above 140.
+- **over**: partly covered texels brighter than the brightest 1x texel about them by more than 16 in some channel.
+- **out**: the light outside the client's silhouette, in whole white texels: the leaked rectangles.
+- **rim**: partly covered texels darker in luma than the darkest 1x texel about them by more than 16.
+- **err**: the RMS over grass against the reference.
+
+| frame | pale | over | out | rim | err |
+|---|---:|---:|---:|---:|---:|
+| daemon stand | 3672 → 178 | 4433 → 146 | 6.45 → 0.04 | 1283 → 1106 | 7.18 → 6.91 |
+| daemon walk | 3425 → 228 | 4144 → 204 | 7.14 → 0.15 | 1250 → 1020 | 7.63 → 7.25 |
+| dragon stand | 1929 → 446 | 2260 → 203 | 1.94 → 0.21 | 854 → 716 | 13.08 → 12.92 |
+| dragon walk | 2379 → 605 | 2577 → 263 | 3.81 → 0.34 | 1158 → 967 | 12.68 → 12.53 |
+| ettin stand | 1525 → 262 | 1531 → 53 | 1.83 → 0.01 | 636 → 536 | 7.03 → 7.21 |
+| ogre stand | 1823 → 30 | 2494 → 53 | 2.51 → 0.01 | 708 → 515 | 6.53 → 6.43 |
+| giant spider stand | 3129 → 1 | 5472 → 23 | 1.66 → 0.00 | 1347 → 1105 | 5.66 → 6.40 |
+
+The error rises on the ettin and the spider because the reference carries the fringe itself (5.4k texels over the
+ceiling on the spider's). Against the fixed SPAN of the client's frame, the fixed packaged frame's error is lower
+than dev's: spider 4.93, ettin 6.71, daemon 6.08. The client's own frame through the fix gives pale 2861 → 256 and
+over 4028 → 1 on the daemon. Its rim grows from 334 to 380 texels: what the fringe had lightened.
+
+The washed hoof bottoms of the BC7 encode (above) stay: they are inside the silhouette.
+
+**Validation.** `upscale::tests` (`frame_steps_match_cpu`, whose CPU `finish` now takes the same ceiling and cut:
+0 steps apart; `tiles_stitch_into_the_whole_canvas`; `matches_pytorch_reference`) pass. The harness, dev's binary
+against the fix on dev's assets: the `mobiles*` fixtures in the four styles, 54 identical, 11 within (1 level),
+7 changed, all of them SPAN captures and all along the silhouettes. The new `mobiles-span-enhanced-edges` (the
+daemon's hooves at zoom 0.25) changes by 1.4–1.6 % in every style; `mobiles-span-upscaled` by 0.15 % (Classic,
+cc/cc), 0.34 % (Classic, ec/ec) and 0.38 % (Enhanced). On the Classic frames the change is the dark outline's
+fringe, now as crisp as the 1x art's. The quick tier: 90 identical, 21 within (1–2 levels), none changed.
 
 ### A risk-guided refinement on a Fast base (2026-11-28)
 

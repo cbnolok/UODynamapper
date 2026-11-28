@@ -25,6 +25,8 @@ const SLOWEST_DISPATCHES: usize = 6;
 const NANOS_PER_MILLI: f64 = 1e6;
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 const BYTE_MAX: f32 = 255.0;
+/// pixel.wgsl's `LEAKED_ALPHA_STEPS`: a frame texel with less alpha is taken as transparent.
+const LEAKED_ALPHA_STEPS: u8 = 6;
 /// The synthetic frame of the per-pixel test, where it sits in a two-layer atlas, the canvas (larger than the frame
 /// needs, as a shared canvas would be) and the slot.
 const TEST_FRAME: SourceRect = SourceRect { layer: 1, x: 5, y: 3, width: 37, height: 29 };
@@ -225,14 +227,34 @@ fn srgb_decode(encoded: f32) -> f32 {
     if encoded <= 0.04045 { encoded / 12.92 } else { ((encoded + 0.055) / 1.055).powf(2.4) }
 }
 
-/// pixel.wgsl's `finish` on the CPU, from the network's planes and the canvas's alpha.
-fn cpu_finish(network: &[f32], alpha: &[f32], width: usize, height: usize) -> Vec<[u8; 4]> {
+/// pixel.wgsl's `finish` on the CPU, from the network's planes and the canvas's input planes (colour over grey,
+/// alpha).
+fn cpu_finish(network: &[f32], input: &[f32], width: usize, height: usize) -> Vec<[u8; 4]> {
     const MATTE: f32 = 0.5;
     const MIN_ALPHA: f32 = 1.0 / 512.0;
     const CUBIC_A: f32 = -0.5;
     let scale = NETWORK_SCALE as usize;
     let side = BOX_SIDE as usize;
     let rgb = pixel_shuffle(network, width, height);
+    let pixels = width * height;
+    let alpha = &input[ALPHA_PLANE as usize * pixels..];
+    // The brightest straight colour of the canvas texels with alpha in the 3x3 about one, 1 where none has alpha.
+    let ceiling_at = |texel_x: usize, texel_y: usize| {
+        let mut ceiling = [-1.0f32; 3];
+        for y in texel_y.saturating_sub(1)..(texel_y + 2).min(height) {
+            for x in texel_x.saturating_sub(1)..(texel_x + 2).min(width) {
+                let texel_alpha = alpha[y * width + x];
+                if texel_alpha <= 0.0 {
+                    continue;
+                }
+                for (channel, high) in ceiling.iter_mut().enumerate() {
+                    let over_grey = input[channel * pixels + y * width + x];
+                    *high = high.max((over_grey - MATTE * (1.0 - texel_alpha)) / texel_alpha);
+                }
+            }
+        }
+        ceiling.map(|high| if high < 0.0 { 1.0 } else { high })
+    };
     let (wide, high) = (width * scale, height * scale);
     let cubic = |t: f32| [CUBIC_A * (t * t * t - 2.0 * t * t + t), (CUBIC_A + 2.0) * t * t * t - (CUBIC_A + 3.0) * t * t + 1.0,
         -(CUBIC_A + 2.0) * t * t * t + (2.0 * CUBIC_A + 3.0) * t * t - CUBIC_A * t, CUBIC_A * (t * t - t * t * t)];
@@ -256,6 +278,7 @@ fn cpu_finish(network: &[f32], alpha: &[f32], width: usize, height: usize) -> Ve
     let mut texels = Vec::new();
     for out_y in 0..out_height {
         for out_x in 0..out_width {
+            let ceiling = ceiling_at(out_x * side / scale, out_y * side / scale);
             let mut premultiplied = [0.0f32; 3];
             let mut coverage = 0.0;
             for dy in 0..side {
@@ -267,7 +290,10 @@ fn cpu_finish(network: &[f32], alpha: &[f32], width: usize, height: usize) -> Ve
                     }
                     for (channel, sum) in premultiplied.iter_mut().enumerate() {
                         let over_grey = rgb[(channel * high + sy) * wide + sx];
-                        let color = ((over_grey - MATTE * (1.0 - alpha)) / alpha).clamp(0.0, 1.0);
+                        let mut color = ((over_grey - MATTE * (1.0 - alpha)) / alpha).clamp(0.0, 1.0);
+                        if alpha < 1.0 {
+                            color = color.min(ceiling[channel]);
+                        }
                         *sum += srgb_decode(color) * alpha;
                     }
                     coverage += alpha;
@@ -323,15 +349,15 @@ fn frame_steps_match_cpu() {
     let floats: &[f32] = bytemuck::cast_slice(&bytes[..(input_bytes + network_bytes) as usize]);
     let (input, network) = floats.split_at((input_bytes / F32_BYTES) as usize);
 
-    // The input: the frame over grey at the border, grey around it.
+    // The input: the frame over grey at the border, grey around it; its texels of leaked alpha transparent.
     let pixels = (width * height) as usize;
     let mut expected = vec![0.0f32; INPUT_PLANES as usize * pixels];
     for y in 0..height {
         for x in 0..width {
             let (fx, fy) = (x as i64 - UPSCALE_BORDER as i64, y as i64 - UPSCALE_BORDER as i64);
             let inside = fx >= 0 && fy >= 0 && fx < frame.width as i64 && fy < frame.height as i64;
-            let texel = if inside {
-                let at = ((fy as u32 * frame.width + fx as u32) * UPSCALE_OUTPUT_TEXEL_BYTES) as usize;
+            let at = ((fy.max(0) as u32 * frame.width + fx.max(0) as u32) * UPSCALE_OUTPUT_TEXEL_BYTES) as usize;
+            let texel = if inside && frame_texels[at + 3] >= LEAKED_ALPHA_STEPS {
                 std::array::from_fn::<f32, 4, _>(|channel| frame_texels[at + channel] as f32 / BYTE_MAX)
             } else {
                 [0.0; 4]
@@ -347,9 +373,8 @@ fn frame_steps_match_cpu() {
     println!("input planes: max {max:.7} mean {mean:.8}");
     assert!(max <= INPUT_TOLERANCE, "input planes: max {max} > {INPUT_TOLERANCE}");
 
-    // The output: the CPU's finish from the same network output and the input's alpha.
-    let alpha = &input[ALPHA_PLANE as usize * pixels..];
-    let expected = cpu_finish(network, alpha, width as usize, height as usize);
+    // The output: the CPU's finish from the same network output and input.
+    let expected = cpu_finish(network, input, width as usize, height as usize);
     let (out_width, out_height) = workspace.output_size();
     let row = workspace.output_bytes_per_row() as usize;
     let output = &bytes[(input_bytes + network_bytes) as usize..];

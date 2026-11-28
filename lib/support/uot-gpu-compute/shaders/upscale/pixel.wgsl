@@ -5,6 +5,11 @@
 // outlines can grow past the frame's edge. Alpha does not go through the network: `finish` upscales it bicubically,
 // removes the grey matte from the colour with it, and averages 2x2 of the 4x samples (premultiplied, in linear light,
 // as the GPU filters an sRGB texture) into each 2x texel.
+//
+// The matte removal divides by alpha, so where alpha is low the network's small errors come out as near-white
+// colours: a pale fringe along the silhouette. A partly covered sample is kept no brighter, channel by channel, than
+// the brightest canvas texel with alpha in the 3x3 about its own. Only from above: the dark rim the network draws
+// along the silhouette stays.
 
 const THREADS: u32 = 64u;
 const COLOR_CHANNELS: u32 = 3u;
@@ -21,6 +26,12 @@ const MIN_ALPHA: f32 = 1.0 / 512.0;
 const BYTE_MAX: f32 = 255.0;
 // Where a snapped alpha turns opaque.
 const SNAP_ALPHA: f32 = 0.5;
+// A frame texel with less alpha than this many 8-bit steps is taken as transparent. The Enhanced frames' least
+// partial alpha is 15 (their coverage is 255 * f >> 4), and their BC7 leaks alpha of a few steps, mostly 4, in
+// block-shaped clusters onto texels the client leaves transparent, which SPAN would grow into faint rectangles.
+const LEAKED_ALPHA_STEPS: f32 = 6.0;
+// The reach of the ceiling's neighbourhood about a sample's canvas texel: its 3x3.
+const CEILING_REACH: i32 = 1;
 
 struct Pixel {
     // The canvas the network runs on.
@@ -77,6 +88,9 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
         let at = vec2<i32>(i32(pixel.source_x) + x, i32(pixel.source_y) + y);
         texel = textureLoad(source, at, pixel.layer, 0);
     }
+    if (round(texel.a * BYTE_MAX) < LEAKED_ALPHA_STEPS) {
+        texel = vec4<f32>(0.0);
+    }
     let color = round(srgb_encode(texel.rgb) * BYTE_MAX) / BYTE_MAX;
     let over_grey = color * texel.a + MATTE * (1.0 - texel.a);
     for (var channel = 0u; channel < COLOR_CHANNELS; channel++) {
@@ -121,6 +135,33 @@ fn alpha_at(sample_x: u32, sample_y: u32) -> f32 {
     return clamp(sum, 0.0, 1.0);
 }
 
+// The brightest straight colour (sRGB-encoded), channel by channel, of the canvas texels with alpha in the 3x3 about
+// (`texel_x`, `texel_y`); 1 where none has alpha, which leaves a sample as it is.
+fn ceiling_at(texel_x: i32, texel_y: i32) -> vec3<f32> {
+    var ceiling = vec3<f32>(-1.0);
+    for (var y = texel_y - CEILING_REACH; y <= texel_y + CEILING_REACH; y++) {
+        if (y < 0 || y >= i32(pixel.height)) {
+            continue;
+        }
+        for (var x = texel_x - CEILING_REACH; x <= texel_x + CEILING_REACH; x++) {
+            if (x < 0 || x >= i32(pixel.width)) {
+                continue;
+            }
+            let at = u32(y) * pixel.width + u32(x);
+            let alpha = arena[pixel.alpha_base + at];
+            if (alpha <= 0.0) {
+                continue;
+            }
+            var over_grey: vec3<f32>;
+            for (var channel = 0u; channel < COLOR_CHANNELS; channel++) {
+                over_grey[channel] = arena[channel * pixel.pixels + at];
+            }
+            ceiling = max(ceiling, (over_grey - MATTE * (1.0 - alpha)) / alpha);
+        }
+    }
+    return select(ceiling, vec3<f32>(1.0), ceiling < vec3<f32>(0.0));
+}
+
 @compute @workgroup_size(THREADS)
 fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
     let out_width = pixel.width * NETWORK_SCALE / BOX_SIDE;
@@ -130,6 +171,11 @@ fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let out_x = id.x % out_width;
     let out_y = id.x / out_width;
+    // The 2x texel's samples lie in one canvas texel; its ceiling is read for the first partly covered one.
+    let texel_x = i32(out_x * BOX_SIDE / NETWORK_SCALE);
+    let texel_y = i32(out_y * BOX_SIDE / NETWORK_SCALE);
+    var ceiling = vec3<f32>(1.0);
+    var ceiling_read = false;
     var premultiplied = vec3<f32>(0.0);
     var coverage = 0.0;
     for (var dy = 0u; dy < BOX_SIDE; dy++) {
@@ -148,7 +194,14 @@ fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
                 let plane = channel * NETWORK_SCALE * NETWORK_SCALE + sub;
                 over_grey[channel] = arena[pixel.network_base + plane * pixel.pixels + at];
             }
-            let color = clamp((over_grey - MATTE * (1.0 - alpha)) / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+            var color = clamp((over_grey - MATTE * (1.0 - alpha)) / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+            if (alpha < 1.0) {
+                if (!ceiling_read) {
+                    ceiling = ceiling_at(texel_x, texel_y);
+                    ceiling_read = true;
+                }
+                color = min(color, ceiling);
+            }
             premultiplied += srgb_decode(color) * alpha;
             coverage += alpha;
         }
