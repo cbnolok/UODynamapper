@@ -1764,8 +1764,9 @@ outside: the card is one depth, the roof tiles lie on cells behind the mobile's 
   (z, levels up to 8) there stay under it, a static standing there at the mobile's z (z + 1, level 1 or more) and land
   rising there more than 2 z cover it. Above the anchor the hit lies behind the card's row, so the card keeps its depth.
   - **The ground met** (art/mobile_ground.wesl `mobile_ground_hit`, `render/mobiles/ground.rs`, 2026-11-27). Each
-    mobile reads the 16 x 16 cells around it (`MobileGroundCache`, rebuilt when its cell, z, the caves, the z-view's
-    land limit or the statics source change): per cell the land's rise at its top corner over the mobile's z, 0 to
+    mobile reads the cells around it as far as its frames reach below the anchor (`MobileGroundWindow`, 2026-11-28:
+    16 x 16 for most bodies, about 25 x 25 for the stygian dragon; `MobileGroundCache`, rebuilt when its cell, z, the cells
+    its frames reach, the caves, the z-view's land limit or the statics source change): per cell the land's rise at its top corner over the mobile's z, 0 to
     2 (the land as drawn: a cave's floor, none over the z-view's limit), and the highest floor on it within 2 z (a
     static 0 high, Background and Surface, drawn: boards, rugs, carpets; grass and flowers are Background only and
     stand). The shader walks the line from 2 z over the base down to a tie over it (1/16 z), the cells nearest the
@@ -1794,12 +1795,33 @@ outside: the card is one depth, the roof tiles lie on cells behind the mobile's 
     b + r >= 22 and b - r < 22; at the pole (r about 19) that is b >= 3, so the hoof's top 3 rows stayed behind and
     the rest went over (logical distance 3083 + 21/264 = 3083.0795 against the post's 3083 + (20 + 1/9)/264 =
     3083.0762). Now each cell also holds the lowest priority z of the statics with height standing on it whose top
-    reaches over the mobile's z and whose priority z is not over it (4 bits: up to 14 z under), and a pixel lying on
+    reaches over the mobile's z and whose priority z is not over it (8 bits since 2026-11-28, as deep as a static
+    stands: see the next point), and a pixel lying on
     that cell takes that priority z, level 0 (3083.0758): under the static, still over the cell's land (z - 2) and
     Background floors (z - 1). Flat items (height 0, priority z) on other cells stay under the pixel as before; on a
     cell with such a static they tie or cover it. ClassicUO itself draws the slice below the anchor two rows nearer,
     over the post: a client artefact not reproduced. Statics the z-view's cut hides are still read (their base is at
     or under the mobile's z, below any cut over it).
+  - **However deep, as far as the frames reach** (`MobileGroundHeader`, `MobileGroundWindow`, `mobile_ground_words`,
+    2026-11-28). With 4 bits a static standing more than 14 z under the mobile's z was left out, and its top rising in
+    front drew under the frame: in Ter Mur the Gargoyle Tower Toppe 0x412f at 1003,3840 (z -32, 40 high, priority z
+    -31) rises out of a pit 8 z over the ground a stygian dragon (826) stands on at 1003,3838, and its claws went over
+    it (fixture `mobiles-ter-mur-dragon-claws-behind-sunk-toppe`). A static's priority z is at least its z and its
+    height at most 255, so with its top over the mobile's z it stands at most 254 under it: 8 bits hold every case the
+    map data can give. A static so sunk is often under a floor or the land at the mobile's level, which the clients
+    draw over it (the stone under the paver at 40,366 in Ter Mur, 19 z under it): a static whose cell holds a floor
+    within 2 z of the mobile's z, or land whose ClassicUO average lies there, at a priority z over the static's, is
+    not read. The post on the land at the mobile's z (land z - 2 under it) and a tree on land a z lower stay.
+    The 16 x 16 cells reach a frame's pixels 120 below the anchor and 120 to its sides; 22 bodies' frames reach
+    farther (all actions: from 7 cells behind to 12 in front, the stygian dragon's and body 197's), and past the cells
+    read the ground lay flat at the base with nothing standing: a post under a wing tip there drew under it. The
+    window now reaches as far as the body's and the mount's frames in any action and facing do, at their layer
+    offsets, from the packages' records (`body_frame_reach`, cached per source and body), 2 cells past that, never
+    under the 16 x 16 nor past 10 cells behind and 21 in front (32 x 32). The codes went out of the instance: the
+    instance carries a 32-byte header (the first cell, base z, flags, the side, and where its cell and standing codes
+    start), the codes go in a words buffer beside the instances (binding 116, one word in the statics' materials):
+    96 words for 16 x 16, 236 for the dragon's 25 x 25, at most 384. The instance went from 528 to 288 bytes, and the fragment
+    no longer copies 272 bytes of ground to read a cell.
   One rule for both sources and every facing; the 8 px Enhanced cut over the anchor is gone, and with it the strip
   constants and `MobileGroundStrips`. A mounted mobile's plane is its own base, whatever its layer's offset; the mount's
   and the rider's pixels below the anchor lie level, and the rider, drawn after its mount, shows (the opaque depth test

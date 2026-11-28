@@ -1296,3 +1296,65 @@ mobiles = [{ x = 2067, y = 762, z = 0, body = 12, facing = 3 },
            { x = 2072, y = 761, z = 0, body = 200, facing = 4 },
            { x = 2076, y = 761, z = 0, body = 400, mount = 200, facing = 3 },
            { x = 2070, y = 762, z = 0, body = 86, facing = 2 }]
+
+[[fixture]]
+name = "mobiles-ter-mur-dragon-claws-behind-sunk-toppe"
+guards = """A Stygian Dragon (826) on Ter Mur's land at 1003,3838 z 0 (map 5) with its claws behind the Gargoyle Tower \
+Toppe (0x412f) two rows in front, which stands 32 z down in the pit at 1003,3840 and rises 8 z over the dragon's \
+feet, with both frame sources in every style: the toppe's priority z lies 31 under the mobile's, deeper than the 14 z \
+the ground's 4-bit standing codes held, so the pixels below the anchor that lie on its cell drew the claws over it \
+(render/mobiles/ground.rs standing codes)."""
+tier = "full"
+tags = ["mobiles", "depth", "ter-mur", "zoom"]
+tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
+map = 5
+x = 1004
+y = 3840
+z = 0
+sources = ["cc/cc", "ec/ec"]
+zoom = 0.5
+mobiles = [{ x = 1003, y = 3838, z = 0, body = 826, facing = 3 }]
+
+[[fixture]]
+name = "mobiles-ter-mur-dragon-behind-tall-building"
+guards = """A Stygian Dragon (826) at 675,3512 z -14 (map 5) north of a tall Ter Mur building whose east walls (x 679, \
+from y 3525) stand rows in front of it: they cover its wing, and nothing behind the dragon draws over it."""
+tier = "full"
+tags = ["mobiles", "depth", "ter-mur"]
+tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
+map = 5
+x = 676
+y = 3515
+z = -14
+sources = ["cc/cc", "ec/ec"]
+mobiles = [{ x = 675, y = 3512, z = -14, body = 826, facing = 3 }]
+
+[[fixture]]
+name = "mobiles-ter-mur-dragon-before-tall-building"
+guards = """A Stygian Dragon (826) at 676,3543 z -10 (map 5) south of the same building's south front (y 3537 and \
+3538, walls up to z 83) with its upper body over the walls behind it: it draws whole over them, and the ground \
+below its anchor reads none of the building's walls as standing in front of it."""
+tier = "full"
+tags = ["mobiles", "depth", "ter-mur"]
+tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
+map = 5
+x = 676
+y = 3541
+z = -10
+sources = ["cc/cc", "ec/ec"]
+mobiles = [{ x = 676, y = 3543, z = -10, body = 826, facing = 4 }]
+
+[[fixture]]
+name = "mobiles-ter-mur-exodus-beside-building"
+guards = """Exodus (1248), the widest body, at 652,3527 z -10 (map 5) west of a tall Ter Mur building: the walls on \
+x 657 (y 3523 to 3528, up to z 111), rows in front of it, cover its east wing, and those on x 658 north of them \
+(y 3518 to 3520), rows behind it, stay under it."""
+tier = "full"
+tags = ["mobiles", "depth", "ter-mur"]
+tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
+map = 5
+x = 652
+y = 3527
+z = -10
+sources = ["cc/cc", "ec/ec"]
+mobiles = [{ x = 652, y = 3527, z = -10, body = 1248, facing = 3 }]

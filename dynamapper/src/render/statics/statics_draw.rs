@@ -125,6 +125,10 @@ pub struct ArtSpriteMaterialExtension {
     #[texture(114, visibility(fragment))]
     #[sampler(115, visibility(fragment))]
     pub client_grunge_texture: Handle<Image>,
+    /// The codes of the cells of the mobiles' grounds (render/mobiles/ground.rs, art/mobile_ground.wesl), read with
+    /// `MOBILE_FRAMES_SHADER_DEF`: a word in the statics' materials.
+    #[storage(116, read_only, visibility(fragment))]
+    pub mobile_ground_words: Handle<ShaderBuffer>,
     /// Whether `instances` are the mobiles' (`MobileSpriteInstance`, render/mobiles/draw.rs), whose frames crossfade:
     /// the pipeline compiles the shader with `MOBILE_FRAMES_SHADER_DEF`. Not a binding.
     pub mobile_frames: bool,
@@ -970,6 +974,7 @@ pub fn sys_setup_art_page_atlas(
     }]);
 
     let buffer_handle = storage_buffers.add(initial_buffer);
+    let ground_words_handle = storage_buffers.add(ShaderBuffer::from(vec![0u32]));
     let opaque_sprite_atlas_handle = sprite_atlas_handle.clone();
     let transparent_sprite_atlas_handle = sprite_atlas_handle.clone();
     let visual_grunge_texture = images.add(crate::util_lib::image::visual_grunge_image(128));
@@ -1004,6 +1009,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_atlas: item_surface_images.atlas.clone(),
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
+            mobile_ground_words: ground_words_handle.clone(),
             mobile_frames: false,
         },
     });
@@ -1036,6 +1042,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_atlas: item_surface_images.atlas.clone(),
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
+            mobile_ground_words: ground_words_handle.clone(),
             mobile_frames: false,
         },
     });
@@ -1063,6 +1070,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_atlas: item_surface_images.atlas.clone(),
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
+            mobile_ground_words: ground_words_handle.clone(),
             mobile_frames: false,
         },
     });

@@ -68,17 +68,20 @@ struct MobileCeiling {
     _pad: vec2<u32>,
 }
 
-// The ground around a mobile (`MobileGround`, render/mobiles/ground.rs; art/mobile_ground.wesl): the first of its
-// MOBILE_GROUND_DIM x MOBILE_GROUND_DIM cells (`first_cell`), the z its rises are counted from, its flags (read, and
-// whether its floors' art reaches past their cells) and 4 bits a cell, 8 cells a word along x then y: the rise of the
-// land at the cell's top corner and of the Background floors on it (`cells`), and how far under the mobile's z the
-// lowest priority z of the statics standing on it lies (`standing`).
-struct MobileGround {
+// The ground around a mobile (`MobileGroundHeader`, render/mobiles/ground.rs; art/mobile_ground.wesl): the first of
+// its `dim` x `dim` cells (`first_cell`), as many as its frames reach, the z its rises are counted from, its flags
+// (read, and whether its floors' art reaches past their cells), and the words of `mobile_ground_words` where its cells'
+// codes start, along x then y: 4 bits a cell, 8 a word, the rise of the land at the cell's top corner and of the
+// Background floors on it (`cells`); 8 bits a cell, 4 a word, how far under the mobile's z the lowest priority z of
+// the statics standing on it lies (`standing`).
+struct MobileGroundHeader {
     first_cell: vec2<i32>,
     base_z: f32,
     flags: u32,
-    cells: array<vec4<u32>, 8>,
-    standing: array<vec4<u32>, 8>,
+    dim: u32,
+    cells: u32,
+    standing: u32,
+    _pad: u32,
 }
 
 // A mobile frame's filter (`MobileFrameFilter`, render/mobiles/sharpening.rs; runtime_specs/mobiles/Sharpening.kdl):
@@ -110,7 +113,7 @@ struct MobileSpriteInstance {
     sprite: SpriteInstance,
     crossfade: FrameCrossfade,
     ceiling: MobileCeiling,
-    ground: MobileGround,
+    ground: MobileGroundHeader,
     frame_filter: MobileFrameFilter,
 }
 
@@ -145,6 +148,10 @@ struct SpriteParams {
 @group(3) @binding(113) var item_surface_sampler: sampler;
 @group(3) @binding(114) var client_grunge_texture: texture_2d<f32>;
 @group(3) @binding(115) var client_grunge_sampler: sampler;
+// The codes of the cells of the mobiles' grounds, each mobile's from where its `MobileGroundHeader` says
+// (render/mobiles/draw.rs `sys_draw_mobiles`); the statics' materials bind a word.
+@if(MOBILE_FRAMES)
+@group(3) @binding(116) var<storage, read> mobile_ground_words: array<u32>;
 
 // Constants
 const INV_SQRT_2: f32 = 0.70710678118;

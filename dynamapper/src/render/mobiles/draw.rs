@@ -34,7 +34,7 @@ use super::upscales::{atlas_pages_wanted, upscale_key, MobileUpscale, MobileUpsc
 use super::MobileClipChoice;
 use super::pace::MobileCycleClock;
 use super::ceiling::MobileCeilingCache;
-use super::ground::{MobileGround, MobileGroundCache};
+use super::ground::{MobileGroundCache, MobileGroundHeader};
 use crate::world::z_view::ZViewLimit;
 
 /// The most frames drawn at once: a mount and its rider for each mobile, and the parts of an upscaled frame wider than
@@ -54,15 +54,15 @@ const DEPTH_CELL_SLIDE_EPSILON: f32 = 1.0 / 1024.0;
 const OPAQUE_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 /// A mobile frame's instance, as the art sprite shader reads it with `MOBILE_FRAMES` (art/art_bindings.wesl): the
-/// statics' sprite instance, the crossfade of its frames, the ceiling drawn over it, the ground around it and its body's
-/// frame filter.
+/// statics' sprite instance, the crossfade of its frames, the ceiling drawn over it, the ground around it (where its
+/// codes lie in `MobileDrawAssets::ground_words`) and its body's frame filter.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct MobileSpriteInstance {
     pub sprite: SpriteInstance,
     pub crossfade: FrameCrossfade,
     pub ceiling: MobileCeiling,
-    pub ground: MobileGround,
+    pub ground: MobileGroundHeader,
     pub frame_filter: MobileFrameFilter,
 }
 
@@ -98,13 +98,15 @@ pub struct MobileActions {
     pub mount_action: Option<u16>,
 }
 
-/// The mobiles' draw state: their materials, instance buffer and draw entities.
+/// The mobiles' draw state: their materials, instance buffer, the buffer of the codes of their grounds' cells
+/// (ground.rs `MobileGround`) and draw entities.
 #[derive(Resource)]
 pub struct MobileDrawAssets {
     opaque: Handle<ArtSpriteMaterial>,
     transparent: Handle<ArtSpriteMaterial>,
     shadow: Handle<ArtSpriteMaterial>,
     instances: Handle<ShaderBuffer>,
+    ground_words: Handle<ShaderBuffer>,
     mesh: Handle<Mesh>,
     entities: Vec<Entity>,
     drawn: u32,
@@ -129,11 +131,13 @@ pub fn sys_setup_mobile_draw(
     let [first, second] = [[AtlasFormat::Rgba8, AtlasFormat::Bc7], [AtlasFormat::Bc7, AtlasFormat::Rgba8]]
         .map(|order| order.into_iter().find_map(|format| atlas.image(format)).expect("an atlas exists").clone());
     let instances = storage_buffers.add(ShaderBuffer::from(vec![MobileSpriteInstance::zeroed(); MAX_MOBILE_INSTANCES as usize]));
+    let ground_words = storage_buffers.add(ShaderBuffer::from(vec![0u32]));
     let mut copy = |handle: &Handle<ArtSpriteMaterial>| {
         let mut material = materials.get(handle).expect("the statics' sprite materials exist").clone();
         material.extension.atlas = first.clone();
         material.extension.atlas_enhanced = second.clone();
         material.extension.instances = instances.clone();
+        material.extension.mobile_ground_words = ground_words.clone();
         material.extension.mobile_frames = true;
         materials.add(material)
     };
@@ -142,6 +146,7 @@ pub fn sys_setup_mobile_draw(
         transparent: copy(&art_assets.transparent_material),
         shadow: copy(&art_assets.shadow_material),
         instances,
+        ground_words,
         mesh: meshes.add(build_art_batch_mesh(0)),
         entities: Vec::new(),
         drawn: 0,
@@ -171,6 +176,7 @@ pub fn sys_sync_mobile_materials(
         synced.extension.atlas = current.extension.atlas.clone();
         synced.extension.atlas_enhanced = current.extension.atlas_enhanced.clone();
         synced.extension.instances = current.extension.instances.clone();
+        synced.extension.mobile_ground_words = current.extension.mobile_ground_words.clone();
         synced.extension.mobile_frames = current.extension.mobile_frames;
         if let Some(mut target) = materials.get_mut(target) {
             *target = synced;
@@ -313,6 +319,7 @@ pub fn sys_draw_mobiles(
     }
 
     let mut instances = Vec::with_capacity(MAX_MOBILE_INSTANCES as usize);
+    let mut ground_words = Vec::new();
     let (mut mobiles, mut waiting_layers) = (0, 0);
     for (transform, motion, appearance, choice, mut clock, mut shown, ceiling, ground, held) in mobiles_q.iter_mut() {
         mobiles += 1;
@@ -339,6 +346,8 @@ pub fn sys_draw_mobiles(
         let cave_flags = mobile_cave_flags(&caves, transform.translation);
         // The roof or upper floor over it, while the z-view's cut draws it.
         let ceiling = MobileCeiling::at(ceiling.drawn_plane_z(&z_view.0));
+        // The ground around it, its codes among the frame's ground words once a layer of it is drawn.
+        let mut ground_header = None;
         // The upscales of the nearest the player go first.
         let distance = player.map_or(0.0, |player| transform.translation.xz().distance(player.xz()));
         let mut switches = Vec::with_capacity(frames.len());
@@ -400,7 +409,8 @@ pub fn sys_draw_mobiles(
                 let frames = frames.padded(filter.padding_texels, clip.texel_scale);
                 // Both frames of an in-between come from the clip, so they share its mirroring.
                 instances.push(mobile_instance(transform.translation, frames, filter, mirrored, drawn.offset_px,
-                    drawn.tie_level, source, cave_flags, ceiling, ground.ground, local_lights));
+                    drawn.tie_level, source, cave_flags, ceiling,
+                    *ground_header.get_or_insert_with(|| ground.ground.place(&mut ground_words)), local_lights));
             }
         }
         shown.upscales = MobileUpscaleSwitches(switches);
@@ -410,6 +420,11 @@ pub fn sys_draw_mobiles(
     progress.set_if_neq(MobileDrawProgress { mobiles, instances: count, waiting_layers });
     if count > 0 {
         let _ = storage_buffers.insert(&draw_assets.instances, ShaderBuffer::from(instances));
+        // A buffer is never empty: a word when no ground is read yet.
+        if ground_words.is_empty() {
+            ground_words.push(0);
+        }
+        let _ = storage_buffers.insert(&draw_assets.ground_words, ShaderBuffer::from(ground_words));
     }
     if count != draw_assets.drawn {
         draw_assets.mesh = meshes.add(build_art_batch_mesh(count));
@@ -453,7 +468,7 @@ fn mobile_instance(
     source: AnimSource,
     cave_flags: u32,
     ceiling: MobileCeiling,
-    ground: MobileGround,
+    ground: MobileGroundHeader,
     local_lights: Option<(&RenderStaticLightInstances, u32)>,
 ) -> MobileSpriteInstance {
     let (world_x, world_z) = apply_cc_static_world_anchor_translation(translation.x, translation.z);
@@ -534,10 +549,10 @@ mod tests {
     #[test]
     fn the_shader_reads_a_mobile_instance_as_wgsl_lays_it_out() {
         // A SpriteInstance (144 bytes, aligned to its vec4), a FrameCrossfade (48), a MobileCeiling (16), a
-        // MobileGround (272: ground.rs) and a MobileFrameFilter (48), on a 16-byte stride.
+        // MobileGroundHeader (32: ground.rs) and a MobileFrameFilter (48), on a 16-byte stride.
         const WGSL_SPRITE_INSTANCE_SIZE: usize = 144;
         const WGSL_MOBILE_CEILING_SIZE: usize = 16;
-        const WGSL_MOBILE_SPRITE_INSTANCE_SIZE: usize = 528;
+        const WGSL_MOBILE_SPRITE_INSTANCE_SIZE: usize = 288;
         assert_eq!(std::mem::size_of::<SpriteInstance>(), WGSL_SPRITE_INSTANCE_SIZE);
         assert_eq!(std::mem::size_of::<MobileCeiling>(), WGSL_MOBILE_CEILING_SIZE);
         assert_eq!(std::mem::size_of::<MobileSpriteInstance>(), WGSL_MOBILE_SPRITE_INSTANCE_SIZE);
@@ -592,7 +607,8 @@ mod tests {
     fn ground_around(x: f32, y: f32, z: f32, land_z: impl FnMut(i32, i32) -> Option<i32>,
         floors: impl IntoIterator<Item = (i32, i32, i32)>, floors_overhang: bool) -> MobileGround {
         let (depth_x, depth_y) = mobile_depth_cell(x, y);
-        read_mobile_ground(depth_x as i32, depth_y as i32, z as i32, land_z, floors, [], floors_overhang)
+        read_mobile_ground(depth_x as i32, depth_y as i32, z as i32, MobileGroundWindow::default(), land_z, floors, [],
+            floors_overhang)
     }
 
     /// Flat land at the mobile's z, and nothing on it.
@@ -637,7 +653,7 @@ mod tests {
     use crate::util_lib::wesl_source::wesl_f32_const;
     use crate::world::coords::scale_uo_z_to_bevy_units;
     use super::super::placement::CELL_CENTRE_ABOVE_NEAR_VERTEX_PX;
-    use super::super::ground::{read_mobile_ground, StandingStatic, MOBILE_GROUND_DIM};
+    use super::super::ground::{read_mobile_ground, MobileGround, MobileGroundWindow, StandingStatic, MOBILE_GROUND_DIM};
     use super::super::ground::mirror::{ground_hit_cell, pixel_priority_z, FLOOR_OVERHANG};
 
     /// The flat land, the Background floors and the flat items at the mobile's z never cover a pixel of its frame: the
@@ -731,8 +747,8 @@ mod tests {
             let posts = (-reach..reach).flat_map(|dy| (-reach..reach).map(move |dx| (dx, dy)))
                 .map(|(dx, dy)| StandingStatic { x: depth_x as i32 + dx, y: depth_y as i32 + dy,
                     priority_z: Z as i32, top_z: Z as i32 + POST_HEIGHT });
-            let ground = read_mobile_ground(depth_x as i32, depth_y as i32, Z as i32, |_, _| Some(Z as i32), [],
-                posts, false);
+            let ground = read_mobile_ground(depth_x as i32, depth_y as i32, Z as i32, MobileGroundWindow::default(),
+                |_, _| Some(Z as i32), [], posts, false);
             let mut covered = 0;
             for pixel in frame_pixels() {
                 let mobile = mobile_pixel_distance_on(&ground, x, y, Z, pixel, RIDER_TIE_LEVEL, None);
@@ -751,7 +767,8 @@ mod tests {
         }
         let (x, y) = DAEMON;
         assert_eq!(plane_cell(card_point(x, y, Z, HOOF_PIXEL.0, HOOF_PIXEL.1), ground_plane_z(Z)), POST);
-        let post_alone = read_mobile_ground(x as i32, y as i32, Z as i32, |_, _| Some(Z as i32), [],
+        let post_alone = read_mobile_ground(x as i32, y as i32, Z as i32, MobileGroundWindow::default(),
+            |_, _| Some(Z as i32), [],
             [StandingStatic { x: POST.0 as i32, y: POST.1 as i32, priority_z: Z as i32, top_z: Z as i32 + POST_HEIGHT }],
             false);
         let hoof = mobile_pixel_distance_on(&post_alone, x, y, Z, HOOF_PIXEL, MOUNT_TIE_LEVEL, None);

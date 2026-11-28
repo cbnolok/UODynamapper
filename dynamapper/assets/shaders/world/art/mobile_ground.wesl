@@ -1,8 +1,9 @@
 // ============================================================================
 // art::mobile_ground — Where the line of sight of a mobile's pixel below its anchor meets the ground it is drawn
-// over (art/depth.wesl mobile_fragment_view_z), from the ground around the mobile (`MobileGround`,
-// render/mobiles/ground.rs): the land as drawn, its corners' rises over the mobile's base, and the Background floors
-// and carpets on each cell.
+// over (art/depth.wesl mobile_fragment_view_z), from the ground around the mobile (render/mobiles/ground.rs
+// `MobileGround`): the land as drawn, its corners' rises over the mobile's base, and the Background floors and carpets
+// on each cell. Its `MobileGroundHeader` says which cells were read about the mobile, as many as its frames reach, and
+// where their codes lie in the mobiles' ground words (art_bindings.wesl `mobile_ground_words`).
 //
 // The line runs down, away from the camera, from where it is MOBILE_GROUND_REACH_Z over the base to where it is
 // MOBILE_GROUND_TIE_Z over it. The cells it crosses are taken in turn, nearest the camera first, and it meets the
@@ -13,26 +14,25 @@
 // cell's far edges. A cell outside the ground read, or a mobile whose ground is not read yet, lies flat at the base.
 //
 // The pixel lies on the cell it meets at the mobile's priority z, or at the lowest priority z of a static standing on
-// that cell if that is lower (a Background static with height, a post or a tree, at its own z): under the static.
+// that cell if that is lower (a Background static with height, a post or a tree, at its own z, or a tower's top
+// rising out of a pit in front, however deep it stands): under the static.
 // ============================================================================
 
-import package::shaders::world::art::art_bindings::{MobileGround, HEIGHT_SCALE};
+import package::shaders::world::art::art_bindings::{MobileGroundHeader, mobile_ground_words, HEIGHT_SCALE};
 import package::shaders::world::art::depth::{sight_plane_hit, MOBILE_GROUND_REACH_Z, MOBILE_GROUND_TIE_Z};
 
-// The cells along a side of the ground read: keep in sync with MOBILE_GROUND_DIM in ground.rs.
-const MOBILE_GROUND_DIM: i32 = 16;
-// The bits of a cell, and the cells in a word and in a vec4 of the cells.
+// The bits of a cell's code and of its standing code, and how many of each a word holds (ground.rs).
 const MOBILE_GROUND_CELL_BITS: u32 = 4u;
-const MOBILE_GROUND_CELL_MASK: u32 = 0xFu;
 const MOBILE_GROUND_CELLS_PER_WORD: u32 = 8u;
-const MOBILE_GROUND_WORDS_PER_VEC: u32 = 4u;
+const MOBILE_GROUND_STANDING_BITS: u32 = 8u;
+const MOBILE_GROUND_STANDING_PER_WORD: u32 = 4u;
 // A cell's fields (ground.rs `ground_cell_code`): the land's rise at its top corner in bits 0 and 1, 0 to
 // MOBILE_GROUND_REACH_Z, or MOBILE_GROUND_LAND_HIDDEN for a cell whose land is not drawn (over the z-view's limit);
 // in bits 2 and 3, 0 for no floor, or the floors' rise + 1.
 const MOBILE_GROUND_FIELD_MASK: u32 = 3u;
 const MOBILE_GROUND_LAND_HIDDEN: u32 = 3u;
 const MOBILE_GROUND_FLOOR_SHIFT: u32 = 2u;
-// MobileGround `flags`: the ground is read; the floors' art reaches past their cells.
+// MobileGroundHeader `flags`: the ground is read; the floors' art reaches past their cells.
 const MOBILE_GROUND_PRESENT: u32 = 1u;
 const MOBILE_GROUND_FLOORS_OVERHANG: u32 = 2u;
 // How far past its cell's edges, in world units, the art of a floor on a camera quad reaches: the quad is the cell's
@@ -43,47 +43,45 @@ const MOBILE_GROUND_FLOOR_OVERHANG: f32 = (0.7671049 / 0.707105 - 1.0) * 0.5;
 // over the base: 3 in the isometric camera, more in a perspective one looking near the horizon.
 const MOBILE_GROUND_MAX_CELLS: i32 = 8;
 
-// The code of the cell `cell` of the ground `ground`, read through a pointer to the function's copy of it (a varying
-// index may read the function's memory), from its `cells` or with `standing` from its `standing`: 0 outside it, flat
-// land at the base, no floor and nothing standing.
-fn mobile_ground_code_of(ground: ptr<function, MobileGround>, cell: vec2<i32>, standing: bool) -> u32 {
-    let local = cell - (*ground).first_cell;
-    if (any(local < vec2<i32>(0)) || any(local >= vec2<i32>(MOBILE_GROUND_DIM))) {
+// The code `bits` wide of the cell `cell` of the ground `ground`, `per_word` to a word, among those from the word
+// `start` of the mobiles' ground words: 0 outside the cells read, flat land at the base, no floor and nothing standing.
+fn mobile_ground_code_of(ground: MobileGroundHeader, cell: vec2<i32>, start: u32, bits: u32, per_word: u32) -> u32 {
+    let local = cell - ground.first_cell;
+    let dim = i32(ground.dim);
+    if (any(local < vec2<i32>(0)) || any(local >= vec2<i32>(dim))) {
         return 0u;
     }
-    let index = u32(local.y * MOBILE_GROUND_DIM + local.x);
-    let word = index / MOBILE_GROUND_CELLS_PER_WORD;
-    let vec_index = word / MOBILE_GROUND_WORDS_PER_VEC;
-    let lane = word % MOBILE_GROUND_WORDS_PER_VEC;
-    let packed = select((*ground).cells[vec_index][lane], (*ground).standing[vec_index][lane], standing);
-    return (packed >> ((index % MOBILE_GROUND_CELLS_PER_WORD) * MOBILE_GROUND_CELL_BITS)) & MOBILE_GROUND_CELL_MASK;
+    let index = u32(local.y * dim + local.x);
+    let packed = mobile_ground_words[start + index / per_word];
+    return (packed >> ((index % per_word) * bits)) & ((1u << bits) - 1u);
 }
 
 // The code of the cell `cell`: its land and floors.
-fn mobile_ground_code(ground: ptr<function, MobileGround>, cell: vec2<i32>) -> u32 {
-    return mobile_ground_code_of(ground, cell, false);
+fn mobile_ground_code(ground: MobileGroundHeader, cell: vec2<i32>) -> u32 {
+    return mobile_ground_code_of(ground, cell, ground.cells, MOBILE_GROUND_CELL_BITS, MOBILE_GROUND_CELLS_PER_WORD);
 }
 
 // The priority z a pixel lying on the cell `cell` takes, the mobile's priority z being `priority_z`: the lowest
 // priority z of the statics standing on it, how far under the base the standing code says (+ 1, 0 for none), when
 // that is lower, so they cover the pixel at their tie levels (1 and up) over its 0.
-fn mobile_ground_priority_z(ground: ptr<function, MobileGround>, cell: vec2<i32>, priority_z: f32) -> f32 {
-    let standing = mobile_ground_code_of(ground, cell, true);
+fn mobile_ground_priority_z(ground: MobileGroundHeader, cell: vec2<i32>, priority_z: f32) -> f32 {
+    let standing = mobile_ground_code_of(ground, cell, ground.standing, MOBILE_GROUND_STANDING_BITS,
+        MOBILE_GROUND_STANDING_PER_WORD);
     if (standing == 0u) {
         return priority_z;
     }
-    return min(priority_z, (*ground).base_z - f32(standing - 1u));
+    return min(priority_z, ground.base_z - f32(standing - 1u));
 }
 
 // The land's rise at the top corner of the cell `cell`, as a corner of its neighbours too: a corner over the z-view's
 // limit rises as high as the ground is read.
-fn mobile_ground_corner_rise(ground: ptr<function, MobileGround>, cell: vec2<i32>) -> f32 {
+fn mobile_ground_corner_rise(ground: MobileGroundHeader, cell: vec2<i32>) -> f32 {
     let land = mobile_ground_code(ground, cell) & MOBILE_GROUND_FIELD_MASK;
     return min(f32(land), MOBILE_GROUND_REACH_Z);
 }
 
 // The rise over the base, in z, of the land at `point` (world x and z) on the cell `cell`, between its corners.
-fn mobile_ground_land_rise(ground: ptr<function, MobileGround>, cell: vec2<i32>, point: vec2<f32>) -> f32 {
+fn mobile_ground_land_rise(ground: MobileGroundHeader, cell: vec2<i32>, point: vec2<f32>) -> f32 {
     // The corners: top (x, y), right (x + 1, y), left (x, y + 1), bottom (x + 1, y + 1).
     let top = mobile_ground_corner_rise(ground, cell);
     let right = mobile_ground_corner_rise(ground, cell + vec2<i32>(1, 0));
@@ -109,9 +107,8 @@ fn mobile_ground_line_rise(t: f32) -> f32 {
 // priority z is `priority_z`, meets the ground `ground` around it: in x and z a point on the cell it meets it on (its
 // centre, so the cell is never in doubt), in y the priority z the pixel takes there (mobile_ground_priority_z), w 0
 // when the line runs too level to meet it near (sight_plane_hit).
-fn mobile_ground_hit(card_point: vec3<f32>, base_world_y: f32, priority_z: f32, ground_read: MobileGround)
+fn mobile_ground_hit(card_point: vec3<f32>, base_world_y: f32, priority_z: f32, ground: MobileGroundHeader)
     -> vec4<f32> {
-    var ground = ground_read;
     let read = (ground.flags & MOBILE_GROUND_PRESENT) != 0u;
     let base_y = select(base_world_y, ground.base_z * HEIGHT_SCALE, read);
     let far = sight_plane_hit(card_point, base_y + MOBILE_GROUND_TIE_Z * HEIGHT_SCALE);
@@ -125,20 +122,20 @@ fn mobile_ground_hit(card_point: vec3<f32>, base_world_y: f32, priority_z: f32, 
     var cell = vec2<i32>(floor(start));
     for (var crossed = 0; crossed < MOBILE_GROUND_MAX_CELLS; crossed += 1) {
         let corner = vec2<f32>(cell);
-        let code = mobile_ground_code(&ground, cell);
+        let code = mobile_ground_code(ground, cell);
         let leaves = mobile_ground_leaves(start, span, corner, 0.0);
         let t = clamp(min(leaves.x, leaves.y), 0.0, 1.0);
         let land = code & MOBILE_GROUND_FIELD_MASK;
         let floors = (code >> MOBILE_GROUND_FLOOR_SHIFT) & MOBILE_GROUND_FIELD_MASK;
         var meets = land != MOBILE_GROUND_LAND_HIDDEN && mobile_ground_line_rise(t)
-            <= mobile_ground_land_rise(&ground, cell, start + span * t) + MOBILE_GROUND_TIE_Z;
+            <= mobile_ground_land_rise(ground, cell, start + span * t) + MOBILE_GROUND_TIE_Z;
         if (floors != 0u) {
             let past = mobile_ground_leaves(start, span, corner, overhang);
             meets = meets || mobile_ground_line_rise(min(past.x, past.y))
                 <= f32(floors - 1u) + MOBILE_GROUND_TIE_Z;
         }
         if (meets) {
-            return vec4<f32>(corner.x + 0.5, mobile_ground_priority_z(&ground, cell, priority_z), corner.y + 0.5, 1.0);
+            return vec4<f32>(corner.x + 0.5, mobile_ground_priority_z(ground, cell, priority_z), corner.y + 0.5, 1.0);
         }
         if (t >= 1.0) {
             break;
@@ -146,5 +143,5 @@ fn mobile_ground_hit(card_point: vec3<f32>, base_world_y: f32, priority_z: f32, 
         let step = vec2<i32>(sign(span));
         cell += select(vec2<i32>(0), step, leaves <= vec2<f32>(t));
     }
-    return vec4<f32>(far.x, mobile_ground_priority_z(&ground, vec2<i32>(floor(far.xz)), priority_z), far.z, 1.0);
+    return vec4<f32>(far.x, mobile_ground_priority_z(ground, vec2<i32>(floor(far.xz)), priority_z), far.z, 1.0);
 }
