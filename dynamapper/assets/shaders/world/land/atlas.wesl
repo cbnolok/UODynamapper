@@ -25,103 +25,107 @@ const TILE_HEIGHT_BIAS: i32 = 128;
 // Map world-space (x,z) tile coordinates, through the LRU page table, to the
 // texel in the physical GPU atlas: xy = texel within the page, z = layer.
 // z is ATLAS_NO_LAYER when the tile falls outside the paged region.
+// Returns once, at its end, as atlas_read_meta (below).
 fn atlas_tile_texel(world_x: i32, world_z: i32) -> vec3<u32> {
-  if (world_x < 0 || world_z < 0) {
-    return vec3<u32>(0u, 0u, ATLAS_NO_LAYER);
+  var texel = vec3<u32>(0u, 0u, ATLAS_NO_LAYER);
+  if (world_x >= 0 && world_z >= 0) {
+    let wx = u32(world_x);
+    let wz = u32(world_z);
+
+    let pw = ATLAS.page_texels.x;
+    let ph = ATLAS.page_texels.y;
+
+    let page_x = wx / pw;
+    let page_y = wz / ph;
+
+    let off_x = wx % pw;
+    let off_y = wz % ph;
+
+    let page_index = page_y * ATLAS.world_pages_x + page_x;
+    var layer: u32 = ATLAS_NO_LAYER;
+    if (page_index < 256u) {
+      let arr_idx = page_index / 4u;
+      let comp = page_index % 4u;
+      layer = ATLAS.page_to_layer[arr_idx][comp];
+    }
+    texel = vec3<u32>(off_x, off_y, layer);
   }
-
-  let wx = u32(world_x);
-  let wz = u32(world_z);
-
-  let pw = ATLAS.page_texels.x;
-  let ph = ATLAS.page_texels.y;
-
-  let page_x = wx / pw;
-  let page_y = wz / ph;
-
-  let off_x = wx % pw;
-  let off_y = wz % ph;
-
-  let page_index = page_y * ATLAS.world_pages_x + page_x;
-  var layer: u32 = ATLAS_NO_LAYER;
-  if (page_index < 256u) {
-    let arr_idx = page_index / 4u;
-    let comp = page_index % 4u;
-    layer = ATLAS.page_to_layer[arr_idx][comp];
-  }
-  return vec3<u32>(off_x, off_y, layer);
+  return texel;
 }
 
 // Query world-space (x,z) tile coordinates and map them, through the LRU
 // page table, to the physical GPU atlas layer.  Returns a zero'd TileUniform
 // when the requested tile falls outside the paged region.
+// It returns once, at its end: the land pass loop inlines it, and its early returns kept a whole TileUniform of the
+// previous pass live through the loop (compose_land, main.wesl).
 fn atlas_read_meta(world_x: i32, world_z: i32) -> TileUniform {
   let texel = atlas_tile_texel(world_x, world_z);
   let off_x = texel.x;
   let off_y = texel.y;
   let layer = texel.z;
 
-  if (layer >= ATLAS.max_layers) {
-    return TileUniform(0.0, 0u, 0u, 0u, vec2<u32>(0u, 0u), vec2<u32>(0u, 0u), 0u, 0u, 0u, 0.0);
-  }
+  var tile = TileUniform(0.0, 0u, 0u, 0u, vec2<u32>(0u, 0u), vec2<u32>(0u, 0u), 0u, 0u, 0u, 0.0);
+  if (layer < ATLAS.max_layers) {
+    // Load from Rg16Uint texture array
+    let packed = textureLoad(tile_meta_atlas, vec2<i32>(i32(off_x), i32(off_y)), i32(layer), 0);
+    let r = packed.x;
+    let g = packed.y;
 
-  // Load from Rg16Uint texture array
-  let packed = textureLoad(tile_meta_atlas, vec2<i32>(i32(off_x), i32(off_y)), i32(layer), 0);
-  let r = packed.x;
-  let g = packed.y;
+    let texture_payload = r;
 
-  let texture_payload = r;
+    // G channel low byte: raw signed height biased by +128; 128 means Z = 0.
+    let height_biased = g & 0xFFu;
+    let z_i32 = i32(height_biased) - 128;
+    let tile_height = f32(z_i32) * UO_Z_TO_WORLD_SCALE;
 
-  // G channel low byte: raw signed height biased by +128; 128 means Z = 0.
-  let height_biased = g & 0xFFu;
-  let z_i32 = i32(height_biased) - 128;
-  let tile_height = f32(z_i32) * UO_Z_TO_WORLD_SCALE;
+    // G channel high byte: terrain texture source/mode, reviewed EC flags, and water flag.
+    // Bits 0-3: tex_size / source mode (0=cc-small, 1=cc-big, 2=ec-atlas, 3=missing, 4=cc-atlas,
+    //           5=classic land art, 6=not drawn; tile_atlas.rs LAND_SOURCE_*).
+    // Bits 4-6: reviewed EC terrain flags (bit 0=the player's cave's mouth, a cell's flag; bit 1=black land, or a black
+    //           cave exit frame on that mouth, which never blends; bit 2=liquid).
+    // Bit 7:    is_wet flag (tile has IsWet in tiledata.mul).
+    let g_high  = (g >> 8u) & 0xFFu;
+    let tex_size = g_high & 0x0Fu;          // lower nibble = source mode
+    let terrain_flags = (g_high >> 4u) & 0x7u;
+    let is_wet   = (g_high >> 7u) & 0x1u;  // bit 7 = animated water flag
 
-  // G channel high byte: terrain texture source/mode, reviewed EC flags, and water flag.
-  // Bits 0-3: tex_size / source mode (0=cc-small, 1=cc-big, 2=ec-atlas, 3=missing, 4=cc-atlas,
-  //           5=classic land art, 6=not drawn; tile_atlas.rs LAND_SOURCE_*).
-  // Bits 4-6: reviewed EC terrain flags (bit 0=the player's cave's mouth, a cell's flag; bit 1=black land, or a black
-  //           cave exit frame on that mouth, which never blends; bit 2=liquid).
-  // Bit 7:    is_wet flag (tile has IsWet in tiledata.mul).
-  let g_high  = (g >> 8u) & 0xFFu;
-  let tex_size = g_high & 0x0Fu;          // lower nibble = source mode
-  let terrain_flags = (g_high >> 4u) & 0x7u;
-  let is_wet   = (g_high >> 7u) & 0x1u;  // bit 7 = animated water flag
+    tile = TileUniform(tile_height, tex_size, texture_payload, 0u, vec2<u32>(0u), vec2<u32>(0u), is_wet, terrain_flags,
+      texture_payload, 0.0);
+    if (tex_size == 2u || tex_size == 4u) {
+      let lookup_dims = textureDimensions(land_page_lookup);
+      let lookup_uv = vec2<i32>(
+        i32(texture_payload % lookup_dims.x),
+        i32(texture_payload / lookup_dims.x),
+      );
+      let slot = textureLoad(land_page_lookup, lookup_uv, 0);
+      let page_index = slot.x & LAND_PAGE_LOOKUP_PAGE_INDEX_MASK;
+      let stretch_q8 = slot.x >> 16u;
+      let texture_stretch = f32(stretch_q8) / 256.0;
+      let packed_wh = slot.w;
+      let w = packed_wh & 0xFFFFu;
+      let h = packed_wh >> 16u;
 
-  if (tex_size == 2u || tex_size == 4u) {
-    let lookup_dims = textureDimensions(land_page_lookup);
-    let lookup_uv = vec2<i32>(
-      i32(texture_payload % lookup_dims.x),
-      i32(texture_payload / lookup_dims.x),
-    );
-    let slot = textureLoad(land_page_lookup, lookup_uv, 0);
-    let page_index = slot.x & LAND_PAGE_LOOKUP_PAGE_INDEX_MASK;
-    let stretch_q8 = slot.x >> 16u;
-    let texture_stretch = f32(stretch_q8) / 256.0;
-    let packed_wh = slot.w;
-    let w = packed_wh & 0xFFFFu;
-    let h = packed_wh >> 16u;
-
-    if (w == 0u && h == 0u) {
-      return TileUniform(tile_height, 3u, 0u, 0u, vec2<u32>(0u, 0u), vec2<u32>(0u, 0u), is_wet, terrain_flags, texture_payload, 0.0);
+      if (w == 0u && h == 0u) {
+        tile = TileUniform(tile_height, 3u, 0u, 0u, vec2<u32>(0u, 0u), vec2<u32>(0u, 0u), is_wet, terrain_flags,
+          texture_payload, 0.0);
+      } else {
+        tile = TileUniform(
+          tile_height,
+          tex_size,
+          page_index,
+          0u,
+          vec2<u32>(slot.y, slot.z),
+          vec2<u32>(w, h),
+          is_wet,
+          // The material's bump layer flag rides on its base slot (land_bindings.wesl).
+          terrain_flags | select(0u, TERRAIN_FLAG_BUMP_ENVIRONMENT, (slot.x & LAND_PAGE_LOOKUP_FLAG_BUMP_ENVIRONMENT) != 0u),
+          texture_payload,
+          texture_stretch,
+        );
+      }
     }
-
-    return TileUniform(
-      tile_height,
-      tex_size,
-      page_index,
-      0u,
-      vec2<u32>(slot.y, slot.z),
-      vec2<u32>(w, h),
-      is_wet,
-      // The material's bump layer flag rides on its base slot (land_bindings.wesl).
-      terrain_flags | select(0u, TERRAIN_FLAG_BUMP_ENVIRONMENT, (slot.x & LAND_PAGE_LOOKUP_FLAG_BUMP_ENVIRONMENT) != 0u),
-      texture_payload,
-      texture_stretch,
-    );
   }
-
-  return TileUniform(tile_height, tex_size, texture_payload, 0u, vec2<u32>(0u), vec2<u32>(0u), is_wet, terrain_flags, texture_payload, 0.0);
+  return tile;
 }
 
 // The mean colours of a Classic texmap's sides (texture_size 4, `payload` its texmap id), each packed as RGBA8 for

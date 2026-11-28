@@ -604,21 +604,21 @@ fn missing_texture_pattern(uv: vec2<f32>) -> vec3<f32> {
 // For CC/array tiles, uv is the [0,1) coordinate within the tile.
 // For EC atlas tiles, uv must already be the world-space tiling UV (see ec_world_uv);
 // gradients are the continuous world footprint divided by this material's stretch.
+// It returns once, at its end, as sample_tile_albedo_grad does: the land pass loop inlines both, and their early
+// returns from inside the source branches kept the colours of the previous pass live through the loop (compose_land,
+// main.wesl).
 fn sample_tile_albedo(uv: vec2<f32>, tile: TileUniform, gradients: LandGradients) -> vec3<f32> {
   let layer: i32 = i32(tile.texture_layer);
   let use_linear = effects.enable_linear_filtering == 1u;
 
+  var albedo: vec3<f32>;
   if (tile.texture_size == LAND_SOURCE_MISSING) {
-    return missing_texture_pattern(uv);
-  }
-  if (tile.texture_size == LAND_SOURCE_NODRAW) {
-    return LAND_NODRAW_COLOR;
-  }
-  if (tile.texture_size == LAND_SOURCE_CLASSIC_ART) {
-    return sample_classic_land_art(fract(uv), tile.texture_payload);
-  }
-
-  if (tile.texture_size == 2u || tile.texture_size == 4u) {
+    albedo = missing_texture_pattern(uv);
+  } else if (tile.texture_size == LAND_SOURCE_NODRAW) {
+    albedo = LAND_NODRAW_COLOR;
+  } else if (tile.texture_size == LAND_SOURCE_CLASSIC_ART) {
+    albedo = sample_classic_land_art(fract(uv), tile.texture_payload);
+  } else if (tile.texture_size == 2u || tile.texture_size == 4u) {
     // Page-atlas path. For EC (2) the caller passes world-space tiling UVs.
     // For CC atlas (4) the caller passes per-tile local UVs.
     // Map the tiling UV → atlas pixel coordinates within this texture's slot.
@@ -638,36 +638,36 @@ fn sample_tile_albedo(uv: vec2<f32>, tile: TileUniform, gradients: LandGradients
         let atlas_scale = tile_dims / atlas_dims;
         let color = textureSampleGrad(land_page_atlas, tex_small_sampler, atlas_uv, layer,
           gradients.dx * atlas_scale, gradients.dy * atlas_scale).rgb;
-        return texture_color_rgb(color);
+        albedo = texture_color_rgb(color);
+      } else {
+        albedo = textureSample(land_page_atlas, tex_small_sampler, atlas_uv, layer).rgb;
       }
-      return textureSample(land_page_atlas, tex_small_sampler, atlas_uv, layer).rgb;
     } else {
       let local_iuv = clamp(vec2<i32>(uv * tile_dims), vec2<i32>(0), vec2<i32>(tile.texture_extent) - 1);
       let atlas_iuv = vec2<i32>(tile.texture_origin) + local_iuv;
       let color = textureLoad(land_page_atlas, atlas_iuv, layer, 0).rgb;
-      return select(color, texture_color_rgb(color), tile.texture_size == 2u);
+      albedo = select(color, texture_color_rgb(color), tile.texture_size == 2u);
     }
-  }
-
-  if (tile.texture_size == 1u) {
+  } else if (tile.texture_size == 1u) {
     if (use_linear) {
       let dims = vec2<f32>(textureDimensions(tex_big));
-      return textureSample(tex_big, tex_small_sampler, pixel_art_uv_iq(uv, dims), layer).rgb;
+      albedo = textureSample(tex_big, tex_small_sampler, pixel_art_uv_iq(uv, dims), layer).rgb;
     } else {
       let dims = vec2<f32>(textureDimensions(tex_big));
       let iuv = vec2<i32>(uv * dims);
-      return textureLoad(tex_big, iuv, layer, 0).rgb;
+      albedo = textureLoad(tex_big, iuv, layer, 0).rgb;
     }
   } else {
     if (use_linear) {
       let dims = vec2<f32>(textureDimensions(tex_small));
-      return textureSample(tex_small, tex_small_sampler, pixel_art_uv_iq(uv, dims), layer).rgb;
+      albedo = textureSample(tex_small, tex_small_sampler, pixel_art_uv_iq(uv, dims), layer).rgb;
     } else {
       let dims = vec2<f32>(textureDimensions(tex_small));
       let iuv = vec2<i32>(uv * dims);
-      return textureLoad(tex_small, iuv, layer, 0).rgb;
+      albedo = textureLoad(tex_small, iuv, layer, 0).rgb;
     }
   }
+  return albedo;
 }
 
 // A tile's own texture under the selected texture filter (`effects.texture_filter`): the KR client's filter, or
@@ -728,17 +728,14 @@ fn sample_tile_albedo_grad(uv: vec2<f32>, tile: TileUniform, ddx_uv: vec2<f32>, 
   let layer: i32 = i32(tile.texture_layer);
   let use_linear = effects.enable_linear_filtering == 1u;
 
+  var albedo: vec3<f32>;
   if (tile.texture_size == LAND_SOURCE_MISSING) {
-    return missing_texture_pattern(uv);
-  }
-  if (tile.texture_size == LAND_SOURCE_NODRAW) {
-    return LAND_NODRAW_COLOR;
-  }
-  if (tile.texture_size == LAND_SOURCE_CLASSIC_ART) {
-    return sample_classic_land_art(fract(uv), tile.texture_payload);
-  }
-
-  if (tile.texture_size == 2u || tile.texture_size == 4u) {
+    albedo = missing_texture_pattern(uv);
+  } else if (tile.texture_size == LAND_SOURCE_NODRAW) {
+    albedo = LAND_NODRAW_COLOR;
+  } else if (tile.texture_size == LAND_SOURCE_CLASSIC_ART) {
+    albedo = sample_classic_land_art(fract(uv), tile.texture_payload);
+  } else if (tile.texture_size == 2u || tile.texture_size == 4u) {
     let tile_dims = max(vec2<f32>(tile.texture_extent), vec2<f32>(1.0));
     if (use_linear) {
       let atlas_dims = vec2<f32>(textureDimensions(land_page_atlas));
@@ -754,34 +751,33 @@ fn sample_tile_albedo_grad(uv: vec2<f32>, tile: TileUniform, ddx_uv: vec2<f32>, 
       let atlas_ddx = ddx_uv * (tile_dims / atlas_dims);
       let atlas_ddy = ddy_uv * (tile_dims / atlas_dims);
       let color = textureSampleGrad(land_page_atlas, tex_small_sampler, atlas_uv, layer, atlas_ddx, atlas_ddy).rgb;
-      return select(color, texture_color_rgb(color), tile.texture_size == 2u);
+      albedo = select(color, texture_color_rgb(color), tile.texture_size == 2u);
     } else {
       let local_iuv = clamp(vec2<i32>(uv * tile_dims), vec2<i32>(0), vec2<i32>(tile.texture_extent) - 1);
       let atlas_iuv = vec2<i32>(tile.texture_origin) + local_iuv;
       let color = textureLoad(land_page_atlas, atlas_iuv, layer, 0).rgb;
-      return select(color, texture_color_rgb(color), tile.texture_size == 2u);
+      albedo = select(color, texture_color_rgb(color), tile.texture_size == 2u);
     }
-  }
-
-  if (tile.texture_size == 1u) {
+  } else if (tile.texture_size == 1u) {
     if (use_linear) {
       let dims = vec2<f32>(textureDimensions(tex_big));
-      return textureSampleGrad(tex_big,   tex_small_sampler, pixel_art_uv_iq(uv, dims), layer, ddx_uv, ddy_uv).rgb;
+      albedo = textureSampleGrad(tex_big,   tex_small_sampler, pixel_art_uv_iq(uv, dims), layer, ddx_uv, ddy_uv).rgb;
     } else {
       let dims = vec2<f32>(textureDimensions(tex_big));
       let iuv = vec2<i32>(uv * dims);
-      return textureLoad(tex_big, iuv, layer, 0).rgb;
+      albedo = textureLoad(tex_big, iuv, layer, 0).rgb;
     }
   } else {
     if (use_linear) {
       let dims = vec2<f32>(textureDimensions(tex_small));
-      return textureSampleGrad(tex_small, tex_small_sampler, pixel_art_uv_iq(uv, dims), layer, ddx_uv, ddy_uv).rgb;
+      albedo = textureSampleGrad(tex_small, tex_small_sampler, pixel_art_uv_iq(uv, dims), layer, ddx_uv, ddy_uv).rgb;
     } else {
       let dims = vec2<f32>(textureDimensions(tex_small));
       let iuv = vec2<i32>(uv * dims);
-      return textureLoad(tex_small, iuv, layer, 0).rgb;
+      albedo = textureLoad(tex_small, iuv, layer, 0).rgb;
     }
   }
+  return albedo;
 }
 
 // ============================================================================
