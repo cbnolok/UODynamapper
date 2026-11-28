@@ -9,7 +9,8 @@
 // a wall or a solid static, its cap, is a floor at its top z (`light_scene_cap_texel`).
 
 import bevy_pbr::render::mesh_view_bindings::view;
-import package::shaders::world::art::depth::{depth_view_z, PRIORITY_TIE_LEVELS_PER_Z, PRIORITY_Z_STEPS_PER_ROW};
+import package::shaders::world::art::depth::{depth_view_z_distance, PRIORITY_TIE_LEVELS_PER_Z,
+    PRIORITY_Z_STEPS_PER_ROW};
 
 // The texel's code: LIGHT_SCENE_ART on every static, its class, and LIGHT_SCENE_LEFT on the left half of an upright
 // card. Keep in sync with lighting/light_scene.rs.
@@ -115,12 +116,12 @@ fn light_scene_cap_texel(texel: vec4<u32>, top_z: i32) -> vec4<u32> {
 }
 
 // Whether a fragment at `position` with the depth `depth` may be the one the opaque pass drew at its pixel: its
-// depth is the one there.
+// depth is the one there. `perspective_depth` is the scene's (SceneUniform).
 @if(LIGHT_SCENE)
-fn light_scene_drawn(position: vec4<f32>, depth: f32) -> bool {
+fn light_scene_drawn(position: vec4<f32>, depth: f32, perspective_depth: vec2<f32>) -> bool {
     let drawn = textureLoad(light_scene_depth, vec2<i32>(position.xy), 0);
     let level_view_z = abs(view.view_from_world[1].z) / (PRIORITY_TIE_LEVELS_PER_Z * PRIORITY_Z_STEPS_PER_ROW);
-    return abs(depth_view_z(depth) - depth_view_z(drawn)) <= LIGHT_SCENE_DEPTH_TOLERANCE_LEVELS * level_view_z;
+    return depth_view_z_distance(depth, drawn, perspective_depth) <= LIGHT_SCENE_DEPTH_TOLERANCE_LEVELS * level_view_z;
 }
 
 // The light scene texel of a fragment of the static anchored at `anchor` (client_grunge_anchor), at the UO z `z`, of

@@ -4,7 +4,9 @@
 and from two scripts in [`wide_z_range_cost/`](wide_z_range_cost/):
 
 - `depth_precision.py` emulates art/depth.wesl's depth in f32;
-- `footprint_chunks.py` gives the follow view's chunk counts.
+- `footprint_chunks.py` gives the follow view's chunk counts;
+- `perspective_depth.py`, added with the perspective fix below, emulates the perspective camera's depth before and
+  after it.
 
 No frame times were measured.
 
@@ -63,7 +65,7 @@ needs the user's confirmation; it is proposed there, not decided.
 | `MobileGround` (`render/mobiles/ground.rs:66-74`) | `base_z` f32, plus 4-bit codes per cell that are relative to the mobile's z | no cost (see the note below) |
 | Light scene, Rgba16Uint (`render/lighting/light_scene.rs:64`, `art/light_scene.wesl:27-30`) | a 16-bit channel holding z + 128, clamped to 255 | constants only |
 | Light clip tag, a u32 MeshTag (`light_scene.rs:72-87`, `:112-125`; `art/light_clip.wesl:19-28`, `:81-84`) | cell 6 + 6, z 8, ceiling 8, cave bit 28 (29 bits used) | repack at 10-bit |
-| Depth buffer: Bevy `Depth32Float`, reverse Z. Ortho near/far ±1000 (`render/view/camera.rs:29-30`); perspective is infinite, near 0.1 | | see [Depth](#depth-key-precision) |
+| Depth buffer: Bevy `Depth32Float`, reverse Z. Ortho near/far ±1000 (`render/view/camera.rs:29-30`); perspective is infinite, near 0.1 (since fixed: see the pre-existing finding) | | see [Depth](#depth-key-precision) |
 | Draw-order constants `PRIORITY_Z_STEPS_PER_ROW` 264 and `PRIORITY_TIE_LEVELS_PER_Z` 9 (`art/depth.wesl:24`, `:28`; CPU copy at `render/statics/static_placement.rs:215-219`) | | |
 | Cave lift `CAVE_LIFT_WORLD_HEIGHT` = 256 z (`art/depth.wesl:235`) | the whole i8 range | constant: 512 or 1024 z. Better: the map's range |
 | `CAVE_MOUTH_UNCUT_Z` 128, "over any UO z" (`land/main.wesl:120`, used at `:1041`) | | constant |
@@ -334,7 +336,8 @@ overlap on screen.
   - Everything rasterised with real depth (the player cube) would have to write the same mapping.
   - The land's real vertices must stay inside the clip range: through a VS clip z set to the logical depth, or with
     unclipped depth.
-- Not needed for 9-bit or 10-bit. It is the fix for the pre-existing perspective issue below.
+- Not needed for 9-bit or 10-bit. It is the fix for the pre-existing perspective issue below, done for the
+  perspective camera only.
 
 **Option C: fewer tie levels.** Going from 9 to 5 levels (2 ranks instead of 4) gives 1.8x the precision. In return,
 6,669 statics share the last rank instead of 246 today. The source is the tie groups in
@@ -381,11 +384,44 @@ E is the only option that makes the full i16 range work. A's limits come before 
 i16 needs a logical frame relative to the focus (subtract the player's real height: one uniform), plus either B fitted
 to the drawn content's actual rows (per-chunk z bounds) or E.
 
-**Pre-existing finding (not caused by wide z).** In the perspective camera, adjacent tie levels collide in 0.16 % of
-pairs at zoom 10 and 19 % at zoom 20, already with i8. That is the emulation's worst case over the sampled rows, if the
-perspective camera reaches those zooms. `depth_tests.rs` covers only orbit distances 138 and 552 (zoom ≈ 1 and 4).
-Colliding pairs fall back to draw order within a chunk batch. Whether that shows on screen was not checked. Option B
-(a linear mapping fitted to the visible range) is the fix.
+**Pre-existing finding (not caused by wide z), fixed 2026-11-28.** In the perspective camera, adjacent tie levels
+collided in 0.16 % of pairs at zoom 10 and 19 % at zoom 20, already with i8. That is the emulation's worst case over the
+sampled rows; the perspective camera reaches zoom 50 (`MAX_ZOOM`), where they collided in 66 %. `depth_tests.rs`
+covered only orbit distances 138 and 552 (zoom ≈ 1 and 4). Colliding pairs fell back to draw order within a chunk
+batch.
+
+The fix is Option B for the perspective camera (`render/view/camera/perspective/depth.rs`, art/depth.wesl
+`view_z_depth`, the rule in `docs/dev_wiki/rendering/DEPTH_SCALE_AND_KR_CLIENT.md`):
+- the logical view z is taken from an origin near what the camera shows, and mapped linearly over the range the camera
+  can show (`SceneUniform::perspective_depth`, one per-frame uniform, written into the materials only when the range
+  changes);
+- the lens's depth row is fitted to that map at the player, for what the hardware rasterises with its real depth (the
+  player's cube, the hovered static's gizmo), and keeps every real point the range covers inside the clip range;
+- the light scene measures its tolerance through the map. The orthographic camera is unchanged.
+
+`perspective_depth.py` reruns the emulation over the zooms the camera reaches, in a 1900 x 1000 window, at three map
+positions and the extreme player z (worst case of each):
+
+| Zoom | Today: collisions | Fix: min separation, ulps | Fix: one level, ulps | Fix: range width, view units |
+|---|---:|---:|---:|---:|
+| 0.25 | 0 % | 26 | 27.5 | 148 |
+| 1 | 0 % | 22 | 23.5 | 173 |
+| 4 | 0 % | 14 | 15.5 | 262 |
+| 10 | 0.20 % | 8 | 8.8 | 461 |
+| 20 | 20.3 % | 4 | 5.1 | 793 |
+| 50 | 66.2 % | 1 | 2.3 | 1,787 |
+
+No pair collides or inverts after the fix. At zoom 50, 0.05 % of adjacent pairs come within the light scene's 0.45-level
+tolerance (66 % today).
+
+On screen the collisions hardly showed. The harness fixtures `britain-perspective-zoom-{10,20,50}-draw-order`, in all
+four styles, came out identical at zoom 20 and 50 and changed 2 pixels at zoom 10. A chunk's instances are sorted back
+to front (`sort_static_chunk_instances`) and an equal depth passes (GreaterEqual), so a colliding pair in one batch kept
+its order; only pairs across batches or passes could flip. Elsewhere one capture group changed: in
+`minoc-mine-mouth-opening-see-through-perspective`, KR-like, a KR client shadow now covers a 25-pixel sliver of the cave
+wall it falls on, as it covers the wall sprites beside it. The shadow sits one level behind its caster and passes an
+equal depth; the sliver is most likely a wall sprite at that same level, where rounding decides (the sprite was not
+identified).
 
 ## Formats for custom maps
 
@@ -455,4 +491,5 @@ and a `CItem` union that aliases the z byte). The server side is estimated at ab
 4. The protocol extension's shape, if a server will ever send z beyond i8. It is proposed in
    [`docs/protocol/wide_z_extension.md`](../protocol/wide_z_extension.md), whose own open questions list the choices
    still to make.
-5. Separate from wide z: fix the perspective camera's far-zoom tie collisions (Option B)?
+5. Separate from wide z: fix the perspective camera's far-zoom tie collisions (Option B)? Done on 2026-11-28 (see the
+   pre-existing finding).

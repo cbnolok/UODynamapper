@@ -48,15 +48,55 @@ fn logical_view_z_from(world_xz: vec2<f32>, logical_height: f32, camera_position
     return dot(view_z_axis, relative);
 }
 
-// `logical_view_z_from` for the active camera.
-fn logical_view_z(world_xz: vec2<f32>, logical_height: f32) -> f32 {
-    return logical_view_z_from(world_xz, logical_height, view.world_from_view[3].xyz,
-        vec3<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z));
+// The perspective camera's depth. Its view z from the camera rounds by a tie level from zoom 17 (the camera is 2,557
+// world units away at zoom 20), and its infinite projection, near / -z, keeps only the depth's relative precision, under
+// a level from zoom 25: adjacent levels took one depth in 19 % of the pairs at zoom 20 and 66 % at zoom 50. So the
+// perspective camera takes the logical point's view z from an origin near what it shows (perspective_depth_origin) and
+// maps it linearly over the range it can show (SceneUniform::perspective_depth, view/camera/perspective/depth.rs
+// sys_fit_perspective_depth): in a 1900 x 1000 window a level is then 27 units in the last place of the depth at zoom
+// 0.25, 5 at zoom 20 and 2.3 at zoom 50 (docs/agent_notes/wide_z_range_cost/perspective_depth.py). The orthographic
+// camera keeps its projection.
+
+// How far the perspective depth's origin lies in front of the camera, in heights of the camera over the world's zero
+// height: sqrt 3, where the isometric view axis meets it.
+const PERSPECTIVE_DEPTH_ORIGIN_RISE: f32 = 1.7320508;
+
+// Whether the active camera is the perspective one.
+fn perspective_view() -> bool {
+    return view.clip_from_view[3][3] != 1.0;
 }
 
-// The depth of view z `view_z` through the active camera's projection, orthographic or perspective.
-fn view_z_depth(view_z: f32) -> f32 {
+// The origin of the perspective camera's logical view z: the camera at `camera_position`, moved along its view axis
+// `view_z_axis` by PERSPECTIVE_DEPTH_ORIGIN_RISE times its height, rounded to whole world units in each axis. Every
+// pipeline rounds it alike, as no product is left to fuse into the subtraction; view/camera/perspective/depth.rs
+// depth_origin takes the same point for the range.
+fn perspective_depth_origin(camera_position: vec3<f32>, view_z_axis: vec3<f32>) -> vec3<f32> {
+    return camera_position - round(view_z_axis * (camera_position.y * PERSPECTIVE_DEPTH_ORIGIN_RISE));
+}
+
+// `logical_view_z_from` for the active camera: from the camera in the orthographic camera, from
+// `perspective_depth_origin` in the perspective one. Only differences of view z are read, so the origin is free.
+fn logical_view_z(world_xz: vec2<f32>, logical_height: f32) -> f32 {
+    let view_z_axis = vec3<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z);
+    var origin = view.world_from_view[3].xyz;
+    if (perspective_view()) {
+        origin = perspective_depth_origin(origin, view_z_axis);
+    }
+    return logical_view_z_from(world_xz, logical_height, origin, view_z_axis);
+}
+
+// The depth of view z `view_z` (logical_view_z) in the active camera: through its projection in the orthographic
+// camera, by the scene's `perspective_depth` (SceneUniform) in the perspective one.
+fn view_z_depth(view_z: f32, perspective_depth: vec2<f32>) -> f32 {
+    if (perspective_view()) {
+        return linear_view_z_depth(view_z, perspective_depth);
+    }
     return projected_view_z_depth(view_z, view.clip_from_view);
+}
+
+// The depth of view z `view_z` by the linear map `mapping`: depth = x view_z + y.
+fn linear_view_z_depth(view_z: f32, mapping: vec2<f32>) -> f32 {
+    return clamp(mapping.x * view_z + mapping.y, 0.0, 1.0);
 }
 
 // The depth of view z `view_z` through `projection`.
@@ -69,9 +109,21 @@ fn projected_view_z_depth(view_z: f32, projection: mat4x4<f32>) -> f32 {
 }
 
 // The view z of the depth `depth`: view_z_depth inverted.
-fn depth_view_z(depth: f32) -> f32 {
+fn depth_view_z(depth: f32, perspective_depth: vec2<f32>) -> f32 {
+    if (perspective_view()) {
+        return (depth - perspective_depth.y) / perspective_depth.x;
+    }
     let projection = view.clip_from_view;
     return (projection[3].z - depth * projection[3].w) / (depth * projection[2].w - projection[2].z);
+}
+
+// How far apart in view z the depths `a` and `b` lie. The perspective camera's map is linear: their difference is
+// exact when they are near, as the light scene's are (light_scene.wesl light_scene_drawn).
+fn depth_view_z_distance(a: f32, b: f32, perspective_depth: vec2<f32>) -> f32 {
+    if (perspective_view()) {
+        return abs(a - b) / perspective_depth.x;
+    }
+    return abs(depth_view_z(a, perspective_depth) - depth_view_z(b, perspective_depth));
 }
 
 // An upright sprite's depth: its anchor `tile_xy` at its priority z and tie level, constant over the card. A flat quad's

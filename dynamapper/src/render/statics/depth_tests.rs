@@ -2,17 +2,21 @@ use bevy::{asset::{uuid::Uuid, AssetId}, prelude::*,
     shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource}};
 use wgpu::util::DeviceExt;
 
-use super::static_placement::logical_draw_distance;
+use super::static_placement::{logical_draw_distance, CC_WORLD_Y_PER_PIXEL};
 use super::static_batches::STATIC_FLAG_CAVE_OUTSIDE;
+use crate::render::view::camera::{perspective, ORTHO_WIDTH_SCALE_FACTOR};
 use crate::util_lib::wesl_source::{wesl_const, wesl_f32_const};
+use crate::world::coords::scale_uo_z_to_bevy_units;
 
 // A view far into the map (Britain), where the world coordinates keep the fewest fraction bits.
 const TEST_FOCUS: Vec3 = Vec3::new(1496.0, 0.9, 1628.0);
 // The orthographic camera's offset from its focus along each axis (camera.rs BASE_OFFSET_FROM_PLAYER) and the
-// perspective camera's orbit distances at a 1080-pixel window and zoom 1 and 4 (camera/perspective.rs
-// orbit_distance), all along (1, 1, 1). The farther the camera, the fewer bits of its view z are left for the levels.
+// perspective camera's zooms, at its orbit distance for a 1900 x 1000 window (camera/perspective.rs orbit_distance),
+// all along (1, 1, 1): up to MAX_ZOOM, 6,394 world units away. The farther the camera, the fewer bits of its view z
+// from the camera are left for the levels: from zoom 10 adjacent levels took one depth (art/depth.wesl view_z_depth).
 const TEST_ORTHO_OFFSET: f32 = 5.0;
-const TEST_PERSPECTIVE_DISTANCES: [f32; 2] = [138.0, 552.0];
+const TEST_PERSPECTIVE_ZOOMS: [f32; 5] = [1.0, 4.0, 10.0, 20.0, 50.0];
+const TEST_WINDOW: Vec2 = Vec2::new(1900.0, 1000.0);
 // The art view's orthographic range (camera.rs ORTHO_NEAR, ORTHO_FAR), the perspective lens (camera/perspective.rs).
 const TEST_ORTHO_NEAR: f32 = -1000.0;
 const TEST_ORTHO_FAR: f32 = 1000.0;
@@ -23,6 +27,37 @@ const TEST_PRIORITY_Z: [f32; 9] = [-130.0, -2.0, 0.0, 5.0, 6.0, 7.0, 8.0, 40.0, 
 const TEST_TIE_LEVELS: [u32; 4] = [0, 1, 2, 8];
 // Cells around the focus: three rows, more than one cell in a row.
 const TEST_CELL_OFFSETS: [(f32, f32); 6] = [(-1.0, 0.0), (0.0, 0.0), (1.0, -1.0), (1.0, 0.0), (2.0, -1.0), (0.0, 2.0)];
+// And in the perspective camera the same cells around those at the view's edges and corners, where they meet the
+// lowest, the middle and the highest land, and the tallest art (591 px) over the highest at the bottom edge: the nearest
+// and the farthest cells it shows. Only cells around one centre are ordered against each other, as only near cells
+// overlap on screen: along a row the view z axis's rounding moves the view z by about a level across the view at zoom
+// 50 (two units in the last place between its x and z make a level over 1,964 cells each way).
+const TEST_EDGE_POINTS: [f32; 3] = [-1.0, 0.0, 1.0];
+const TEST_EDGE_LAND_Z: [i8; 3] = [i8::MIN, 0, i8::MAX];
+const TEST_TALLEST_ART_PIXELS: f32 = 591.0;
+
+/// The cells a perspective camera at `camera` shows at its view's edges and corners (TEST_EDGE_POINTS), on the land at
+/// TEST_EDGE_LAND_Z and, along the bottom edge, at the top of the tallest art over the highest land.
+fn perspective_edge_cells(camera: &Transform) -> Vec<Vec2> {
+    let half_view = Vec2::new((TEST_PERSPECTIVE_FOV / 2.0).tan() * TEST_WINDOW.x / TEST_WINDOW.y,
+        (TEST_PERSPECTIVE_FOV / 2.0).tan() / ORTHO_WIDTH_SCALE_FACTOR);
+    let highest = scale_uo_z_to_bevy_units(f32::from(i8::MAX));
+    let mut cells = Vec::new();
+    for x in TEST_EDGE_POINTS {
+        for y in TEST_EDGE_POINTS {
+            let ray = camera.rotation * (Vec2::new(x, y) * half_view).extend(-1.0);
+            let mut heights: Vec<f32> = TEST_EDGE_LAND_Z.iter().map(|&z| scale_uo_z_to_bevy_units(f32::from(z))).collect();
+            if y < 0.0 {
+                heights.push(highest + TEST_TALLEST_ART_PIXELS * CC_WORLD_Y_PER_PIXEL);
+            }
+            for height in heights {
+                let point = camera.translation + ray * ((height - camera.translation.y) / ray.y);
+                cells.push(point.xz().floor());
+            }
+        }
+    }
+    cells
+}
 
 #[test]
 #[ignore = "requires a Vulkan adapter; run explicitly for draw order changes"]
@@ -41,16 +76,25 @@ fn gpu_depth_follows_the_cpu_draw_order_in_both_cameras() {
         shaders.set_shader(id(1), Shader::from_wesl(
             include_str!("../../../assets/shaders/world/art/depth.wesl"), "shaders/world/art/depth.wesl"));
         shaders.set_shader(id(0), Shader::from_wesl(r#"
-import package::shaders::world::art::depth::{priority_logical_height, logical_view_z_from, projected_view_z_depth};
-struct DepthCase { projection: mat4x4<f32>, camera: vec4<f32>, axis: vec4<f32>, cell: vec4<f32> }
+import package::shaders::world::art::depth::{priority_logical_height, logical_view_z_from, projected_view_z_depth,
+    perspective_depth_origin, linear_view_z_depth};
+struct DepthCase { projection: mat4x4<f32>, camera: vec4<f32>, axis: vec4<f32>, cell: vec4<f32>, mapping: vec4<f32> }
 @group(0) @binding(0) var<storage, read> cases: array<DepthCase>;
 @group(0) @binding(1) var<storage, read_write> result: array<f32>;
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) index: vec3<u32>) {
     let test = cases[index.x];
-    let view_z = logical_view_z_from(test.cell.xy, priority_logical_height(test.cell.z, test.cell.w),
-        test.camera.xyz, test.axis.xyz);
-    result[index.x] = projected_view_z_depth(view_z, test.projection);
+    let height = priority_logical_height(test.cell.z, test.cell.w);
+    // view_z_depth: the perspective camera's view z from its depth origin, mapped by the scene's perspective_depth
+    // (mapping.xy, mapping.z 1); the orthographic camera's from the camera, through its projection.
+    if (test.mapping.z != 0.0) {
+        let origin = perspective_depth_origin(test.camera.xyz, test.axis.xyz);
+        result[index.x] = linear_view_z_depth(logical_view_z_from(test.cell.xy, height, origin, test.axis.xyz),
+            test.mapping.xy);
+    } else {
+        result[index.x] = projected_view_z_depth(logical_view_z_from(test.cell.xy, height, test.camera.xyz,
+            test.axis.xyz), test.projection);
+    }
 }
 "#, "shaders/test/art_depth.wesl"));
         let wgsl = shaders.get(0, id(0), &[]).unwrap();
@@ -63,14 +107,17 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {
         });
         #[repr(C)]
         #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-        struct DepthCase { projection: [[f32; 4]; 4], camera: [f32; 4], axis: [f32; 4], cell: [f32; 4] }
+        struct DepthCase {
+            projection: [[f32; 4]; 4], camera: [f32; 4], axis: [f32; 4], cell: [f32; 4], mapping: [f32; 4]
+        }
         let mut inputs = Vec::new();
         // Each case's camera, CPU logical distance and cell.
         let mut expected = Vec::new();
-        let cameras = [(false, TEST_ORTHO_OFFSET * 3f32.sqrt()), (true, TEST_PERSPECTIVE_DISTANCES[0]),
-            (true, TEST_PERSPECTIVE_DISTANCES[1])];
-        for (camera_index, (perspective, distance)) in cameras.into_iter().enumerate() {
-            let mut projection = if perspective {
+        let cameras: Vec<(bool, f32)> = std::iter::once((false, TEST_ORTHO_OFFSET * 3f32.sqrt()))
+            .chain(TEST_PERSPECTIVE_ZOOMS.map(|zoom| (true, perspective::orbit_distance(TEST_WINDOW.y, zoom))))
+            .collect();
+        for (camera_index, &(is_perspective, distance)) in cameras.iter().enumerate() {
+            let mut projection = if is_perspective {
                 Projection::Perspective(PerspectiveProjection {
                     fov: TEST_PERSPECTIVE_FOV, near: TEST_PERSPECTIVE_NEAR, ..default() })
             } else {
@@ -78,20 +125,42 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {
                     near: TEST_ORTHO_NEAR, far: TEST_ORTHO_FAR, ..OrthographicProjection::default_3d()
                 })
             };
-            projection.update(1280.0, 800.0);
+            projection.update(TEST_WINDOW.x, TEST_WINDOW.y);
             let matrix = projection.get_clip_from_view();
             let camera = Transform::from_translation(TEST_FOCUS + Vec3::ONE.normalize() * distance)
                 .looking_at(TEST_FOCUS, Vec3::Y);
-            let axis = camera.back();
-            for (dx, dy) in TEST_CELL_OFFSETS {
-                for priority_z in TEST_PRIORITY_Z {
-                    for level in TEST_TIE_LEVELS {
-                        let cell = [TEST_FOCUS.x + dx, TEST_FOCUS.z + dy, priority_z, level as f32];
-                        inputs.push(DepthCase { projection: matrix.to_cols_array_2d(),
-                            camera: camera.translation.extend(0.0).to_array(), axis: axis.extend(0.0).to_array(),
-                            cell });
-                        expected.push((camera_index, logical_draw_distance(f64::from(cell[0] + cell[1]),
-                            f64::from(priority_z), level), cell));
+            let mut axis = *camera.back();
+            let mut centres = vec![TEST_FOCUS.xz()];
+            // The perspective camera's map over what it shows (camera/perspective/depth.rs), and its view z axis as
+            // the shaders read it.
+            let mut mapping = [0.0; 4];
+            if is_perspective {
+                let world_from_view = GlobalTransform::from(camera);
+                let view_from_world = world_from_view.to_matrix().inverse();
+                axis = Vec3::new(view_from_world.x_axis.z, view_from_world.y_axis.z, view_from_world.z_axis.z);
+                let view = perspective::PerspectiveView {
+                    world_from_view,
+                    tan_half_fov: (TEST_PERSPECTIVE_FOV / 2.0).tan(),
+                    aspect_ratio: TEST_WINDOW.x / TEST_WINDOW.y,
+                    near: TEST_PERSPECTIVE_NEAR,
+                    far: f32::MAX,
+                    player: TEST_FOCUS,
+                };
+                let range = perspective::PerspectiveDepth::default().keep(view.needed_range().unwrap());
+                mapping = view.fit(range).mapping.extend(1.0).extend(0.0).to_array();
+                centres.extend(perspective_edge_cells(&camera));
+            }
+            for (group, centre) in centres.into_iter().enumerate() {
+                for (dx, dy) in TEST_CELL_OFFSETS {
+                    for priority_z in TEST_PRIORITY_Z {
+                        for level in TEST_TIE_LEVELS {
+                            let cell = [centre.x + dx, centre.y + dy, priority_z, level as f32];
+                            inputs.push(DepthCase { projection: matrix.to_cols_array_2d(),
+                                camera: camera.translation.extend(0.0).to_array(),
+                                axis: axis.extend(0.0).to_array(), cell, mapping });
+                            expected.push(((camera_index, group), logical_draw_distance(f64::from(cell[0] + cell[1]),
+                                f64::from(priority_z), level), cell));
+                        }
                     }
                 }
             }
@@ -129,17 +198,17 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {
         receiver.recv().unwrap().unwrap();
         let mapped = readback.slice(..).get_mapped_range().unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&mapped);
-        // Reverse Z: the nearer case has the larger depth. Every pair the CPU orders, the GPU orders the same way,
-        // strictly, down to adjacent tie levels at Britain's map position.
+        // Reverse Z: the nearer case has the larger depth. Every pair of cells around one centre the CPU orders, the
+        // GPU orders the same way, strictly, down to adjacent tie levels at Britain's map position.
         let mut ordered_pairs = 0;
-        for (i, &(camera, distance, cell)) in expected.iter().enumerate() {
-            for (j, &(other_camera, other_distance, other_cell)) in expected.iter().enumerate() {
-                if camera != other_camera || distance <= other_distance {
+        for (i, &(group, distance, cell)) in expected.iter().enumerate() {
+            for (j, &(other_group, other_distance, other_cell)) in expected.iter().enumerate() {
+                if group != other_group || distance <= other_distance {
                     continue;
                 }
                 ordered_pairs += 1;
                 assert!(actual[i] > actual[j], "camera {:?}: {cell:?} (L {distance}, depth {}) must \
-                    draw over {other_cell:?} (L {other_distance}, depth {})", cameras[camera], actual[i], actual[j]);
+                    draw over {other_cell:?} (L {other_distance}, depth {})", cameras[group.0], actual[i], actual[j]);
             }
         }
         assert!(ordered_pairs > 0);

@@ -1087,7 +1087,7 @@ fn fragment(in: LandVertexOutput) -> LandFragmentOutput {
     average_z = land_cell_average_z(cell);
   }
   out.depth = view_z_depth(cell_priority_view_z(in.world_position.xz, f32(average_z) + LAND_PRIORITY_Z_OFFSET)
-    + in.world_position.w);
+    + in.world_position.w, scene.perspective_depth);
   return out;
 }
 

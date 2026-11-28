@@ -75,6 +75,7 @@
 
 use crate::render::uniform_state::UniformState;
 use crate::render::view::camera::{PlayerCamera, RenderZoom, ORTHO_SIZE_FACTOR};
+use crate::render::view::camera::perspective::sys_fit_perspective_depth;
 use crate::render::lighting::static_lights::{light_sprite_glow_strength, NO_LIGHT_SPRITE_GLOW};
 use crate::render::postprocess::fog_pass::FogPassSystems;
 use crate::render::terrain::mesh_material::ClientNightLighting;
@@ -392,7 +393,7 @@ impl Plugin for ClientNightLightingPlugin {
         .add_systems(
             PostUpdate,
             (
-                sys_sync_light_buffer_camera.before(CameraUpdateSystems),
+                sys_sync_light_buffer_camera.after(sys_fit_perspective_depth).before(CameraUpdateSystems),
                 sys_sync_client_night_composite.after(CameraUpdateSystems),
             ),
         );

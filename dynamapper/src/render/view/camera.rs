@@ -9,7 +9,7 @@ use crate::input::camera_input::{sys_camera_zoom, sys_free_camera_movement};
 use crate::prelude::*;
 use crate::util_lib::math::Between;
 use bevy::anti_alias::{fxaa::Fxaa, smaa::Smaa};
-use bevy::camera::ScalingMode;
+use bevy::camera::{CameraUpdateSystems, ScalingMode};
 use bevy::prelude::*;
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::Window;
@@ -116,6 +116,13 @@ impl Plugin for CameraPlugin {
                 )
                     .run_if(not(resource_exists::<ExportJob>))
                     .in_set(MovementSystems::UpdateCamera),
+            )
+            // After the camera's pose and before its matrices, which the light buffer's camera copies.
+            .add_systems(
+                PostUpdate,
+                perspective::sys_fit_perspective_depth
+                    .run_if(not(resource_exists::<ExportJob>))
+                    .before(CameraUpdateSystems),
             );
     }
 }

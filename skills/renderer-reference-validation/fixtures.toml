@@ -431,6 +431,49 @@ z = -5
 zoom = 20.0
 
 [[fixture]]
+name = "britain-perspective-zoom-20-draw-order"
+guards = """Britain at overview zoom in the perspective camera: the statics of one cell and priority z keep their tie \
+levels (a KR client shadow under its caster, the light scene finding the static drawn), where the camera-relative \
+view z and the infinite projection gave adjacent levels one depth in 19 % of the pairs."""
+tier = "quick"
+tags = ["draw-order", "perspective", "britain", "zoom"]
+map = 1
+x = 1480
+y = 1650
+z = 0
+camera = "perspective"
+times = ["afternoon", "night"]
+zoom = 20.0
+
+[[fixture]]
+name = "britain-perspective-zoom-10-draw-order"
+guards = """britain-perspective-zoom-20-draw-order at zoom 10, where 0.16 % of the adjacent tie levels took one depth \
+in the perspective camera."""
+tier = "full"
+tags = ["draw-order", "perspective", "britain", "zoom"]
+map = 1
+x = 1480
+y = 1650
+z = 0
+camera = "perspective"
+times = ["afternoon", "night"]
+zoom = 10.0
+
+[[fixture]]
+name = "britain-perspective-zoom-50-draw-order"
+guards = """britain-perspective-zoom-20-draw-order at the maximum zoom, where 66 % of the adjacent tie levels took \
+one depth in the perspective camera."""
+tier = "full"
+tags = ["draw-order", "perspective", "britain", "zoom"]
+map = 1
+x = 1480
+y = 1650
+z = 0
+camera = "perspective"
+times = ["afternoon", "night"]
+zoom = 50.0
+
+[[fixture]]
 name = "trammel-overview"
 guards = "At maximum zoom the shoreline water keeps the terrain liquid material, and the sea has no camera-centered reflection spokes."
 tier = "full"

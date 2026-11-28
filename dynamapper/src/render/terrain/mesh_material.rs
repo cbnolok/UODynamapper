@@ -167,7 +167,11 @@ pub struct SceneUniform {
     /// player's cave's mouth, see-through; 2 in its backdrop's, which draws the opening black at the far plane; 0 in
     /// the land's own, which draws all but it. Only the land shader reads it. Takes a former `_reserved` slot.
     pub cave_mouth_veil: f32,
-    pub _reserved: Vec2,
+    /// The perspective camera's depth of a logical view z (art/depth.wesl `view_z_depth`): x view z + y, the view z
+    /// from its depth origin, mapped over the range it can show (view/camera/perspective/depth.rs
+    /// `sys_fit_perspective_depth`, which keeps it in every land, art and ground material). The orthographic camera
+    /// leaves it unread. Takes the former `_reserved` slot.
+    pub perspective_depth: Vec2,
     /// How far the land takes the tone of what is outside the player's cave (art/depth.wesl `cave_outside_tone`), 0
     /// not at all, 1 fully (caves.rs `CavesRes::land_outside_dimming`). Only the land shader reads it.
     pub land_outside_dimming: f32,

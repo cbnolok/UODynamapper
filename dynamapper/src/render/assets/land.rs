@@ -1537,7 +1537,7 @@ pub fn sys_setup_terrain_cache(
                         crate::render::view::camera::PlayerCamera::BASE_OFFSET_FROM_PLAYER.length(),
                     client_view_scale: 1.0,
                     cave_mouth_veil: 0.0,
-                    _reserved: Vec2::ZERO,
+                    perspective_depth: Vec2::ZERO,
                     land_outside_dimming: 0.0,
                 },
                 effects_uniform: Default::default(),

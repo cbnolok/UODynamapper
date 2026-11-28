@@ -575,7 +575,7 @@ fn mobile_outline_cross_alpha(page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, u
 
 fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     var out: ArtFragmentOutput;
-    out.depth = view_z_depth(in.logical_view_z);
+    out.depth = view_z_depth(in.logical_view_z, scene.perspective_depth);
 
     let page = art_page(in.uv_b);
     @if(!MOBILE_FRAMES)
@@ -602,7 +602,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             let top_z = round(inst.base_world_y / HEIGHT_SCALE) + f32(cap_height_z);
             out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(
                 vec2<f32>(inst.tile_x + row_shift, inst.tile_y),
-                perspective_cap_priority_z(inst.priority_z_units, top_z), PERSPECTIVE_CAP_TIE_LEVEL), inst.is_wet_flags));
+                perspective_cap_priority_z(inst.priority_z_units, top_z), PERSPECTIVE_CAP_TIE_LEVEL), inst.is_wet_flags),
+                scene.perspective_depth);
         }
     }
     @if(MOBILE_FRAMES) {
@@ -614,7 +615,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
                 mobile_instances[in.instance_index].ground);
             out.depth = view_z_depth(cave_lifted_view_z(mobile_fragment_view_z(in.world_pos,
                 sprite_logical_view_z(inst), ground, ceiling.present != 0u, ceiling.z * HEIGHT_SCALE, ceiling.z),
-                inst.is_wet_flags));
+                inst.is_wet_flags), scene.perspective_depth);
         }
     }
     var uv = in.uv;
@@ -641,7 +642,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     if (sprite_params.pass_mode == PASS_MODE_SHADOW) {
         // Lying on the land of the cell it falls on, half a priority z over its base.
         out.depth = view_z_depth(cave_lifted_view_z(cell_priority_view_z(in.shadow_ground_xz,
-            inst.base_world_y / HEIGHT_SCALE + PROJECTED_SHADOW_PRIORITY_Z_OFFSET), inst.is_wet_flags));
+            inst.base_world_y / HEIGHT_SCALE + PROJECTED_SHADOW_PRIORITY_Z_OFFSET), inst.is_wet_flags),
+            scene.perspective_depth);
         if (effects.enable_art_projected_shadows == 0u || effects.art_projected_shadow_strength <= 0.0001 || sprite_params.render_mode == 1u) {
             discard;
         }
@@ -711,7 +713,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     // The light scene keeps the fragment the opaque pass drew at its pixel (light_scene.wesl). One unfiltered tap
     // breaks a depth tie with an empty texel; an item surface's coverage is its surface's, so its depth decides.
     @if(LIGHT_SCENE) {
-        if (!light_scene_drawn(in.position, out.depth)) {
+        if (!light_scene_drawn(in.position, out.depth, scene.perspective_depth)) {
             discard;
         }
         if (inst.flat_quad < 2u && sprite_page_tap(page,

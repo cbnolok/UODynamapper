@@ -2,11 +2,28 @@
 use bevy::{camera::{CameraProjection, SubCameraView}, math::Vec3A, prelude::*};
 use super::{ORTHO_SIZE_FACTOR, ORTHO_WIDTH_SCALE_FACTOR};
 
+mod depth;
+pub(crate) use depth::sys_fit_perspective_depth;
+#[cfg(test)]
+pub(crate) use depth::{PerspectiveDepth, PerspectiveView};
+
 // Fixed, narrow FOV to mitigate edge fisheye distortion
 const VERTICAL_FOV_RADIANS: f32 = 0.25;
 
+/// The lens, and its depth row fitted to the scene's depth (depth.rs `DepthRow`) once `sys_fit_perspective_depth` has
+/// fitted it; the infinite projection's until then.
 #[derive(Debug, Clone)]
-struct IsometricPerspective(PerspectiveProjection);
+struct IsometricPerspective(PerspectiveProjection, Option<depth::DepthRow>);
+
+impl IsometricPerspective {
+    /// Puts the fitted depth row into the lens's `matrix`: clip z = -constant view z + numerator, over clip w = t.
+    fn fit_depth(&self, matrix: &mut Mat4) {
+        if let Some(row) = self.1 {
+            matrix.z_axis.z = -row.constant;
+            matrix.w_axis.z = row.numerator;
+        }
+    }
+}
 
 pub(super) fn projection() -> Projection {
     Projection::custom(IsometricPerspective(PerspectiveProjection {
@@ -14,7 +31,7 @@ pub(super) fn projection() -> Projection {
         near: 0.1,
         far: 20000.0, // High far plane for high de-zoom
         ..PerspectiveProjection::default()
-    }))
+    }, None))
 }
 
 /// Distance from the camera to its focus at which a world unit there covers as many pixels as in
@@ -28,6 +45,7 @@ impl CameraProjection for IsometricPerspective {
     fn get_clip_from_view(&self) -> Mat4 {
         let mut matrix = self.0.get_clip_from_view();
         matrix.y_axis.y *= ORTHO_WIDTH_SCALE_FACTOR;
+        self.fit_depth(&mut matrix);
         matrix
     }
 
@@ -36,6 +54,7 @@ impl CameraProjection for IsometricPerspective {
         // Scale the lens, not the crop's center offset. This also keeps tiled
         // captures and viewport-to-world picking consistent with the full view.
         matrix.y_axis.y *= ORTHO_WIDTH_SCALE_FACTOR;
+        self.fit_depth(&mut matrix);
         matrix
     }
 
