@@ -1668,8 +1668,9 @@ error and the block-edge excess.
 
   A refinement pass is not worth its complexity. It encodes at UltraFast, then encodes at Fast the blocks whose RMS
   against the frame exceeds 6. That re-encodes 14–48 % of the blocks with alpha and only reaches VeryFast's figures
-  (daemon 1.07 on both frames, dragon 1.46, against VeryFast's 1.07, 1.03 and 1.54). The RIFE in-betweens are made
-  from the stored frames, so they gain with them. The run-time encoder is unchanged.
+  (daemon 1.07 on both frames, dragon 1.46, against VeryFast's 1.07, 1.03 and 1.54). A risk-guided one on a Fast
+  base does not pay either (next section). The RIFE in-betweens are made from the stored frames, so they gain with
+  them. The run-time encoder is unchanged.
 - **A second, fainter effect: the matte removal's fringe.** SPAN's `finish` divides the network's colour by alpha to
   take out the grey matte, so at low alpha the network's small errors become near-white colours. On the daemon's
   stand from the client's frame, 2.9k texels of alpha under 64 have channels above 140 on average (alpha 1–31:
@@ -1679,6 +1680,77 @@ error and the block-edge excess.
     removes them: 4.1k → 0.3k, with the colours of partly covered texels inside that range.
   - The same clamp also removes the dark rim the network draws along the silhouette, so it was not adopted.
   - Clamping only from above is the variant to try if the fringe is wanted gone.
+
+### A risk-guided refinement on a Fast base (2026-11-28)
+
+The user asked for more search only on the blocks likely to come out washed. A scratch prototype tried it after
+Fast became the default (above). Not adopted: it costs 2.4 to 6 times Fast's GPU time per page, and under SPAN alone
+it takes at most 0.04 (4 %) off Fast's error. After the run-time encode, that gain is lost in its noise.
+
+- **The encode.** The page is encoded at Fast or VeryFast. Then the flagged blocks are placed side by side in one
+  image and encoded at Slow, and each keeps the block with the lower alpha-weighted squared error. A block is flagged:
+  - before the base encode when its visible colours lie off one line (`preT`: their RMS distance from the principal
+    axis above T),
+  - after it when the base block's RMS colour error over its visible texels exceeds U (`postU`),
+  - when either holds (`orT_U`) or both (`andT_U`),
+  - or always (`all`).
+
+  On the GPU page encoder it is deterministic: two runs gave the same blocks.
+- **Frames.** The harness of the section above ran on the client's lossless frames of the fix (directions 6 and 7).
+  The Classic giant spider (28, not in the Enhanced client) was added standing and walking, its direction 3, from
+  the Classic frames. The figures differ from the study's table, which used directions 3 and 4. Patch error against
+  SPAN of the client's frame:
+
+  | Encode of the 1x frame | daemon stand | daemon walk | dragon | ettin | ogre | spider stand | spider walk |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | UltraFast | 1.07 | 1.33 | 1.98 | 1.07 | 0.94 | 1.39 | 1.40 |
+  | VeryFast | 0.89 | 0.95 | 1.25 | 1.05 | 0.81 | 1.36 | 1.15 |
+  | Fast | 0.74 | 0.80 | 0.99 | 0.90 | 0.66 | 0.94 | 1.02 |
+  | Slow | 0.73 | 0.80 | 0.96 | 0.90 | 0.66 | 0.94 | 0.99 |
+  | Fast, Slow on pre6 | 0.73 | 0.81 | 0.96 | 0.87 | 0.66 | 0.95 | 0.99 |
+  | Fast, Slow on pre10 | 0.74 | 0.80 | 0.96 | 0.88 | 0.66 | 0.93 | 1.02 |
+  | Fast, Slow on post3 | 0.73 | 0.80 | 0.95 | 0.89 | 0.66 | 0.95 | 0.98 |
+  | Fast, Slow on post5 | 0.74 | 0.80 | 0.96 | 0.88 | 0.66 | 0.96 | 0.99 |
+  | Fast, Slow on or10_5 | 0.73 | 0.80 | 0.95 | 0.88 | 0.66 | 0.95 | 0.99 |
+  | Fast, Slow on all | 0.73 | 0.80 | 0.95 | 0.90 | 0.66 | 0.94 | 0.98 |
+  | VeryFast, Slow on post3 | 0.79 | 0.86 | 0.99 | 0.96 | 0.72 | 0.98 | 1.02 |
+  | VeryFast, Slow on all | 0.73 | 0.80 | 0.97 | 0.90 | 0.66 | 0.95 | 0.99 |
+
+  The figures are for SPAN alone, without the run-time encode: the pack encode's own effect.
+- **After the run-time UltraFast encode** (what is drawn by default) the order among Fast and above is noise:
+  - Fast gives 0.78, 0.86, 1.14, 0.93, 0.68, 1.22 and 1.42, Slow 0.77, 0.86, 1.10, 0.96, 0.68, 1.22 and 1.38. The
+    refined variants stay within 0.05 of Fast either way, the dragon's gain the largest.
+  - On the bottom 48 rows of the 2x silhouette (the hooves), Slow is worse than Fast on the daemon's stand (1.23
+    against 1.14). The dragon gives UltraFast 1.95 and every profile from Fast up 2.57.
+  - No variant is at least as good as Fast on every body over both the whole frame and the hooves. The nearest are
+    pre10, 0.02 and 0.04 worse on the daemon's hooves, and post5, 0.01 worse on two whole frames.
+- **Pages.** 32 pages of the Enhanced package (111.6 Mpx, from a raw pack), on the GPU, sized in the fields layout
+  with Zstd 17. "Flagged" is a share of the 2.66 M blocks that are not one colour, "replaced" a share of those:
+
+  | Encode | s/page | Size | RGB PSNR | Flagged | Replaced |
+  |---|---:|---:|---:|---:|---:|
+  | UltraFast | 0.006 | 28.29 MiB | 32.37 dB | | |
+  | VeryFast | 0.031 | 30.05 MiB | 33.54 dB | | |
+  | Fast | 0.050 | 32.46 MiB | 34.05 dB | | |
+  | Slow | 0.246 | 32.87 MiB | 34.19 dB | | |
+  | Fast, Slow on pre6 | 0.120 | 32.60 MiB | 34.17 dB | 23.7 % | 7.2 % |
+  | Fast, Slow on post3 | 0.182 | 32.64 MiB | 34.18 dB | 50.8 % | 8.7 % |
+  | Fast, Slow on post5 | 0.136 | 32.56 MiB | 34.15 dB | 30.8 % | 4.0 % |
+  | Fast, Slow on or10_5 | 0.144 | 32.57 MiB | 34.16 dB | 33.9 % | 5.4 % |
+  | Fast, Slow on all | 0.300 | 32.81 MiB | 34.19 dB | 100 % | 17.8 % |
+  | VeryFast, Slow on post3 | 0.177 | 31.37 MiB | 34.12 dB | 56.0 % | 18.6 % |
+  | VeryFast, Slow on post5 | 0.125 | 30.65 MiB | 33.99 dB | 34.3 % | 8.2 % |
+  | VeryFast, Slow on all | 0.280 | 32.80 MiB | 34.19 dB | 100 % | 40.8 % |
+
+  Over the 2473 pages of an Enhanced pack, pre6 would add about 170 s of GPU encode and 0.4 % of bytes, post3 about
+  330 s and 0.6 %. The PSNR gain, 0.1 dB, is a quarter of Fast's over VeryFast. A VeryFast base saves bytes but stays
+  above Fast unless it refines every block.
+- **The CPU fallback** was tried the same way on 32 pages: the packers' CPU encode (AnalyticalWide), then the encoder
+  with every mode on the flagged blocks.
+  - pre8 flagged 15.5 % of the blocks and replaced 5.1 %, for +0.45 dB and 1.6 % more bytes, at 8.5 times the time
+    (1.05 → 8.91 s).
+  - The every-mode encode alone gives twice the CPU encode's error on the frames. Only the per-block choice of the
+    better of the two gains, by 3–10 % at 1x.
 
 ## Ground, collision and draw order of a walking body (2026-11-22)
 
