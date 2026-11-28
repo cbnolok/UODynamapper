@@ -14,6 +14,7 @@
 //! `MultiCollection.uop` with only `housing.bin` replaced, or as KDL text ([`HousingPieces::to_kdl_string`],
 //! schema in `housing/kdl_text.rs`).
 
+pub mod classic_tables;
 mod kdl_text;
 mod validation;
 

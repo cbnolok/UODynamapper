@@ -82,9 +82,31 @@
   folder has the facet's `facetNN.mul` (with `radarcol.mul` and `tiledata.mul`), the
   edited tile is re-rendered into a copy in `-o`, as are the tiles left of and above it
   when its land z changed. Only those rows change; the pixels touched are reported.
-- `mul-convert extract|pack`: maps go through the typed map writer (4,096 blocks per UOP
-  entry and the trailing block, as shipped); `pack --uop-template-dir` keeps the layout of
-  the shipped packages, so an unchanged map packs back byte for byte.
+- `mul-convert extract|pack <directory> [--output-dir <directory>]`: convert the art,
+  gump, sound, multi, and map files found in the directory. Multi extraction writes a
+  High Seas `multi.mul` / `multiidx.mul` pair and the loose `housing.bin` when present.
+  Packing reads `housing.bin` beside the MUL pair and accepts both legacy and High Seas
+  MUL records. Use `--multi-layout legacy|high-seas` to choose the record size explicitly.
+  `pack --uop-template-dir <original UOP directory>` keeps map layout, original gump
+  path aliases, and multi data without a MUL equivalent, including part string tags.
+- `housing export <MultiCollection.uop|housing.bin> <directory>`: generate the seven
+  Classic housing tables and `housing-extra.kdl` from the binary catalog. The tables
+  use the catalog's row and slot assignments.
+- `housing pack <directory> <housing.bin>`: rebuild the binary from the seven tables.
+  Add `--base <MultiCollection.uop>` and give a UOP output path to replace `housing.bin`
+  in a copy of the package, preserving the other entries.
+
+Edit ordinary rows in the generated `.txt` files. The companion keeps values that
+the table columns cannot express, including some tooltip IDs and exceptional slot
+lists. For example, `table 1 { row category=0 tooltip=1021826; }` assigns the first
+stairs row its localized tooltip. The file starts with `version 1`. Row keys use
+the category and style from the text table, and style defaults to zero. If a row
+with companion data is deleted or renumbered, update its companion key too.
+The ordered recipes in the companion use `column` for a value read from the text row
+and `slot` for a binary-only slot and ID. Clearing a text slot also clears its shadowed
+duplicates. The text row order becomes the order of the records in the rebuilt catalog.
+The seven tables can also be packed by themselves, with missing tooltip IDs set to
+zero. `suppinfo.txt` and the multi geometry are separate client data.
 
 Supported animation sources:
 

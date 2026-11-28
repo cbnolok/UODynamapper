@@ -28,6 +28,7 @@ use std::path::Path;
 use color_eyre::eyre::{self, WrapErr};
 use uot_kdl::ast::{Literal, Node, SpannedNode, Value};
 use uot_kdl::span::LineSpan;
+use uot_kdl::strict::NodeSchema;
 
 use super::{housing_tile_type_name, HousingPiece, HousingPieces, HousingSlot, HousingSlotList, HousingTileType};
 
@@ -40,6 +41,16 @@ const MASK_PROPERTY: &str = "mask";
 const TOOLTIP_PROPERTY: &str = "tooltip";
 const TILE_TYPE_PROPERTIES: [&str; 1] = [NAME_PROPERTY];
 const PIECE_PROPERTIES: [&str; 4] = [CATEGORY_PROPERTY, GROUP_PROPERTY, MASK_PROPERTY, TOOLTIP_PROPERTY];
+pub(super) const PIECE_SCHEMA: NodeSchema = NodeSchema {
+    name: PIECE_NODE,
+    properties: &PIECE_PROPERTIES,
+    children: &[NodeSchema::leaf("solid", &[]), NodeSchema::leaf("multi", &[]), NodeSchema::leaf("window", &[])],
+};
+pub(super) const TILE_TYPE_SCHEMA: NodeSchema = NodeSchema {
+    name: TILE_TYPE_NODE,
+    properties: &TILE_TYPE_PROPERTIES,
+    children: &[PIECE_SCHEMA],
+};
 /// Name given to the KDL parser for its diagnostics.
 const KDL_SOURCE_NAME: &str = "housing.kdl";
 const INDENT: &str = "    ";
@@ -57,20 +68,7 @@ impl HousingPieces {
     pub fn to_kdl_string(&self) -> String {
         let mut text = String::from(KDL_HEADER);
         for entry in &self.tile_types {
-            text.push_str(TILE_TYPE_NODE);
-            write!(text, " {}", entry.tile_type).unwrap();
-            if let Some(name) = housing_tile_type_name(entry.tile_type) {
-                write!(text, " {NAME_PROPERTY}=\"{name}\"").unwrap();
-            }
-            if entry.pieces.is_empty() {
-                text.push('\n');
-                continue;
-            }
-            text.push_str(" {\n");
-            for piece in &entry.pieces {
-                write_piece(&mut text, piece);
-            }
-            text.push_str("}\n");
+            write_tile_type(&mut text, entry, "");
         }
         text
     }
@@ -82,10 +80,7 @@ impl HousingPieces {
         let tile_types = document
             .nodes
             .iter()
-            .map(|node| {
-                expect_node_name(node, TILE_TYPE_NODE)?;
-                parse_tile_type(node)
-            })
+            .map(parse_tile_type)
             .collect::<eyre::Result<_>>()?;
         Ok(Self { tile_types })
     }
@@ -104,8 +99,25 @@ impl HousingPieces {
     }
 }
 
-fn write_piece(text: &mut String, piece: &HousingPiece) {
-    write!(text, "{INDENT}{PIECE_NODE} {CATEGORY_PROPERTY}={}", piece.category).unwrap();
+pub(super) fn write_tile_type(text: &mut String, entry: &HousingTileType, indent: &str) {
+    write!(text, "{indent}{TILE_TYPE_NODE} {}", entry.tile_type).unwrap();
+    if let Some(name) = housing_tile_type_name(entry.tile_type) {
+        write!(text, " {NAME_PROPERTY}=\"{name}\"").unwrap();
+    }
+    if entry.pieces.is_empty() {
+        text.push('\n');
+        return;
+    }
+    text.push_str(" {\n");
+    let piece_indent = format!("{indent}{INDENT}");
+    for piece in &entry.pieces {
+        write_piece(text, piece, &piece_indent);
+    }
+    writeln!(text, "{indent}}}").unwrap();
+}
+
+pub(super) fn write_piece(text: &mut String, piece: &HousingPiece, indent: &str) {
+    write!(text, "{indent}{PIECE_NODE} {CATEGORY_PROPERTY}={}", piece.category).unwrap();
     if piece.group != 0 {
         write!(text, " {GROUP_PROPERTY}={}", piece.group).unwrap();
     }
@@ -120,16 +132,17 @@ fn write_piece(text: &mut String, piece: &HousingPiece) {
     }
     text.push_str(" {\n");
     for list in lists {
-        write!(text, "{INDENT}{INDENT}{}", list.name()).unwrap();
+        write!(text, "{indent}{INDENT}{}", list.name()).unwrap();
         for slot in piece.slots(list) {
             write!(text, " {} {:#06X}", slot.slot, slot.id).unwrap();
         }
         text.push('\n');
     }
-    writeln!(text, "{INDENT}}}").unwrap();
+    writeln!(text, "{indent}}}").unwrap();
 }
 
-fn parse_tile_type(node: &SpannedNode<LineSpan>) -> eyre::Result<HousingTileType> {
+pub(super) fn parse_tile_type(node: &SpannedNode<LineSpan>) -> eyre::Result<HousingTileType> {
+    expect_node_name(node, TILE_TYPE_NODE)?;
     check_properties(node, &TILE_TYPE_PROPERTIES)?;
     let [tile_type] = arguments::<1>(node)?;
     let tile_type = value_u32(tile_type, "tile type")?;
@@ -149,15 +162,13 @@ fn parse_tile_type(node: &SpannedNode<LineSpan>) -> eyre::Result<HousingTileType
     }
     let pieces = node
         .children()
-        .map(|child| {
-            expect_node_name(child, PIECE_NODE)?;
-            parse_piece(child)
-        })
+        .map(parse_piece)
         .collect::<eyre::Result<_>>()?;
     Ok(HousingTileType { tile_type, pieces })
 }
 
-fn parse_piece(node: &SpannedNode<LineSpan>) -> eyre::Result<HousingPiece> {
+pub(super) fn parse_piece(node: &SpannedNode<LineSpan>) -> eyre::Result<HousingPiece> {
+    expect_node_name(node, PIECE_NODE)?;
     check_properties(node, &PIECE_PROPERTIES)?;
     arguments::<0>(node)?;
     let required = |name: &str| {
@@ -217,7 +228,7 @@ fn expect_node_name(node: &SpannedNode<LineSpan>, expected: &str) -> eyre::Resul
     reject_type_name(node)
 }
 
-fn reject_type_name(node: &Node<LineSpan>) -> eyre::Result<()> {
+pub(super) fn reject_type_name(node: &Node<LineSpan>) -> eyre::Result<()> {
     match &node.type_name {
         Some(type_name) => Err(error_at(type_name.span(), "type annotations are not supported")),
         None => Ok(()),
@@ -252,7 +263,7 @@ fn property<'a>(node: &'a Node<LineSpan>, name: &str) -> Option<&'a Value<LineSp
     node.properties.iter().find(|(key, _)| key.as_ref() == name).map(|(_, value)| value)
 }
 
-fn value_u32(value: &Value<LineSpan>, field: &str) -> eyre::Result<u32> {
+pub(super) fn value_u32(value: &Value<LineSpan>, field: &str) -> eyre::Result<u32> {
     let span = value.literal.span();
     if let Some(type_name) = &value.type_name {
         return Err(error_at(type_name.span(), "type annotations are not supported"));

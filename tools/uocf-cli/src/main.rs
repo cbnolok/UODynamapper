@@ -6,6 +6,7 @@ mod classicanim;
 mod exe;
 mod facet;
 mod facet_convert;
+mod housing;
 mod hues;
 mod image_census;
 mod legacy_mul;
@@ -107,6 +108,9 @@ enum Commands {
     /// UO Legacy MUL/UOP format converter.
     #[command(subcommand)]
     MulConvert(mul_convert::MulConvertCmd),
+    /// Convert housing.bin to Classic house tables with a KDL companion and rebuild it from those files.
+    #[command(subcommand)]
+    Housing(housing::HousingCmd),
     /// Classic hues.mul <-> Enhanced Client Hues.uop converter.
     #[command(subcommand)]
     Hues(hues::HuesCmd),
@@ -208,6 +212,7 @@ fn main() -> eyre::Result<()> {
         Commands::Audio(cmd) => audio::run(cmd)?,
         Commands::Multimap(cmd) => multimap::run(cmd)?,
         Commands::MulConvert(cmd) => mul_convert::run(cmd)?,
+        Commands::Housing(cmd) => housing::run(cmd)?,
         Commands::Hues(cmd) => hues::run(cmd)?,
         Commands::Facet(cmd) => facet::run(cmd)?,
         Commands::Exe(cmd) => exe::run(cmd)?,
