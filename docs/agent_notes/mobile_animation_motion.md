@@ -1358,8 +1358,8 @@ contrast's are below.
 - The ogre takes a stitch-like dotted line at the neck seam of its art.
 - The humans, elves and gargoyles (400-403, 605-606, 666-667) have been looked at with B only (below).
 - Not ours: on SPAN 2x the daemon's hoof bottoms show pale patches with straight edges, with or without A or B. They
-  are the packaged frames' BC7 ("Pale patches on the hooves at SPAN 2x" below); the pale fringe that went with them
-  is fixed ("The pale fringe at SPAN 2x, fixed").
+  are the packaged frames' BC7, which the packers' Fast encode roughly halves on a repack ("Pale patches on the
+  hooves at SPAN 2x" below); the pale fringe that went with them is fixed ("The pale fringe at SPAN 2x, fixed").
 
 **KR-like and UOD-Painterly** draw the Enhanced frames with the same filter: the same lines on the daemon, as coherent
   at 1x and 2x (`kr-painterly-daemon-1x.png`, `-2x.png`). The taps beyond the 3x3 window are read by the nearest
@@ -1785,6 +1785,17 @@ against the fix on dev's assets: the `mobiles*` fixtures in the four styles, 54 
 daemon's hooves at zoom 0.25) changes by 1.4–1.6 % in every style; `mobiles-span-upscaled` by 0.15 % (Classic,
 cc/cc), 0.34 % (Classic, ec/ec) and 0.38 % (Enhanced). On the Classic frames the change is the dark outline's
 fringe, now as crisp as the 1x art's. The quick tier: 90 identical, 21 within (1–2 levels), none changed.
+
+**Cost.** `upscale::tests::benchmark` (Radeon 880M, dev's test binary and the fix's alternated twice): the finish
+pass goes from 0.011–0.014 to 0.015–0.017 ms on a 48x40 frame, 0.030–0.034 to 0.035–0.037 on 80x85, 0.057–0.063 to
+0.082–0.084 on 128x128 and 0.223–0.249 to 0.330–0.341 on 256x256, against a network of 0.8 to 33 ms: under 0.5 % of
+an upscale. The prepare pass is unchanged. The crowd (32 humans and daemons at zoom 0.5, SPAN always, Enhanced, the
+shipped filters, 5 rounds of 8 s, one launch each): dev 19.23 ms of gfx a frame (median, 18.67–20.05), the fix 18.60
+(18.58–18.68), within the launches' noise.
+
+Media (`mobile-edges/media/` in the scratch folder): `p1-hoof-4x.png`, the daemon's hooves as drawn, dev | fixed,
+nearest-zoomed 4x; `p1-daemon-walk-span2x-dev-left-fix-right.mp4`, the daemon walking at zoom 0.25 on SPAN 2x
+frames, dev | fixed, x264 yuv444p qp 0.
 
 ### A risk-guided refinement on a Fast base (2026-11-28)
 

@@ -1272,7 +1272,7 @@ name = "mobiles-span-enhanced-edges"
 guards = """The Enhanced daemon's (9) SPAN 2x frames at zoom 0.25 with the Always upscale (map 1, west of Yew), its \
 hooves on grass: no pale fringe just outside the silhouette, where the matte removal divided the network's small \
 errors by a low alpha, nor faint pale rectangles from the alpha the packaged BC7 frames leak around it, and the \
-dark rim the network draws along the silhouette kept (shaders/upscale/pixel.wgsl)."""
+dark rim the network draws along the silhouette kept (shaders/upscale/pixel.wgsl, b4c05cac)."""
 tier = "full"
 tags = ["mobiles", "upscale"]
 tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
