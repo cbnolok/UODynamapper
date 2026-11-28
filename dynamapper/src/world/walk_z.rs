@@ -5,10 +5,12 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use udd_assets::map_metadata::MapZBounds;
 use udd_assets::tilemeta::TileMetaPackage;
 use udd_container::UddpReader;
 use uocf::classic::map::MapSizeCells;
 use uocf::enhanced::tileart::TaeFlag;
+use uocf::world_z::{CLIENT_FILE_Z_MAX, CLIENT_FILE_Z_MIN};
 use crate::render::terrain::MAP_STORAGE_BLOCK_TILE_DIM;
 use crate::world::maps::{package_chunk_cell, read_package_chunk_land};
 use crate::world::statics::LazyStaticsStore;
@@ -16,12 +18,25 @@ use crate::world::statics::LazyStaticsStore;
 /// The height over which an object blocks the walker standing below it, and the gap a floor needs under the next one
 /// (ClassicUO `DEFAULT_BLOCK_HEIGHT`).
 const BLOCK_HEIGHT: i32 = 16;
+/// The tallest object of the tile data (its `i8` height).
+const TALLEST_OBJECT: i32 = i8::MAX as i32;
 /// How far above its cell's floor a walker steps up (ClassicUO `CalculateMinMaxZ`, `maxZ += 2`).
 const STEP_UP_Z: i32 = 2;
-/// The z of no floor, below every object.
-const NO_Z: i32 = -128;
-/// The z of the ceiling closing the list, above every object (ClassicUO's object at 128).
-const CEILING_Z: i32 = 128;
+/// The z of no floor on a map of the z band `band` (`MapPlane::z_band`). Within the client files' z it is ClassicUO's
+/// -128, their lowest z, so a floor at -128 counts as none as in the client; a map reaching lower takes one below its
+/// lowest z, under every object.
+fn no_z(band: MapZBounds) -> i32 {
+    let lowest = i32::from(band.min);
+    if lowest < i32::from(CLIENT_FILE_Z_MIN) { lowest - 1 } else { lowest }
+}
+
+/// The z of the ceiling closing the list on a map of the z band `band`. Within the client files' z it is ClassicUO's
+/// object at 128, one over their highest z, which leaves no room on a floor above 112 as in the client; a map reaching
+/// higher takes one a walker's room over the tallest object standing at its highest z, so every floor has headroom.
+fn ceiling_z(band: MapZBounds) -> i32 {
+    let highest = i32::from(band.max);
+    if highest > i32::from(CLIENT_FILE_Z_MAX) { highest + TALLEST_OBJECT + BLOCK_HEIGHT } else { highest + 1 }
+}
 /// No floor chosen yet: farther from the walker than any z.
 const NO_DISTANCE: i32 = i32::MAX;
 /// The land tiles the client leaves out of the walk (ClassicUO: the void and no-draw tiles 0x1AE ..= 0x1B5, beside
@@ -86,6 +101,10 @@ pub trait WalkCells {
     fn land(&mut self, x: i32, y: i32) -> Option<WalkLand>;
     /// The statics of a cell, appended to `out`.
     fn statics(&mut self, x: i32, y: i32, out: &mut Vec<WalkStatic>);
+    /// The map's z band (`MapPlane::z_band`), which every object lies within.
+    fn z_band(&self) -> MapZBounds {
+        MapZBounds::CLIENT_FILES
+    }
 }
 
 /// An object a walker meets: something that blocks or holds it (`blocks`), and whether it is a floor (`surface`) or
@@ -149,7 +168,7 @@ fn min_max_z(cells: &mut impl WalkCells, x: i32, y: i32, z: i32, direction: u8, 
     -> (i32, i32) {
     let (dx, dy) = DIRECTION_OFFSETS[usize::from((direction ^ 4) & 7)];
     let objects = cell_objects(cells, x + dx, y + dy, statics);
-    let (mut min_z, mut max_z) = (NO_Z, z);
+    let (mut min_z, mut max_z) = (no_z(cells.z_band()), z);
     if objects.is_empty() {
         return (min_z, max_z);
     }
@@ -184,17 +203,18 @@ pub fn walk_z(cells: &mut impl WalkCells, x: i32, y: i32, z: i32, direction: u8)
         return None;
     }
     objects.sort_by_key(|object| (object.z, object.height));
+    let (no_z, ceiling_z) = (no_z(cells.z_band()), ceiling_z(cells.z_band()));
     objects.push(PathObject {
         blocks: true,
         surface: false,
         bridge: false,
-        z: CEILING_Z,
-        average_z: CEILING_Z,
-        height: CEILING_Z,
+        z: ceiling_z,
+        average_z: ceiling_z,
+        height: ceiling_z,
         land: None,
     });
     let z = z.max(min_z);
-    let (mut result, mut nearest, mut current_z) = (NO_Z, NO_DISTANCE, NO_Z);
+    let (mut result, mut nearest, mut current_z) = (no_z, NO_DISTANCE, no_z);
     for (index, object) in objects.iter().enumerate() {
         if !object.blocks {
             continue;
@@ -218,7 +238,7 @@ pub fn walk_z(cells: &mut impl WalkCells, x: i32, y: i32, z: i32, direction: u8)
         min_z = min_z.max(object.average_z);
         current_z = current_z.max(object.average_z);
     }
-    (result != NO_Z).then_some(result)
+    (result != no_z).then_some(result)
 }
 
 /// The cell `direction` steps to from (`x`, `y`).
@@ -282,15 +302,16 @@ pub fn nearest_floor_z(cells: &mut impl WalkCells, x: i32, y: i32, z: i32) -> Op
 pub struct MapWalkCells<'a> {
     package: Arc<UddpReader>,
     size: MapSizeCells,
-    chunks: HashMap<u32, Option<Vec<(u16, i8)>>>,
+    z_band: MapZBounds,
+    chunks: HashMap<u32, Option<Vec<(u16, i16)>>>,
     statics: &'a mut LazyStaticsStore,
     tilemeta: &'a TileMetaPackage,
 }
 
 impl<'a> MapWalkCells<'a> {
-    pub fn new(package: Arc<UddpReader>, size: MapSizeCells, statics: &'a mut LazyStaticsStore,
+    pub fn new(package: Arc<UddpReader>, size: MapSizeCells, z_band: MapZBounds, statics: &'a mut LazyStaticsStore,
         tilemeta: &'a TileMetaPackage) -> Self {
-        Self { package, size, chunks: HashMap::new(), statics, tilemeta }
+        Self { package, size, z_band, chunks: HashMap::new(), statics, tilemeta }
     }
 
     fn land_cell(&mut self, x: i32, y: i32) -> Option<(u16, i32)> {
@@ -302,6 +323,10 @@ impl<'a> MapWalkCells<'a> {
 }
 
 impl WalkCells for MapWalkCells<'_> {
+    fn z_band(&self) -> MapZBounds {
+        self.z_band
+    }
+
     fn land(&mut self, x: i32, y: i32) -> Option<WalkLand> {
         let (tile, z) = self.land_cell(x, y)?;
         // A corner off the map takes the cell's own z.
@@ -325,7 +350,7 @@ impl WalkCells for MapWalkCells<'_> {
         out.extend(tiles.iter()
             .filter(|tile| u32::from(tile.x_offset()) == cell_x && u32::from(tile.y_offset()) == cell_y)
             .filter_map(|tile| tilemeta.item_tile(u32::from(tile.graphic)).map(|meta| WalkStatic {
-                z: i32::from(tile.z),
+                z: i32::from(tile.z()),
                 height: i32::from(meta.height),
                 flags: meta.flags,
             })));
@@ -343,6 +368,8 @@ mod tests {
     struct Cells {
         land: HashMap<(i32, i32), i32>,
         statics: HashMap<(i32, i32), Vec<WalkStatic>>,
+        /// The map's z band; `None`, the client files'.
+        z_band: Option<MapZBounds>,
     }
 
     impl Cells {
@@ -371,6 +398,10 @@ mod tests {
         fn statics(&mut self, x: i32, y: i32, out: &mut Vec<WalkStatic>) {
             out.extend(self.statics.get(&(x, y)).into_iter().flatten().copied());
         }
+
+        fn z_band(&self) -> MapZBounds {
+            self.z_band.unwrap_or(MapZBounds::CLIENT_FILES)
+        }
     }
 
     fn floor(z: i32, height: i32) -> WalkStatic {
@@ -380,6 +411,20 @@ mod tests {
     #[test]
     fn a_walker_follows_flat_land() {
         assert_eq!(walk_z(&mut Cells::flat(5), 1, 0, 5, EAST), Some(5));
+    }
+
+    #[test]
+    fn a_walker_walks_over_and_under_the_client_files_z_on_a_wider_map() {
+        const TOWER_TOP: i32 = 300;
+        const PIT_FLOOR: i32 = -400;
+        let wide = MapZBounds { min: PIT_FLOOR as i16, max: TOWER_TOP as i16 };
+        for z in [TOWER_TOP, PIT_FLOOR] {
+            let mut cells = Cells { z_band: Some(wide), ..Cells::flat(z) };
+            assert_eq!(walk_z(&mut cells, 1, 0, z, EAST), Some(z), "z {z}");
+            assert_eq!(nearest_floor_z(&mut cells, 1, 0, z), Some(z), "z {z}");
+        }
+        // Within the client files' z band the ceiling at 128 closes the cell over the tower top.
+        assert_eq!(walk_z(&mut Cells::flat(TOWER_TOP), 1, 0, TOWER_TOP, EAST), None);
     }
 
     #[test]

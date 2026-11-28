@@ -5,6 +5,7 @@ use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::Arc;
 use uocf::classic::statics::{PackedStaticTile, StaticTile};
+use uocf::world_z::world_z;
 use udd_assets::map_metadata::read_statics_package_metadata;
 use udd_container::UddpReader;
 
@@ -169,16 +170,13 @@ impl LazyStaticsStore {
                 ));
             }
 
+            let tile = checked_package_static_z(tile)?;
             let local_block_x = (tile.x_offset / 8) as u32;
             let local_block_y = (tile.y_offset / 8) as u32;
             let block_slot = (local_block_x * PACKAGE_CHUNK_BLOCK_DIM + local_block_y) as usize;
-            per_block_tiles[block_slot].push(PackedStaticTile {
-                graphic: route_static_graphic(self.item_routes.as_deref(), &self.item_route_areas, tile.graphic,
-                    chunk_tile_x + u32::from(tile.x_offset), chunk_tile_y + u32::from(tile.y_offset)),
-                xy_packed: (tile.x_offset & 0x07) | ((tile.y_offset & 0x07) << 3),
-                z: tile.z,
-                hue: tile.hue,
-            });
+            let graphic = route_static_graphic(self.item_routes.as_deref(), &self.item_route_areas, tile.graphic,
+                chunk_tile_x + u32::from(tile.x_offset), chunk_tile_y + u32::from(tile.y_offset));
+            per_block_tiles[block_slot].push(PackedStaticTile::new(graphic, tile.x_offset, tile.y_offset, tile.z, tile.hue));
         }
 
         for local_block_x in 0..PACKAGE_CHUNK_BLOCK_DIM {
@@ -211,7 +209,13 @@ pub fn read_package_chunk_statics(package: &UddpReader, chunk_index: u32) -> eyr
         return Err(eyre::eyre!("invalid statics chunk size {}", bytes.len()));
     }
     // A borrowed chunk may be unaligned: the statics are read from their bytes.
-    Ok(bytes.chunks_exact(TILE_BYTES).map(bytemuck::pod_read_unaligned).collect())
+    bytes.chunks_exact(TILE_BYTES).map(|tile| checked_package_static_z(bytemuck::pod_read_unaligned(tile))).collect()
+}
+
+/// `tile`, or an error when its z lies outside the world's range (`uocf::world_z`).
+fn checked_package_static_z(tile: StaticTile) -> eyre::Result<StaticTile> {
+    world_z(tile.z.into()).map_err(|error| eyre::eyre!("static {:#06x} in a statics chunk: {error}", tile.graphic))?;
+    Ok(tile)
 }
 
 /// The graphic a static at the tile `x`, `y` draws under `item_routes`: their inside table where `areas` (the

@@ -97,7 +97,7 @@ pub fn sys_render_teleport_dialog(
                 if let (Ok(x), Ok(y), Ok(z), Ok(m)) = (
                     state.x.parse::<u16>(),
                     state.y.parse::<u16>(),
-                    state.z.parse::<i8>(),
+                    state.z.parse::<i16>(),
                     state.m.parse::<u8>(),
                 ) {
                     if let Ok((mut player, mut transform)) = player_q.single_mut() {

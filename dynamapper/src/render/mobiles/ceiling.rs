@@ -115,17 +115,17 @@ mod tests {
     const TRANSPARENT_ROOF: u64 = TaeFlag::Roof.bits() | TaeFlag::Transparent.bits();
 
     #[derive(Default)]
-    struct Cells(HashMap<(i32, i32), Vec<(u64, i8)>>);
+    struct Cells(HashMap<(i32, i32), Vec<(u64, i16)>>);
 
     impl Cells {
-        fn with(mut self, x: i32, y: i32, flags: u64, z: i8) -> Self {
+        fn with(mut self, x: i32, y: i32, flags: u64, z: i16) -> Self {
             self.0.entry((x, y)).or_default().push((flags, z));
             self
         }
     }
 
     impl ZViewCells for Cells {
-        fn objects(&self, x: i32, y: i32) -> &[(u64, i8)] {
+        fn objects(&self, x: i32, y: i32) -> &[(u64, i16)] {
             self.0.get(&(x, y)).map_or(&[], Vec::as_slice)
         }
     }

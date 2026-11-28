@@ -11,6 +11,7 @@ use crate::settings::LandTextureSource;
 use crate::world::coords::{UOVec4, UO_Z_TO_WORLD_SCALE};
 use bevy::{prelude::*, window::PrimaryWindow};
 use std::collections::HashMap;
+use udd_assets::map_metadata::MapZBounds;
 use uocf::classic::map::{MapCell, MapCellCoords};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -28,7 +29,7 @@ pub(crate) struct TerrainCursor {
 struct Grid { origin: UVec2, span: u32, step: u32 }
 #[derive(PartialEq)]
 struct Signature {
-    pointer: Vec2, view: Mat4, clip: Mat4, viewport: UVec4, map: u8,
+    pointer: Vec2, view: Mat4, clip: Mat4, viewport: UVec4, map: u8, z_band: MapZBounds,
     revision: u64, land_source: Option<LandTextureSource>, submitted: bool, grids: Vec<Grid>,
 }
 
@@ -56,6 +57,7 @@ fn update_terrain_cursor(
         let pointer = effective_cursor_position(windows.single().ok()?, pointer.as_deref())?;
         let (camera, transform) = cameras.single().ok()?;
         let map = players.single().ok()?.current_pos?.m;
+        let z_band = maps.0.get(usize::from(map))?.as_ref()?.z_band();
         let viewport = camera.physical_viewport_rect()?;
         let scale = camera.target_scaling_factor()?;
         if !viewport.contains((pointer * scale).floor().as_uvec2()) { return None; }
@@ -67,7 +69,7 @@ fn update_terrain_cursor(
         let submitted = !atlas.has_pending_uploads() && telemetry.pending_ops == 0
             && telemetry.submitted_metadata_revision == atlas.content_revision;
         let signature = Signature { pointer, view: transform.to_matrix(), clip: camera.clip_from_view(),
-            viewport: UVec4::new(viewport.min.x, viewport.min.y, viewport.width(), viewport.height()), map,
+            viewport: UVec4::new(viewport.min.x, viewport.min.y, viewport.width(), viewport.height()), map, z_band,
             revision: atlas.content_revision, land_source: land_textures.as_deref().map(LandTextureCache::preferred_source),
             submitted, grids };
         Some((signature, cursor_ray(camera, transform, pointer)?, transform.back().as_vec3()))
@@ -85,10 +87,10 @@ fn update_terrain_cursor(
             let mode = (packed.g >> 8) & 15;
             let ec = land.and_then(|land| land.routed_enhanced_land(u32::from(packed.r)));
             let ec_present = mode == 2 && ec.is_some_and(|(p, id)| p.present_slot(id).is_some_and(|slot| slot.width != 0 && slot.height != 0));
-            Some(TerrainSample { height: f32::from(((packed.g & 255) as i16 - 128) as i8) * UO_Z_TO_WORLD_SCALE,
+            Some(TerrainSample { height: f32::from(packed.land_z()) * UO_Z_TO_WORLD_SCALE,
                 ec_present, liquid: ((packed.g >> 12) & 4) != 0 })
         };
-        trace_grids(ray, back.xz(), &signature.grids, &read).and_then(|world_position| {
+        trace_grids(ray, back.xz(), signature.z_band, &signature.grids, &read).and_then(|world_position| {
             let clip = signature.clip * signature.view.inverse() * world_position.extend(1.0);
             if !clip.is_finite() || clip.w <= 0.0 || !(0.0..=1.0).contains(&(clip.z / clip.w)) { return None; }
             let cell = world_position.xz().floor();
@@ -190,16 +192,19 @@ fn triangle_hit(ray: Ray3d, [a, b, c]: [Vec3; 3]) -> Option<f64> {
     (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t >= 0.0).then_some(t)
 }
 
-fn trace_grids(ray: Ray3d, back: Vec2, grids: &[Grid], read: &impl Fn(IVec2) -> Option<TerrainSample>) -> Option<Vec3> {
+/// The nearest point where `ray` meets the land of `grids`, `read` giving its cells, all within the map's z band
+/// `z_band` (`MapPlane::z_band`).
+fn trace_grids(ray: Ray3d, back: Vec2, z_band: MapZBounds, grids: &[Grid], read: &impl Fn(IVec2) -> Option<TerrainSample>)
+    -> Option<Vec3> {
     let mut vertices = HashMap::<IVec2, Option<Vec3>>::new();
     let mut nearest = f64::INFINITY;
     for grid in grids {
         let origin = grid.origin.as_vec2();
         // Every rendered vertex stays in this signed-Z band, including bank
         // easing and its quarter-cell lateral bevel. Restrict work to the ray.
-        let min = Vec3::new(origin.x - 0.25, f32::from(i8::MIN) * UO_Z_TO_WORLD_SCALE - 0.15, origin.y - 0.25);
+        let min = Vec3::new(origin.x - 0.25, f32::from(z_band.min) * UO_Z_TO_WORLD_SCALE - 0.15, origin.y - 0.25);
         let max = Vec3::new(origin.x + grid.span as f32 + 0.25,
-            f32::from(i8::MAX) * UO_Z_TO_WORLD_SCALE + 0.15, origin.y + grid.span as f32 + 0.25);
+            f32::from(z_band.max) * UO_Z_TO_WORLD_SCALE + 0.15, origin.y + grid.span as f32 + 0.25);
         let Some((near, far)) = ray_box(ray, min, max) else { continue; };
         if f64::from(near) > nearest { continue; }
         let start = ray.get_point(near).xz(); let end = ray.get_point(far).xz();

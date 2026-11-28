@@ -113,7 +113,7 @@ impl LightCoverRule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CoverStatic {
     pub flags: u64,
-    pub z: i8,
+    pub z: i16,
 }
 
 /// The cell whose statics can cover a light on (`tile_x`, `tile_y`): the diagonal neighbour toward the camera.
@@ -123,14 +123,14 @@ pub fn light_cover_cell(tile_x: u32, tile_y: u32) -> (u32, u32) {
 
 /// Whether a static with tile flags `flags` at `static_z` covers a light at `light_z` under ClassicUO's rule, below
 /// the z limit `max_z`.
-pub fn static_covers_light(flags: u64, static_z: i8, light_z: i8, max_z: i32) -> bool {
+pub fn static_covers_light(flags: u64, static_z: i16, light_z: i16, max_z: i32) -> bool {
     let static_z = i32::from(static_z);
     flags & NON_COVERING_FLAGS == 0 && static_z >= i32::from(light_z) + LIGHT_COVER_MIN_RISE && static_z < max_z
 }
 
 /// Whether ClassicUO's rule hides a light at `light_z`: it is at or above the z limit `max_z`, as its item is then
 /// not drawn, or a static of its cover cell (`light_cover_cell`), given as (tile flags, z), covers it.
-pub fn light_is_hidden(light_z: i8, cover_cell: impl IntoIterator<Item = (u64, i8)>, max_z: i32) -> bool {
+pub fn light_is_hidden(light_z: i16, cover_cell: impl IntoIterator<Item = (u64, i16)>, max_z: i32) -> bool {
     i32::from(light_z) >= max_z
         || cover_cell.into_iter().any(|(flags, static_z)| static_covers_light(flags, static_z, light_z, max_z))
 }
@@ -139,7 +139,7 @@ pub fn light_is_hidden(light_z: i8, cover_cell: impl IntoIterator<Item = (u64, i
 /// above the z limit `max_z`, as its item is then not drawn, or a static of its cover cell, given by z, drawn below
 /// the limit, sits in a higher band (`client_light_band`, both from `land_z`). The clients count every object there,
 /// whatever its flags.
-pub fn client_light_is_hidden(light_z: i8, land_z: i8, cover_cell: impl IntoIterator<Item = i8>, max_z: i32) -> bool {
+pub fn client_light_is_hidden(light_z: i16, land_z: i16, cover_cell: impl IntoIterator<Item = i16>, max_z: i32) -> bool {
     let light_band = client_light_band(light_z, land_z);
     i32::from(light_z) >= max_z
         || cover_cell
@@ -152,19 +152,19 @@ pub fn client_light_is_hidden(light_z: i8, land_z: i8, cover_cell: impl IntoIter
 /// above the light and below the z limit `max_z`. Both clients' rules take it on top of their bands, which let such a
 /// floor through when it sits in the light's band or below (Britain 1407,1594 on map 1: windows at 50 under the
 /// pavers at 70), which the clients then draw as a glow over the floor.
-pub fn floor_covers_light(light_z: i8, cover_cell: &[CoverStatic], max_z: i32) -> bool {
+pub fn floor_covers_light(light_z: i16, cover_cell: &[CoverStatic], max_z: i32) -> bool {
     cover_cell.iter().any(|item| covers_as_floor(item, light_z, max_z))
 }
 
 /// Whether `item` is a floor or roof over a light at `light_z`, below the z limit `max_z` (`floor_covers_light`).
-fn covers_as_floor(item: &CoverStatic, light_z: i8, max_z: i32) -> bool {
+fn covers_as_floor(item: &CoverStatic, light_z: i16, max_z: i32) -> bool {
     item.flags & FLOOR_FLAGS != 0 && static_covers_light(item.flags, item.z, light_z, max_z)
 }
 
 /// The ceiling of a light at `light_z` under `LightCover::Uod`: the z of the lowest floor or roof over it
 /// (`floor_covers_light`) in `cells`, its own cell and its cover cell, below the z limit `max_z`. The light does not
 /// light the walls and solid statics past it from there up (`light_scene`); `None` when nothing covers it.
-pub fn light_ceiling_z(light_z: i8, cells: &[&[CoverStatic]], max_z: i32) -> Option<i8> {
+pub fn light_ceiling_z(light_z: i16, cells: &[&[CoverStatic]], max_z: i32) -> Option<i16> {
     cells
         .iter()
         .flat_map(|cell| cell.iter())
@@ -179,10 +179,10 @@ pub fn light_ceiling_z(light_z: i8, cells: &[&[CoverStatic]], max_z: i32) -> Opt
 /// land z of its own cell, and the statics' from `cover_land_z`, the land z of the cover cell. Like the Enhanced client it counts every object
 /// there, whatever its flags.
 pub fn kr_light_is_hidden(
-    light_z: i8,
-    light_land_z: i8,
-    cover_land_z: i8,
-    cover_cell: impl IntoIterator<Item = i8>,
+    light_z: i16,
+    light_land_z: i16,
+    cover_land_z: i16,
+    cover_cell: impl IntoIterator<Item = i16>,
     max_z: i32,
 ) -> bool {
     let light_layer = kr_light_layer(light_z, light_land_z);
@@ -195,10 +195,10 @@ pub fn kr_light_is_hidden(
 /// The land z the KR client keeps for the cell (`x`, `y`), `land_z` giving each cell's raw land z: ClassicUO's
 /// average of its corners (`average_land_z`), stored at +0x10 of its cell record (`BuildChunkFromSector` 0x0058d890).
 /// `None` while a corner is not known.
-fn kr_cell_land_z(land_z: &impl Fn(u32, u32) -> Option<i8>, x: u32, y: u32) -> Option<i8> {
+fn kr_cell_land_z(land_z: &impl Fn(u32, u32) -> Option<i16>, x: u32, y: u32) -> Option<i16> {
     let corner = |x, y| land_z(x, y).map(i32::from);
     let average = average_land_z(corner(x, y)?, corner(x + 1, y)?, corner(x + 1, y + 1)?, corner(x, y + 1)?);
-    i8::try_from(average).ok()
+    i16::try_from(average).ok()
 }
 
 /// The parts of the multis the renderer draws that land on the cover cells of a scan's lights, by cell. Empty while
@@ -256,7 +256,7 @@ impl MultiCoverParts {
 /// tile flags from `flags` and their z as the renderer expands it.
 fn multi_parts_on_cells(
     anchor: (u32, u32),
-    anchor_z: i8,
+    anchor_z: i16,
     parts: &[MultiPart],
     tiles_x: &Range<u32>,
     tiles_y: &Range<u32>,
@@ -288,10 +288,10 @@ pub fn static_light_is_hidden(
     tilemeta: &TileMetaPackage,
     multi_parts: &MultiCoverParts,
     rule: LightCoverRule,
-    land_z: impl Fn(u32, u32) -> Option<i8>,
+    land_z: impl Fn(u32, u32) -> Option<i16>,
     tile_x: u32,
     tile_y: u32,
-    light_z: i8,
+    light_z: i16,
     max_z: i32,
     roof_layer: Option<i32>,
 ) -> bool {
@@ -331,13 +331,13 @@ pub fn static_light_ceiling_z(
     statics_store: &mut LazyStaticsStore,
     tilemeta: &TileMetaPackage,
     multi_parts: &MultiCoverParts,
-    land_z: impl Fn(u32, u32) -> Option<i8>,
+    land_z: impl Fn(u32, u32) -> Option<i16>,
     tile_x: u32,
     tile_y: u32,
-    light_z: i8,
+    light_z: i16,
     max_z: i32,
     roof_layer: Option<i32>,
-) -> Option<i8> {
+) -> Option<i16> {
     let (cover_x, cover_y) = light_cover_cell(tile_x, tile_y);
     let mut drawn = |x, y| drawn_cell_statics(statics_store, tilemeta, multi_parts, &land_z, x, y, max_z, roof_layer);
     let own_cell = drawn(tile_x, tile_y);
@@ -352,7 +352,7 @@ fn drawn_cell_statics(
     statics_store: &mut LazyStaticsStore,
     tilemeta: &TileMetaPackage,
     multi_parts: &MultiCoverParts,
-    land_z: &impl Fn(u32, u32) -> Option<i8>,
+    land_z: &impl Fn(u32, u32) -> Option<i16>,
     x: u32,
     y: u32,
     max_z: i32,
@@ -365,7 +365,7 @@ fn drawn_cell_statics(
 }
 
 /// Whether the z-view limit draws `item` (`drawn_cell_statics`), its cell's averaged land z `own_land_z`.
-fn item_is_drawn(item: &CoverStatic, max_z: i32, roof_layer: Option<i32>, own_land_z: Option<i8>) -> bool {
+fn item_is_drawn(item: &CoverStatic, max_z: i32, roof_layer: Option<i32>, own_land_z: Option<i16>) -> bool {
     match (roof_layer, own_land_z) {
         (Some(player_layer), Some(land_z)) if item.flags & TaeFlag::Roof.bits() != 0 => {
             !kr_roof_is_hidden(item.z, i32::from(land_z), player_layer)
@@ -391,7 +391,7 @@ fn cell_statics(
         .filter(|tile| tile.x_offset() == offset_x && tile.y_offset() == offset_y)
         .map(|tile| CoverStatic {
             flags: tilemeta.item_tile(u32::from(tile.graphic)).map_or(0, |meta| meta.flags),
-            z: tile.z,
+            z: tile.z(),
         })
         .chain(multi_parts.cell(x, y).iter().copied())
         .collect()
@@ -406,7 +406,7 @@ mod tests {
     const ROOF: u64 = TaeFlag::Roof.bits();
     const WALL: u64 = TaeFlag::Wall.bits();
 
-    fn item(flags: u64, z: i8) -> CoverStatic {
+    fn item(flags: u64, z: i16) -> CoverStatic {
         CoverStatic { flags, z }
     }
 
@@ -430,8 +430,8 @@ mod tests {
     #[test]
     fn a_static_just_above_the_light_does_not_cover_it() {
         // A wall sconce's own wall, or the top of a tall item it sits on, starts below the rise.
-        assert!(!light_is_hidden(20, [(WALL, 20 + LIGHT_COVER_MIN_RISE as i8 - 1)], NO_Z_VIEW_LIMIT));
-        assert!(light_is_hidden(20, [(WALL, 20 + LIGHT_COVER_MIN_RISE as i8)], NO_Z_VIEW_LIMIT));
+        assert!(!light_is_hidden(20, [(WALL, 20 + LIGHT_COVER_MIN_RISE as i16 - 1)], NO_Z_VIEW_LIMIT));
+        assert!(light_is_hidden(20, [(WALL, 20 + LIGHT_COVER_MIN_RISE as i16)], NO_Z_VIEW_LIMIT));
     }
 
     #[test]
@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn kr_reads_the_average_land_z_of_each_cell() {
         // A cell sloping from 0 to 10 along its 0-to-10 diagonal and flat 4 across the other: the flatter diagonal.
-        let land = |x: u32, y: u32| -> Option<i8> {
+        let land = |x: u32, y: u32| -> Option<i16> {
             Some(match (x, y) {
                 (10, 10) => 0,
                 (11, 11) => 10,

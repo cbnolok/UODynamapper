@@ -71,6 +71,7 @@ use std::time::Instant;
 use udd_assets::tilemeta::TileMetaPackage;
 use udd_container::UddpReader;
 use uocf::enhanced::tileart::TaeFlag;
+use uocf::world_z::clamp_world_z;
 
 /// How the caves buried under the land show. Kept in the app-written world rendering settings as
 /// `world_rendering.caves`.
@@ -173,7 +174,7 @@ const NOT_A_FLOOR: i16 = i16::MIN;
 
 /// The top a walker stands on of a static with tile flags `flags` and height `height` at `z`: Surface statics that are
 /// neither roofs nor impassable, a Bridge at half its height (the servers' stair rule). `None` for the others.
-pub fn surface_top(flags: u64, height: i8, z: i8) -> Option<i32> {
+pub fn surface_top(flags: u64, height: i8, z: i16) -> Option<i32> {
     if flags & TaeFlag::Surface.bits() == 0 || flags & NOT_A_FLOOR_FLAGS != 0 {
         return None;
     }
@@ -191,7 +192,7 @@ pub fn cave_floor(land_z: i32, tops: &[i32]) -> Option<i32> {
 
 /// Whether a static with tile flags `flags` and height `height` at `z` is a cave's floor (`surface_top`) at least
 /// `CAVE_MIN_BURY_DEPTH` under its cell's land, `land_z` giving the land z, read only for a floor.
-pub fn is_buried_floor(flags: u64, height: i8, z: i8, land_z: impl FnOnce() -> Option<i32>) -> bool {
+pub fn is_buried_floor(flags: u64, height: i8, z: i16, land_z: impl FnOnce() -> Option<i32>) -> bool {
     surface_top(flags, height, z).is_some_and(|top| land_z().is_some_and(|land_z| land_z - top >= CAVE_MIN_BURY_DEPTH))
 }
 
@@ -351,15 +352,15 @@ impl CaveMap {
     }
 
     /// The z the land of the cell is drawn at when it covers a shown cave: the cave floor.
-    pub fn floor_z(&self, x: u32, y: u32) -> Option<i8> {
+    pub fn floor_z(&self, x: u32, y: u32) -> Option<i16> {
         match self.cell(x, y)? {
-            (true, ceiling) => Some((ceiling - CAVE_CEILING_HEADROOM).clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8),
+            (true, ceiling) => Some(clamp_world_z(ceiling - CAVE_CEILING_HEADROOM)),
             _ => None,
         }
     }
 
     /// What the caves do to a static at `z` on the cell (`x`, `y`).
-    pub fn static_view(&self, x: i32, y: i32, z: i8) -> CaveStatic {
+    pub fn static_view(&self, x: i32, y: i32, z: i16) -> CaveStatic {
         let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
             return CaveStatic::Outside;
         };
@@ -569,8 +570,9 @@ impl PlayerCave {
     /// What the cave does to a static at `z` with tile flags `flags` and height `height` on the cell (`x`, `y`),
     /// `land_z` giving the cell's land z where the cave did not read it: `Lifted`, the cave's; `Outside`, drawn as
     /// outside the cave (`CaveSurroundings::Dimmed`); `Hidden`, not drawn.
-    pub fn static_view(&self, x: i32, y: i32, z: i8, flags: u64, height: i8, land_z: impl FnOnce() -> Option<i32>)
+    pub fn static_view(&self, x: i32, y: i32, z: i16, flags: u64, height: i8, land_z: impl FnOnce() -> Option<i32>)
         -> CaveStatic {
+        let static_z = z;
         let z = i32::from(z);
         let outside = match self.surroundings {
             CaveSurroundings::Dimmed => CaveStatic::Outside,
@@ -584,7 +586,7 @@ impl PlayerCave {
         let distance = i32::from(cell.distance);
         // Under the mouth's land, drawn whole in front of it, the cave's floor is covered, as in the KR client: its art,
         // standing upright at one depth, would show through the steep land as teeth along the opening's bottom edge.
-        if self.mouth_land.contains(&(x, y)) && is_buried_floor(flags, height, z as i8, || Some(land_z)) {
+        if self.mouth_land.contains(&(x, y)) && is_buried_floor(flags, height, static_z, || Some(land_z)) {
             return CaveStatic::Hidden;
         }
         if distance == 0 {
@@ -598,7 +600,7 @@ impl PlayerCave {
         }
         // Around the cave: a buried floor is another tunnel's, and what stands on one under the cave's floor, or next to
         // one, a level up from it at most: the walls and the bones of a tunnel below.
-        if is_buried_floor(flags, height, z as i8, || Some(land_z)) {
+        if is_buried_floor(flags, height, static_z, || Some(land_z)) {
             return CaveStatic::Hidden;
         }
         let other_level = |cell: (i32, i32)| self.other_floors.get(&cell).is_some_and(|tops|
@@ -644,7 +646,7 @@ impl ItemSurfaces {
             .collect())
     }
 
-    fn top(&self, graphic: u16, z: i8) -> Option<i32> {
+    fn top(&self, graphic: u16, z: i16) -> Option<i32> {
         let rise = *self.0.get(usize::from(graphic))?;
         (rise != NOT_A_FLOOR).then(|| i32::from(z) + i32::from(rise))
     }
@@ -652,7 +654,7 @@ impl ItemSurfaces {
 
 /// The cells of one package chunk: land z and Surface tops, the tops of cell `i` in `tops[starts[i]..starts[i + 1]]`.
 struct ChunkCells {
-    land_z: Vec<i8>,
+    land_z: Vec<i16>,
     starts: Vec<u32>,
     tops: Vec<i32>,
 }
@@ -887,7 +889,7 @@ impl CavesRes {
     /// the view's limit `max_z`, `land_z` giving the cell's land z: `None` when the player's cave hides its static
     /// (`PlayerCave::static_view`); else the cover limit, `max_z` or the caves' (`CaveMap::light_max_z`,
     /// `PlayerCave::light_max_z`), and whether it is darkened outside the player's cave.
-    pub fn light_view(&self, x: u32, y: u32, z: i8, flags: u64, height: i8, land_z: impl FnOnce() -> Option<i32>,
+    pub fn light_view(&self, x: u32, y: u32, z: i16, flags: u64, height: i8, land_z: impl FnOnce() -> Option<i32>,
         max_z: i32) -> Option<CaveLight> {
         let Some(cave) = self.player() else {
             let max_z = self.active().map_or(max_z, |caves| caves.light_max_z(x, y, max_z));
@@ -905,7 +907,7 @@ impl CavesRes {
     /// neither a floor nor water (`PlayerCave::static_view`, `CaveMap::static_view`). On a cave's floor the mobile is
     /// `Lifted` with the floor it stands on: that floor is drawn in front of what is around the cave, and covered a
     /// mobile left behind it whole.
-    pub fn mobile_view(&self, x: i32, y: i32, z: i8) -> CaveStatic {
+    pub fn mobile_view(&self, x: i32, y: i32, z: i16) -> CaveStatic {
         match (self.player(), self.active()) {
             (Some(cave), _) => cave.static_view(x, y, z, MOBILE_TILE_FLAGS, MOBILE_TILE_HEIGHT, || None),
             (None, Some(caves)) => caves.static_view(x, y, z),
@@ -924,7 +926,7 @@ impl CavesRes {
 }
 
 /// What the player's cave was last found from: the map, the player's cell and z, and `world_rendering.cave_surroundings`.
-type PlayerCaveInputs = (u32, u16, u16, i8, CaveSurroundings);
+type PlayerCaveInputs = (u32, u16, u16, i16, CaveSurroundings);
 
 /// Finds the player's cave when the player moves, with "Show Only the Player's Floor" on (module docs), and bumps
 /// `CavesRes::revision` when it changes. A cave found the same as the last one keeps it: the statics and lights
@@ -1190,7 +1192,7 @@ mod tests {
         assert_eq!(caves.static_view(3, 3, 16), CaveStatic::Hidden);
         // Rock at `ROCK` around: a wall below the ceiling is lifted, and a static on the rock is left alone.
         assert_eq!(caves.static_view(3, 2, 5), CaveStatic::Lifted);
-        assert_eq!(caves.static_view(3, 2, ROCK as i8), CaveStatic::Outside);
+        assert_eq!(caves.static_view(3, 2, ROCK as i16), CaveStatic::Outside);
         // Land at 20 buries statics only below 5.
         assert_eq!(caves.static_view(2, 2, 4), CaveStatic::Lifted);
         assert_eq!(caves.static_view(2, 2, 5), CaveStatic::Outside);
@@ -1301,11 +1303,11 @@ mod tests {
         let cells = Cells::default().tunnel(0, 0, 6, 3, 0);
         let cave = player_cave(&cells, 2, 1, 0, CaveSurroundings::Dimmed).unwrap();
         assert_eq!((cave.floor_z(), cave.inside_cells()), (0, 18));
-        let view = |z: i8| cave.static_view(2, 1, z, 0, 0, || unreachable!());
+        let view = |z: i16| cave.static_view(2, 1, z, 0, 0, || unreachable!());
         assert_eq!(view(0), CaveStatic::Lifted);
         assert_eq!(view(15), CaveStatic::Lifted);
         assert_eq!(view(-15), CaveStatic::Lifted);
-        assert_eq!(view(ROCK as i8), CaveStatic::Hidden);
+        assert_eq!(view(ROCK as i16), CaveStatic::Hidden);
         assert_eq!(view(40), CaveStatic::Hidden);
         assert_eq!(view(-30), CaveStatic::Hidden);
     }
@@ -1317,7 +1319,7 @@ mod tests {
         let cells = Cells::default().tunnel(0, 0, 3, 3, 0);
         let cave = player_cave(&cells, 1, 1, 0, CaveSurroundings::Dimmed).unwrap();
         let wall = TaeFlag::Wall.bits() | TaeFlag::Impassable.bits();
-        let view = |x: i32, z: i8, flags: u64| cave.static_view(x, 1, z, flags, 20, || unreachable!());
+        let view = |x: i32, z: i16, flags: u64| cave.static_view(x, 1, z, flags, 20, || unreachable!());
         // One cell away: the walls at the floor's level and one level under it, not two.
         assert_eq!(view(3, 0, wall), CaveStatic::Lifted);
         assert_eq!(view(3, -20, wall), CaveStatic::Lifted);
@@ -1327,7 +1329,7 @@ mod tests {
         assert_eq!(view(7, -90, wall), CaveStatic::Hidden);
         // Over the cave's level, under the land: hidden; on the land: outside.
         assert_eq!(view(3, 25, wall), CaveStatic::Hidden);
-        assert_eq!(view(3, ROCK as i8, wall), CaveStatic::Outside);
+        assert_eq!(view(3, ROCK as i16, wall), CaveStatic::Outside);
         // Outside the cave's mouth, land low over its level: a rock lying a little under it is outside, not a wall.
         let mouth = player_cave(&cells.with(3, 1, 10, &[]), 1, 1, 0, CaveSurroundings::Dimmed).unwrap();
         assert_eq!(mouth.static_view(3, 1, 5, 0, 4, || unreachable!()), CaveStatic::Outside);
@@ -1338,7 +1340,7 @@ mod tests {
         // Farther than `CAVE_WALL_REACH`: buried, hidden; over the land, or the land unknown, outside.
         let far = 3 + CAVE_WALL_REACH;
         assert_eq!(cave.static_view(far, 1, 0, wall, 20, || Some(ROCK)), CaveStatic::Hidden);
-        assert_eq!(cave.static_view(far, 1, ROCK as i8, wall, 20, || Some(ROCK)), CaveStatic::Outside);
+        assert_eq!(cave.static_view(far, 1, ROCK as i16, wall, 20, || Some(ROCK)), CaveStatic::Outside);
         assert_eq!(cave.static_view(far, 1, 0, wall, 20, || None), CaveStatic::Outside);
     }
 
@@ -1350,7 +1352,7 @@ mod tests {
         let cave = player_cave(&cells, 1, 1, 0, CaveSurroundings::Dimmed).unwrap();
         assert_eq!(cave.inside_cells(), 9);
         let wall = TaeFlag::Wall.bits();
-        let view = |x: i32, z: i8, flags: u64| cave.static_view(x, 1, z, flags, 20, || unreachable!());
+        let view = |x: i32, z: i16, flags: u64| cave.static_view(x, 1, z, flags, 20, || unreachable!());
         // Next to the tunnel below: its walls go; the cave's at its own floor and the course under it stay.
         assert_eq!(view(4, -40, wall), CaveStatic::Hidden);
         assert_eq!(view(4, -20, wall), CaveStatic::Lifted);
@@ -1370,7 +1372,7 @@ mod tests {
         let cave = player_cave(&cells, 1, 1, 0, CaveSurroundings::Black).unwrap();
         let wall = TaeFlag::Wall.bits();
         assert_eq!(cave.static_view(3, 1, 0, wall, 20, || unreachable!()), CaveStatic::Lifted);
-        assert_eq!(cave.static_view(3, 1, ROCK as i8, wall, 20, || unreachable!()), CaveStatic::Hidden);
+        assert_eq!(cave.static_view(3, 1, ROCK as i16, wall, 20, || unreachable!()), CaveStatic::Hidden);
         assert_eq!(cave.static_view(40, 1, 0, wall, 20, || Some(0)), CaveStatic::Hidden);
     }
 
@@ -1402,7 +1404,7 @@ mod tests {
         // On an exit, a rock at the cave's level is the cave's; one a level over it, or water, is not.
         let wall = TaeFlag::Wall.bits();
         assert_eq!(cave.static_view(3, 1, 0, wall, 20, || unreachable!()), CaveStatic::Lifted);
-        assert_eq!(cave.static_view(3, 1, CAVE_LEVEL_HEIGHT as i8, wall, 20, || unreachable!()), CaveStatic::Hidden);
+        assert_eq!(cave.static_view(3, 1, CAVE_LEVEL_HEIGHT as i16, wall, 20, || unreachable!()), CaveStatic::Hidden);
         assert_eq!(cave.static_view(3, 1, 0, TaeFlag::Wet.bits(), 0, || unreachable!()), CaveStatic::Hidden);
         // Two cells out, on the open land: outside.
         assert_eq!(cave.static_view(4, 1, 0, wall, 20, || unreachable!()), CaveStatic::Hidden);
@@ -1441,7 +1443,7 @@ mod tests {
         let cells = Cells::default().tunnel(0, 0, 3, 3, 0);
         let mut caves = CavesRes::default();
         let max_z = 16;
-        let light = |caves: &CavesRes, x: u32, z: i8| caves.light_view(x, 1, z, 0, 0, || Some(0), max_z);
+        let light = |caves: &CavesRes, x: u32, z: i16| caves.light_view(x, 1, z, 0, 0, || Some(0), max_z);
         assert_eq!(light(&caves, 1, 40), Some(CaveLight { max_z, outside: false }));
         assert_eq!(caves.land_outside_dimming(), 0.0);
         caves.player = player_cave(&cells, 1, 1, 0, CaveSurroundings::Dimmed).map(Arc::new);
@@ -1467,12 +1469,12 @@ mod tests {
         assert_eq!(caves.mobile_view(1, 1, 0), CaveStatic::Lifted);
         assert_eq!(caves.mobile_view(3, 1, 0), CaveStatic::Lifted, "on the exit");
         assert_eq!(caves.mobile_view(5, 1, 0), CaveStatic::Outside, "out on the land");
-        assert_eq!(caves.mobile_view(1, 1, ROCK as i8), CaveStatic::Hidden, "on the hill over the cave");
+        assert_eq!(caves.mobile_view(1, 1, ROCK as i16), CaveStatic::Hidden, "on the hill over the cave");
         caves.player = None;
         let tunnel = Cells::default().tunnel(2, 3, 5, 4, 0).with(1, 3, 0, &[]);
         caves.active = Some(Arc::new(CaveMap::new(&tunnel.shown(), &tunnel)));
         assert_eq!(caves.mobile_view(3, 3, 0), CaveStatic::Lifted);
-        assert_eq!(caves.mobile_view(3, 3, ROCK as i8), CaveStatic::Hidden);
+        assert_eq!(caves.mobile_view(3, 3, ROCK as i16), CaveStatic::Hidden);
         assert_eq!(caves.mobile_view(10, 10, 0), CaveStatic::Outside);
     }
 

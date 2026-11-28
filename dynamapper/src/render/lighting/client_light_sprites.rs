@@ -134,7 +134,7 @@ pub struct ClientLightSpriteKey {
     pub map_id: u32,
     pub tile_x: u32,
     pub tile_y: u32,
-    pub z: i8,
+    pub z: i16,
     pub graphic: u16,
 }
 
@@ -151,7 +151,7 @@ pub struct ClientLightSpriteInstance {
     pub glow_rgb: [f32; 3],
     /// Under `LightCover::Uod`, the z of the lowest floor or roof over the light (`static_light_ceiling_z`), which its
     /// glow does not light walls from; `None` under the other covers and with nothing over it.
-    pub ceiling: Option<i8>,
+    pub ceiling: Option<i16>,
     /// Outside the player's cave (caves.rs `CaveSurroundings::Dimmed`): its colour fades as the scene's there
     /// (`light_scene::light_clip_tag`).
     pub cave_outside: bool,
@@ -290,7 +290,7 @@ pub(super) fn client_light_sprite_bounds(light: &TileMetaItemLight, width: u32, 
 }
 
 /// The static's base point: the EC static billboard's anchor (the client's (x + 0.5, y + 1.5)) at its z.
-fn client_light_sprite_origin(tile_x: u32, tile_y: u32, z: i8) -> Vec3 {
+fn client_light_sprite_origin(tile_x: u32, tile_y: u32, z: i16) -> Vec3 {
     let (world_x, world_z) = apply_static_world_anchor_translation(tile_x as f32, tile_y as f32);
     Vec3::new(world_x, scale_uo_z_to_bevy_units(f32::from(z)), world_z)
 }
@@ -309,7 +309,7 @@ fn client_light_sprite_quad(origin: Vec3, bounds: StaticBillboardBounds) -> (Vec
 }
 
 /// The item's cell centre at its base height.
-fn client_light_sprite_cell_centre(tile_x: u32, tile_y: u32, z: i8) -> Vec3 {
+fn client_light_sprite_cell_centre(tile_x: u32, tile_y: u32, z: i16) -> Vec3 {
     Vec3::new(
         tile_x as f32 + TILE_CENTRE_OFFSET,
         scale_uo_z_to_bevy_units(f32::from(z)),
@@ -943,7 +943,7 @@ pub fn sys_collect_client_light_sprites(
                     map_id,
                     tile_x: gx * MAP_STORAGE_BLOCK_TILE_DIM + tile.x_offset() as u32,
                     tile_y: gy * MAP_STORAGE_BLOCK_TILE_DIM + tile.y_offset() as u32,
-                    z: tile.z,
+                    z: tile.z(),
                     graphic: tile.graphic,
                 };
                 let land_z = |x: u32, y: u32| static_land_z(&land, map_planes.as_deref(), map_id, (x as i32, y as i32));

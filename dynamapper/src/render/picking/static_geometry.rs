@@ -102,7 +102,7 @@ impl<'w> StaticPickingResources<'w> {
         self.source.active_source
     }
 
-    pub(crate) fn resolve(&mut self, graphic: u16, x: f32, y: f32, z: i8) -> Option<StaticArtGeometry> {
+    pub(crate) fn resolve(&mut self, graphic: u16, x: f32, y: f32, z: i16) -> Option<StaticArtGeometry> {
         // Dot mode uses a separate radar representation, not these textured quads.
         if self.zoom.0 >= 20.0 { return None; }
         let source = self.source.active_source?;
@@ -140,7 +140,7 @@ struct StaticPickPackages<'a> {
 /// Kingdom Reborn's for the statics that continue the Kingdom Reborn land (`static_source::drawn_tile_data`).
 fn resolve_static_art_geometry(packages: StaticPickPackages<'_>, source: ClientTextureSource,
     land_style: StaticLandStyle, atlas: &TileAtlas, cache: &mut StaticSurfaceLikeResolutionCache, graphic: u16, x: f32,
-    y: f32, z: i8) -> Option<StaticArtGeometry> {
+    y: f32, z: i16) -> Option<StaticArtGeometry> {
     let StaticPickPackages { cc, ec, aux, land, meta: enhanced_package, cc_art_meta, kr } = packages;
     let enhanced_meta = enhanced_package.and_then(|package| package.item_tile(u32::from(graphic)));
     let kind = static_source::resolve_static_visual_kind_cached(source, land_style, graphic, enhanced_package,

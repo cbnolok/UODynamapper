@@ -12,6 +12,8 @@ use crate::world::walk_z::{body_step, nearest_floor_z, MapWalkCells};
 use crate::content::{MapPlanesRes, TileMetaPackageRes};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use udd_assets::map_metadata::MapZBounds;
+use uocf::world_z::clamp_world_z;
 
 /// Base delay between tiles at speed multiplier 1.0 (20 steps per second).
 const BASE_MOVE_COOLDOWN: f32 = 0.05;
@@ -140,8 +142,7 @@ fn advance_horizontal_position(current_pos: UOVec4, dir: IVec2, max_x: u32, max_
 }
 
 fn advance_vertical_position(current_pos: UOVec4, vertical_dir: i32) -> UOVec4 {
-    let next_z =
-        (i32::from(current_pos.z) + vertical_dir).clamp(i8::MIN as i32, i8::MAX as i32) as i8;
+    let next_z = clamp_world_z(i32::from(current_pos.z) + vertical_dir);
     UOVec4::new(current_pos.x, current_pos.y, next_z, current_pos.m)
 }
 
@@ -372,7 +373,7 @@ pub(crate) struct GroundData<'w> {
 /// A drawn body's next step.
 enum BodyStep {
     /// The step it takes and its z.
-    Walk(IVec2, i8),
+    Walk(IVec2, i16),
     /// The client blocks it: the body turns towards it and stays.
     Blocked,
     /// The map's data is not there: the step goes as asked, at the body's z.
@@ -396,9 +397,15 @@ impl GroundData<'_> {
 
     /// The floor of the cell of `pos` nearest its z (`nearest_floor_z`): its land or the top of a static a walker
     /// stands on. `None` without the map's data or with neither.
-    pub(crate) fn nearest_floor(&self, pos: UOVec4) -> Option<i8> {
+    pub(crate) fn nearest_floor(&self, pos: UOVec4) -> Option<i16> {
         let (x, y, z) = (i32::from(pos.x), i32::from(pos.y), i32::from(pos.z));
         self.with_cells(pos.m, |cells| nearest_floor_z(cells, x, y, z).map(uo_z)).flatten()
+    }
+
+    /// The z band of the map `map` (`MapPlane::z_band`): the client files' range without its data.
+    pub(crate) fn z_band(&self, map: u8) -> MapZBounds {
+        self.map_planes.as_ref().and_then(|planes| planes.0.get(usize::from(map))?.as_ref())
+            .map_or(MapZBounds::CLIENT_FILES, |plane| plane.z_band())
     }
 
     /// `read` on the walk's cells of the map `map`; `None` without its data.
@@ -407,14 +414,14 @@ impl GroundData<'_> {
         let plane = self.map_planes.as_ref()?.0.get(map)?.as_ref()?;
         let mut statics = self.statics.as_ref()?.0.get(map)?.as_ref()?.lock();
         let tilemeta = &self.tilemeta.as_ref()?.0;
-        let mut cells = MapWalkCells::new(plane.package(), plane.size_cells(), &mut statics, tilemeta);
+        let mut cells = MapWalkCells::new(plane.package(), plane.size_cells(), plane.z_band(), &mut statics, tilemeta);
         Some(read(&mut cells))
     }
 }
 
 /// A walk's z as a UO position's.
-fn uo_z(z: i32) -> i8 {
-    z.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8
+fn uo_z(z: i32) -> i16 {
+    clamp_world_z(z)
 }
 
 fn sys_smooth_player_transform(

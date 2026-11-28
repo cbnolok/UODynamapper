@@ -33,7 +33,7 @@ const CLOSING_STATIC_FLAGS: u64 = TILE_FLAG_WALL | TILE_FLAG_SURFACE | TILE_FLAG
 /// foundation often sits a step above the street it meets.
 const CLOSING_STATIC_Z_REACH: i16 = 2;
 type MaterialKey = (u32, u32);
-type SurfaceCell = (u32, u32, i8, MaterialKey);
+type SurfaceCell = (u32, u32, i16, MaterialKey);
 
 /// The Z spans (bottom, top) of the walls, surfaces, doors and edge fixtures (`CLOSING_STATIC_FLAGS`) of each cell
 /// that are not patches themselves. The clients draw a floor right up to the wall or floor beside it (the KR yard at
@@ -44,14 +44,13 @@ type SurfaceCell = (u32, u32, i8, MaterialKey);
 struct ClosingStatics(HashMap<(u32, u32), Vec<(i16, i16)>>);
 
 impl ClosingStatics {
-    fn insert(&mut self, x: u32, y: u32, z: i8, tile: &TileMetaItemTile) {
+    fn insert(&mut self, x: u32, y: u32, z: i16, tile: &TileMetaItemTile) {
         if tile.flags & CLOSING_STATIC_FLAGS == 0 || tile.is_nodraw() { return; }
-        let bottom = i16::from(z);
+        let bottom = z;
         self.0.entry((x, y)).or_default().push((bottom, bottom + i16::from(tile.height)));
     }
 
-    fn closes(&self, x: u32, y: u32, z: i8) -> bool {
-        let z = i16::from(z);
+    fn closes(&self, x: u32, y: u32, z: i16) -> bool {
         self.0.get(&(x, y)).is_some_and(|spans| spans.iter()
             .any(|&(bottom, top)| bottom <= z + CLOSING_STATIC_Z_REACH && top >= z))
     }
@@ -72,10 +71,10 @@ fn source_key(tile: &TileMetaItemTile, refs: &[TileMetaItemTextureRef]) -> Optio
     Some((base.texture_id, base.texture_stretch.to_bits()))
 }
 
-pub(super) fn map_height(atlas: &(impl LandCells + ?Sized), x: u32, y: u32) -> Option<i8> {
+pub(super) fn map_height(atlas: &(impl LandCells + ?Sized), x: u32, y: u32) -> Option<i16> {
     let texel = atlas.read_cell(x, y)?;
     if !matches!((texel.g >> 8) & 15, 2 | 4) { return None; }
-    Some(((texel.g & 255) as i16 - 128) as i8)
+    Some(texel.land_z())
 }
 
 /// The EC terrain parameters of the land the cell draws, as the land coverage takes them: `terrain` is
@@ -166,10 +165,10 @@ pub(super) fn apply_boundary_coverage(
                     || y < (start_y * MAP_STORAGE_BLOCK_TILE_DIM).saturating_sub(1) || y > end_y * MAP_STORAGE_BLOCK_TILE_DIM { continue; }
                 let graphic = u32::from(tile.graphic);
                 let kr_key = kingdom_reborn.and_then(|_| key_for(graphic + KR_ITEM_RECORD_BASE));
-                if let Some(key) = kr_key { cells.insert((x, y, tile.z, key)); }
-                if let Some(key) = key_for(graphic) { cells.insert((x, y, tile.z, key)); }
+                if let Some(key) = kr_key { cells.insert((x, y, tile.z(), key)); }
+                if let Some(key) = key_for(graphic) { cells.insert((x, y, tile.z(), key)); }
                 else if kr_key.is_none() {
-                    if let Some(meta) = tilemeta.item_tile(graphic) { closing.insert(x, y, tile.z, meta); }
+                    if let Some(meta) = tilemeta.item_tile(graphic) { closing.insert(x, y, tile.z(), meta); }
                 }
             }
         }
@@ -297,7 +296,7 @@ mod tests {
         closing.insert(2472, 404, 15, &wall);
         closing.insert(2474, 404, 15, &wall);
         // A floor a step above the yard closes its side; one far above it, or a wall that ends below it, does not.
-        closing.insert(2473, 406, (15 + CLOSING_STATIC_Z_REACH) as i8, &floor);
+        closing.insert(2473, 406, 15 + CLOSING_STATIC_Z_REACH, &floor);
         closing.insert(2474, 406, 30, &floor);
         closing.insert(2474, 405, -10, &wall);
         // Bits: NW 0, N 1, NE 2, W 3, E 4, SW 5, S 6, SE 7.

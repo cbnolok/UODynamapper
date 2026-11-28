@@ -85,7 +85,7 @@ pub(super) struct StaticAssembly {
 pub(super) struct StaticCut {
     /// The static's tile flags and z.
     pub(super) flags: u64,
-    pub(super) z: i8,
+    pub(super) z: i16,
     /// A roof's averaged land z of its own cell, which KR's cut counts its layer from (`ZViewCut::roof_layer`).
     pub(super) own_land_z: Option<i32>,
     /// Drawn whatever the cut: the player's cave lifts it (`CaveStatic::Lifted`).

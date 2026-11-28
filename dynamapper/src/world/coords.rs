@@ -1,7 +1,8 @@
 use bevy::prelude::Vec3;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use uocf::world_z::{clamp_world_z, world_z};
 
-/// Rendering unit conversion; logical map Z remains the original signed byte.
+/// Rendering unit conversion; logical map Z is the world's 10-bit signed z (`uocf::world_z`).
 /// Four legacy-art pixels per Z unit in the calibrated 44-pixel isometric grid.
 /// The default camera projects world Y at 44 pixels per world unit.
 /// Keep world/uo_coords.wesl in sync.
@@ -21,11 +22,12 @@ pub fn scale_bevy_units_to_uo_z(y: f32) -> f32 {
 pub struct UOVec3 {
     pub x: u16,
     pub y: u16,
-    pub z: i8,
+    #[serde(deserialize_with = "deserialize_world_z")]
+    pub z: i16,
 }
 impl UOVec3 {
     #[inline(always)]
-    pub const fn new(x: u16, y: u16, z: i8) -> Self {
+    pub const fn new(x: u16, y: u16, z: i16) -> Self {
         Self { x, y, z }
     }
     #[inline(always)]
@@ -39,17 +41,23 @@ impl UOVec3 {
 pub struct UOVec4 {
     pub x: u16,
     pub y: u16,
-    pub z: i8,
+    #[serde(deserialize_with = "deserialize_world_z")]
+    pub z: i16,
     pub m: u8,
 }
 impl UOVec4 {
     #[inline(always)]
-    pub const fn new(x: u16, y: u16, z: i8, m: u8) -> Self {
+    pub const fn new(x: u16, y: u16, z: i16, m: u8) -> Self {
         Self { x, y, z, m }
     }
     pub fn to_bevy_vec3_ignore_map(&self) -> Vec3 {
         Vec3::new(self.x as f32, scale_uo_z_to_bevy_units(self.z as f32), self.y as f32)
     }
+}
+
+/// A z read from a file: an error outside the world's range, as it was outside an `i8`'s.
+fn deserialize_world_z<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i16, D::Error> {
+    world_z(i32::deserialize(deserializer)?).map_err(serde::de::Error::custom)
 }
 
 pub trait ToUOVec {
@@ -59,11 +67,11 @@ pub trait ToUOVec {
 impl ToUOVec for Vec3 {
     #[inline(always)]
     fn to_uo_vec3(&self) -> UOVec3 {
-        UOVec3::new(self.x as u16, self.z as u16, scale_bevy_units_to_uo_z(self.y).round() as i8)
+        UOVec3::new(self.x as u16, self.z as u16, clamp_world_z(scale_bevy_units_to_uo_z(self.y).round() as i32))
     }
     #[inline(always)]
     fn to_uo_vec4(&self, map: u8) -> UOVec4 {
-        UOVec4::new(self.x as u16, self.z as u16, scale_bevy_units_to_uo_z(self.y).round() as i8, map)
+        UOVec4::new(self.x as u16, self.z as u16, clamp_world_z(scale_bevy_units_to_uo_z(self.y).round() as i32), map)
     }
 }
 
@@ -73,7 +81,7 @@ mod tests {
 
     #[test]
     fn signed_map_heights_roundtrip_through_render_coordinates() {
-        for z in i8::MIN..=i8::MAX {
+        for z in uocf::world_z::WORLD_Z_MIN..=uocf::world_z::WORLD_Z_MAX {
             for (x, y, map) in [(0, 0, 0), (2834, 987, 0), (u16::MAX, u16::MAX, 5)] {
                 let position = UOVec4::new(x, y, z, map);
                 let world = position.to_bevy_vec3_ignore_map();

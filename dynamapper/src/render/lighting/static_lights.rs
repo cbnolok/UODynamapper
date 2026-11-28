@@ -210,7 +210,7 @@ pub struct StaticLightInstance {
     pub height_world: f32,
     /// Under `LightCover::Uod`, the z of the lowest floor or roof over the light (`static_light_ceiling_z`), which its
     /// glow does not light walls from; `None` under the other covers and with nothing over it.
-    pub ceiling: Option<i8>,
+    pub ceiling: Option<i16>,
     /// Outside the player's cave (caves.rs `CaveSurroundings::Dimmed`): its light's colour fades as the scene's there
     /// (`light_scene::light_clip_tag`).
     pub cave_outside: bool,
@@ -222,7 +222,7 @@ pub struct StaticLightKey {
     pub map_id: u32,
     pub tile_x: u32,
     pub tile_y: u32,
-    pub z: i8,
+    pub z: i16,
     pub graphic: u16,
     pub light_id: u32,
     pub hue_id: u16,
@@ -234,7 +234,7 @@ impl Hash for StaticLightKey {
         let tile_y_graphic_hue = (u64::from(self.tile_y) << 32)
             | (u64::from(self.graphic) << 16)
             | u64::from(self.hue_id);
-        let light_z = (u64::from(self.light_id) << 8) | u64::from(self.z as u8);
+        let light_z = (u64::from(self.light_id) << i16::BITS) | u64::from(self.z as u16);
 
         state.write_u64(map_tile_x);
         state.write_u64(tile_y_graphic_hue);
@@ -323,7 +323,7 @@ fn static_light_sync_signature(
         static_light_sync_hash_u32(&mut hash, instance.key.map_id);
         static_light_sync_hash_u32(&mut hash, instance.key.tile_x);
         static_light_sync_hash_u32(&mut hash, instance.key.tile_y);
-        static_light_sync_hash_u32(&mut hash, u32::from(instance.key.z as u8));
+        static_light_sync_hash_u32(&mut hash, u32::from(instance.key.z as u16));
         static_light_sync_hash_u32(&mut hash, u32::from(instance.key.graphic));
         static_light_sync_hash_u32(&mut hash, instance.key.light_id);
         static_light_sync_hash_u32(&mut hash, u32::from(instance.key.hue_id));
@@ -338,7 +338,7 @@ fn static_light_sync_signature(
             static_light_sync_hash_u32(&mut hash, channel.to_bits());
         }
         static_light_sync_hash_u32(&mut hash, u32::from(instance.ceiling.is_some()));
-        static_light_sync_hash_u32(&mut hash, u32::from(instance.ceiling.unwrap_or_default() as u8));
+        static_light_sync_hash_u32(&mut hash, u32::from(instance.ceiling.unwrap_or_default() as u16));
         static_light_sync_hash_u32(&mut hash, u32::from(instance.cave_outside));
     }
 
@@ -560,7 +560,7 @@ pub fn sys_collect_visible_static_lights(
                         map_id,
                         tile_x,
                         tile_y,
-                        z: tile.z,
+                        z: tile.z(),
                         graphic: tile.graphic,
                         light_id,
                         hue_id: tile.hue,
@@ -570,7 +570,7 @@ pub fn sys_collect_visible_static_lights(
                     // The player's cave hides it, or draws it whatever the view's limit (caves.rs). Outside it the
                     // light is not darkened itself, the light buffer multiplying the scene, darkened already, but its
                     // colour fades as the scene's (`cave_outside`).
-                    let Some(cave_light) = caves.light_view(tile_x, tile_y, tile.z, meta.flags, meta.height,
+                    let Some(cave_light) = caves.light_view(tile_x, tile_y, tile.z(), meta.flags, meta.height,
                         || land_z(tile_x, tile_y).map(i32::from), z_view.0.max_z_at(tile_x as i32, tile_y as i32))
                     else {
                         continue;
@@ -585,7 +585,7 @@ pub fn sys_collect_visible_static_lights(
                             &land_z,
                             tile_x,
                             tile_y,
-                            tile.z,
+                            tile.z(),
                             max_z,
                             z_view.0.roof_layer_at(tile_x as i32, tile_y as i32),
                         )
@@ -601,7 +601,7 @@ pub fn sys_collect_visible_static_lights(
                                 &land_z,
                                 tile_x,
                                 tile_y,
-                                tile.z,
+                                tile.z(),
                                 max_z,
                                 z_view.0.roof_layer_at(tile_x as i32, tile_y as i32),
                             )
@@ -623,7 +623,7 @@ pub fn sys_collect_visible_static_lights(
                         ),
                         world_x: tile_x as f32 + 0.5,
                         world_z: tile_y as f32 + 0.5,
-                        world_y: scale_uo_z_to_bevy_units(tile.z as f32) + STATIC_LIGHT_Y_BIAS,
+                        world_y: scale_uo_z_to_bevy_units(tile.z() as f32) + STATIC_LIGHT_Y_BIAS,
                         width_world: slot.width as f32 / LIGHT_PIXELS_PER_WORLD_TILE * scale,
                         height_world: slot.height as f32 / LIGHT_PIXELS_PER_WORLD_TILE * scale,
                         ceiling,

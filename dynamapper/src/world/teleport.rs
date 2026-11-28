@@ -2,6 +2,7 @@ use crate::world::player::Player;
 use crate::world::maps::WorldGeoData;
 use crate::prelude::UOVec4;
 use bevy::prelude::Transform;
+use uocf::world_z::world_z;
 
 /// Shared by the dialog and development control channel. Callers request a
 /// visible-chunk recompute only after this validated state change succeeds.
@@ -16,6 +17,7 @@ pub(crate) fn teleport_player(
     if u32::from(target.x) >= map.width || u32::from(target.y) >= map.height {
         return Err(format!("Target [{}, {}] is outside map {} ({}x{})", target.x, target.y, target.m, map.width, map.height));
     }
+    world_z(target.z.into()).map_err(|error| format!("Target z: {error}"))?;
     player.current_pos = Some(target);
     transform.translation = target.to_bevy_vec3_ignore_map();
     Ok(())

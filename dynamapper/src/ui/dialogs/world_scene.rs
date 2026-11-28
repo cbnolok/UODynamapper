@@ -34,6 +34,9 @@ use crate::world::player_movement::{drawn_body, GroundData};
 use crate::prelude::*;
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPrimaryContextPass};
+use std::ops::RangeInclusive;
+use udd_assets::map_metadata::MapZBounds;
+use uocf::world_z::clamp_world_z;
 
 /// The human body a server sends for a male character.
 pub const HUMAN_MALE_BODY: u16 = 400;
@@ -53,8 +56,6 @@ const LIGHT_LEVEL_BUTTONS: [(&str, u32); 3] = [
     ("Dungeon", SERVER_DUNGEON_LIGHT_LEVEL),
 ];
 
-/// The z range of a UO position.
-const PLAYER_Z_RANGE: std::ops::RangeInclusive<i32> = i8::MIN as i32..=i8::MAX as i32;
 
 const WINDOW_DEFAULT_POS: [f32; 2] = [400.0, 120.0];
 const WINDOW_DEFAULT_WIDTH: f32 = 440.0;
@@ -170,19 +171,24 @@ fn scene_light_factor(level: u32, classic_rule: bool) -> f32 {
     }
 }
 
-/// A z from the slider, within a UO position's range.
-fn clamp_player_z(z: i32) -> i8 {
-    z.clamp(*PLAYER_Z_RANGE.start(), *PLAYER_Z_RANGE.end()) as i8
+/// The slider's z range on a map of the z band `band` (`MapPlane::z_band`).
+fn player_z_range(band: MapZBounds) -> RangeInclusive<i32> {
+    i32::from(band.min)..=i32::from(band.max)
+}
+
+/// A z from the slider, within its range `range` (`player_z_range`).
+fn clamp_player_z(z: i32, range: &RangeInclusive<i32>) -> i16 {
+    clamp_world_z(z.clamp(*range.start(), *range.end()))
 }
 
 /// The z the slider's `z` puts the player at: a drawn body (`drawn_body`) on the floor nearest it, `nearest_floor`,
 /// or at it where the cell has none; the marker at it.
-fn standing_z(z: i8, drawn_body: bool, nearest_floor: impl FnOnce(i8) -> Option<i8>) -> i8 {
+fn standing_z(z: i16, drawn_body: bool, nearest_floor: impl FnOnce(i16) -> Option<i16>) -> i16 {
     if drawn_body { nearest_floor(z).unwrap_or(z) } else { z }
 }
 
 /// Moves the player to `z` on its cell, as the altitude keys do: the position, and the transform's height at once.
-fn set_player_z(player: &mut Player, transform: &mut Transform, z: i8) {
+fn set_player_z(player: &mut Player, transform: &mut Transform, z: i16) {
     let Some(pos) = player.current_pos.as_mut() else {
         return;
     };
@@ -215,7 +221,7 @@ fn sys_render_world_scene(
     let mut look_choice = None;
     let mut z_choice = None;
     let mut show_only_player_floor = settings.world_rendering.show_only_player_floor;
-    let player_z = player_q.single().ok().and_then(|(player, _)| player.current_pos).map(|pos| pos.z);
+    let player_pos = player_q.single().ok().and_then(|(player, _)| player.current_pos);
 
     egui::Window::new(format!("World Scene [{:?}]", settings.keybindings.world_scene))
         .default_pos(WINDOW_DEFAULT_POS)
@@ -291,11 +297,13 @@ fn sys_render_world_scene(
             ui.add_space(SECTION_SPACING);
             ui.separator();
             ui.strong("Height");
-            match player_z {
-                Some(current) => {
+            match player_pos {
+                Some(pos) => {
+                    let current = pos.z;
+                    let range = player_z_range(ground.z_band(pos.m));
                     let mut z = i32::from(current);
-                    ui.add(egui::Slider::new(&mut z, PLAYER_Z_RANGE).text("Player Z")).on_hover_text(PLAYER_Z_TIP);
-                    let z = clamp_player_z(z);
+                    ui.add(egui::Slider::new(&mut z, range.clone()).text("Player Z")).on_hover_text(PLAYER_Z_TIP);
+                    let z = clamp_player_z(z, &range);
                     if z != current {
                         z_choice = Some(z);
                     }
@@ -339,6 +347,7 @@ fn sys_render_world_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uocf::world_z::WORLD_Z_MAX;
 
     fn world(hide_player: bool, player_body: u16, player_mount_body: u16) -> SectWorld {
         SectWorld { start_p: UOVec4::new(0, 0, 0, 0), hide_player, player_body, player_mount_body }
@@ -389,11 +398,15 @@ mod tests {
 
     #[test]
     fn player_z_stays_in_a_uo_position_and_moves_the_transform() {
-        assert_eq!(clamp_player_z(-200), i8::MIN);
-        assert_eq!(clamp_player_z(300), i8::MAX);
-        assert_eq!(clamp_player_z(-20), -20);
+        let range = player_z_range(MapZBounds::CLIENT_FILES);
+        assert_eq!(range, i32::from(i8::MIN)..=i32::from(i8::MAX), "a map within the client files' z");
+        assert_eq!(clamp_player_z(-200, &range), i16::from(i8::MIN));
+        assert_eq!(clamp_player_z(300, &range), i16::from(i8::MAX));
+        assert_eq!(clamp_player_z(-20, &range), -20);
+        let wide = player_z_range(MapZBounds { min: -400, max: WORLD_Z_MAX });
+        assert_eq!((clamp_player_z(-450, &wide), clamp_player_z(300, &wide)), (-400, 300));
 
-        const Z: i8 = 40;
+        const Z: i16 = 40;
         let start = UOVec4::new(2700, 2100, 0, 0);
         let mut player = Player { current_pos: Some(start), prev_rendered_pos: Some(start) };
         let mut transform = Transform::from_translation(start.to_bevy_vec3_ignore_map());
@@ -407,8 +420,8 @@ mod tests {
     #[test]
     fn a_body_stands_on_the_floor_nearest_the_slider() {
         // A house's storeys at 30 and 50 over land at 7 (Britain, map 1, 1409,1596).
-        const FLOORS: [i8; 3] = [7, 30, 50];
-        let nearest = |z: i8| FLOORS.into_iter().min_by_key(|floor| (i32::from(z) - i32::from(*floor)).abs());
+        const FLOORS: [i16; 3] = [7, 30, 50];
+        let nearest = |z: i16| FLOORS.into_iter().min_by_key(|floor| (i32::from(z) - i32::from(*floor)).abs());
         assert_eq!(standing_z(44, true, nearest), 50);
         assert_eq!(standing_z(36, true, nearest), 30);
         assert_eq!(standing_z(20, true, nearest), 30);

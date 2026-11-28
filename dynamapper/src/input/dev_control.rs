@@ -32,7 +32,7 @@ const CAPTURE_PENDING_SECONDS: f64 = 30.0;
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum ControlCommand {
-    Teleport { x: u16, y: u16, z: i8, map: u8 },
+    Teleport { x: u16, y: u16, z: i16, map: u8 },
     Status {},
     Capture { path: PathBuf },
     Key { key: KeyCode, state: InputState, text: Option<String> },
@@ -53,7 +53,7 @@ enum ControlCommand {
     /// A mobile standing at a cell, facing 0 (north) to 7 (north-west), for tests of the mobiles' drawing: `body`, on
     /// the mount body `mount` (0 for none), held `clip_secs` into its standing clip (0 when left out). It shows on the
     /// map the player is on; `clear_mobiles` removes them all.
-    SpawnMobile { x: u16, y: u16, z: i8, body: u16, mount: u16, facing: u8, clip_secs: Option<f32> },
+    SpawnMobile { x: u16, y: u16, z: i16, body: u16, mount: u16, facing: u8, clip_secs: Option<f32> },
     ClearMobiles {},
 }
 
@@ -63,11 +63,12 @@ struct DevMobile;
 
 /// The components of a mobile `spawn_mobile` places: drawn as the player's mobile is, standing, held at one point of
 /// its clip (its clock never runs), so every capture of it shows the same frame.
-fn dev_mobile(x: u16, y: u16, z: i8, body: u16, mount: u16, facing: u8, clip_secs: Option<f32>)
+fn dev_mobile(x: u16, y: u16, z: i16, body: u16, mount: u16, facing: u8, clip_secs: Option<f32>)
     -> Result<impl Bundle, String> {
     if body == 0 {
         return Err("spawn_mobile needs a body".into());
     }
+    uocf::world_z::world_z(z.into()).map_err(|error| format!("spawn_mobile: {error}"))?;
     if facing >= DIRECTION_COUNT {
         return Err(format!("spawn_mobile facing must be below {DIRECTION_COUNT}"));
     }
@@ -402,7 +403,7 @@ mod tests {
     #[test]
     fn spawn_mobile_is_typed_and_refuses_no_body_and_a_facing_past_north_west() {
         for value in [r#"{"command":"spawn_mobile","x":1,"y":2,"z":0,"body":9,"mount":0}"#,
-            r#"{"command":"spawn_mobile","x":1,"y":2,"z":200,"body":9,"mount":0,"facing":0}"#,
+            r#"{"command":"spawn_mobile","x":1,"y":2,"z":40000,"body":9,"mount":0,"facing":0}"#,
             r#"{"command":"clear_mobiles","all":true}"#] {
             assert!(serde_json::from_str::<ControlCommand>(value).is_err(), "{value}");
         }
@@ -412,6 +413,9 @@ mod tests {
         assert_eq!((x, y, z, body, mount, facing, clip_secs), (1409, 1596, 30, 12, 0, 3, None));
         assert!(dev_mobile(x, y, z, body, mount, facing, clip_secs).is_ok());
         assert!(dev_mobile(x, y, z, 0, mount, facing, clip_secs).is_err());
+        // A z outside the world's range, which a server could not send.
+        assert!(dev_mobile(x, y, uocf::world_z::WORLD_Z_MIN - 1, body, mount, facing, clip_secs).is_err());
+        assert!(dev_mobile(x, y, uocf::world_z::WORLD_Z_MAX, body, mount, facing, clip_secs).is_ok());
         assert!(dev_mobile(x, y, z, body, mount, DIRECTION_COUNT, clip_secs).is_err());
     }
 

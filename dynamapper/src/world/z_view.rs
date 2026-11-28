@@ -79,6 +79,7 @@ use udd_assets::tilemeta::TileMetaPackage;
 use udd_container::UddpReader;
 use uocf::classic::map::MapSizeCells;
 use uocf::enhanced::tileart::TaeFlag;
+use uocf::world_z::{clamp_world_z, WORLD_Z_MIN};
 
 /// The z limit while there is no z-view limit: every static is drawn.
 pub const NO_Z_VIEW_LIMIT: i32 = i32::MAX;
@@ -93,13 +94,13 @@ pub const KR_LIGHT_TOP_LAYER: i32 = 15;
 
 /// The clients' z band of `z` above the land z `land_z`: `(z - land_z + CLIENT_BAND_BASE) / CLIENT_BAND_HEIGHT`,
 /// truncated toward zero as the clients' integer division.
-pub fn client_light_band(z: i8, land_z: i8) -> i32 {
+pub fn client_light_band(z: i16, land_z: i16) -> i32 {
     (i32::from(z) - i32::from(land_z) + CLIENT_BAND_BASE) / CLIENT_BAND_HEIGHT
 }
 
 /// The KR client's height layer of `z` over the land z `land_z` of its own cell: the clients' band
 /// (`client_light_band`) clamped to 0 to `KR_LIGHT_TOP_LAYER` (0x0043c950 → 0x0043c5b0).
-pub fn kr_light_layer(z: i8, land_z: i8) -> i32 {
+pub fn kr_light_layer(z: i16, land_z: i16) -> i32 {
     client_light_band(z, land_z).clamp(0, KR_LIGHT_TOP_LAYER)
 }
 
@@ -123,7 +124,7 @@ const ROOF_SKIP_FLAGS: u64 = TaeFlag::Transparent.bits() | TaeFlag::Surface.bits
 /// Statics the rule ignores, as they are never drawn.
 const NEVER_DRAWN_FLAGS: u64 = TaeFlag::NoDraw.bits();
 /// `ZViewCut::max_ground_z` when every land cell is hidden, below the lowest land z.
-pub const ALL_LAND_HIDDEN_Z: i32 = i8::MIN as i32 - 1;
+pub const ALL_LAND_HIDDEN_Z: i32 = WORLD_Z_MIN as i32 - 1;
 /// The cells a side of the building-only cut's area (`ZViewArea`): the region read around the player.
 const Z_VIEW_AREA_DIM: usize = (2 * Z_VIEW_REGION_RADIUS + 1) as usize;
 const Z_VIEW_AREA_WORDS: usize = (Z_VIEW_AREA_DIM * Z_VIEW_AREA_DIM).div_ceil(u64::BITS as usize);
@@ -172,14 +173,14 @@ impl ZViewCut {
 
     /// Whether a static or multi part with tile flags `flags` at `z` is hidden, its cell's land not known: a roof
     /// under `roof_layer` goes at `max_z` like the rest.
-    pub fn hides_static(&self, flags: u64, z: i8) -> bool {
+    pub fn hides_static(&self, flags: u64, z: i16) -> bool {
         i32::from(z) >= self.max_z || (self.hide_roofs && flags & TaeFlag::Roof.bits() != 0)
     }
 
     /// Whether a static or multi part with tile flags `flags` at `z` is hidden, `own_land_z` giving the averaged land
     /// z of its cell (`average_land_z`), which only a roof under `roof_layer` reads: it goes when its layer is above
     /// the player's (`kr_roof_is_hidden`); while its land is not known, as `hides_static`.
-    pub fn hides_static_over_land(&self, flags: u64, z: i8, own_land_z: impl FnOnce() -> Option<i32>) -> bool {
+    pub fn hides_static_over_land(&self, flags: u64, z: i16, own_land_z: impl FnOnce() -> Option<i32>) -> bool {
         if let Some(player_layer) = self.roof_layer.filter(|_| flags & TaeFlag::Roof.bits() != 0) {
             if let Some(land_z) = own_land_z() {
                 return kr_roof_is_hidden(z, land_z, player_layer);
@@ -270,7 +271,7 @@ impl std::fmt::Debug for ZViewArea {
 
 /// The statics and multi parts the rule reads, as (tile flags, z), per cell.
 pub trait ZViewCells {
-    fn objects(&self, x: i32, y: i32) -> &[(u64, i8)];
+    fn objects(&self, x: i32, y: i32) -> &[(u64, i16)];
 
     /// The cells of the multis among them, each the bounds of its parts.
     fn multi_footprints(&self) -> &[IRect] {
@@ -321,7 +322,7 @@ pub struct Ceiling {
     pub x: i32,
     pub y: i32,
     pub flags: u64,
-    pub object_z: i8,
+    pub object_z: i16,
 }
 
 impl Ceiling {
@@ -407,15 +408,15 @@ pub fn compute_kr_z_view_cut(x: i32, y: i32, z: i32, player_land_z: Option<i32>,
         max_z,
         max_ground_z: if below_land { ALL_LAND_HIDDEN_Z } else { NO_Z_VIEW_LIMIT },
         hide_roofs: false,
-        roof_layer: (max_z != NO_Z_VIEW_LIMIT).then(|| kr_light_layer(clamp_to_i8(z), clamp_to_i8(land_z))),
+        roof_layer: (max_z != NO_Z_VIEW_LIMIT).then(|| kr_light_layer(clamp_world_z(z), clamp_world_z(land_z))),
         area: None,
     }
 }
 
 /// Whether KR's cut hides a roof at `z` over the averaged land z `own_land_z` of its own cell, the player in the
 /// layer `player_layer`: its layer (`kr_light_layer`) is above the player's, as the KR client counts every object.
-pub fn kr_roof_is_hidden(z: i8, own_land_z: i32, player_layer: i32) -> bool {
-    kr_light_layer(z, clamp_to_i8(own_land_z)) > player_layer
+pub fn kr_roof_is_hidden(z: i16, own_land_z: i32, player_layer: i32) -> bool {
+    kr_light_layer(z, clamp_world_z(own_land_z)) > player_layer
 }
 
 /// The cut with the player in a cave (`caves::PlayerCave`) at `z`, under either rule: the cave's own statics are
@@ -435,17 +436,12 @@ pub fn player_cave_z_view_cut(z: i32, surroundings: CaveSurroundings) -> ZViewCu
 /// layer above the player's (`kr_light_layer`: `(z - land_z + CLIENT_BAND_BASE) / CLIENT_BAND_HEIGHT`, clamped to 0 to
 /// `KR_LIGHT_TOP_LAYER`), every object's layer counted from the same land z; none while the player is in the top layer.
 pub fn kr_layer_cut_z(z: i32, land_z: i32) -> i32 {
-    let player_layer = kr_light_layer(clamp_to_i8(z), clamp_to_i8(land_z));
+    let player_layer = kr_light_layer(clamp_world_z(z), clamp_world_z(land_z));
     if player_layer >= KR_LIGHT_TOP_LAYER {
         NO_Z_VIEW_LIMIT
     } else {
         land_z + CLIENT_BAND_HEIGHT * (player_layer + 1) - CLIENT_BAND_BASE
     }
-}
-
-/// `z` in the map's z range.
-fn clamp_to_i8(z: i32) -> i8 {
-    z.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8
 }
 
 /// The lowest z of the roof through (`x`, `y`): from a roof tile at `z`, every roof tile reachable over the four
@@ -484,12 +480,12 @@ pub fn near_roof_z(cells: &impl ZViewCells, default_z: i32, x: i32, y: i32, z: i
 /// The statics and multi parts within `Z_VIEW_REGION_RADIUS` of a cell, read from the map data.
 #[derive(Default)]
 pub struct ZViewRegion {
-    cells: HashMap<(i32, i32), Vec<(u64, i8)>>,
+    cells: HashMap<(i32, i32), Vec<(u64, i16)>>,
     multi_footprints: Vec<IRect>,
 }
 
 impl ZViewCells for ZViewRegion {
-    fn objects(&self, x: i32, y: i32) -> &[(u64, i8)] {
+    fn objects(&self, x: i32, y: i32) -> &[(u64, i16)] {
         self.cells.get(&(x, y)).map_or(&[], Vec::as_slice)
     }
 
@@ -522,7 +518,7 @@ impl ZViewRegion {
         region
     }
 
-    fn push(&mut self, tilemeta: &TileMetaPackage, x: i32, y: i32, graphic: u16, z: i8) {
+    fn push(&mut self, tilemeta: &TileMetaPackage, x: i32, y: i32, graphic: u16, z: i16) {
         let flags = tilemeta.item_tile(u32::from(graphic)).map_or(0, |meta| meta.flags);
         if flags & NEVER_DRAWN_FLAGS == 0 {
             self.cells.entry((x, y)).or_default().push((flags, z));
@@ -542,7 +538,7 @@ pub fn visit_region_statics(
     map_id: u32,
     (center_x, center_y): (i32, i32),
     radius: i32,
-    mut visit: impl FnMut(i32, i32, u16, i8),
+    mut visit: impl FnMut(i32, i32, u16, i16),
     mut footprint: impl FnMut(IRect),
 ) {
     let in_region = |x: i32, y: i32| {
@@ -561,7 +557,7 @@ pub fn visit_region_statics(
                 let x = block_x * block_dim + i32::from(tile.x_offset());
                 let y = block_y * block_dim + i32::from(tile.y_offset());
                 if in_region(x, y) {
-                    visit(x, y, tile.graphic, tile.z);
+                    visit(x, y, tile.graphic, tile.z());
                 }
             }
         }
@@ -600,7 +596,7 @@ pub struct ZViewInputs {
     map_id: u32,
     x: u16,
     y: u16,
-    z: i8,
+    z: i16,
     show_hidden_multi_parts: bool,
     building_only: bool,
     /// `CavesRes::revision`: the player's cave.
@@ -619,7 +615,7 @@ pub struct PackageLand {
     /// The map read, its package and its size in cells.
     map: Option<(u32, Arc<UddpReader>, MapSizeCells)>,
     /// The land z of the package chunks read, `None` for one the package could not give.
-    chunks: HashMap<u32, Option<Vec<i8>>>,
+    chunks: HashMap<u32, Option<Vec<i16>>>,
 }
 
 impl PackageLand {
@@ -772,17 +768,17 @@ mod tests {
     const FOLIAGE: u64 = TaeFlag::Foliage.bits();
 
     #[derive(Default)]
-    struct Cells(HashMap<(i32, i32), Vec<(u64, i8)>>);
+    struct Cells(HashMap<(i32, i32), Vec<(u64, i16)>>);
 
     impl Cells {
-        fn with(mut self, x: i32, y: i32, flags: u64, z: i8) -> Self {
+        fn with(mut self, x: i32, y: i32, flags: u64, z: i16) -> Self {
             self.0.entry((x, y)).or_default().push((flags, z));
             self
         }
     }
 
     impl ZViewCells for Cells {
-        fn objects(&self, x: i32, y: i32) -> &[(u64, i8)] {
+        fn objects(&self, x: i32, y: i32) -> &[(u64, i16)] {
             self.0.get(&(x, y)).map_or(&[], Vec::as_slice)
         }
     }
@@ -968,7 +964,7 @@ mod tests {
         let cells = Cells::default().with(10, 10, FLOOR, 0).with(11, 11, WALL, 40);
         let cut = compute_kr_z_view_cut(10, 10, 0, Some(79), &cells);
         assert_eq!(cut, ZViewCut { max_ground_z: ALL_LAND_HIDDEN_Z, ..ZViewCut::NONE });
-        assert!(cut.land_max_z() < f32::from(i8::MIN));
+        assert!(cut.land_max_z() < f32::from(WORLD_Z_MIN));
         assert_eq!(compute_kr_z_view_cut(10, 10, 0, Some(0), &cells), ZViewCut::NONE);
         assert_eq!(compute_kr_z_view_cut(10, 10, 0, None, &cells), ZViewCut::NONE);
     }
@@ -983,7 +979,7 @@ mod tests {
         assert_eq!(cut, expected);
         let cut = player_cave_z_view_cut(0, CaveSurroundings::Black);
         assert_eq!((cut.max_z, cut.max_ground_z), (headroom, ALL_LAND_HIDDEN_Z));
-        assert!(cut.land_max_z() < f32::from(i8::MIN));
+        assert!(cut.land_max_z() < f32::from(WORLD_Z_MIN));
     }
 
     /// The building-only cut keeps to the cells covered over the player connected to the player's, and the cells
@@ -1015,7 +1011,7 @@ mod tests {
     fn the_building_only_cut_takes_the_players_multi() {
         struct Multis(Vec<IRect>);
         impl ZViewCells for Multis {
-            fn objects(&self, _: i32, _: i32) -> &[(u64, i8)] {
+            fn objects(&self, _: i32, _: i32) -> &[(u64, i16)] {
                 &[]
             }
             fn multi_footprints(&self) -> &[IRect] {

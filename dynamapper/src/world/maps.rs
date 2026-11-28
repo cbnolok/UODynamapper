@@ -4,7 +4,7 @@ use color_eyre::eyre::{self, WrapErr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use udd_assets::map_metadata::{decode_map_package_metadata, MapPackageMetadata};
+use udd_assets::map_metadata::{decode_map_cell_z, decode_map_package_metadata, MapPackageMetadata, MapZBounds};
 use uocf::classic::map::{MapBlock, MapBlockRelPos, MapCell, MapSizeBlocks, MapSizeCells};
 use udd_container::{unpack_type, DataType, FileKey, FileRecord, UddpReader};
 
@@ -66,6 +66,8 @@ struct PackedMapTexel {
 pub struct MapPlane {
     pub index: u32,
     pub size_blocks: MapSizeBlocks,
+    /// The z band the renderer covers on the map (`runtime_z_band`).
+    z_band: MapZBounds,
     package: Arc<UddpReader>,
     cached_block_indices: Vec<u32>,
     cached_blocks_arena: Vec<CachedBlock>,
@@ -120,6 +122,7 @@ impl MapPlane {
         Ok(Self {
             index: map_index,
             size_blocks,
+            z_band: runtime_z_band(package_metadata.z_bounds()),
             package,
             cached_block_indices,
             cached_blocks_arena: Vec::new(),
@@ -127,6 +130,11 @@ impl MapPlane {
             cached_blocks_bitmask,
             blocks_loaded_version: 0,
         })
+    }
+
+    /// The z band the renderer covers on the map (`runtime_z_band`).
+    pub fn z_band(&self) -> MapZBounds {
+        self.z_band
     }
 
     pub fn size_cells(&self) -> MapSizeCells {
@@ -328,12 +336,12 @@ pub fn package_chunk_cell(width: u32, height: u32, x: i32, y: i32) -> Option<(u3
 
 /// The land z of every cell of the package chunk `chunk_index` (chunks run down each column of chunks first), row by
 /// row: `PACKAGE_CHUNK_CELL_DIM` x `PACKAGE_CHUNK_CELL_DIM` values.
-pub fn read_package_chunk_land_z(package: &UddpReader, chunk_index: u32) -> eyre::Result<Vec<i8>> {
+pub fn read_package_chunk_land_z(package: &UddpReader, chunk_index: u32) -> eyre::Result<Vec<i16>> {
     Ok(read_package_chunk_land(package, chunk_index)?.into_iter().map(|(_, z)| z).collect())
 }
 
 /// The land tile and z of every cell of the package chunk `chunk_index`, in the order of `read_package_chunk_land_z`.
-pub fn read_package_chunk_land(package: &UddpReader, chunk_index: u32) -> eyre::Result<Vec<(u16, i8)>> {
+pub fn read_package_chunk_land(package: &UddpReader, chunk_index: u32) -> eyre::Result<Vec<(u16, i16)>> {
     const TEXEL_BYTES: usize = std::mem::size_of::<PackedMapTexel>();
     let bytes = package.read_file_by_dense_id_cow(chunk_index).map_err(|error| eyre::eyre!("{error}"))
         .wrap_err_with(|| format!("read map chunk {chunk_index}"))?;
@@ -341,10 +349,20 @@ pub fn read_package_chunk_land(package: &UddpReader, chunk_index: u32) -> eyre::
         return Err(eyre::eyre!("invalid packed map chunk size {}", bytes.len()));
     }
     // A borrowed chunk may be unaligned: the texels are read from their bytes.
-    Ok(bytes.chunks_exact(TEXEL_BYTES).map(|texel| {
+    bytes.chunks_exact(TEXEL_BYTES).map(|texel| {
         let texel: PackedMapTexel = bytemuck::pod_read_unaligned(texel);
-        (texel.tile_id, (texel.packed_meta as u8).wrapping_sub(128) as i8)
-    }).collect())
+        let z = decode_map_cell_z(texel.packed_meta).map_err(|error| eyre::eyre!("map chunk {chunk_index}: {error}"))?;
+        Ok((texel.tile_id, z))
+    }).collect()
+}
+
+/// The z band the renderer covers on a map whose package declares the z bounds `bounds`: the client files' range,
+/// widened to them, so a map within that range is drawn, picked and streamed as before the 10-bit z.
+pub fn runtime_z_band(bounds: MapZBounds) -> MapZBounds {
+    let mut band = MapZBounds::CLIENT_FILES;
+    band.include(bounds.min);
+    band.include(bounds.max);
+    band
 }
 
 fn read_map_package_metadata(
@@ -426,11 +444,9 @@ fn decode_map_block_from_chunk(bytes: &[u8], block_pos: MapBlockRelPos) -> eyre:
         for local_x in 0..8usize {
             let chunk_index = (base_y + local_y) * PACKAGE_CHUNK_TILE_DIM + (base_x + local_x);
             let texel = texels[chunk_index];
-            cells[(local_y * 8) + local_x] = MapCell {
-                id: texel.tile_id,
-                z: (texel.packed_meta as u8).wrapping_sub(128) as i8,
-                _pad: 0,
-            };
+            let z = decode_map_cell_z(texel.packed_meta)
+                .map_err(|error| eyre::eyre!("map block {},{}: {error}", block_pos.x, block_pos.y))?;
+            cells[(local_y * 8) + local_x] = MapCell { id: texel.tile_id, z };
         }
     }
 
@@ -483,5 +499,39 @@ mod tests {
                 assert_eq!(cell.id, tile_id(x, y), "block {},{} cell {index}", position.x, position.y);
             }
         }
+    }
+
+    /// A chunk's cells read every z of the world's range, those of the client files from their old bytes; one
+    /// outside the range is an error, not a wrapped z.
+    #[test]
+    fn chunk_cells_read_the_world_z_range() {
+        use udd_assets::map_metadata::encode_map_cell_z;
+        use uocf::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
+        const ZS: [i16; 6] = [WORLD_Z_MIN, -129, -128, 127, 128, WORLD_Z_MAX];
+        let package = |texels: Vec<PackedMapTexel>| {
+            let mut builder = UddpBuilder::new(LookupMode::DenseId);
+            builder.add_file(AddFileRequest {
+                data_type: DataType::Map as u8, compression: CompressionFlag::None, width: 0, height: 0,
+                virtual_path: None, path_hash64: None, id: None, data: bytemuck::cast_slice(&texels),
+            }).unwrap();
+            UddpReader::open(builder.build().unwrap()).unwrap()
+        };
+        let zs = (0..PACKAGE_CHUNK_TEXEL_COUNT).map(|index| ZS[index % ZS.len()]).collect::<Vec<_>>();
+        let texels = zs.iter().map(|&z| PackedMapTexel { tile_id: 3, packed_meta: encode_map_cell_z(z) }).collect();
+        assert_eq!(read_package_chunk_land_z(&package(texels), 0).unwrap(), zs);
+        assert_eq!(encode_map_cell_z(-128), 0, "the old biased byte");
+        let mut texels = vec![PackedMapTexel { tile_id: 3, packed_meta: 0 }; PACKAGE_CHUNK_TEXEL_COUNT];
+        texels[5].packed_meta = encode_map_cell_z(WORLD_Z_MAX) + 1;
+        assert!(read_package_chunk_land_z(&package(texels), 0).is_err());
+    }
+
+    /// A map within the client files' range keeps their band; a wider one widens it to its own bounds.
+    #[test]
+    fn the_z_band_covers_the_client_files_and_the_maps_bounds() {
+        use uocf::world_z::{CLIENT_FILE_Z_MAX, CLIENT_FILE_Z_MIN, WORLD_Z_MAX};
+        assert_eq!(runtime_z_band(MapZBounds { min: -3, max: 90 }), MapZBounds::CLIENT_FILES);
+        assert_eq!(runtime_z_band(MapZBounds { min: -400, max: 20 }), MapZBounds { min: -400, max: CLIENT_FILE_Z_MAX });
+        assert_eq!(runtime_z_band(MapZBounds { min: 0, max: WORLD_Z_MAX }),
+            MapZBounds { min: CLIENT_FILE_Z_MIN, max: WORLD_Z_MAX });
     }
 }

@@ -235,6 +235,13 @@ pub fn cell_terrain_flags(tile_flags: u16, cave_exit_frame: bool, player_cave_mo
     let never_blends = if cave_exit_frame { TERRAIN_SHADER_FLAG_NEVER_BLENDS } else { 0 };
     tile_flags | TERRAIN_SHADER_FLAG_PLAYER_CAVE | never_blends
 }
+/// Where `Rg16u::pack` stores the land z in G: its low byte, biased by `LAND_ATLAS_Z_BIAS`, holding the client files'
+/// z range (`LAND_ATLAS_Z_MIN` to `LAND_ATLAS_Z_MAX`).
+const LAND_ATLAS_Z_MASK: u16 = 0xFF;
+const LAND_ATLAS_Z_BIAS: i16 = 128;
+/// The land z range the atlas holds: `pack` clamps to it.
+pub const LAND_ATLAS_Z_MIN: i16 = uocf::world_z::CLIENT_FILE_Z_MIN;
+pub const LAND_ATLAS_Z_MAX: i16 = uocf::world_z::CLIENT_FILE_Z_MAX;
 /// Where `Rg16u::pack` stores the texture source mode (`tex_size_bits`) in G: its high byte's low nibble.
 const TEX_SOURCE_SHIFT: u16 = 8;
 const TEX_SOURCE_MASK: u16 = 0x0F;
@@ -254,18 +261,23 @@ impl Rg16u {
     /// This packing must be manually unrolled in the WGSL shader logic.
     pub fn pack(
         tile_id: u16,
-        height_i8: i8,
+        z: i16,
         tex_size_bits: u16,
         is_wet: bool,
         land_flags: u16,
     ) -> Self {
-        // g: low 8 bits: height_i8 + 128
+        // g: low 8 bits: z + 128
         // g: high 8 bits: lower nibble = tex_size_bits, bits 4-6 = land flags, bit 7 = is_wet
-        let height_biased = (height_i8 as i16 + 128).clamp(0, 255) as u8;
+        let z_biased = (z.clamp(LAND_ATLAS_Z_MIN, LAND_ATLAS_Z_MAX) + LAND_ATLAS_Z_BIAS) as u16 & LAND_ATLAS_Z_MASK;
         let wet_bit: u16 = if is_wet { 0x80 } else { 0 };
         let flags = (land_flags & TERRAIN_FLAGS_MASK) << 4;
-        let g = (height_biased as u16) | (((tex_size_bits & 0x0F) | flags | wet_bit) << 8);
+        let g = z_biased | (((tex_size_bits & 0x0F) | flags | wet_bit) << 8);
         Self { r: tile_id, g }
+    }
+
+    /// The land z `pack` stored.
+    pub fn land_z(self) -> i16 {
+        (self.g & LAND_ATLAS_Z_MASK) as i16 - LAND_ATLAS_Z_BIAS
     }
 
     /// The texture source mode (`LAND_SOURCE_*`) `pack` stored.
@@ -1019,6 +1031,18 @@ mod upload_tests {
 
     fn changed_after(atlas: &TileAtlas, revision: u64) -> Option<Vec<AtlasCells>> {
         atlas.changed_cells_after(revision).map(Iterator::collect)
+    }
+
+    /// A cell keeps its land z, clamped to the atlas's range, beside the source mode and the flags.
+    #[test]
+    fn a_cell_keeps_its_land_z() {
+        for z in LAND_ATLAS_Z_MIN..=LAND_ATLAS_Z_MAX {
+            let cell = Rg16u::pack(3, z, LAND_SOURCE_NODRAW as u16, true, TERRAIN_FLAGS_MASK);
+            assert_eq!((cell.land_z(), cell.texture_source(), cell.terrain_flags()),
+                (z, LAND_SOURCE_NODRAW, TERRAIN_FLAGS_MASK));
+        }
+        assert_eq!(Rg16u::pack(3, LAND_ATLAS_Z_MAX + 1, 0, false, 0).land_z(), LAND_ATLAS_Z_MAX);
+        assert_eq!(Rg16u::pack(3, LAND_ATLAS_Z_MIN - 1, 0, false, 0).land_z(), LAND_ATLAS_Z_MIN);
     }
 
     /// A snapshot reads its cells as the atlas does, and holds no cell outside them.

@@ -267,7 +267,7 @@ pub(super) fn cc_ground_diamond(tilemeta: Option<&udd_assets::tilemeta::TileMeta
 // Picking and drawing must make the same residency/height decision for dry diamonds.
 pub(crate) fn cc_static_uses_flat_geometry(
     tilemeta: Option<&udd_assets::tilemeta::TileMetaItemTile>, width: f32, height: f32,
-    world_x: f32, world_z: f32, z: i8, atlas: &(impl LandCells + ?Sized),
+    world_x: f32, world_z: f32, z: i16, atlas: &(impl LandCells + ?Sized),
 ) -> bool {
     cc_static_tile_renders_flat(tilemeta)
         || (cc_ground_diamond(tilemeta, width, height)
@@ -325,7 +325,7 @@ pub(crate) fn depth_class_y_bias(depth_class: StaticDepthClass) -> f32 {
 /// Background, one more for a non-zero tiledata height and one more for MultiMovable. Surface takes none (ClassicUO
 /// has that line commented out). It replaces the former effective priority height (the full height, 10 for a flat
 /// Regular item, half for a Bridge), under which a tall static one row behind covered a short one in front.
-pub(crate) fn resolve_priority_z_units(tile_z: i8, tilemeta: Option<&udd_assets::tilemeta::TileMetaItemTile>) -> f32 {
+pub(crate) fn resolve_priority_z_units(tile_z: i16, tilemeta: Option<&udd_assets::tilemeta::TileMetaItemTile>) -> f32 {
     let Some(meta) = tilemeta else {
         return tile_z as f32;
     };

@@ -48,7 +48,7 @@ pub(crate) struct StaticRenderTile {
     pub graphic: u16,
     pub world_x: f32,
     pub world_z: f32,
-    pub z: i8,
+    pub z: i16,
     pub hue: u16,
 }
 

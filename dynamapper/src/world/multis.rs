@@ -15,6 +15,7 @@
 
 use bevy::prelude::*;
 use std::ops::Range;
+use uocf::world_z::clamp_world_z;
 
 pub const MULTI_PART_VISIBLE_FLAG: u32 = 0x1;
 
@@ -132,7 +133,7 @@ pub struct PlacedMulti {
     pub multi_id: u32,
     pub x: u32,
     pub y: u32,
-    pub z: i8,
+    pub z: i16,
     pub hue: u16,
 }
 
@@ -170,13 +171,15 @@ fn multi_part_is_visible(flags: u32) -> bool {
     flags & MULTI_PART_VISIBLE_FLAG != 0
 }
 
-pub fn expanded_multi_part_z(base_z: i8, part_z: i16) -> i8 {
-    (base_z as i16 + part_z).clamp(i8::MIN as i16, i8::MAX as i16) as i8
+/// A part's z: the anchor's plus the part's offset, clamped to the world's range as a static's z.
+pub fn expanded_multi_part_z(base_z: i16, part_z: i16) -> i16 {
+    clamp_world_z(i32::from(base_z) + i32::from(part_z))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uocf::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
 
     #[test]
     fn placed_multis_are_found_by_map_and_anchor() {
@@ -255,8 +258,9 @@ mod tests {
 
     #[test]
     fn expanded_z_clamps_to_static_tile_range() {
-        assert_eq!(expanded_multi_part_z(120, 20), i8::MAX);
-        assert_eq!(expanded_multi_part_z(-120, -20), i8::MIN);
+        assert_eq!(expanded_multi_part_z(120, 20), 140);
+        assert_eq!(expanded_multi_part_z(WORLD_Z_MAX - 10, 20), WORLD_Z_MAX);
+        assert_eq!(expanded_multi_part_z(WORLD_Z_MIN + 10, -20), WORLD_Z_MIN);
         assert_eq!(expanded_multi_part_z(10, -3), 7);
     }
 }

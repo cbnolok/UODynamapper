@@ -450,7 +450,7 @@ pub fn sys_draw_mobiles(
 /// whole; outside the player's cave it is darkened with what is around it.
 fn mobile_cave_flags(caves: &CavesRes, translation: Vec3) -> u32 {
     let (x, y) = mobile_depth_cell(translation.x, translation.z);
-    let z = crate::world::coords::scale_bevy_units_to_uo_z(translation.y).round() as i8;
+    let z = uocf::world_z::clamp_world_z(crate::world::coords::scale_bevy_units_to_uo_z(translation.y).round() as i32);
     cave_instance_flags(caves.mobile_view(x as i32, y as i32, z), caves.player().is_some())
 }
 

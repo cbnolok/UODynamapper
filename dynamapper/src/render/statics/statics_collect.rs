@@ -917,7 +917,7 @@ fn emit_static_render_tile_on_surfaces(
     let all_surface_tops = surface_tops;
     let surface_tops = surface_tops.iter().flat_map(|tops| tops.iter()).filter(|top| top.0 == cell).map(|top| top.1);
     let land_z = build.own_land.land_z(None, frame.map_id, cell.0, cell.1)
-        .and_then(|land_z| i8::try_from(land_z).ok());
+        .and_then(|land_z| i16::try_from(land_z).ok());
     let ground_z = client_shadow_ground_z(render_tile.z, land_z, surface_tops);
     let farther_cells = [(cell.0 - 1, cell.1), (cell.0, cell.1 - 1)];
     let farther_floor_at = |top_z: i32| all_surface_tops.iter().flat_map(|tops| tops.iter())
@@ -1092,7 +1092,7 @@ fn emit_static_render_tile(
 /// and `height` tall, whose top a floor lies on in the farther row (`farther_floor_at` of the top's z, a Surface's or
 /// Bridge's top in the cell west or north of it): the castles' wall-walks. Else 0: a wall under a roof, or under
 /// another wall stacked on it, keeps its cap in its row, in front of what stands on its top there.
-fn wall_cap_meets_floor_flag(flags: u64, z: i8, height: i8, farther_floor_at: impl Fn(i32) -> bool) -> u32 {
+fn wall_cap_meets_floor_flag(flags: u64, z: i16, height: i8, farther_floor_at: impl Fn(i32) -> bool) -> u32 {
     let light_class = super::light_scene::static_light_class_flags(flags, height);
     if light_class & super::light_scene::STATIC_FLAG_LIGHT_WALL == 0 || height <= 0
         || !farther_floor_at(i32::from(z) + i32::from(height)) {
@@ -1107,7 +1107,7 @@ fn static_cell_tile(block_x: u32, block_y: u32, tile: uocf::classic::statics::Pa
         graphic: tile.graphic,
         world_x: (block_x * MAP_STORAGE_BLOCK_TILE_DIM + u32::from(tile.x_offset())) as f32,
         world_z: (block_y * MAP_STORAGE_BLOCK_TILE_DIM + u32::from(tile.y_offset())) as f32,
-        z: tile.z,
+        z: tile.z(),
         hue: tile.hue,
     }
 }
@@ -1136,15 +1136,15 @@ fn client_shadow_surface_tops(
 /// cell whether or not its map block is loaded, or was evicted: the lights read the same land however it loaded.
 /// `None` off the map, or while the map is not open.
 pub(crate) fn static_land_z(land: &std::cell::RefCell<PackageLand>, map_planes: Option<&MapPlanesRes>, map_id: u32,
-    cell: (i32, i32)) -> Option<i8> {
+    cell: (i32, i32)) -> Option<i16> {
     let land_z = land.borrow_mut().land_z(map_planes, map_id, cell.0, cell.1)?;
-    i8::try_from(land_z).ok()
+    i16::try_from(land_z).ok()
 }
 
 /// The client's ground under a shadow caster at `z` (0x00587770): the land z capped at `z`, or the top of a Surface or
 /// Bridge in the cell at most `CLIENT_SHADOW_GROUND_REACH_Z` above `z`, whichever is higher. While the land's block is
 /// not loaded, the land counts as level with the caster (a caster on the ground, h = 0).
-fn client_shadow_ground_z(z: i8, land_z: Option<i8>, surface_tops: impl Iterator<Item = i32>) -> i32 {
+fn client_shadow_ground_z(z: i16, land_z: Option<i16>, surface_tops: impl Iterator<Item = i32>) -> i32 {
     let z = i32::from(z);
     let land = land_z.map_or(z, |land| i32::from(land).min(z));
     surface_tops
@@ -2122,7 +2122,7 @@ mod tests {
     #[test]
     fn the_world_analyses_read_the_overridden_tables_whatever_the_art() {
         const SWAMP: u16 = 0x3236;
-        const SWAMP_Z: i8 = 0;
+        const SWAMP_Z: i16 = 0;
         let mut items = (0..=u32::from(SWAMP))
             .map(|tile_id| udd_assets::tilemeta::TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
             .collect::<Vec<_>>();
@@ -2144,7 +2144,7 @@ mod tests {
 
     #[test]
     fn the_client_shadow_ground_is_the_land_or_a_surface_within_reach() {
-        const CASTER_Z: i8 = 20;
+        const CASTER_Z: i16 = 20;
         // The land below: the caster is that far above it.
         assert_eq!(client_shadow_ground_z(CASTER_Z, Some(5), std::iter::empty()), 5);
         // Land above the caster is capped at the caster: h = 0.
@@ -2161,7 +2161,7 @@ mod tests {
     fn only_a_wall_with_a_floor_on_its_top_in_the_farther_row_moves_its_cap() {
         use uocf::enhanced::tileart::TaeFlag;
         // Britain castle's wall-walk (1321,1618): a wall at z 72, 22 tall, under cobblestones at z 94 in (1320,1618).
-        const WALL_Z: i8 = 72;
+        const WALL_Z: i16 = 72;
         const WALL_HEIGHT: i8 = 22;
         const TOP_Z: i32 = WALL_Z as i32 + WALL_HEIGHT as i32;
         let wall = TaeFlag::Wall.bits();
@@ -2172,7 +2172,7 @@ mod tests {
         // Not walls to the light scene, or with no top.
         assert_eq!(wall_cap_meets_floor_flag(wall | TaeFlag::Roof.bits(), WALL_Z, WALL_HEIGHT, floor_on_top), 0);
         assert_eq!(wall_cap_meets_floor_flag(TaeFlag::Impassable.bits(), WALL_Z, WALL_HEIGHT, floor_on_top), 0);
-        assert_eq!(wall_cap_meets_floor_flag(wall, TOP_Z as i8, 0, floor_on_top), 0);
+        assert_eq!(wall_cap_meets_floor_flag(wall, TOP_Z as i16, 0, floor_on_top), 0);
     }
 
     #[test]
@@ -2386,8 +2386,8 @@ mod tests {
         let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(2),
             max_layers: 1, world_pages_x: 1, ..Default::default() }, 1);
         let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
-        let drawn = Rg16u::pack(DRAWN_LAND_ID, land_z as i8, LAND_SOURCE_CC_ATLAS as u16, false, 0);
-        let nodraw = Rg16u::pack(LAND_NODRAW_ID as u16, land_z as i8, LAND_SOURCE_NODRAW as u16, false, 0);
+        let drawn = Rg16u::pack(DRAWN_LAND_ID, land_z as i16, LAND_SOURCE_CC_ATLAS as u16, false, 0);
+        let nodraw = Rg16u::pack(LAND_NODRAW_ID as u16, land_z as i16, LAND_SOURCE_NODRAW as u16, false, 0);
         atlas.cpu_mirror[layer as usize] = Some(vec![drawn, nodraw, drawn, drawn]);
         // Hidden at assembly, the z-view's cut leaving the land over `max_ground_z` out (`StaticCut::hides`).
         let buried = |atlas: &TileAtlas, max_ground_z: i32, x: i32| {
@@ -2978,12 +2978,7 @@ mod tests {
     fn statics_of_every_graphic_collect_as_themselves() {
         // Graphics from 0x4000 up are ordinary items in the map statics (thousands on maps 0, 1 and 5), never multis.
         for graphic in [7, 0x4000, 0x4007, 0xFFFF] {
-            let source_tile = uocf::classic::statics::PackedStaticTile {
-                graphic,
-                xy_packed: 3 | (4 << 3),
-                z: 5,
-                hue: 9,
-            };
+            let source_tile = uocf::classic::statics::PackedStaticTile::new(graphic, 3, 4, 5, 9);
 
             assert_eq!(
                 static_cell_tile(2, 3, source_tile),

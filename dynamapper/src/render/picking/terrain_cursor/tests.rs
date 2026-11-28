@@ -1,4 +1,8 @@
 use super::*;
+use uocf::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
+
+/// The z band of a map within the client files' z.
+const CLIENT_BAND: MapZBounds = MapZBounds::CLIENT_FILES;
 
 fn sample(height: f32) -> Option<TerrainSample> { Some(TerrainSample { height, ec_present: false, liquid: false }) }
 fn grid(step: u32) -> Grid { Grid { origin: UVec2::ZERO, span: 4, step } }
@@ -8,33 +12,33 @@ fn close(actual: Vec3, expected: Vec3) { assert!((actual - expected).abs().max_e
 #[test]
 fn terrain_cursor_uses_triangle_diagonal_and_interpolated_surface_not_zero_plane() {
     let read = |cell: IVec2| sample(if cell == IVec2::ONE { 4.0 } else { 0.0 });
-    close(trace_grids(down(0.75, 0.25), Vec2::ZERO, &[grid(1)], &read).unwrap(), Vec3::new(0.75, 1.0, 0.25));
-    close(trace_grids(down(0.25, 0.75), Vec2::ZERO, &[grid(1)], &read).unwrap(), Vec3::new(0.25, 1.0, 0.75));
+    close(trace_grids(down(0.75, 0.25), Vec2::ZERO, CLIENT_BAND, &[grid(1)], &read).unwrap(), Vec3::new(0.75, 1.0, 0.25));
+    close(trace_grids(down(0.25, 0.75), Vec2::ZERO, CLIENT_BAND, &[grid(1)], &read).unwrap(), Vec3::new(0.25, 1.0, 0.75));
     // An oblique ray meets the raised triangle before its Y=0 intersection.
     let target = Vec3::new(0.75, 1.0, 0.25);
     let ray = Ray3d::new(target + Vec3::new(1.0, 8.0, 1.0), Dir3::new(Vec3::new(-1.0, -8.0, -1.0)).unwrap());
     // Restrict this fixture to one quad; the adjacent descending face would
     // correctly occlude the target when the whole peak is admitted.
-    close(trace_grids(ray, Vec2::ZERO, &[Grid { span: 1, ..grid(1) }], &read).unwrap(), target);
+    close(trace_grids(ray, Vec2::ZERO, CLIENT_BAND, &[Grid { span: 1, ..grid(1) }], &read).unwrap(), target);
 }
 
 #[test]
 fn terrain_cursor_uses_assigned_coarse_mesh_and_current_admitted_chunks_only() {
     let read = |cell: IVec2| sample(if cell == IVec2::ONE { 8.0 } else { 0.0 });
-    close(trace_grids(down(1.0, 1.0), Vec2::ZERO, &[grid(1)], &read).unwrap(), Vec3::new(1.0, 8.0, 1.0));
-    close(trace_grids(down(1.0, 1.0), Vec2::ZERO, &[grid(2)], &read).unwrap(), Vec3::new(1.0, 0.0, 1.0));
-    assert!(trace_grids(down(1.0, 1.0), Vec2::ZERO, &[], &read).is_none());
-    assert!(trace_grids(down(6.0, 1.0), Vec2::ZERO, &[grid(1)], &read).is_none());
-    assert!(trace_grids(down(1.0, 1.0), Vec2::ZERO, &[grid(1)], &|_| None).is_none());
+    close(trace_grids(down(1.0, 1.0), Vec2::ZERO, CLIENT_BAND, &[grid(1)], &read).unwrap(), Vec3::new(1.0, 8.0, 1.0));
+    close(trace_grids(down(1.0, 1.0), Vec2::ZERO, CLIENT_BAND, &[grid(2)], &read).unwrap(), Vec3::new(1.0, 0.0, 1.0));
+    assert!(trace_grids(down(1.0, 1.0), Vec2::ZERO, CLIENT_BAND, &[], &read).is_none());
+    assert!(trace_grids(down(6.0, 1.0), Vec2::ZERO, CLIENT_BAND, &[grid(1)], &read).is_none());
+    assert!(trace_grids(down(1.0, 1.0), Vec2::ZERO, CLIENT_BAND, &[grid(1)], &|_| None).is_none());
 }
 
 #[test]
 fn terrain_cursor_rejects_behind_ray_and_backfaces_but_accepts_horizontal_slopes() {
     let read = |cell: IVec2| sample(cell.x as f32);
     let ray = Ray3d::new(Vec3::new(-1.0, 2.0, 0.5), Dir3::X);
-    close(trace_grids(ray, Vec2::ZERO, &[grid(1)], &read).unwrap(), Vec3::new(2.0, 2.0, 0.5));
-    assert!(trace_grids(Ray3d::new(Vec3::new(1.0, 20.0, 1.0), Dir3::Y), Vec2::ZERO, &[grid(1)], &read).is_none());
-    assert!(trace_grids(Ray3d::new(Vec3::new(1.0, -20.0, 1.0), Dir3::Y), Vec2::ZERO, &[grid(1)], &read).is_none());
+    close(trace_grids(ray, Vec2::ZERO, CLIENT_BAND, &[grid(1)], &read).unwrap(), Vec3::new(2.0, 2.0, 0.5));
+    assert!(trace_grids(Ray3d::new(Vec3::new(1.0, 20.0, 1.0), Dir3::Y), Vec2::ZERO, CLIENT_BAND, &[grid(1)], &read).is_none());
+    assert!(trace_grids(Ray3d::new(Vec3::new(1.0, -20.0, 1.0), Dir3::Y), Vec2::ZERO, CLIENT_BAND, &[grid(1)], &read).is_none());
 }
 
 #[test]
@@ -42,7 +46,19 @@ fn terrain_cursor_retains_signed_z_extremes_and_facet_sized_coordinates() {
     let grid = Grid { origin: UVec2::new(7000, 4000), span: 4, step: 1 };
     for raw_z in [i8::MIN, -5, 0, 30, i8::MAX] {
         let expected = Vec3::new(7001.25, f32::from(raw_z) * UO_Z_TO_WORLD_SCALE, 4002.75);
-        close(trace_grids(down(expected.x, expected.z), Vec2::ZERO, &[grid], &|_| sample(expected.y)).unwrap(), expected);
+        close(trace_grids(down(expected.x, expected.z), Vec2::ZERO, CLIENT_BAND, &[grid], &|_| sample(expected.y)).unwrap(), expected);
+    }
+    // A map's own band reaches past the client files' z. An oblique ray walks only the cells where it crosses the
+    // band, so land well outside it (past the bank easing's margin) is not found.
+    let wide = MapZBounds { min: WORLD_Z_MIN, max: WORLD_Z_MAX };
+    let oblique = |target: Vec3| Ray3d::new(target + Vec3::new(-8.0, 8.0, 0.0), Dir3::new(Vec3::new(1.0, -1.0, 0.0)).unwrap());
+    for raw_z in [WORLD_Z_MIN, -129, 128, WORLD_Z_MAX] {
+        let expected = Vec3::new(7001.25, f32::from(raw_z) * UO_Z_TO_WORLD_SCALE, 4002.75);
+        let read = |_| sample(expected.y);
+        close(trace_grids(oblique(expected), Vec2::ZERO, wide, &[grid], &read).unwrap(), expected);
+        if raw_z == WORLD_Z_MIN || raw_z == WORLD_Z_MAX {
+            assert!(trace_grids(oblique(expected), Vec2::ZERO, CLIENT_BAND, &[grid], &read).is_none(), "z {raw_z}");
+        }
     }
 }
 
@@ -53,7 +69,7 @@ fn terrain_cursor_selects_nearest_visible_hill_independent_of_chunk_order() {
     let ray = Ray3d::new(Vec3::new(10.0, 10.0, 10.0), Dir3::new(-Vec3::ONE).unwrap());
     let read = |cell: IVec2| sample(if cell.x >= 4 && cell.y >= 4 { 6.0 } else { 0.0 });
     for grids in [[near, far], [far, near]] {
-        close(trace_grids(ray, Vec2::ZERO, &grids, &read).unwrap(), Vec3::splat(6.0));
+        close(trace_grids(ray, Vec2::ZERO, CLIENT_BAND, &grids, &read).unwrap(), Vec3::splat(6.0));
     }
 }
 
@@ -102,7 +118,7 @@ fn terrain_cursor_ray_matches_physical_pixels_in_both_projections_and_inset_hidp
         let transform = GlobalTransform::from(Transform::from_xyz(2.0, 10.0, 2.0).looking_at(Vec3::new(2.0, 0.0, 2.0), Vec3::Z));
         let pointer = Vec2::new(650.1, 390.7);
         let ray = cursor_ray(&camera, &transform, pointer).unwrap();
-        let hit = trace_grids(ray, Vec2::ZERO, &[grid(1)], &|_| sample(0.0)).unwrap();
+        let hit = trace_grids(ray, Vec2::ZERO, CLIENT_BAND, &[grid(1)], &|_| sample(0.0)).unwrap();
         let projected = camera.world_to_viewport(&transform, hit).unwrap();
         let expected = ((pointer * scale).floor() + Vec2::splat(0.5)) / scale;
         assert!((projected - expected).abs().max_element() < 0.002, "{projected:?} != {expected:?}");

@@ -575,13 +575,13 @@ fn describe_static_tiles(
         return "Statics: none".to_string();
     }
 
-    matches.sort_unstable_by_key(|tile| std::cmp::Reverse(tile.z));
+    matches.sort_unstable_by_key(|tile| std::cmp::Reverse(tile.z()));
 
     let summary = matches
         .iter()
         .take(CURSOR_INSPECT_MAX_STATICS)
         .map(|tile| {
-            let route = picking.resolve(tile.graphic, f32::from(x), f32::from(y), tile.z).map(|geometry| geometry.route);
+            let route = picking.resolve(tile.graphic, f32::from(x), f32::from(y), tile.z()).map(|geometry| geometry.route);
             format!("  {}", describe_static_tile_line(tilemeta_res, *tile, route, picking.art_source()))
         })
         .collect::<Vec<_>>()
@@ -624,7 +624,7 @@ fn describe_static_tile_line(
         static_tile_renders_wet(meta, package, u32::from(graphic), selected_source);
     format_static_tile_line(
         graphic,
-        tile.z,
+        tile.z(),
         tile.hue,
         name,
         static_tile_is_surface_like(meta, renders_wet),
@@ -634,7 +634,7 @@ fn describe_static_tile_line(
 
 fn format_static_tile_line(
     graphic: u16,
-    z: i8,
+    z: i16,
     hue: u16,
     name: &str,
     is_surface_like: bool,
