@@ -75,6 +75,7 @@ use crate::content::{MapPlanesRes, TileMetaPackageRes};
 use bevy::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use udd_assets::map_metadata::MapZBounds;
 use udd_assets::tilemeta::TileMetaPackage;
 use udd_container::UddpReader;
 use uocf::classic::map::MapSizeCells;
@@ -806,9 +807,10 @@ pub fn sys_update_z_view_limit(
     if *last_inputs == Some(inputs) {
         return;
     }
+    let band = crate::world::maps::map_z_band(map_planes.as_deref(), map_id);
     if let Some(cave) = caves.player() {
         *last_inputs = Some(inputs);
-        limit.set_if_neq(ZViewLimit(player_cave_z_view_cut(z, cave.surroundings())));
+        limit.set_if_neq(ZViewLimit(without_idle_land_cut(player_cave_z_view_cut(z, cave.surroundings()), band)));
         return;
     }
     let Some(statics_store) = statics_res.0.get(map_id as usize).and_then(|x| x.as_ref()) else {
@@ -835,7 +837,17 @@ pub fn sys_update_z_view_limit(
     if inputs.building_only && (cut.hide_roofs || cut.roof_layer.is_some()) {
         cut.area = Some(building_area(x, y, z, &region));
     }
-    limit.set_if_neq(ZViewLimit(cut));
+    limit.set_if_neq(ZViewLimit(without_idle_land_cut(cut, band)));
+}
+
+/// `cut` without its land cut (`max_ground_z`) where that is above the map's z band `band` (`MapPlane::z_band`): no
+/// land is over it. The land shader then knows a cut from none by the world's z alone (land/main.wesl
+/// `CAVE_MOUTH_UNCUT_Z`), on a map within the client files' z as before the 10-bit z.
+fn without_idle_land_cut(mut cut: ZViewCut, band: MapZBounds) -> ZViewCut {
+    if cut.max_ground_z > i32::from(band.max) {
+        cut.max_ground_z = NO_Z_VIEW_LIMIT;
+    }
+    cut
 }
 
 #[cfg(test)]
@@ -1081,6 +1093,25 @@ mod tests {
         let cut = player_cave_z_view_cut(0, CaveSurroundings::Black);
         assert_eq!((cut.max_z, cut.max_ground_z), (headroom, ALL_LAND_HIDDEN_Z));
         assert!(cut.land_max_z() < f32::from(WORLD_Z_MIN));
+    }
+
+    /// A land cut over all of the map's land is none, so the land shader tells it from a cut by the world's z
+    /// (land/main.wesl `CAVE_MOUTH_UNCUT_Z`): on a map within the client files' z from 128 up, as the land before the
+    /// 10-bit z; on a higher map only over its highest z. The cut on statics stays.
+    #[test]
+    fn a_land_cut_over_the_maps_land_is_none() {
+        let headroom = PLAYER_VIEW_HEADROOM;
+        let client_files = MapZBounds::CLIENT_FILES;
+        let high = MapZBounds { min: -20, max: 300 };
+        let cut = |z: i32| player_cave_z_view_cut(z, CaveSurroundings::Dimmed);
+        assert_eq!(without_idle_land_cut(cut(127 - headroom), client_files), cut(127 - headroom));
+        assert_eq!(without_idle_land_cut(cut(128 - headroom), client_files),
+            ZViewCut { max_ground_z: NO_Z_VIEW_LIMIT, ..cut(128 - headroom) });
+        assert_eq!(without_idle_land_cut(cut(128 - headroom), high), cut(128 - headroom));
+        assert_eq!(without_idle_land_cut(cut(301 - headroom), high).max_ground_z, NO_Z_VIEW_LIMIT);
+        let black = player_cave_z_view_cut(0, CaveSurroundings::Black);
+        assert_eq!(without_idle_land_cut(black, high), black);
+        assert_eq!(without_idle_land_cut(ZViewCut::NONE, client_files), ZViewCut::NONE);
     }
 
     /// The building-only cut keeps to the cells covered over the player connected to the player's, and the cells

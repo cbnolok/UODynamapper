@@ -18,12 +18,18 @@ struct SceneUniform {
     // cave's mouth, see-through; 2 in its backdrop's, which draws the opening black at the far plane; 0 in the land's
     // own, which draws all but it. Only land reads it.
     cave_mouth_veil: f32,
+    // How far, in z, a cave drawn over the map is lifted toward the camera (art/depth.wesl cave_lift): the map's z span
+    // (mesh_material.rs cave_lift_z), 256 within the client files' z.
+    cave_lift_z: f32,
     // The perspective camera's depth of a logical view z (art/depth.wesl view_z_depth): x view_z + y
     // (view/camera/perspective/depth.rs sys_fit_perspective_depth). Unread by the orthographic camera.
     perspective_depth: vec2<f32>,
     // How far the land takes the tone of what is outside the player's cave (art/depth.wesl cave_outside_tone), 0 not
     // at all, 1 fully (caves.rs). Only land reads it.
     land_outside_dimming: f32,
+    // Spare, to the struct's 16-byte end (mesh_material.rs SceneUniform).
+    _reserved: f32,
+    _reserved_pair: vec2<f32>,
 }
 
 // Visual feature toggles and intensity parameters.

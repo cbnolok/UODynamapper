@@ -16,16 +16,17 @@ import package::shaders::world::art::light_scene::{LIGHT_SCENE_ART, LIGHT_SCENE_
 
 // The light's MeshTag: its cell from the cell under the quad's origin, then its z and its ceiling. Keep in sync with
 // `light_clip_tag` in lighting/light_scene.rs.
-const LIGHT_CLIP_CELL_BITS: u32 = 6u;
-const LIGHT_CLIP_DY_SHIFT: u32 = 6u;
-const LIGHT_CLIP_Z_SHIFT: u32 = 12u;
+const LIGHT_CLIP_CELL_BITS: u32 = 5u;
+const LIGHT_CLIP_DY_SHIFT: u32 = 5u;
+const LIGHT_CLIP_Z_SHIFT: u32 = 10u;
 const LIGHT_CLIP_CEILING_SHIFT: u32 = 20u;
-const LIGHT_CLIP_Z_BITS: u32 = 8u;
+// The world's 10-bit z (uocf world_z WORLD_Z_BITS), two's complement.
+const LIGHT_CLIP_Z_BITS: u32 = 10u;
 // The tag's bit of a light outside the player's cave (caves.rs), whose colour fades as the scene's there (art/depth.wesl
 // cave_outside_desaturated). Keep in sync with LIGHT_CLIP_CAVE_OUTSIDE in lighting/light_scene.rs.
-const LIGHT_CLIP_CAVE_OUTSIDE: u32 = 1u << 28u;
-// The ceiling of a light with nothing over it.
-const LIGHT_CLIP_NO_CEILING: i32 = -128;
+const LIGHT_CLIP_CAVE_OUTSIDE: u32 = 1u << 30u;
+// The ceiling of a light with nothing over it: the lowest z the tag holds.
+const LIGHT_CLIP_NO_CEILING: i32 = -512;
 // How far above a light a static must start to be over it, in z units. Keep in sync with LIGHT_COVER_MIN_RISE in
 // lighting/light_cover.rs.
 const LIGHT_COVER_MIN_RISE: i32 = 5;

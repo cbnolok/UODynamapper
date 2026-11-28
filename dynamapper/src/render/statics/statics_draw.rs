@@ -1601,7 +1601,7 @@ pub fn sys_update_sprite_instance_buffer(
     mut storage_buffers: ResMut<Assets<ShaderBuffer>>,
     zoom: Res<crate::render::view::camera::RenderZoom>,
     scene_state: Res<crate::render::scene::SceneStateData>,
-    world_geo: Res<crate::world::maps::WorldGeoData>,
+    (world_geo, map_planes): (Res<crate::world::maps::WorldGeoData>, Option<Res<crate::content::MapPlanesRes>>),
     mut upload_cache: ResMut<StaticArtUploadCache>,
     mut debug_state: ResMut<StaticArtDrawDebugState>,
 ) {
@@ -1618,6 +1618,8 @@ pub fn sys_update_sprite_instance_buffer(
         .get(&scene_state.map_id)
         .map(|meta| (meta.width as f32, meta.height as f32))
         .unwrap_or((1.0, 1.0));
+    let cave_lift_z = terrain::mesh_material::cave_lift_z(crate::world::maps::map_z_band(map_planes.as_deref(),
+        scene_state.map_id));
 
     // Taken mutably only when a parameter differs: a mutable access re-extracts the material for the GPU.
     let stale = |material: &ArtSpriteMaterial| {
@@ -1625,6 +1627,7 @@ pub fn sys_update_sprite_instance_buffer(
         params.render_mode != render_mode
             || params.map_width_tiles != map_width_tiles
             || params.map_height_tiles != map_height_tiles
+            || material.extension.scene_uniform.cave_lift_z != cave_lift_z
     };
     for handle in [
         &render_assets.opaque_material,
@@ -1641,6 +1644,7 @@ pub fn sys_update_sprite_instance_buffer(
             material.extension.params.render_mode = render_mode;
             material.extension.params.map_width_tiles = map_width_tiles;
             material.extension.params.map_height_tiles = map_height_tiles;
+            material.extension.scene_uniform.cave_lift_z = cave_lift_z;
         }
     }
 
@@ -1677,7 +1681,7 @@ pub fn sys_update_ground_instance_buffer(
     mut materials: ResMut<Assets<ArtGroundMaterial>>,
     mut storage_buffers: ResMut<Assets<ShaderBuffer>>,
     scene_state: Res<crate::render::scene::SceneStateData>,
-    world_geo: Res<crate::world::maps::WorldGeoData>,
+    (world_geo, map_planes): (Res<crate::world::maps::WorldGeoData>, Option<Res<crate::content::MapPlanesRes>>),
     mut upload_cache: ResMut<StaticArtUploadCache>,
     mut debug_state: ResMut<StaticArtDrawDebugState>,
 ) {
@@ -1693,6 +1697,8 @@ pub fn sys_update_ground_instance_buffer(
         .get(&scene_state.map_id)
         .map(|meta| (meta.width as f32, meta.height as f32))
         .unwrap_or((1.0, 1.0));
+    let cave_lift_z = terrain::mesh_material::cave_lift_z(crate::world::maps::map_z_band(map_planes.as_deref(),
+        scene_state.map_id));
 
     // Taken mutably only when a parameter differs: a mutable access re-extracts the material for the GPU.
     for handle in [&render_assets.opaque_material, &render_assets.transparent_material] {
@@ -1700,12 +1706,15 @@ pub fn sys_update_ground_instance_buffer(
             return;
         };
         let params = &material.extension.params;
-        if params.map_width_tiles != map_width_tiles || params.map_height_tiles != map_height_tiles {
+        if params.map_width_tiles != map_width_tiles || params.map_height_tiles != map_height_tiles
+            || material.extension.scene_uniform.cave_lift_z != cave_lift_z
+        {
             let Some(mut material) = materials.get_mut(handle) else {
                 return;
             };
             material.extension.params.map_width_tiles = map_width_tiles;
             material.extension.params.map_height_tiles = map_height_tiles;
+            material.extension.scene_uniform.cave_lift_z = cave_lift_z;
         }
     }
 

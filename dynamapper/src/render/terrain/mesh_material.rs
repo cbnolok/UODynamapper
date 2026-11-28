@@ -10,6 +10,7 @@ use bevy::{
 use serde::{self, Deserialize, Serialize};
 
 use crate::content::land_texture_variation::{LandTextureVariationMaterials, LAND_TEXTURE_VARIATION_MASK_WORDS};
+use udd_assets::map_metadata::MapZBounds;
 use crate::render::lighting::client_night::{CLIENT_NIGHT_OVERLAY_STRENGTH, NIGHT_MAP_MEAN};
 use crate::render::lighting::{light_cover::LightCover, static_lights::ClientLocalLightSource};
 
@@ -147,8 +148,17 @@ impl MaterialExtension for LandMaterialExtension {
 /// `SceneUniform::land_max_z` while nothing caps the land.
 pub const LAND_NO_Z_LIMIT: f32 = f32::MAX;
 
+/// `SceneUniform::cave_lift_z` on a map of the z band `band` (`MapPlane::z_band`): the band's whole span, the most
+/// the land and statics in front of a cave rise over it (art/depth.wesl `cave_lift`).
+pub const fn cave_lift_z(band: MapZBounds) -> f32 {
+    (band.max as i32 - band.min as i32 + 1) as f32
+}
+
+/// `SceneUniform::cave_lift_z` on a map within the client files' z, and until the map is known: 256.
+pub const CAVE_LIFT_CLIENT_FILES_Z: f32 = cave_lift_z(MapZBounds::CLIENT_FILES);
+
 #[repr(C, align(16))]
-#[derive(Clone, Copy, ShaderType, bytemuck::Pod, bytemuck::Zeroable, Default)]
+#[derive(Clone, Copy, ShaderType, bytemuck::Pod, bytemuck::Zeroable)]
 #[allow(dead_code)] // ShaderType derive generates internal `check` functions that appear unused
 pub struct SceneUniform {
     pub camera_position: Vec3,
@@ -167,6 +177,9 @@ pub struct SceneUniform {
     /// player's cave's mouth, see-through; 2 in its backdrop's, which draws the opening black at the far plane; 0 in
     /// the land's own, which draws all but it. Only the land shader reads it. Takes a former `_reserved` slot.
     pub cave_mouth_veil: f32,
+    /// How far, in z, a cave drawn over the map is lifted toward the camera (`cave_lift_z`, art/depth.wesl
+    /// `cave_lift`): the map's z span. Takes the padding before `perspective_depth`, which the shaders align to 8.
+    pub cave_lift_z: f32,
     /// The perspective camera's depth of a logical view z (art/depth.wesl `view_z_depth`): x view z + y, the view z
     /// from its depth origin, mapped over the range it can show (view/camera/perspective/depth.rs
     /// `sys_fit_perspective_depth`, which keeps it in every land, art and ground material). The orthographic camera
@@ -175,6 +188,17 @@ pub struct SceneUniform {
     /// How far the land takes the tone of what is outside the player's cave (art/depth.wesl `cave_outside_tone`), 0
     /// not at all, 1 fully (caves.rs `CavesRes::land_outside_dimming`). Only the land shader reads it.
     pub land_outside_dimming: f32,
+    /// Spare, to the struct's 16-byte end: the shaders' layout (encase's) and this one's, with no padding for
+    /// `bytemuck::Pod`, keep the same offsets.
+    pub _reserved: f32,
+    pub _reserved_pair: Vec2,
+}
+
+impl Default for SceneUniform {
+    /// All zero but the cave lift, the client files' until the map's is set.
+    fn default() -> Self {
+        Self { cave_lift_z: CAVE_LIFT_CLIENT_FILES_Z, ..bytemuck::Zeroable::zeroed() }
+    }
 }
 
 #[repr(C, align(16))]

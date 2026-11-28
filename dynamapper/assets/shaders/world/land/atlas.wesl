@@ -5,10 +5,14 @@
 // the paged LRU atlas: a Rg16Uint texture array that covers the visible world.
 // The atlas is kept up to date by the CPU via incremental write_texture calls.
 //
-// G channel high-byte bit layout (set by Rg16u::pack on the Rust side):
-//   bits 0-3: tex_size / source mode (0=cc-small, 1=cc-big, 2=ec-atlas, 3=missing, 4=cc-atlas)
-//   bits 4-6: reviewed EC terrain flags, the player's cave's mouth (bit 4, a cell's flag) and black land (bit 5)
-//   bit  7:   is_wet flag (tile has IsWet in tiledata.mul)
+// Texel bit layout (set by Rg16u::pack on the Rust side):
+//   G bits 0-9:   the signed UO z, two's complement (the world's 10-bit z, uocf world_z WORLD_Z_BITS)
+//   G bits 10-12: tex_size / source mode (0=cc-small, 1=cc-big, 2=ec-atlas, 3=missing, 4=cc-atlas,
+//                 5=classic land art, 6=not drawn)
+//   G bits 13-15: reviewed EC terrain flags, the player's cave's mouth (bit 13, a cell's flag), black land (bit 14)
+//                 and liquid (bit 15)
+//   R bits 0-14:  the texture payload
+//   R bit 15:     is_wet flag (tile has IsWet in tiledata.mul)
 // ============================================================================
 
 import package::shaders::world::land::land_bindings::{TileUniform, AtlasParams, ATLAS, tile_meta_atlas, land_page_lookup, CHUNK_TILE_NUM_DIM,
@@ -18,9 +22,16 @@ import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
 
 // A layer index no atlas has: the tile falls outside the paged region.
 const ATLAS_NO_LAYER: u32 = 0xFFFFFFFFu;
-// G channel low byte: the raw signed height biased by +128.
-const TILE_HEIGHT_BYTE_MASK: u32 = 0xFFu;
-const TILE_HEIGHT_BIAS: i32 = 128;
+// G bits 0-9: the signed height, sign-extended by extractBits.
+const TILE_Z_BITS: u32 = 10u;
+// G bits 10-12: the source mode; bits 13-15: the terrain flags.
+const TILE_SOURCE_SHIFT: u32 = 10u;
+const TILE_SOURCE_BITS: u32 = 3u;
+const TILE_FLAGS_SHIFT: u32 = 13u;
+const TILE_FLAGS_BITS: u32 = 3u;
+// R bits 0-14: the payload; bit 15: is_wet.
+const TILE_PAYLOAD_BITS: u32 = 15u;
+const TILE_WET_SHIFT: u32 = 15u;
 
 // Map world-space (x,z) tile coordinates, through the LRU page table, to the
 // texel in the physical GPU atlas: xy = texel within the page, z = layer.
@@ -71,23 +82,21 @@ fn atlas_read_meta(world_x: i32, world_z: i32) -> TileUniform {
     let r = packed.x;
     let g = packed.y;
 
-    let texture_payload = r;
+    // R bits 0-14: the payload, below the is_wet flag.
+    let texture_payload = extractBits(r, 0u, TILE_PAYLOAD_BITS);
 
-    // G channel low byte: raw signed height biased by +128; 128 means Z = 0.
-    let height_biased = g & 0xFFu;
-    let z_i32 = i32(height_biased) - 128;
+    // G bits 0-9: the signed height, two's complement.
+    let z_i32 = extractBits(i32(g), 0u, TILE_Z_BITS);
     let tile_height = f32(z_i32) * UO_Z_TO_WORLD_SCALE;
 
-    // G channel high byte: terrain texture source/mode, reviewed EC flags, and water flag.
-    // Bits 0-3: tex_size / source mode (0=cc-small, 1=cc-big, 2=ec-atlas, 3=missing, 4=cc-atlas,
-    //           5=classic land art, 6=not drawn; tile_atlas.rs LAND_SOURCE_*).
-    // Bits 4-6: reviewed EC terrain flags (bit 0=the player's cave's mouth, a cell's flag; bit 1=black land, or a black
-    //           cave exit frame on that mouth, which never blends; bit 2=liquid).
-    // Bit 7:    is_wet flag (tile has IsWet in tiledata.mul).
-    let g_high  = (g >> 8u) & 0xFFu;
-    let tex_size = g_high & 0x0Fu;          // lower nibble = source mode
-    let terrain_flags = (g_high >> 4u) & 0x7u;
-    let is_wet   = (g_high >> 7u) & 0x1u;  // bit 7 = animated water flag
+    // G bits 10-12: tex_size / source mode (0=cc-small, 1=cc-big, 2=ec-atlas, 3=missing, 4=cc-atlas,
+    //               5=classic land art, 6=not drawn; tile_atlas.rs LAND_SOURCE_*).
+    // G bits 13-15: reviewed EC terrain flags (bit 0=the player's cave's mouth, a cell's flag; bit 1=black land, or a
+    //               black cave exit frame on that mouth, which never blends; bit 2=liquid).
+    // R bit 15:     is_wet flag (tile has IsWet in tiledata.mul).
+    let tex_size = extractBits(g, TILE_SOURCE_SHIFT, TILE_SOURCE_BITS);
+    let terrain_flags = extractBits(g, TILE_FLAGS_SHIFT, TILE_FLAGS_BITS);
+    let is_wet   = r >> TILE_WET_SHIFT;  // animated water flag
 
     tile = TileUniform(tile_height, tex_size, texture_payload, 0u, vec2<u32>(0u), vec2<u32>(0u), is_wet, terrain_flags,
       texture_payload, 0.0);
@@ -150,10 +159,10 @@ fn atlas_read_z(world_x: i32, world_z: i32) -> i32 {
     return 0;
   }
   let packed = textureLoad(tile_meta_atlas, vec2<i32>(texel.xy), i32(texel.z), 0);
-  return i32(packed.y & TILE_HEIGHT_BYTE_MASK) - TILE_HEIGHT_BIAS;
+  return extractBits(i32(packed.y), 0u, TILE_Z_BITS);
 }
 
-// The reviewed EC terrain flags of a tile (bits 4-6 of the G high byte), 0 outside the paged region, without the
+// The reviewed EC terrain flags of a tile (G bits 13-15), 0 outside the paged region, without the
 // texture lookups atlas_read_meta also does.
 fn atlas_read_terrain_flags(world_x: i32, world_z: i32) -> u32 {
   let texel = atlas_tile_texel(world_x, world_z);
@@ -161,7 +170,7 @@ fn atlas_read_terrain_flags(world_x: i32, world_z: i32) -> u32 {
     return 0u;
   }
   let packed = textureLoad(tile_meta_atlas, vec2<i32>(texel.xy), i32(texel.z), 0);
-  return (packed.y >> 12u) & 0x7u;
+  return extractBits(packed.y, TILE_FLAGS_SHIFT, TILE_FLAGS_BITS);
 }
 
 // Near the chunk edge, blend normals toward the original to hide seams.

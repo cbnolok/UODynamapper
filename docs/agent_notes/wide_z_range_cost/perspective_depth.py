@@ -11,7 +11,11 @@ depth) or invert, or lie within the light scene's tolerance of each other (art/l
 a fragment that near the drawn depth for the one drawn), plus the fit's range width, one level in ulps and the lens's
 near plane.
 
-Run: python3 -I -B perspective_depth.py
+The range follows the map's z band (depth.rs PerspectiveView::z_band), the client files' -128..127 unless two
+arguments name another, such as the world's whole 10-bit z: the land's heights, the priority z sampled, the logical
+height's reach, the cave lift and the player's heights follow it.
+
+Run: python3 -I -B perspective_depth.py [z_min z_max]
 """
 import os
 import sys
@@ -30,14 +34,15 @@ LENS_STRETCH = np.sqrt(3.0)
 ORIGIN_RISE = F(1.7320508)
 TALLEST_SPRITE_WORLD = 591.0 / 44.0
 LOGICAL_HEIGHT_REACH = 0.5
-CAVE_LIFT_WORLD_HEIGHT = 256.0 * UO_Z_TO_WORLD
+PRIORITY_Z_PAST_BAND = 3.0
 CAVE_LIFT_MIN_VIEW_RISE = 0.1
 LOGICAL_POINT_MARGIN = 3.0
 RANGE_SLACK = 1.0 / 8.0
 # art/light_scene.wesl LIGHT_SCENE_DEPTH_TOLERANCE_LEVELS.
 LIGHT_SCENE_TOLERANCE_LEVELS = 0.45
-LAND_LOW, LAND_HIGH = -128 * UO_Z_TO_WORLD, 127 * UO_Z_TO_WORLD
-Z_HALF = 128
+# MapZBounds::CLIENT_FILES; ClassicUO's priority z reaches 2 under the lowest z and 2 over the highest.
+CLIENT_FILES_BAND = (-128, 127)
+PRIORITY_Z_UNDER_BAND, PRIORITY_Z_OVER_BAND = 2, 2
 
 
 def orbit_distance(zoom):
@@ -52,20 +57,22 @@ def follow_basis():
     return right, np.cross(back, right), back
 
 
-def needed_range(camera, axis, origin):
-    """PerspectiveView::needed_range for the follow camera: its far and near ends, and how much of the near end is the
-    cave lift (art/depth.wesl cave_lift), which only lifted cave statics reach."""
+def needed_range(camera, axis, origin, band):
+    """PerspectiveView::needed_range for the follow camera on a map of the z band `band`: its far and near ends, and how
+    much of the near end is the cave lift (art/depth.wesl cave_lift), which only lifted cave statics reach."""
+    land_low, land_high = band[0] * UO_Z_TO_WORLD, band[1] * UO_Z_TO_WORLD
     right, up, back = follow_basis()
     tan_half = np.tan(PERSPECTIVE_FOV / 2.0)
     half = (tan_half * WINDOW[0] / WINDOW[1], tan_half / LENS_STRETCH)
     camera_view_z = float(np.dot(axis, camera - origin))
-    high = LAND_HIGH + TALLEST_SPRITE_WORLD
-    reach = LOGICAL_HEIGHT_REACH * abs(axis[1])
+    high = land_high + TALLEST_SPRITE_WORLD
+    # depth.rs logical_height_reach.
+    reach = max((max(-band[0], band[1]) + PRIORITY_Z_PAST_BAND) / STEPS, LOGICAL_HEIGHT_REACH) * abs(axis[1])
     far, near = np.inf, -np.inf
     for cx in (-1.0, 1.0):
         for cy in (-1.0, 1.0):
             ray = cx * half[0] * right + cy * half[1] * up - back
-            to = sorted([(LAND_LOW - camera[1]) / ray[1], (high - camera[1]) / ray[1]])
+            to = sorted([(land_low - camera[1]) / ray[1], (high - camera[1]) / ray[1]])
             first, last = max(float(PERSPECTIVE_NEAR), to[0]), to[1]
             if first > last:
                 continue
@@ -74,7 +81,8 @@ def needed_range(camera, axis, origin):
                 logical = real - (camera[1] + depth * ray[1]) * axis[1]
                 far = min(far, real, logical - reach)
                 near = max(near, real, logical + reach)
-    lift = CAVE_LIFT_WORLD_HEIGHT / max(abs(axis[1]), CAVE_LIFT_MIN_VIEW_RISE)
+    # mesh_material.rs cave_lift_z: the band's span.
+    lift = (band[1] - band[0] + 1) * UO_Z_TO_WORLD / max(abs(axis[1]), CAVE_LIFT_MIN_VIEW_RISE)
     return far - LOGICAL_POINT_MARGIN, near + lift + LOGICAL_POINT_MARGIN, lift
 
 
@@ -97,16 +105,18 @@ def fit(camera, axis, origin, player, far, near):
     return scale, offset, top, row
 
 
-def analyse(zoom, focus, player_z, fma, mode):
-    rows = int(np.ceil(WINDOW[1] / 2.0 / PX_PER_ROW * zoom * 1.5 + PX_PER_Z * 2 * Z_HALF / PX_PER_ROW)) + 2
+def analyse(zoom, focus, player_z, fma, mode, band):
+    span = band[1] - band[0] + 1
+    rows = int(np.ceil(WINDOW[1] / 2.0 / PX_PER_ROW * zoom * 1.5 + PX_PER_Z * span / PX_PER_ROW)) + 2
     distance = orbit_distance(zoom)
     player = np.array([focus[0] + CAMERA_FRACTION, player_z * UO_Z_TO_WORLD, focus[1] + CAMERA_FRACTION])
     axis64 = np.ones(3) / SQRT3
     camera = fl(fl(player) + fl(axis64 * distance))
     axis = fl(axis64)
     origin = fl(camera - np.round(fl(axis * fl(camera[1] * ORIGIN_RISE))))
-    need = needed_range(camera.astype(np.float64), axis.astype(np.float64), origin.astype(np.float64))
-    pz = np.unique(np.concatenate([np.round(np.linspace(-Z_HALF - 2, Z_HALF + 1, PZ_SAMPLES)), [-2.0, 0.0, 1.0]]))
+    need = needed_range(camera.astype(np.float64), axis.astype(np.float64), origin.astype(np.float64), band)
+    pz_low, pz_high = band[0] - PRIORITY_Z_UNDER_BAND, band[1] + PRIORITY_Z_OVER_BAND
+    pz = np.unique(np.concatenate([np.round(np.linspace(pz_low, pz_high, PZ_SAMPLES)), [-2.0, 0.0, 1.0]]))
     r = np.unique(np.round(np.linspace(-rows, rows, min(2 * rows + 1, ROW_SAMPLES))))
     cx = np.floor(focus[0]) + np.floor(r / 2.0)
     cy = np.floor(focus[1]) + r - np.floor(r / 2.0)
@@ -149,6 +159,8 @@ def analyse(zoom, focus, player_z, fma, mode):
 
 
 def main():
+    band = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) == 3 else CLIENT_FILES_BAND
+    print(f'z band {band[0]}..{band[1]}')
     focuses = {'origin': (100.0, 100.0), 'Britain': (1496.0, 1628.0), 'far corner': (7100.0, 4050.0)}
     print('| depth | zoom | min sep, ulps | collisions | inversions | within the light tolerance | range width '
           '| 1 level, ulps | near plane |')
@@ -157,9 +169,10 @@ def main():
         for zoom in (0.25, 1.0, 4.0, 10.0, 20.0, 50.0):
             worst = None
             for focus in focuses.values():
-                for player_z in (-127.0, 0.0, 127.0):
+                # The lowest a walker stands, the middle and the highest.
+                for player_z in (band[0] + 1.0, 0.0, float(band[1])):
                     for fma in (False, True):
-                        res = analyse(zoom, focus, player_z, fma, mode)
+                        res = analyse(zoom, focus, player_z, fma, mode, band)
                         if worst is None or res[1] + res[2] + res[4] > worst[1] + worst[2] + worst[4] \
                                 or res[0] < worst[0]:
                             worst = res

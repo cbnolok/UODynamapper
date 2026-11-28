@@ -1,7 +1,8 @@
 //! Terrain-only cursor query. Rendered triangles determine the visible cell;
 //! original map Z remains separate from bank relief and interpolated height.
 use crate::render::terrain::{draw_mesh::LandMeshHandles, LCMesh};
-use crate::render::assets::tile_atlas::{LandUploadTelemetry, TileAtlas};
+use crate::render::assets::tile_atlas::{LandUploadTelemetry, TileAtlas, LAND_SOURCE_EC_ATLAS,
+    TERRAIN_SHADER_FLAG_REVIEWED_LIQUID};
 use crate::input::{InjectedPointer, effective_cursor_position};
 use crate::content::MapPlanesRes;
 use crate::app::{app_states::AppState, system_sets::{MovementSystems, SceneRenderLandSystems}};
@@ -84,11 +85,10 @@ fn update_terrain_cursor(
         let read = |cell: IVec2| {
             if cell.min_element() < 0 { return None; }
             let packed = atlas.read_cell(cell.x as u32, cell.y as u32)?;
-            let mode = (packed.g >> 8) & 15;
-            let ec = land.and_then(|land| land.routed_enhanced_land(u32::from(packed.r)));
-            let ec_present = mode == 2 && ec.is_some_and(|(p, id)| p.present_slot(id).is_some_and(|slot| slot.width != 0 && slot.height != 0));
+            let ec = land.and_then(|land| land.routed_enhanced_land(u32::from(packed.payload())));
+            let ec_present = packed.texture_source() == LAND_SOURCE_EC_ATLAS && ec.is_some_and(|(p, id)| p.present_slot(id).is_some_and(|slot| slot.width != 0 && slot.height != 0));
             Some(TerrainSample { height: f32::from(packed.land_z()) * UO_Z_TO_WORLD_SCALE,
-                ec_present, liquid: ((packed.g >> 12) & 4) != 0 })
+                ec_present, liquid: packed.terrain_flags() & TERRAIN_SHADER_FLAG_REVIEWED_LIQUID != 0 })
         };
         trace_grids(ray, back.xz(), signature.z_band, &signature.grids, &read).and_then(|world_position| {
             let clip = signature.clip * signature.view.inverse() * world_position.extend(1.0);

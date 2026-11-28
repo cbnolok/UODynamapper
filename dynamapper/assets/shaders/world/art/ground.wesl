@@ -100,7 +100,7 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
     let inst = instances[in.instance_index];
     // A cave drawn over the map shows in front of the land around it.
     out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(vec2<f32>(inst.tile_x, inst.tile_y),
-        inst.priority_z_units, 0.0), inst.is_wet_flags), scene.perspective_depth);
+        inst.priority_z_units, 0.0), inst.is_wet_flags, scene.cave_lift_z), scene.perspective_depth);
     // The light scene keeps the fragment the opaque pass drew at its pixel (light_scene.wesl): a ground static lies
     // flat, a floor with no halves, and fills its diamond, so its depth decides.
     @if(LIGHT_SCENE) {

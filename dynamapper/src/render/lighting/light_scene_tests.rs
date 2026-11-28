@@ -7,7 +7,7 @@ use wgpu::util::DeviceExt;
 /// The world height of one z (uo_coords.wesl, UO_Z_TO_WORLD_SCALE).
 const HEIGHT_SCALE: f32 = 4.0 / 44.0;
 /// The static's z is stored as z + this (light_scene.wesl, LIGHT_SCENE_Z_BIAS).
-const Z_BIAS: i32 = 128;
+const Z_BIAS: i32 = 512;
 /// light_scene.wesl's texel code: every static, its class from this shift, and the left half of its card.
 const ART: u32 = 1;
 const CLASS_SHIFT: u32 = 1;

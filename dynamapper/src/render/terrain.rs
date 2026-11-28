@@ -201,6 +201,8 @@ pub fn sys_update_shared_land_material(
     view_cuts: (
         Res<crate::world::z_view::ZViewLimit>,
         Res<crate::world::caves::CavesRes>,
+        Res<crate::render::scene::SceneStateData>,
+        Option<Res<crate::content::MapPlanesRes>>,
     ),
     mut last_atlas_params: Local<Option<tile_atlas::AtlasParams>>,
     mut last_global_lighting: Local<f32>,
@@ -213,7 +215,7 @@ pub fn sys_update_shared_land_material(
     let Some(shared_mat) = shared_mat else {
         return;
     };
-    let (z_view, caves) = view_cuts;
+    let (z_view, caves, scene_state, map_planes) = view_cuts;
 
     // Time is now handled by Bevy's built-in `globals.time` uniform in the shader,
     // which is updated automatically every frame WITHOUT triggering material change
@@ -244,6 +246,10 @@ pub fn sys_update_shared_land_material(
     let land_max_z_changed = *last_land_max_z != Some(current_land_max_z);
     let current_land_outside_dimming = caves.land_outside_dimming();
     let land_outside_dimming_changed = current_land_outside_dimming != *last_land_outside_dimming;
+    let current_cave_lift_z = mesh_material::cave_lift_z(crate::world::maps::map_z_band(map_planes.as_deref(),
+        scene_state.map_id));
+    let cave_lift_z_changed = materials.get(&shared_mat.0)
+        .is_some_and(|mat| mat.extension.scene_uniform.cave_lift_z != current_cave_lift_z);
 
     // ONLY call get_mut() when something actually changed.
     // This avoids triggering Bevy's asset change detection, which would force
@@ -255,6 +261,7 @@ pub fn sys_update_shared_land_material(
         || client_view_scale_changed
         || land_max_z_changed
         || land_outside_dimming_changed
+        || cave_lift_z_changed
     {
         if let Some(mut mat) = materials.get_mut(&shared_mat.0) {
             if lighting_meaningfully_changed {
@@ -284,6 +291,9 @@ pub fn sys_update_shared_land_material(
             if land_outside_dimming_changed {
                 mat.extension.scene_uniform.land_outside_dimming = current_land_outside_dimming;
                 *last_land_outside_dimming = current_land_outside_dimming;
+            }
+            if cave_lift_z_changed {
+                mat.extension.scene_uniform.cave_lift_z = current_cave_lift_z;
             }
         }
     }

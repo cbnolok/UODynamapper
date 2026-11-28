@@ -10,16 +10,17 @@ import bevy_pbr::render::mesh_view_bindings::view;
 // row is the diagonal x + y of the point: a sprite's anchor (its cell + 2: CC art anchors at (1, 1), EC art at
 // (0.5, 1.5)); for the land, a flat quad or a ground art, its cell's anchor (CELL_DEPTH_ANCHOR), the same for every
 // fragment of the cell, as ClassicUO draws a cell's land and statics as whole objects in its row. The priority z is
-// ClassicUO's (statics_collect.rs resolve_priority_z_units; the land's average z - 2). The whole priority z range fits
-// in one row, so the nearer row always wins, whatever the heights; within a row the priority z decides, then the tie
-// level. The point is the cell at a logical
+// ClassicUO's (statics_collect.rs resolve_priority_z_units; the land's average z - 2). The client files' whole priority
+// z range fits in one row, so the nearer row always wins, whatever the heights; within a row the priority z decides,
+// then the tie level. The world's 10-bit z spans about four rows: a z crossing a row orders two objects whose art lies
+// too far apart on screen to overlap (docs/agent_notes/wide_z_range_cost.md, Option A). The point is the cell at a logical
 // height of the priority term in world units: the isometric view runs along (1, 1, 1), so its view z is L / sqrt 3
 // from the camera, and the active camera's projection maps it to the depth, orthographic or perspective alike.
 // statics_collect.rs `logical_draw_distance` is the same function on the CPU (depth_tests.rs checks the two agree).
 // ============================================================================
 
-// Priority z steps in one diagonal row: more than the priority z range (UO z -128..127, ClassicUO's -2 for land and
-// up to +2 for statics), so no height crosses a row. The KR client weighs a row as 35.4 z instead; this is the one
+// Priority z steps in one diagonal row: more than the client files' priority z range (UO z -128..127, ClassicUO's -2
+// for land and up to +2 for statics), so no height of theirs crosses a row. The KR client weighs a row as 35.4 z instead; this is the one
 // parameter to change for that.
 const PRIORITY_Z_STEPS_PER_ROW: f32 = 264.0;
 // Tie levels in one priority z: level 0 for land, flat quads and the ground art, the KR client shadow one level
@@ -281,28 +282,30 @@ fn perspective_cap_priority_z(priority_z: f32, top_z: f32) -> f32 {
 // SpriteInstance and GroundTileInstance is_wet_flags bit: the static is part of a cave drawn over the map (caves.rs).
 // Keep in sync with STATIC_FLAG_CAVE in statics_collect.rs.
 const STATIC_FLAG_CAVE: u32 = 1u << 12u;
-// How high the land and statics in front of a cave may rise over it, in world units: the whole UO z range, 256 z units
-// (UO_Z_TO_WORLD_SCALE = 4 / 44). The logical points sit lower than the real ones (the whole z range spans one row),
-// so the lift covers more than they need.
-const CAVE_LIFT_WORLD_HEIGHT: f32 = 256.0 * 4.0 / 44.0;
+// How high the land and statics in front of a cave may rise over it: the map's whole z range, SceneUniform::cave_lift_z
+// z units (mesh_material.rs cave_lift_z; 256 within the client files' z), CAVE_LIFT_WORLD_HEIGHT_PER_Z world units
+// each (UO_Z_TO_WORLD_SCALE = 4 / 44). The logical points sit lower than the real ones (the whole z range spans one
+// row), so the lift covers more than they need.
+const CAVE_LIFT_WORLD_HEIGHT_PER_Z: f32 = 4.0 / 44.0;
 // The least rise of the view direction the lift is solved for, so a camera near the horizon keeps a finite lift.
 const CAVE_LIFT_MIN_VIEW_RISE: f32 = 0.1;
 
 // The view z `view_z` of a cave static's fragment moved toward the camera along the view ray past anything in front
-// of the cave: the land and statics in front rise at most CAVE_LIFT_WORLD_HEIGHT over it, which is that height
-// divided by the view direction's rise along the ray. A cave drawn over the map then shows through the land around
-// it, while its own statics keep their order. Other fragments keep `view_z`. In view z, so it holds for the
+// of the cave: the land and statics in front rise at most `lift_z` (SceneUniform::cave_lift_z) over it, which is that
+// height divided by the view direction's rise along the ray. A cave drawn over the map then shows through the land
+// around it, while its own statics keep their order. Other fragments keep `view_z`. In view z, so it holds for the
 // orthographic and the perspective camera.
-fn cave_lifted_view_z(view_z: f32, is_wet_flags: u32) -> f32 {
+fn cave_lifted_view_z(view_z: f32, is_wet_flags: u32, lift_z: f32) -> f32 {
     if ((is_wet_flags & STATIC_FLAG_CAVE) == 0u) {
         return view_z;
     }
-    return view_z + cave_lift();
+    return view_z + cave_lift(lift_z);
 }
 
-// How far toward the camera a cave's fragments move, in view-space z (cave_lifted_view_z).
-fn cave_lift() -> f32 {
-    return CAVE_LIFT_WORLD_HEIGHT / max(abs(view.world_from_view[2].y), CAVE_LIFT_MIN_VIEW_RISE);
+// How far toward the camera a cave's fragments move, in view-space z (cave_lifted_view_z), over land and statics
+// rising at most `lift_z` over it.
+fn cave_lift(lift_z: f32) -> f32 {
+    return lift_z * CAVE_LIFT_WORLD_HEIGHT_PER_Z / max(abs(view.world_from_view[2].y), CAVE_LIFT_MIN_VIEW_RISE);
 }
 
 // SpriteInstance and GroundTileInstance is_wet_flags bit: the static is outside the player's cave, drawn darkened

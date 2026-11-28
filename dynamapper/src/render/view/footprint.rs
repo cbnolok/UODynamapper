@@ -4,6 +4,7 @@ use super::camera::{self, PlayerCamera};
 use crate::render::terrain::TILE_NUM_PER_CHUNK_DIM;
 use crate::world::coords::scale_uo_z_to_bevy_units;
 use bevy::prelude::*;
+use udd_assets::map_metadata::MapZBounds;
 
 /// Export mode only: the tiles whose chunks must be drawn, half-open. When present, it replaces the
 /// window-derived chunk set, so the frame rectangle, not the window and player, decides what streams in.
@@ -66,15 +67,17 @@ pub(super) fn chunk_edge_pad_tiles(chunk_scale: u32) -> f32 {
 }
 
 /// The tiles the camera sees on the ground, whatever its pose and projection: the box around where its view's corners
-/// and centre meet the lowest and the highest land, padded like the follow view (`chunk_edge_pad_tiles`) and rounded
-/// out to the chunk grid of `chunk_scale`, so it changes only when the view covers other chunks. Computed from this
-/// frame's projection and transform, not from the camera's matrices, which are a frame late in `Update`.
+/// and centre meet the lowest and the highest land, the ends of the map's z band `z_band` (`MapPlane::z_band`), padded
+/// like the follow view (`chunk_edge_pad_tiles`) and rounded out to the chunk grid of `chunk_scale`, so it changes only
+/// when the view covers other chunks. Computed from this frame's projection and transform, not from the camera's
+/// matrices, which are a frame late in `Update`.
 pub(crate) fn camera_ground_footprint(
     projection: &Projection,
     camera_transform: &Transform,
     viewport: Vec2,
     zoom: f32,
     chunk_scale: u32,
+    z_band: MapZBounds,
 ) -> ExportChunkFootprint {
     /// Normalized device depths of two points on each view ray: Bevy's reverse-z puts the near plane at 1, and 0.5 is
     /// finite for both projections (twice the near distance in an infinite perspective).
@@ -85,7 +88,7 @@ pub(crate) fn camera_ground_footprint(
     let mut projection = projection.clone();
     projection.update(viewport.x, viewport.y);
     let world_from_clip = camera_transform.to_matrix() * projection.get_clip_from_view().inverse();
-    let ground_levels = [i8::MIN, i8::MAX].map(|z| scale_uo_z_to_bevy_units(f32::from(z)));
+    let ground_levels = [z_band.min, z_band.max].map(|z| scale_uo_z_to_bevy_units(f32::from(z)));
     let reach = FREE_CAMERA_REACH_HALF_VIEWS * orthographic_ground_half_extent(zoom, viewport.x, viewport.y);
     // A view ray: its point on the near plane (behind the orthographic camera) and its direction.
     let view_ray = |ndc: Vec2| {
@@ -206,4 +209,29 @@ pub(crate) fn chunks_in_tile_rect(
     }
     chunks.sort_unstable();
     chunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uocf::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
+
+    /// The tallest static art, in pixels (docs/agent_notes/wide_z_range_cost.md), and the pixels a z unit rises on
+    /// screen.
+    const TALLEST_ART_PIXELS: f32 = 591.0;
+    const PIXELS_PER_Z: f32 = 4.0;
+
+    /// The follow view's pad holds every z of the world: its chunks are laid on the ground at z 0
+    /// (`compute_visible_chunks`), and a cell at a z above shows where the ground at z 0 does that z's world height,
+    /// in tiles, nearer the view's bottom edge along each axis, its art reaching the tallest's height further; a cell
+    /// below z 0 lies as far nearer the top edge.
+    #[test]
+    fn the_follow_view_pad_holds_the_world_z() {
+        let above = scale_uo_z_to_bevy_units(f32::from(WORLD_Z_MAX) + TALLEST_ART_PIXELS / PIXELS_PER_Z);
+        let below = -scale_uo_z_to_bevy_units(f32::from(WORLD_Z_MIN));
+        for scale in [1, 2, 4, 8, 16, 32] {
+            let pad = chunk_edge_pad_tiles(scale);
+            assert!(pad >= above && pad >= below, "scale {scale}: the pad of {pad} tiles under {above} or {below}");
+        }
+    }
 }

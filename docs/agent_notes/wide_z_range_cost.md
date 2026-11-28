@@ -285,6 +285,14 @@ for prefetch.
 
 i16 cannot be padded. Its maps would need per-chunk z bounds to cull by (a 4 B table per chunk, 112 KiB for map 0).
 
+**Correction, found while implementing 10-bit (2026-11-28).** The follow view does not lay its chunks around the
+player's z: `compute_visible_chunks` projects the window onto the ground at z 0, centred where the view's centre ray
+meets it. A cell at z c then shows where the ground at z 0 does, c/11 tiles nearer the bottom edge along each axis
+(further up for c below 0), whatever the player's z. The near side needs max z/11 + 13.4 tiles and the far side
+-min z/11, 59.9 and 46.5 tiles for 10-bit, both within today's 64. So 10-bit keeps today's pad and chunk counts
+with no player-following pad (`footprint.rs`, `the_follow_view_pad_holds_the_world_z`). The free camera's footprint,
+which projects onto the lowest and highest land, takes the map's z band instead of i8's.
+
 ## Depth key precision
 
 **Setup.** Every depth writer uses the key `L = row + (priority z + tie/9) / S`, with S = 264. The logical point is
@@ -413,6 +421,24 @@ positions and the extreme player z (worst case of each):
 
 No pair collides or inverts after the fix. At zoom 50, 0.05 % of adjacent pairs come within the light scene's 0.45-level
 tolerance (66 % today).
+
+With 10-bit z the range follows the map's z band (`PerspectiveView::z_band`, `MapPlane::z_band`): the land's heights,
+the logical height's reach and the cave lift (the band's span) take the map's, so a map within the client files' z
+keeps the range above. On a map over the world's whole z, `perspective_depth.py -512 511` (the player at -511, 0 and
+511) gives:
+
+| Zoom | Fix: min separation, ulps | Fix: one level, ulps | Fix: range width, view units | Collisions |
+|---|---:|---:|---:|---:|
+| 0.25 | 8 | 8.7 | 468 | 0 % |
+| 1 | 8 | 8.6 | 472 | 0 % |
+| 4 | 6 | 7.4 | 551 | 0 % |
+| 10 | 4 | 5.4 | 750 | 0 % |
+| 20 | 2 | 3.8 | 1,081 | 0 % |
+| 50 | 0 | 1.9 | 2,117 | 0.01 % |
+
+The range widens less than the band, 1.18x at zoom 50: at far zoom the view's ground, not the z, sets most of it. The
+0.01 % at zoom 50 fall back to draw order within a chunk batch, as all collisions did before the fix. A range fitted to
+the visible chunks' z bounds instead of the map's would take them out; no per-chunk bounds exist yet.
 
 On screen the collisions hardly showed. The harness fixtures `britain-perspective-zoom-{10,20,50}-draw-order`, in all
 four styles, came out identical at zoom 20 and 50 and changed 2 pixels at zoom 10. A chunk's instances are sorted back

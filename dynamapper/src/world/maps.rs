@@ -365,6 +365,11 @@ pub fn runtime_z_band(bounds: MapZBounds) -> MapZBounds {
     band
 }
 
+/// The z band of the map `map_id` (`MapPlane::z_band`): the client files' range while its data is not loaded.
+pub fn map_z_band(planes: Option<&crate::content::MapPlanesRes>, map_id: u32) -> MapZBounds {
+    planes.and_then(|planes| planes.0.get(map_id as usize)?.as_ref()).map_or(MapZBounds::CLIENT_FILES, MapPlane::z_band)
+}
+
 fn read_map_package_metadata(
     package: &UddpReader,
     map_index: u32,

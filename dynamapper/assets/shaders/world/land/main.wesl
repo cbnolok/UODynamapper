@@ -116,8 +116,10 @@ const CAVE_MOUTH_FEATHER_TILES: f32 = 0.5;
 const CAVE_MOUTH_TUNNEL_INSIDE_OPACITY: f32 = 0.35;
 const CAVE_MOUTH_TUNNEL_OUTSIDE_OPACITY: f32 = 0.9;
 const CAVE_MOUTH_TUNNEL_Z_SPAN: f32 = 12.0;
-// A land cut at or above this z, over any UO z (an i8), is no cut (LAND_NO_Z_LIMIT).
-const CAVE_MOUTH_UNCUT_Z: f32 = 128.0;
+// A land cut at or above this z, over any world z (uocf world_z WORLD_Z_MAX), is no cut (LAND_NO_Z_LIMIT). The z view
+// drops a cut over all of the map's land (z_view.rs `sys_update_z_view_limit`), so on a map within the client files'
+// z a cut from 128 up is none, as it is to the land.
+const CAVE_MOUTH_UNCUT_Z: f32 = 512.0;
 const EC_TERRAIN_TRANSITION_BASE_WEIGHT: f32 = 0.35;
 // compose_land's passes: the lead (taken whole) and the second, before the EC coverage layers above the lead's.
 const LAND_LEAD_PASS: u32 = 0u;
@@ -409,7 +411,7 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
   let corner_flags = atlas_read_terrain_flags(wx, wz) | atlas_read_terrain_flags(wx - 1, wz)
     | atlas_read_terrain_flags(wx, wz - 1) | atlas_read_terrain_flags(wx - 1, wz - 1);
   if ((corner_flags & TERRAIN_FLAG_PLAYER_CAVE) != 0u) {
-    land_view_z_lift = cave_lift();
+    land_view_z_lift = cave_lift(scene.cave_lift_z);
   }
   out.world_position.w = land_view_z_lift;
   out.depth_cell = vec3<i32>(wx, wz, land_cell_average_z(vec2<i32>(wx, wz)));

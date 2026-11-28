@@ -263,7 +263,7 @@ fn vertex(vertex: Vertex) -> ArtVertexOutput {
         out.logical_view_z = sprite_logical_view_z(inst);
     }
     // A cave drawn over the map shows in front of the land around it, its shadows with it.
-    out.logical_view_z = cave_lifted_view_z(out.logical_view_z, inst.is_wet_flags);
+    out.logical_view_z = cave_lifted_view_z(out.logical_view_z, inst.is_wet_flags, scene.cave_lift_z);
     out.depth_class = inst.depth_class;
     out.is_wet = inst.is_wet_flags & 1u;
     out.world_pos = world_pos;
@@ -589,8 +589,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             let top_z = round(inst.base_world_y / HEIGHT_SCALE) + f32(cap_height_z);
             out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(
                 vec2<f32>(inst.tile_x + row_shift, inst.tile_y),
-                perspective_cap_priority_z(inst.priority_z_units, top_z), PERSPECTIVE_CAP_TIE_LEVEL), inst.is_wet_flags),
-                scene.perspective_depth);
+                perspective_cap_priority_z(inst.priority_z_units, top_z), PERSPECTIVE_CAP_TIE_LEVEL), inst.is_wet_flags,
+                scene.cave_lift_z), scene.perspective_depth);
         }
     }
     @if(MOBILE_FRAMES) {
@@ -602,7 +602,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
                 mobile_instances[in.instance_index].ground);
             out.depth = view_z_depth(cave_lifted_view_z(mobile_fragment_view_z(in.world_pos,
                 sprite_logical_view_z(inst), ground, ceiling.present != 0u, ceiling.z * HEIGHT_SCALE, ceiling.z),
-                inst.is_wet_flags), scene.perspective_depth);
+                inst.is_wet_flags, scene.cave_lift_z), scene.perspective_depth);
         }
     }
     var uv = in.uv;
@@ -629,8 +629,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     if (sprite_params.pass_mode == PASS_MODE_SHADOW) {
         // Lying on the land of the cell it falls on, half a priority z over its base.
         out.depth = view_z_depth(cave_lifted_view_z(cell_priority_view_z(in.shadow_ground_xz,
-            inst.base_world_y / HEIGHT_SCALE + PROJECTED_SHADOW_PRIORITY_Z_OFFSET), inst.is_wet_flags),
-            scene.perspective_depth);
+            inst.base_world_y / HEIGHT_SCALE + PROJECTED_SHADOW_PRIORITY_Z_OFFSET), inst.is_wet_flags,
+            scene.cave_lift_z), scene.perspective_depth);
         if (effects.enable_art_projected_shadows == 0u || effects.art_projected_shadow_strength <= 0.0001 || sprite_params.render_mode == 1u) {
             discard;
         }

@@ -70,23 +70,26 @@ const LIGHT_SCENE_ENTRY: &str = "light_scene_fragment";
 /// The light glows' fragment shader.
 const LIGHT_CLIP_SHADER: &str = "shaders/world/art/light_clip.wesl";
 /// The light clip tag's fields (art/light_clip.wesl): the light's cell from the cell under the quad's origin, x then
-/// y, each in `LIGHT_CLIP_CELL_BITS` signed bits; then its z and its ceiling, each a signed byte holding
-/// `LIGHT_CLIP_Z_MIN` to `LIGHT_CLIP_Z_MAX`.
-const LIGHT_CLIP_CELL_BITS: u32 = 6;
+/// y, each in `LIGHT_CLIP_CELL_BITS` signed bits; then its z and its ceiling, each in `LIGHT_CLIP_Z_BITS` signed bits
+/// holding `LIGHT_CLIP_Z_MIN` to `LIGHT_CLIP_Z_MAX`.
+const LIGHT_CLIP_CELL_BITS: u32 = 5;
 const LIGHT_CLIP_DY_SHIFT: u32 = LIGHT_CLIP_CELL_BITS;
+const LIGHT_CLIP_Z_BITS: u32 = uocf::world_z::WORLD_Z_BITS;
 const LIGHT_CLIP_Z_SHIFT: u32 = 2 * LIGHT_CLIP_CELL_BITS;
-const LIGHT_CLIP_CEILING_SHIFT: u32 = LIGHT_CLIP_Z_SHIFT + u8::BITS;
+const LIGHT_CLIP_CEILING_SHIFT: u32 = LIGHT_CLIP_Z_SHIFT + LIGHT_CLIP_Z_BITS;
 const LIGHT_CLIP_CELL_MASK: u32 = (1 << LIGHT_CLIP_CELL_BITS) - 1;
+const LIGHT_CLIP_Z_MASK: u32 = (1 << LIGHT_CLIP_Z_BITS) - 1;
 /// The light clip tag's bit of a light outside the player's cave, whose colour fades as the scene's there (art/depth.wesl
 /// `cave_outside_desaturated`). It is not darkened: the light buffer it draws into multiplies the scene, darkened to
 /// `CAVE_OUTSIDE_SHADE` already.
-const LIGHT_CLIP_CAVE_OUTSIDE: u32 = 1 << (LIGHT_CLIP_CEILING_SHIFT + u8::BITS);
+const LIGHT_CLIP_CAVE_OUTSIDE: u32 = 1 << (LIGHT_CLIP_CEILING_SHIFT + LIGHT_CLIP_Z_BITS);
+const _: () = assert!(LIGHT_CLIP_CEILING_SHIFT + LIGHT_CLIP_Z_BITS < u32::BITS, "the cave bit fits the tag");
 /// The farthest a light's cell may lie from the cell under its quad's origin, along each axis: the sprites the
 /// tileart's offsets throw farthest land about 5 cells away.
 const LIGHT_CLIP_CELL_REACH: i32 = (1 << (LIGHT_CLIP_CELL_BITS - 1)) - 1;
 /// The z range the tag's z and ceiling hold: `light_clip_tag` clamps to it.
-const LIGHT_CLIP_Z_MIN: i16 = uocf::world_z::CLIENT_FILE_Z_MIN;
-const LIGHT_CLIP_Z_MAX: i16 = uocf::world_z::CLIENT_FILE_Z_MAX;
+const LIGHT_CLIP_Z_MIN: i16 = uocf::world_z::WORLD_Z_MIN;
+const LIGHT_CLIP_Z_MAX: i16 = uocf::world_z::WORLD_Z_MAX;
 /// The ceiling of a light with nothing over it.
 const LIGHT_CLIP_NO_CEILING: i16 = LIGHT_CLIP_Z_MIN;
 
@@ -115,7 +118,8 @@ pub(crate) fn static_light_class_flags(flags: u64, height: i8) -> u32 {
 /// player's cave (`LIGHT_CLIP_CAVE_OUTSIDE`). A cell beyond `LIGHT_CLIP_CELL_REACH` is clamped to it.
 pub(crate) fn light_clip_tag(tile_x: u32, tile_y: u32, z: i16, ceiling: Option<i16>, cave_outside: bool, origin: Vec3)
     -> u32 {
-    let z_byte = |z: i16| u32::from(z.clamp(LIGHT_CLIP_Z_MIN, LIGHT_CLIP_Z_MAX) as i8 as u8);
+    // Two's complement in the field's bits.
+    let z_field = |z: i16| z.clamp(LIGHT_CLIP_Z_MIN, LIGHT_CLIP_Z_MAX) as u32 & LIGHT_CLIP_Z_MASK;
     let offset = |tile: u32, origin: f32| {
         let offset = i64::from(tile) - origin.floor() as i64;
         let clamped = offset.clamp(-i64::from(LIGHT_CLIP_CELL_REACH) - 1, i64::from(LIGHT_CLIP_CELL_REACH));
@@ -123,8 +127,8 @@ pub(crate) fn light_clip_tag(tile_x: u32, tile_y: u32, z: i16, ceiling: Option<i
     };
     offset(tile_x, origin.x)
         | offset(tile_y, origin.z) << LIGHT_CLIP_DY_SHIFT
-        | z_byte(z) << LIGHT_CLIP_Z_SHIFT
-        | z_byte(ceiling.unwrap_or(LIGHT_CLIP_NO_CEILING)) << LIGHT_CLIP_CEILING_SHIFT
+        | z_field(z) << LIGHT_CLIP_Z_SHIFT
+        | z_field(ceiling.unwrap_or(LIGHT_CLIP_NO_CEILING)) << LIGHT_CLIP_CEILING_SHIFT
         | if cave_outside { LIGHT_CLIP_CAVE_OUTSIDE } else { 0 }
 }
 
@@ -562,9 +566,10 @@ mod tests {
 
     /// The fields light_clip.wesl unpacks: signed cell offsets from the cell under the origin, the z and the ceiling.
     fn unpack(tag: u32) -> (i32, i32, i16, i16) {
-        let signed = |shift: u32| (((tag >> shift) & LIGHT_CLIP_CELL_MASK) as i32) << (32 - LIGHT_CLIP_CELL_BITS) >> (32 - LIGHT_CLIP_CELL_BITS);
-        let z = |shift: u32| i16::from((tag >> shift) as u8 as i8);
-        (signed(0), signed(LIGHT_CLIP_DY_SHIFT), z(LIGHT_CLIP_Z_SHIFT), z(LIGHT_CLIP_CEILING_SHIFT))
+        let signed = |shift: u32, bits: u32| (((tag >> shift) & ((1 << bits) - 1)) as i32) << (32 - bits) >> (32 - bits);
+        let z = |shift: u32| signed(shift, LIGHT_CLIP_Z_BITS) as i16;
+        (signed(0, LIGHT_CLIP_CELL_BITS), signed(LIGHT_CLIP_DY_SHIFT, LIGHT_CLIP_CELL_BITS), z(LIGHT_CLIP_Z_SHIFT),
+            z(LIGHT_CLIP_CEILING_SHIFT))
     }
 
     #[test]
@@ -581,6 +586,22 @@ mod tests {
         let tag = light_clip_tag(1407, 1596, -12, Some(-1), true, Vec3::new(1402.3, 9.0, 1592.9));
         assert_eq!(unpack(tag), (5, 4, -12, -1));
         assert_ne!(tag & LIGHT_CLIP_CAVE_OUTSIDE, 0);
+    }
+
+    /// The tag holds the world's whole z range, a ceiling over the highest light too, and clamps beyond it.
+    #[test]
+    fn the_light_clip_tag_holds_the_world_z() {
+        use uocf::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
+        let origin = Vec3::new(1407.5, 0.0, 1596.5);
+        for (z, ceiling) in [(WORLD_Z_MIN, Some(WORLD_Z_MIN + 1)), (-129, Some(128)), (128, Some(WORLD_Z_MAX)),
+            (WORLD_Z_MAX, None)]
+        {
+            let tag = light_clip_tag(1407, 1596, z, ceiling, true, origin);
+            assert_eq!(unpack(tag), (0, 0, z, ceiling.unwrap_or(LIGHT_CLIP_NO_CEILING)));
+            assert_ne!(tag & LIGHT_CLIP_CAVE_OUTSIDE, 0);
+        }
+        let tag = light_clip_tag(1407, 1596, WORLD_Z_MAX + 1, Some(WORLD_Z_MIN - 1), false, origin);
+        assert_eq!(unpack(tag), (0, 0, WORLD_Z_MAX, WORLD_Z_MIN));
     }
 
     #[test]

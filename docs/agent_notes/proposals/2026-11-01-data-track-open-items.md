@@ -203,6 +203,9 @@ The land metadata atlas is `Rg16Uint`, 4 B per tile:
 - `r` holds the tile id;
 - `g` holds Z+128, the texture source mode, the land flags and the wet bit.
 
+Since the 10-bit z (2026-11-28) `r` holds the payload in 15 bits and the wet bit, and `g` the z in 10 bits, two's
+complement, the source mode in 3 and the land flags in 3 (`tile_atlas.rs` `Rg16u::pack`).
+
 A page is 2048² tiles (16 MiB). Britannia needs 8 pages (128 MiB VRAM), and the CPU mirror holds
 the same 4 B per tile. The map package stores the same `Rg16u` layout, and the runtime fills
 `g`'s high byte from the tile id and the preset.

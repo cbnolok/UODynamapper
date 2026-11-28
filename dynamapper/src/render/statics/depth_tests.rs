@@ -145,6 +145,7 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {
                     near: TEST_PERSPECTIVE_NEAR,
                     far: f32::MAX,
                     player: TEST_FOCUS,
+                    z_band: udd_assets::map_metadata::MapZBounds::CLIENT_FILES,
                 };
                 let range = perspective::PerspectiveDepth::default().keep(view.needed_range().unwrap());
                 mapping = view.fit(range).mapping.extend(1.0).extend(0.0).to_array();

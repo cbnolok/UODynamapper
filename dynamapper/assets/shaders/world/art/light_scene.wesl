@@ -26,9 +26,10 @@ const LIGHT_SCENE_CLASS_WALL: u32 = 1u;
 const LIGHT_SCENE_CLASS_BLOCK: u32 = 2u;
 const LIGHT_SCENE_LEFT: u32 = 8u;
 // The static's z is stored as z + LIGHT_SCENE_Z_BIAS, so the signed UO z fits the unsigned channel.
-const LIGHT_SCENE_Z_BIAS: i32 = 128;
-// The largest stored z, the channel's 8 bits the light clip unpacks it from (light_clip.wesl).
-const LIGHT_SCENE_Z_TOP: i32 = 255;
+const LIGHT_SCENE_Z_BIAS: i32 = 512;
+// The largest stored z, the world's highest (uocf world_z WORLD_Z_MAX), which the light clip's tag holds
+// (light_clip.wesl).
+const LIGHT_SCENE_Z_TOP: i32 = 1023;
 
 // SpriteInstance and GroundTileInstance is_wet_flags bits: the static's light scene class. Keep in sync with
 // STATIC_FLAG_LIGHT_WALL and STATIC_FLAG_LIGHT_BLOCK in lighting/light_scene.rs.

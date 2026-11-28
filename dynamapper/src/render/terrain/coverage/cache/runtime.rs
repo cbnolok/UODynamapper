@@ -5,15 +5,13 @@ use crate::render::assets::land::{cache::LandTextureCache, routing::LandRowMap};
 use crate::world::maps::MapPlane;
 use crate::content::MapPlanesRes;
 use crate::world::player::Player;
-use crate::render::{assets::tile_atlas::{LandUploadTelemetry, Rg16u, TileAtlas, TERRAIN_SHADER_FLAG_NEVER_BLENDS}};
+use crate::render::{assets::tile_atlas::{LandUploadTelemetry, Rg16u, TileAtlas, LAND_SOURCE_EC_ATLAS,
+    TERRAIN_SHADER_FLAG_NEVER_BLENDS, TERRAIN_SHADER_FLAG_REVIEWED_LIQUID}};
 use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension}};
 use uocf::classic::map::MapBlockRelPos;
 
 pub(crate) const SLOTS: usize = 16;
 const BAKES_PER_FRAME: usize = 2;
-/// The bits of a packed cell's G that make it liquid: the wet bit and the reviewed liquid flag (tile_atlas.rs
-/// `Rg16u::pack`).
-const LIQUID_BITS: u16 = 0xC000;
 
 struct Slot {
     chunk: UVec2,
@@ -96,7 +94,12 @@ fn resident_matches(atlas: &TileAtlas, chunk: UVec2, raw: &[u16; HALO * HALO], a
 
 /// A packed cell's coverage flags (`CELL_LIQUID`, `CELL_NEVER_BLENDS`).
 fn coverage_cell_flags(cell: Rg16u) -> u8 {
-    let liquid = if cell.g & LIQUID_BITS != 0 { CELL_LIQUID } else { 0 };
+    // Liquid: the wet bit or the reviewed liquid flag (tile_atlas.rs `Rg16u::pack`).
+    let liquid = if cell.is_wet() || cell.terrain_flags() & TERRAIN_SHADER_FLAG_REVIEWED_LIQUID != 0 {
+        CELL_LIQUID
+    } else {
+        0
+    };
     let never_blends = if cell.terrain_flags() & TERRAIN_SHADER_FLAG_NEVER_BLENDS != 0 { CELL_NEVER_BLENDS } else { 0 };
     liquid | never_blends
 }
@@ -122,11 +125,13 @@ fn resident_state(atlas: &TileAtlas, chunk: UVec2, raw: &[u16; HALO * HALO], ava
             let meta = if point.x < 0 || point.y < 0 { None } else { atlas.read_cell(point.x as u32, point.y as u32) };
             let payload = raw[y * HALO + x];
             if available.get(usize::from(payload)).copied().unwrap_or(false) {
-                if !meta.is_some_and(|p| (p.g >> 8) & 15 == 2 && p.r == payload) { return (false, false); }
+                if !meta.is_some_and(|p| p.texture_source() == LAND_SOURCE_EC_ATLAS && p.payload() == payload) {
+                    return (false, false);
+                }
                 if let Some(cells) = cells {
                     changed_flags |= coverage_cell_flags(meta.unwrap()) != cells[y * HALO + x];
                 }
-            } else if meta.is_some_and(|p| (p.g >> 8) & 15 == 2) {
+            } else if meta.is_some_and(|p| p.texture_source() == LAND_SOURCE_EC_ATLAS) {
                 return (false, false);
             }
         }

@@ -182,7 +182,7 @@ pub const TERRAIN_SHADER_FLAG_NEVER_BLENDS: u16 = 1 << 1;
 /// EC wetness flag; the `is_wet` bit carries the classic IsWet tiledata flag in classic mode only.
 pub const TERRAIN_SHADER_FLAG_REVIEWED_LIQUID: u16 = 1 << 2;
 
-/// Texture source modes of a tile (bits 0-3 of the G high byte), mirrored in land/atlas.wesl. The payload (R) is
+/// Texture source modes of a tile (G bits 10-12, `Rg16u::pack`), mirrored in land/atlas.wesl. The payload (R) is
 /// the texmap array layer, the land id or the texmap id, as each mode says.
 /// Classic texmap in the small texmap array; payload: array layer.
 pub const LAND_SOURCE_CC_SMALL: u32 = 0;
@@ -235,28 +235,39 @@ pub fn cell_terrain_flags(tile_flags: u16, cave_exit_frame: bool, player_cave_mo
     let never_blends = if cave_exit_frame { TERRAIN_SHADER_FLAG_NEVER_BLENDS } else { 0 };
     tile_flags | TERRAIN_SHADER_FLAG_PLAYER_CAVE | never_blends
 }
-/// Where `Rg16u::pack` stores the land z in G: its low byte, biased by `LAND_ATLAS_Z_BIAS`, holding the client files'
-/// z range (`LAND_ATLAS_Z_MIN` to `LAND_ATLAS_Z_MAX`).
-const LAND_ATLAS_Z_MASK: u16 = 0xFF;
-const LAND_ATLAS_Z_BIAS: i16 = 128;
+/// Where `Rg16u::pack` stores the land z in G: its low `WORLD_Z_BITS` bits, two's complement, holding the world's z
+/// range (`LAND_ATLAS_Z_MIN` to `LAND_ATLAS_Z_MAX`). land/atlas.wesl sign-extends it with one `extractBits`.
+const LAND_ATLAS_Z_BITS: u32 = uocf::world_z::WORLD_Z_BITS;
+const LAND_ATLAS_Z_MASK: u16 = (1 << LAND_ATLAS_Z_BITS) - 1;
 /// The land z range the atlas holds: `pack` clamps to it.
-pub const LAND_ATLAS_Z_MIN: i16 = uocf::world_z::CLIENT_FILE_Z_MIN;
-pub const LAND_ATLAS_Z_MAX: i16 = uocf::world_z::CLIENT_FILE_Z_MAX;
-/// Where `Rg16u::pack` stores the texture source mode (`tex_size_bits`) in G: its high byte's low nibble.
-const TEX_SOURCE_SHIFT: u16 = 8;
-const TEX_SOURCE_MASK: u16 = 0x0F;
-/// Where `Rg16u::pack` stores the land flags (`TERRAIN_SHADER_FLAG_*`) in G: bits 4-6 of its high byte.
-const TERRAIN_FLAGS_SHIFT: u16 = 12;
+pub const LAND_ATLAS_Z_MIN: i16 = uocf::world_z::WORLD_Z_MIN;
+pub const LAND_ATLAS_Z_MAX: i16 = uocf::world_z::WORLD_Z_MAX;
+/// Where `Rg16u::pack` stores the texture source mode (`tex_size_bits`) in G: the 3 bits above the z.
+const TEX_SOURCE_SHIFT: u16 = LAND_ATLAS_Z_BITS as u16;
+const TEX_SOURCE_MASK: u16 = 0x07;
+/// Where `Rg16u::pack` stores the land flags (`TERRAIN_SHADER_FLAG_*`) in G: its top 3 bits.
+const TERRAIN_FLAGS_SHIFT: u16 = TEX_SOURCE_SHIFT + TEX_SOURCE_MASK.count_ones() as u16;
 const TERRAIN_FLAGS_MASK: u16 = 0x07;
+/// Where `Rg16u::pack` stores the payload in R: its low 15 bits, below the is_wet bit. Every land row fits
+/// (`LAND_ROUTE_ROW_COUNT`).
+const LAND_ATLAS_PAYLOAD_MASK: u16 = 0x7FFF;
+const LAND_ATLAS_WET_BIT: u16 = !LAND_ATLAS_PAYLOAD_MASK;
+const _: () = {
+    assert!(TERRAIN_FLAGS_SHIFT + TERRAIN_FLAGS_MASK.count_ones() as u16 == u16::BITS as u16);
+    assert!(LAND_SOURCE_NODRAW <= TEX_SOURCE_MASK as u32);
+    assert!(crate::render::assets::land::routing::LAND_ROUTE_ROW_COUNT <= LAND_ATLAS_PAYLOAD_MASK as usize + 1);
+};
 
 impl Rg16u {
     /// Packs tile ID, height (Z), texture source mode, land flags, and is_wet into Rg16u.
     ///
-    /// G channel high-byte layout (mirrored in atlas.wesl):
-    ///   bits 0-3: `tex_size_bits` (texture source mode, `LAND_SOURCE_*`: 0=cc-small, 1=cc-big, 2=ec-atlas,
-    ///             3=missing, 4=cc-atlas, 5=classic land art)
-    ///   bits 4-6: `land_flags` (EC reviewed land policy/liquid hints, and the player's cave's mouth)
-    ///   bit  7:   `is_wet` (classic mode: the IsWet tiledata flag → animated water effect)
+    /// Layout (mirrored in atlas.wesl):
+    ///   G bits 0-9:   `z`, two's complement (`WORLD_Z_BITS`), clamped to the world's z
+    ///   G bits 10-12: `tex_size_bits` (texture source mode, `LAND_SOURCE_*`: 0=cc-small, 1=cc-big, 2=ec-atlas,
+    ///                 3=missing, 4=cc-atlas, 5=classic land art, 6=not drawn)
+    ///   G bits 13-15: `land_flags` (EC reviewed land policy/liquid hints, and the player's cave's mouth)
+    ///   R bits 0-14:  `tile_id`, the payload
+    ///   R bit 15:     `is_wet` (classic mode: the IsWet tiledata flag → animated water effect)
     ///
     /// This packing must be manually unrolled in the WGSL shader logic.
     pub fn pack(
@@ -266,18 +277,30 @@ impl Rg16u {
         is_wet: bool,
         land_flags: u16,
     ) -> Self {
-        // g: low 8 bits: z + 128
-        // g: high 8 bits: lower nibble = tex_size_bits, bits 4-6 = land flags, bit 7 = is_wet
-        let z_biased = (z.clamp(LAND_ATLAS_Z_MIN, LAND_ATLAS_Z_MAX) + LAND_ATLAS_Z_BIAS) as u16 & LAND_ATLAS_Z_MASK;
-        let wet_bit: u16 = if is_wet { 0x80 } else { 0 };
-        let flags = (land_flags & TERRAIN_FLAGS_MASK) << 4;
-        let g = z_biased | (((tex_size_bits & 0x0F) | flags | wet_bit) << 8);
-        Self { r: tile_id, g }
+        debug_assert!(tile_id <= LAND_ATLAS_PAYLOAD_MASK, "payload {tile_id:#x} over the atlas's 15 bits");
+        debug_assert!(tex_size_bits <= TEX_SOURCE_MASK, "source mode {tex_size_bits} over the atlas's 3 bits");
+        let z_bits = z.clamp(LAND_ATLAS_Z_MIN, LAND_ATLAS_Z_MAX) as u16 & LAND_ATLAS_Z_MASK;
+        let source = (tex_size_bits & TEX_SOURCE_MASK) << TEX_SOURCE_SHIFT;
+        let flags = (land_flags & TERRAIN_FLAGS_MASK) << TERRAIN_FLAGS_SHIFT;
+        let wet_bit = if is_wet { LAND_ATLAS_WET_BIT } else { 0 };
+        Self { r: (tile_id & LAND_ATLAS_PAYLOAD_MASK) | wet_bit, g: z_bits | source | flags }
     }
 
     /// The land z `pack` stored.
     pub fn land_z(self) -> i16 {
-        (self.g & LAND_ATLAS_Z_MASK) as i16 - LAND_ATLAS_Z_BIAS
+        // Sign-extends the field: its top bit moves to the i16's sign bit and back.
+        const UNUSED_BITS: u32 = i16::BITS - LAND_ATLAS_Z_BITS;
+        ((self.g << UNUSED_BITS) as i16) >> UNUSED_BITS
+    }
+
+    /// The payload `pack` stored: the texmap array layer, the land row or the texmap id, as the source mode says.
+    pub fn payload(self) -> u16 {
+        self.r & LAND_ATLAS_PAYLOAD_MASK
+    }
+
+    /// The is_wet flag `pack` stored.
+    pub fn is_wet(self) -> bool {
+        self.r & LAND_ATLAS_WET_BIT != 0
     }
 
     /// The texture source mode (`LAND_SOURCE_*`) `pack` stored.
@@ -1033,14 +1056,23 @@ mod upload_tests {
         atlas.changed_cells_after(revision).map(Iterator::collect)
     }
 
-    /// A cell keeps its land z, clamped to the atlas's range, beside the source mode and the flags.
+    /// A cell keeps its land z, clamped to the atlas's range, beside the payload, the source mode, the flags and the
+    /// wet flag.
     #[test]
     fn a_cell_keeps_its_land_z() {
         for z in LAND_ATLAS_Z_MIN..=LAND_ATLAS_Z_MAX {
-            let cell = Rg16u::pack(3, z, LAND_SOURCE_NODRAW as u16, true, TERRAIN_FLAGS_MASK);
-            assert_eq!((cell.land_z(), cell.texture_source(), cell.terrain_flags()),
-                (z, LAND_SOURCE_NODRAW, TERRAIN_FLAGS_MASK));
+            for (payload, source, flags, wet) in
+                [(LAND_ATLAS_PAYLOAD_MASK, LAND_SOURCE_NODRAW, TERRAIN_FLAGS_MASK, true), (0, 0, 0, false)]
+            {
+                let cell = Rg16u::pack(payload, z, source as u16, wet, flags);
+                assert_eq!(
+                    (cell.land_z(), cell.payload(), cell.texture_source(), cell.terrain_flags(), cell.is_wet()),
+                    (z, payload, source, flags, wet)
+                );
+            }
         }
+        assert_eq!(LAND_ATLAS_Z_MIN, uocf::world_z::WORLD_Z_MIN);
+        assert_eq!(LAND_ATLAS_Z_MAX, uocf::world_z::WORLD_Z_MAX);
         assert_eq!(Rg16u::pack(3, LAND_ATLAS_Z_MAX + 1, 0, false, 0).land_z(), LAND_ATLAS_Z_MAX);
         assert_eq!(Rg16u::pack(3, LAND_ATLAS_Z_MIN - 1, 0, false, 0).land_z(), LAND_ATLAS_Z_MIN);
     }

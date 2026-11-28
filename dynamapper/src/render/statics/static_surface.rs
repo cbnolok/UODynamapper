@@ -6,7 +6,7 @@ use crate::render::assets::ec_item_surface::KR_ITEM_RECORD_BASE;
 use crate::render::terrain::coverage::EcTerrainParams;
 use crate::world::statics::LazyStaticsStore;
 use crate::render::{assets::tile_atlas::{AtlasCells, LandCells,
-    LAND_SOURCE_EC_ATLAS, TERRAIN_SHADER_FLAG_NEVER_BLENDS}, terrain::{CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM}};
+    LAND_SOURCE_CC_ATLAS, LAND_SOURCE_EC_ATLAS, TERRAIN_SHADER_FLAG_NEVER_BLENDS}, terrain::{CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM}};
 use bevy::math::UVec2;
 use std::collections::{HashMap, HashSet};
 use udd_assets::{tex_art_ec::TexArtEcPackage, tilemeta::{EcMaterialStableRole, TileMetaItemTextureRef, TileMetaItemTile, TileMetaPackage}};
@@ -73,7 +73,7 @@ fn source_key(tile: &TileMetaItemTile, refs: &[TileMetaItemTextureRef]) -> Optio
 
 pub(super) fn map_height(atlas: &(impl LandCells + ?Sized), x: u32, y: u32) -> Option<i16> {
     let texel = atlas.read_cell(x, y)?;
-    if !matches!((texel.g >> 8) & 15, 2 | 4) { return None; }
+    if !matches!(texel.texture_source(), LAND_SOURCE_EC_ATLAS | LAND_SOURCE_CC_ATLAS) { return None; }
     Some(texel.land_z())
 }
 
@@ -87,7 +87,7 @@ fn land_terrain(atlas: &(impl LandCells + ?Sized), terrain: &[Option<EcTerrainPa
     if texel.texture_source() != LAND_SOURCE_EC_ATLAS || texel.terrain_flags() & TERRAIN_SHADER_FLAG_NEVER_BLENDS != 0 {
         return None;
     }
-    *terrain.get(usize::from(texel.r))?
+    *terrain.get(usize::from(texel.payload()))?
 }
 
 /// `hard_land(x, y)` tells whether the land of the cell (`x`, `y`) meets the patch cell's land with a hard edge.

@@ -473,6 +473,8 @@ fn sys_camera_follow_player(
 fn sys_stream_free_camera_view(
     mut commands: Commands,
     settings: Res<Settings>,
+    scene_state: Res<crate::render::scene::SceneStateData>,
+    map_planes: Option<Res<crate::content::MapPlanesRes>>,
     camera_q: Query<(&Transform, &Projection), With<PlayerCamera>>,
     windows: Query<&Window>,
     render_zoom: Res<RenderZoom>,
@@ -497,6 +499,7 @@ fn sys_stream_free_camera_view(
         viewport,
         zoom,
         scale_from_zoom(zoom),
+        crate::world::maps::map_z_band(map_planes.as_deref(), scene_state.map_id),
     ));
     if footprint.as_deref() != Some(&current) {
         commands.insert_resource(current);
@@ -507,6 +510,7 @@ fn sys_stream_free_camera_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use udd_assets::map_metadata::MapZBounds;
 
     const TEST_MAP_SIZE: (u32, u32) = (7168, 4096);
     const TEST_VIEWPORT: Vec2 = Vec2::new(1900.0, 1000.0);
@@ -538,6 +542,7 @@ mod tests {
                 TEST_VIEWPORT,
                 zoom,
                 scale,
+                MapZBounds::CLIENT_FILES,
             );
             let streamed = super::super::footprint::chunks_in_tile_rect(&footprint, TEST_MAP_SIZE.0, TEST_MAP_SIZE.1, scale);
             let followed = super::super::footprint::compute_visible_chunks(
@@ -558,7 +563,8 @@ mod tests {
         projection.update(TEST_VIEWPORT.x, TEST_VIEWPORT.y);
         let position = Vec3::new(2000.0, 50.0, 2000.0);
         let transform = Transform::from_translation(position).looking_to(Vec3::new(1.0, 0.0, 1.0), Vec3::Y);
-        let footprint = camera_ground_footprint(&projection, &transform, TEST_VIEWPORT, zoom, scale);
+        let footprint = camera_ground_footprint(&projection, &transform, TEST_VIEWPORT, zoom, scale,
+            MapZBounds::CLIENT_FILES);
         let span = crate::render::terrain::TILE_NUM_PER_CHUNK_DIM * scale;
         for edge in [footprint.tile_x0, footprint.tile_y0, footprint.tile_x1, footprint.tile_y1] {
             assert_eq!(edge % span, 0, "{footprint:?} is off the chunk grid");
@@ -570,7 +576,8 @@ mod tests {
         assert!((footprint.tile_x1 - footprint.tile_x0) as f32 <= bound, "{footprint:?} wider than {bound}");
         assert!((footprint.tile_y1 - footprint.tile_y0) as f32 <= bound, "{footprint:?} taller than {bound}");
         let nudged = Transform { translation: position + Vec3::new(0.01, 0.0, 0.01), ..transform };
-        assert_eq!(camera_ground_footprint(&projection, &nudged, TEST_VIEWPORT, zoom, scale), footprint);
+        assert_eq!(camera_ground_footprint(&projection, &nudged, TEST_VIEWPORT, zoom, scale, MapZBounds::CLIENT_FILES),
+            footprint);
     }
 
     /// Settings change for reasons unrelated to AA (the player's position on every step): the cameras' AA components
