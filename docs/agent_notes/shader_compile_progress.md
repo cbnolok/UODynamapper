@@ -245,6 +245,128 @@ material sample at its one call site. The full tier against dev 72c65d90 when it
 within tolerance (at most 2 levels, mostly KR-like and UOD-Painterly), and the same 4 acid-pools captures changed
 (0.010 to 0.017 %, at most 18 levels).
 
+## The land pipeline's registers
+
+With the pass loop the land pixel shader was smaller, but at the hardware's cap. In the probe at dev a065ee48
+(2026-11-28; `RADV_DEBUG=shaderstats,nocache`, Radeon 880M gfx1150, Mesa 26.2.7 ACO, the pixel shader in wave64):
+82,128 instructions, 256 VGPRs, 18 VGPRs and 114 SGPRs spilled, 47,104 bytes of scratch, 424 KB of code, 4 waves
+per SIMD (the app's own statistics, quoted in docs/TODO.md for the snow environment add: 82,108 instructions, the
+same 18 VGPRs spilled).
+
+**Where the pressure was.** `RADV_DEBUG=shaders` with `ACO_DEBUG=liveinfo` prints ACO's register demand per block
+before allocation. Dev's peak was 265 VGPRs, in the cached copy's pass loop (deleting the uncached copy left it at
+265). Into the busiest block of that loop came 246 live values, 67 of them phis of the loop's header; in the fragment
+shader's final NIR the two pass loops' headers held 112 and 99 phis, 107 and 94 of them entering with an undefined
+value. They are the previous pass's results of the functions the loop inlines. NIR inlines every call, giving each
+its return variable; `nir_lower_returns` turns an early return inside a nested block into a flag and a store, and every
+statement after it into a branch on that flag. SSA construction then cannot see that every path writes the variable
+before it is read, so at the loop header the variable is a phi of undefined (entry) and its value from the last pass,
+and ACO keeps it live across the loop body. `atlas_read_meta` (a whole `TileUniform` per inlined call) and its
+`atlas_tile_texel` were most of them, then the colour of `sample_tile_albedo` and `sample_tile_albedo_grad`. A plain
+chain of top-level `if (c) { return a; } return b;` makes none: NIR folds that flag, and rewriting the variation
+helpers, `sample_ec_lookup_slot_rgba`, `sample_classic_land_art`, the filtered and client samplers,
+`sample_ec_bump_environment` and `apply_sharpening` to one return gave the same code, instruction for instruction.
+The second source was the carried state: `compose_land` made the lead and second passes' `TileUniform`s and grime
+masks before the loop, 22 more values live through it.
+
+**The occupancy steps.** Over about 40 variants, ACO gave 128 VGPRs (8 waves) to a demand of at most 122, 168 VGPRs
+(6 waves) to a demand of 131 to 163, and 256 (4 waves) to every demand from 169 up; no variant came out at 192. So the
+target is a demand of at most 163, and 8 waves would need 122.
+
+**Options, measured** (probe statistics; demand is ACO's peak before allocation):
+
+| land pixel shader | demand | VGPRs | waves | spilled VGPRs / SGPRs | instructions | code | probe compile |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| dev a065ee48 | 265 | 256 | 4 | 18 / 114 | 82,128 | 424 KB | 6.3 to 9.4 s |
+| `atlas_read_meta` and `atlas_tile_texel` return once | 193 | 256 | 4 | 0 / 111 | 81,242 | 420 KB | |
+| the tile samplers alone return once | 238 | 256 | 4 | 0 / 108 | 81,529 | 422 KB | |
+| both (committed) | 169 | 256 | 4 | 0 / 108 | 80,883 | 418 KB | 5.7 to 8.8 s |
+| and each pass reads its tile in the loop (committed) | 151 | 168 | 6 | 0 / 121 | 80,717 | 419 KB | 5.6 to 8.7 s |
+| the pass sources alone, on dev | 264 | 256 | 4 | 11 / 126 | 81,840 | | |
+| pass sources, re-reading the fragment's own tile per pass too | 144 | 168 | 6 | 0 / 121 | 80,649 | 419 KB | |
+| both returns, the blur kernel's nine taps summed as sampled | 163 | 168 | 6 | 0 / 109 | 85,103 | 440 KB | |
+| both returns, the blur kernel a rolled loop of nine taps | 163 | 168 | 6 | 0 / 109 | 75,268 | 388 KB | |
+| committed, and the blur kernel a rolled loop | 151 | 168 | 6 | 0 / 121 | 75,250 | 390 KB | |
+| committed, without blur, sharpening, EC neighbours, CC transitions, variation | 131 | 168 | 6 | 0 / 60 | 50,779 | 258 KB | |
+
+What each feature held at dev, by deleting it alone (demand, spilled VGPRs): the cached copy 241 / 0, the uncached
+copy 265 / 12 (the peak is the cached copy's, and the copies do not add), sharpening 250 / 0, the texture
+variation 244 / 0, the CC transitions 242 / 0, blur and the EC neighbours 259 / 6 each, the bump and the snow
+environment 264 / 16 each, the client filter, grunge and the EC liquid nothing. No feature was the cause: each only
+added to the junk carried around the loop.
+
+The blur kernel's nine `sample_tile_albedo_grad` calls are where the peak sat once the junk was gone: the nine taps'
+colours, 27 VGPRs, are all live at the weighted sum. Most likely NIR merges the nine calls' identical source branches
+into one that samples every tap (summing each tap as it is sampled, which keeps the branches apart, costs 4,200
+instructions and 200 branches more); a rolled loop of the nine taps, in
+the same order and with the same sums, is one inlined sample (-5,500 instructions, -29 KB) but serialises the taps'
+latency, and only UOD-Painterly blurs. With the pass sources committed the peak is elsewhere and the loop no longer
+changes the demand.
+
+**SGPRs.** The spilled SGPRs go to lanes of a linear VGPR, not to memory, and did not decide the VGPR count (a
+variant with 35 spilled SGPRs got 128 VGPRs). At the SGPR peak most live SGPRs are wave64 lane masks: the exec masks
+saved by nested divergent branches and comparisons NIR shares across the shader, such as `texture_size == 2`; the
+rest are descriptors and uniforms. Dev's shader in wave32 (`RADV_PERFTEST=pswave32`, a diagnostic only: the app
+cannot choose it per pipeline) spills 6 SGPRs, and 5 with the single returns. Reading uniform fields at their use was
+not tried.
+
+**Scratch.** The 44,032 bytes of scratch left without spills are 64 lanes of two 344-byte `EcTerrainStack`s
+(17 `vec4<u32>`, 17 `f32` and a count), arrays the uncached reconstruction indexes at run time: most likely its own
+stack and the copy `compose_land` takes by value. Only fragments the EC cache misses touch them, and the waves follow
+the VGPRs alone (6 with this scratch); passing the stack by pointer would drop one copy (not measured).
+
+**Frame time.** `frame_benchmark.py`, orthographic at 1900x1000, still, afternoon, its two views and the Dagger Isle
+snow view (`dagger-isle-snow-environment-map`), one dev build with the three asset trees, median of 3 alternating runs
+(range), all GPU-bound at 97 to 100 %:
+
+| style | view | dev a065ee48 | single returns | and the pass sources (6 waves) |
+|---|---|---:|---:|---:|
+| Enhanced | city-britain | 16.92 (16.75 to 17.37) | 16.50 (16.33 to 16.51), -2.5 % | 12.31 (12.21 to 13.00), -27.3 % |
+| Enhanced | land-mountains | 13.31 (13.27 to 13.46) | 13.05 (12.99 to 13.14), -2.0 % | 9.05 (9.00 to 9.14), -32.0 % |
+| Enhanced | dagger-isle-snow | 12.81 (12.42 to 12.84) | 12.55 (12.44 to 21.16), -2.0 % | 9.13 (8.74 to 9.33), -28.7 % |
+| KR-like | city-britain | 23.01 (21.54 to 23.04) | 21.01 (20.92 to 22.74), -8.7 % | 17.16 (16.93 to 17.66), -25.4 % |
+| KR-like | land-mountains | 14.20 (14.07 to 20.57) | 13.62 (13.43 to 13.68), -4.1 % | 9.59 (9.57 to 9.85), -32.5 % |
+| KR-like | dagger-isle-snow | 12.72 (12.64 to 27.77) | 12.24 (12.00 to 12.56), -3.8 % | 9.41 (8.72 to 10.10), -26.1 % |
+
+UOD-Painterly (median of 3), with the blur kernel as a rolled loop on top of the committed shader as the third tree:
+
+| view | dev a065ee48 | pass sources (6 waves) | and the blur kernel a rolled loop |
+|---|---:|---:|---:|
+| city-britain | 36.43 (36.24 to 38.78) | 27.33 (27.32 to 27.36), -25.0 % | 29.03 (28.44 to 29.88), -20.3 % |
+| land-mountains | 26.34 (26.19 to 502.12) | 18.26 (18.26 to 18.28), -30.7 % | 18.84 (18.64 to 20.61), -28.5 % |
+| dagger-isle-snow | 20.49 (20.38 to 21.25) | 14.65 (14.63 to 14.71), -28.5 % | 15.60 (15.59 to 17.17), -23.8 % |
+
+The rolled blur loop costs 3 to 6 % against the committed shader for its 5,500 fewer instructions: the nine taps'
+fetches no longer overlap. It is rejected.
+
+Classic is not GPU-bound at this size (59 to 96 % busy), one run each: city-britain 6.03, 6.08 and 6.29 ms (dev, single
+returns, pass sources), land-mountains 5.30, 5.30 and 5.38, dagger-isle-snow 5.74, 5.74 and 5.86, within a single run's
+noise, while the GPU's busy share fell from 96, 79 and 70 % to 80, 64 and 59 %.
+
+Other agents' harness and benchmark runs shared the GPU through the preview lock; three of the 54 view runs fell to 48
+to 72 % GPU busy with long frames (the ranges' outliers) and leave the medians alone. The cold land compile did not
+move measurably: probe, three alternating rounds while other agents ran, 6.3 to 9.4 s at dev, 5.7 to 8.8 s with the
+single returns and 5.6 to 8.7 s with the pass sources.
+
+The regression harness, full tier (594 captures in 40 launches, all four styles), dev a065ee48 against both commits,
+one dev build with each asset tree: 538 identical, 56 within tolerance, none changed. 52 of the 56 differ by at most 2
+levels (KR-like, UOD-Painterly, three Enhanced at night; the run-to-run noise of one binary). The other 4 are the
+acid-pools captures in KR-like and UOD-Painterly over Classic land (cc/cc, ec/cc), as at every change of the shader's
+layout above: 0.013 to 0.016 % of the pixels, 21 to 29 over the threshold, at most 32 and 11 levels, on the tile seams'
+derivative quads.
+
+**What is left.** 8 waves need a demand of at most 122, and the committed shader without blur, sharpening, the EC
+neighbours, the CC transitions and the texture variation still asks 131 (table above): only taking large features out
+of the one pipeline would reach it. Re-reading the fragment's own tile in the loop as well brings the demand to 144,
+inside the same 168 VGPRs, for an atlas read per pass; it was not taken. The SGPR spills are wave64 lane masks and
+cost no waves.
+
+Keep the functions the pass loop inlines (`shade_land` and everything it calls) returning once, at their end, when the
+return sits inside a nested block with code after it, and keep the pass loop free of per-pass values made before it.
+To check a change: in the fragment shader's final NIR (`RADV_DEBUG=shaders,nocache`), count each loop's header phis
+whose entry value is an `undefined` (dev's pass loops held 107 and 94, now 1 each); ACO's print after it, with
+`ACO_DEBUG=liveinfo`, gives each block's demand and live-in values.
+
 ## What the cold start compiles now
 
 With the pass loop committed (2026-11-22), a measurement build that logs every pipeline as it becomes ready
