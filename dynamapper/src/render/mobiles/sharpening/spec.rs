@@ -86,8 +86,8 @@ pub struct FrameFilter {
     pub inner_lines: f32,
     /// The strength of the contrast across the same edges: their dark side darkened, their light side lightened.
     pub inner_contrast: f32,
-    /// The step (0..1, black to white) at which an interior edge starts: of the smoothed brightness for the lines,
-    /// of the colour over the 3x3 texels about the texel for the contrast.
+    /// The step (0..1, black to white) of the smoothed brightness at which an interior edge starts, for the lines
+    /// and the contrast alike.
     pub inner_threshold: f32,
 }
 

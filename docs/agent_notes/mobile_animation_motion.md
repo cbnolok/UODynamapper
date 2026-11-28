@@ -1278,7 +1278,8 @@ the bundled file (`inner_threshold` sets where an edge starts for both):
 - **A, `inner_lines=<0..1>`**: a line one art pixel wide at the foot of the dark side of each strong edge of the
   smoothed brightness, a darker shade of the colour under it (1 keeps 45 % of it).
 - **B, `inner_contrast=<0..1>`**: no line; the texels on the dark side darkened and those on the light side
-  lightened, softly limited so that a hard edge is not clipped.
+  lightened, softly limited so that a hard edge is not clipped. Since 2026-11-28 B finds its edges as A does
+  (below), so one threshold serves both.
 
 Both run in `art/mobile_inner_edges.wesl`, after the CAS sharpening and before the contour, on the sRGB-encoded
 colours of the frame's own texels. The frames hold no depth or normals, so the edges are colour discontinuities.
@@ -1346,8 +1347,8 @@ CAS colour, then the contour and outline. Emulated against the alternatives (`or
 - Neither earns its place. The final sheets show both columns.
 
 **Tuned values** (Enhanced monsters): `inner_lines=1.0 inner_threshold=0.10`. At 0.08 more form lines, and some
-short dashes on the daemon's skin; at 0.12 only the strongest (belly, knees, the dragon's wing edges). The contrast
-keeps `inner_contrast=1.0 inner_threshold=0.08` (its step is still the RGB colour step over the 3x3, unchanged).
+short dashes on the daemon's skin; at 0.12 only the strongest (belly, knees, the dragon's wing edges). The
+contrast's are below.
 
 **Known defects** (new A):
 - At 1x the lines on the daemon's skin still come partly as 2 to 4 texel dashes where a form's edge is faint; at
@@ -1355,9 +1356,10 @@ keeps `inner_contrast=1.0 inner_threshold=0.08` (its step is still the RGB colou
 - Short marks at the bottom of a specular highlight (the hooves), where the highlight's own edge is strong; the
   highlight is no longer cut into blocks.
 - The ogre takes a stitch-like dotted line at the neck seam of its art.
-- The humans, elves and gargoyles (400-403, 605-606, 666-667) have not been looked at.
-- Not ours: on SPAN 2x the shipped frames show pale rectangular patches at the daemon's hoof bottoms, with or
-  without the lines (the BC7 or SPAN path).
+- The humans, elves and gargoyles (400-403, 605-606, 666-667) have been looked at with B only (below).
+- Not ours: on SPAN 2x the daemon's hoof bottoms show pale patches with straight edges, with or without A or B. They
+  are the packaged frames' BC7 ("Pale patches on the hooves at SPAN 2x" below); the pale fringe that went with them
+  is fixed ("The pale fringe at SPAN 2x, fixed").
 
 **KR-like and UOD-Painterly** draw the Enhanced frames with the same filter: the same lines on the daemon, as coherent
   at 1x and 2x (`kr-painterly-daemon-1x.png`, `-2x.png`). The taps beyond the 3x3 window are read by the nearest
@@ -1399,6 +1401,57 @@ Sheets and clips (`inner-lines-2/sheets/` and `inner-lines-2/clips/` in the scra
   standing then 4 s walking, x264 yuv444p qp 0 (lossless), 26.3 MiB.
 
 The first version's sheets and clips (off | A old | B in the three Enhanced-frame styles) are in `inner-lines/`.
+
+**The contrast on the lines' edges (2026-11-28).** The first B took the RGB colour step over the 3x3 that CAS reads,
+on the drawn frame's texels: on the mottled skin it darkened and lightened single blotches, and on a SPAN 2x frame,
+whose texel steps are half as strong and waver, it came in patches. B now shares the lines' detection
+(`mobile_inner_edge`): the smoothed luma of the 5x5 at the texel scale, the hysteresis along the edge, nothing within
+two art pixels of the silhouette, found on the raw texels and applied to the sharpened colour, no dither. Its push
+is the smoothed luma's curvature across the edge, the centre's less the mean of its two neighbours along the
+gradient: positive on the light side, negative on the dark one, so each side moves away from the other without a
+tie rule. The push is `inner_contrast` × 12 × the edge's weight × the curvature, added to the encoded colour and
+softly limited to 0.3 (`push / (1 + |push| / 0.3)`), so the hue stays and a hard edge is not clipped; a hard step
+of height h leaves a curvature of h / 8 on each side once smoothed.
+
+Tuned on the five monsters at zoom 0.5, on the 1x frames and on SPAN 2x ones, strengths 0.5 and 1.0 and thresholds
+0.08, 0.10 and 0.12: `inner_contrast=0.5 inner_threshold=0.10`.
+- **Strength.** At 1.0 the push turns the daemon's hoof highlights into bright blobs, lays a dark band beside the
+  dragon's white tusks and a white halo along the gargoyle's shoulders against its wings. At 0.5 it is about as
+  strong as the first B at 1.0, but follows the forms: the daemon's chest, belly and thighs, the ettin's tunic folds
+  and club, the ogre's belly fold and arms, the spider's body plates. The first B at 2x was patchy where the new one
+  reads as at 1x.
+- **Threshold.** 0.08 to 0.12 differ little; 0.08 adds a few edges on the daemon's shoulders. 0.10 is the lines'
+  value, so either or both take one threshold.
+- **Humans, elves and gargoyles** (400-403, 605-606, 666-667, at 0.5 and 1.0): the gargoyles take it well (the body
+  stands off the wings). The humans and elves, small and pale, take dark blots where a hand lies on the cloth (400,
+  605) or at the crotch (401), at 0.5 still; better off there.
+
+B stays off in the bundled Sharpening.kdl until the user has judged it; its comment gives the values and the
+per-body lines to try it.
+
+The shared detection makes the art pixel shader smaller: 694 kB of code and 126.5k instructions against dev's
+773 kB and 140.7k (RADV, dev after the ground change of 6ebdbb1f), at dev's 168 VGPRs and six waves a SIMD, no
+scratch. The first B's RGB 3x3 is gone; A and B read the one window, summed once.
+
+Cost with B on (0.5, 0.10; gfx time a frame, the shipped filters and B alternated in one launch, paired medians of
+5 rounds of 8 s, uncapped, SPAN `always`, 1900x1000, Enhanced, the build after the ground change): the daemon alone
+at zoom 0.25 9.59 → 10.09 ms (+0.48), the crowd of 32 humans and daemons at zoom 0.5 12.86 → 15.08 ms (+2.20), about
+what the lines cost (above). Off it costs nothing: the same registers and waves, and less code.
+
+Same pixels when off: the harness's mobile fixtures in the four styles (104 captures), one build on dev's assets
+against this tree's: 86 identical, 16 within (1–2 levels), 2 changed. The two are
+`mobiles-ter-mur-dragon-behind-tall-building` (Classic and KR-like): 26 pixels at the seam of the ivy and the wall
+that flip from run to run on dev's assets alone (a second run of dev's differs from the first in all four styles,
+and matches this tree's second run exactly).
+
+Media (`mobile-edges/media/` in the scratch folder):
+- `p2-NAME-BODY-1x.png`, `-2x.png` for the daemon 9, dragon 12, ettin 18, ogre 1 and giant spider 28: APNG
+  toggles, a second each, of filters only (CAS + outline, as shipped) | the first B (1.0, 0.08) | the new B (0.5,
+  0.10), at zoom 0.5 on the 1x frames and on SPAN 2x ones, nearest-zoomed 2x.
+- The same for the humans 400 and 401, elves 605 and 606 and gargoyles 666 and 667: filters only | new B 0.5 |
+  new B 1.0 (threshold 0.10), zoomed 3x.
+- `p2-daemon-walk-span2x-filters-oldB-newB.mp4`: the daemon walking on SPAN 2x frames at zoom 0.25 (its legs and
+  hooves), filters only | the first B | the new B, 0.5 s standing then 3 s walking, x264 yuv444p qp 0, 23 MiB.
 
 
 The frame atlas takes its pixel format from the animation package it shows: a `Rgba8888` package's frames go to an

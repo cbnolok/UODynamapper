@@ -48,10 +48,10 @@ import package::shaders::world::art::mobile_sharpen::{mobile_sharpening_on, mobi
     MOBILE_SHARPEN_WEST_TAP, MOBILE_SHARPEN_EAST_TAP, MOBILE_SHARPEN_SOUTH_TAP};
 import package::shaders::world::art::mobile_edges::{mobile_alpha_contrast_on, mobile_alpha_contrast, mobile_contour_on,
     mobile_contour, mobile_outline_on, mobile_outline, mobile_outline_wide, MOBILE_OUTLINE_WIDE_REACH};
-import package::shaders::world::art::mobile_inner_edges::{MobileInnerEdge, mobile_inner_edges_on, mobile_inner_edge,
+import package::shaders::world::art::mobile_inner_edges::{MobileInnerLineSum, mobile_inner_edges_on, mobile_inner_edge,
     mobile_inner_contrast, mobile_inner_line, mobile_inner_line_shade, mobile_inner_line_offset, mobile_inner_line_step,
     mobile_inner_line_start, mobile_inner_line_add, mobile_inner_line_ruled_out, mobile_inner_line_is_near,
-    mobile_inner_far_offset, MOBILE_INNER_FAR_TAPS, MOBILE_INNER_LINE_TAPS};
+    MOBILE_INNER_LINE_TAPS};
 import package::shaders::world::art::client_grunge::{client_grunges, client_grunge_uv, apply_client_grunge};
 import package::shaders::world::art::hue::{apply_static_hue, apply_ec_sprite_hue, STATIC_HUE_FLAG_APPLY, STATIC_HUE_FLAG_EC_SPRITE};
 import package::shaders::world::art::shading::{apply_art_surface_shading, art_local_light_at_corner, STATIC_FLAG_FLAT_ART,
@@ -413,11 +413,11 @@ fn mobile_inner_line_tap(offset: vec2<f32>, page: ArtPage, uv: vec2<f32>, uv_min
         instance_index);
 }
 
-// The interior line's weight through `uv` (art/mobile_inner_edges.wesl): its window at its step read tap by tap,
-// the near taps first, from the sharpening window `window` at a step of one texel, and the others only when the near
-// ones leave a line possible.
-fn mobile_inner_line_weight(window: array<vec4<f32>, MOBILE_SHARPEN_WINDOW_TAPS>, page: ArtPage, uv: vec2<f32>,
-    uv_min: vec2<f32>, uv_max: vec2<f32>, atlas_size: vec2<f32>, instance_index: u32) -> f32 {
+// The interior edges' window through `uv` (art/mobile_inner_edges.wesl), read tap by tap into its sum: the near taps
+// first, from the sharpening window `window` at a step of one texel, and the others only when the near ones leave an
+// edge possible, so that a sum ruled out holds the near taps alone.
+fn mobile_inner_window(window: array<vec4<f32>, MOBILE_SHARPEN_WINDOW_TAPS>, page: ArtPage, uv: vec2<f32>,
+    uv_min: vec2<f32>, uv_max: vec2<f32>, atlas_size: vec2<f32>, instance_index: u32) -> MobileInnerLineSum {
     var near = window;
     let frame_filter = mobile_instances[instance_index].frame_filter;
     let step = mobile_inner_line_step(frame_filter);
@@ -431,7 +431,7 @@ fn mobile_inner_line_weight(window: array<vec4<f32>, MOBILE_SHARPEN_WINDOW_TAPS>
         sum = mobile_inner_line_add(sum, vec2<i32>(offset), texel);
     }
     if (mobile_inner_line_ruled_out(sum, frame_filter)) {
-        return 0.0;
+        return sum;
     }
     for (var tap = 0u; tap < MOBILE_INNER_LINE_TAPS; tap++) {
         let offset = mobile_inner_line_offset(tap);
@@ -441,23 +441,10 @@ fn mobile_inner_line_weight(window: array<vec4<f32>, MOBILE_SHARPEN_WINDOW_TAPS>
         sum = mobile_inner_line_add(sum, offset, mobile_inner_line_tap(vec2<f32>(offset * i32(step)), page, uv, uv_min,
             uv_max, atlas_size, instance_index));
         if (sum.rim) {
-            return 0.0;
+            return sum;
         }
     }
-    return mobile_inner_line(sum, frame_filter);
-}
-
-// The taps beyond the window across the interior edge `edge` through `uv` (art/mobile_inner_edges.wesl), as
-// mobile_window_tap takes the window's.
-fn mobile_inner_far_taps(edge: MobileInnerEdge, page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, uv_max: vec2<f32>,
-    uv_dx: vec2<f32>, uv_dy: vec2<f32>, atlas_size: vec2<f32>, instance_index: u32)
-    -> array<vec4<f32>, MOBILE_INNER_FAR_TAPS> {
-    var far: array<vec4<f32>, MOBILE_INNER_FAR_TAPS>;
-    for (var side = 0u; side < MOBILE_INNER_FAR_TAPS; side++) {
-        far[side] = mobile_offset_tap(mobile_inner_far_offset(edge, side), page, uv, uv_min, uv_max, uv_dx, uv_dy,
-            atlas_size, instance_index);
-    }
-    return far;
+    return sum;
 }
 
 // Alpha `alpha` of the window's tap `tap` around `uv`, or 0 when the tap lies outside the card `uv_min`..`uv_max`
@@ -854,9 +841,10 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         return out;
     }
 
-    // A mobile's colour sharpened by its body's strength times its style's, then its interior lines and contrast,
-    // then its contour, its alpha kept, after the alpha test so that only the fragments drawn pay for them; with all
-    // off the fragment skips the taps.
+    // A mobile's colour sharpened by its body's strength times its style's, then its interior lines and contrast
+    // (their edges found on the frame's own texels, the window's, and drawn on the sharpened colour), then its
+    // contour, its alpha kept, after the alpha test so that only the fragments drawn pay for them; with all off the
+    // fragment skips the taps.
     @if(MOBILE_FRAMES) {
         let frame_filter = mobile_instances[in.instance_index].frame_filter;
         let strength = mobile_sharpening_strength(effects.mobile_sharpening, frame_filter.sharpening);
@@ -866,16 +854,15 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             if (mobile_sharpening_on(strength)) {
                 color = mobile_sharpen(window, strength, frame_filter.fringe_sharpening);
             }
-            if (frame_filter.inner_lines > 0.0) {
-                color = mobile_inner_line_shade(color, mobile_inner_line_weight(window, page, uv, inst.uv_min,
-                    inst.uv_max, atlas_size, in.instance_index), frame_filter);
-            }
-            if (frame_filter.inner_contrast > 0.0) {
-                // The taps beyond the window only on an edge, where they are read.
-                let edge = mobile_inner_edge(window, frame_filter);
-                if (edge.weight > 0.0) {
-                    color = mobile_inner_contrast(color, window, mobile_inner_far_taps(edge, page, uv, inst.uv_min,
-                        inst.uv_max, sprite_uv_dx, sprite_uv_dy, atlas_size, in.instance_index), edge, frame_filter);
+            if (mobile_inner_edges_on(frame_filter)) {
+                let sum = mobile_inner_window(window, page, uv, inst.uv_min, inst.uv_max, atlas_size,
+                    in.instance_index);
+                let edge = mobile_inner_edge(sum, frame_filter);
+                if (frame_filter.inner_lines > 0.0) {
+                    color = mobile_inner_line_shade(color, mobile_inner_line(sum, edge), frame_filter);
+                }
+                if (frame_filter.inner_contrast > 0.0) {
+                    color = mobile_inner_contrast(color, sum, edge, frame_filter);
                 }
             }
             if (mobile_contour_on(frame_filter)) {

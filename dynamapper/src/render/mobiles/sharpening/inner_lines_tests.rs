@@ -1,6 +1,7 @@
-//! The interior lines (art/mobile_inner_edges.wesl `mobile_inner_line`) on synthetic line windows: a long edge darkens
-//! the foot of its dark side, and neither the texel behind the foot, its light side, a flat colour, a fleck nor a window
-//! that reaches the rim takes a line.
+//! The interior lines and contrast (art/mobile_inner_edges.wesl `mobile_inner_line`, `mobile_inner_contrast`) on
+//! synthetic line windows: a long edge darkens the foot of its dark side and its contrast pushes the two texels either
+//! side of it apart, and neither the texel behind the foot, its light side (for the line), a flat colour, a fleck nor a
+//! window that reaches the rim takes either.
 use crate::util_lib::wesl_compute::run_wesl_compute;
 
 const INNER_EDGES_WESL: &str = include_str!("../../../../assets/shaders/world/art/mobile_inner_edges.wesl");
@@ -26,16 +27,18 @@ const DARK: f32 = 0.2;
 const LIGHT: f32 = 0.8;
 const OPAQUE: f32 = 1.0;
 const TOLERANCE: f32 = 1e-5;
+/// The least push the contrast gives either side of that step.
+const CONTRAST_PUSH: f32 = 0.05;
 
-/// The line's weight through the centre of each window, its taps (sRGB-encoded grey, alpha) row by row from the
-/// north-west.
-fn line_weights(windows: &[[[f32; 2]; TAPS]]) -> Vec<f32> {
+/// Through the centre of each window, its taps (sRGB-encoded grey, alpha) row by row from the north-west: the line's
+/// weight, and the centre's grey (sRGB-encoded) with the contrast at strength 1.
+fn line_weights_and_contrast(windows: &[[[f32; 2]; TAPS]]) -> Vec<(f32, f32)> {
     let inputs: Vec<[f32; 4]> = windows.iter().flatten().map(|&[grey, alpha]| [grey, grey, grey, alpha]).collect();
     let source = format!(r#"
 import package::shaders::world::art::art_bindings::MobileFrameFilter;
-import package::shaders::world::srgb::decode_srgb;
-import package::shaders::world::art::mobile_inner_edges::{{mobile_inner_line, mobile_inner_line_start,
-    mobile_inner_line_add, mobile_inner_line_offset, MOBILE_INNER_LINE_TAPS}};
+import package::shaders::world::srgb::{{decode_srgb, encode_srgb}};
+import package::shaders::world::art::mobile_inner_edges::{{mobile_inner_edge, mobile_inner_line, mobile_inner_contrast,
+    mobile_inner_line_start, mobile_inner_line_add, mobile_inner_line_offset, MOBILE_INNER_LINE_TAPS}};
 
 @group(0) @binding(0) var<storage, read> cases: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>>;
@@ -43,15 +46,23 @@ import package::shaders::world::art::mobile_inner_edges::{{mobile_inner_line, mo
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
     var sum = mobile_inner_line_start();
+    var centre = vec4<f32>(0.0);
     for (var tap = 0u; tap < MOBILE_INNER_LINE_TAPS; tap++) {{
         let encoded = cases[index.x * MOBILE_INNER_LINE_TAPS + tap];
-        sum = mobile_inner_line_add(sum, mobile_inner_line_offset(tap), vec4<f32>(decode_srgb(encoded.rgb), encoded.a));
+        let texel = vec4<f32>(decode_srgb(encoded.rgb), encoded.a);
+        if (all(mobile_inner_line_offset(tap) == vec2<i32>(0))) {{
+            centre = texel;
+        }}
+        sum = mobile_inner_line_add(sum, mobile_inner_line_offset(tap), texel);
     }}
-    let frame_filter = MobileFrameFilter(0.0, 0.0, 0.0, 0.0, 0.0, 0u, 0.0, 0u, 1.0, 0.0, {THRESHOLD:?}, 1u);
-    result[index.x] = vec4<f32>(mobile_inner_line(sum, frame_filter), 0.0, 0.0, 0.0);
+    let frame_filter = MobileFrameFilter(0.0, 0.0, 0.0, 0.0, 0.0, 0u, 0.0, 0u, 1.0, 1.0, {THRESHOLD:?}, 1u);
+    let edge = mobile_inner_edge(sum, frame_filter);
+    result[index.x] = vec4<f32>(mobile_inner_line(sum, edge),
+        encode_srgb(mobile_inner_contrast(centre, sum, edge, frame_filter).rgb).g, 0.0, 0.0);
 }}
 "#);
-    run_wesl_compute(&MODULES, &source, &inputs, windows.len(), windows.len()).iter().map(|weight| weight[0]).collect()
+    run_wesl_compute(&MODULES, &source, &inputs, windows.len(), windows.len()).iter()
+        .map(|result| (result[0], result[1])).collect()
 }
 
 /// A window whose tap at `(x, y)` from the centre is `tap(x, y)`.
@@ -68,7 +79,7 @@ fn grey(value: f32) -> [f32; 2] {
 fn gpu_a_long_edge_lines_its_dark_side_alone() {
     // An edge running north to south between the centre's column and the next one east.
     let edge_at = |x: i32| grey(if x <= FOOT { DARK } else { LIGHT });
-    let weights = line_weights(&[
+    let results = line_weights_and_contrast(&[
         window(|x, _| edge_at(x)),
         // The texel behind the foot, deeper in the dark side: the same hard edge a column further east.
         window(|x, _| grey(if x <= FOOT + 1 { DARK } else { LIGHT })),
@@ -81,9 +92,16 @@ fn gpu_a_long_edge_lines_its_dark_side_alone() {
         // The edge with a corner of the window on the transparent rim.
         window(|x, y| if x == REACH && y == REACH { [LIGHT, 0.0] } else { edge_at(x) }),
     ]);
+    let (weights, greys): (Vec<f32>, Vec<f32>) = results.into_iter().unzip();
     assert!((weights[0] - 1.0).abs() < TOLERANCE, "the edge's dark side takes a whole line: {}", weights[0]);
     for (index, what) in [(1, "the texel behind the foot"), (2, "the light side"), (3, "a flat colour"), (4, "a fleck"),
         (5, "a fleck beside the centre"), (6, "a window on the rim")] {
         assert_eq!(weights[index], 0.0, "{what} takes no line");
+    }
+    assert!(greys[0] < DARK - CONTRAST_PUSH, "the edge's dark side is darkened: {}", greys[0]);
+    assert!(greys[2] > LIGHT + CONTRAST_PUSH, "the edge's light side is lightened: {}", greys[2]);
+    for (index, what, value) in [(1, "the texel behind the foot", DARK), (3, "a flat colour", LIGHT),
+        (4, "a fleck", DARK), (5, "a fleck beside the centre", LIGHT), (6, "a window on the rim", DARK)] {
+        assert!((greys[index] - value).abs() < TOLERANCE, "{what} takes no contrast: {}", greys[index]);
     }
 }

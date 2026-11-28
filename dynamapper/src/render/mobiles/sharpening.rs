@@ -94,7 +94,8 @@ pub struct MobileFrameFilter {
     /// The colour step at which an interior edge starts.
     pub inner_threshold: f32,
     /// The texels of the frame to an art pixel (`for_frame`): 1, or the upscale's factor on an upscaled frame. The
-    /// interior lines read their window at this step, so that they are as wide on an upscaled frame as on a 1x one.
+    /// interior lines and contrast read their window at this step, so that they are as wide on an upscaled frame as
+    /// on a 1x one.
     /// It also keeps the struct a multiple of 16 bytes, as the instance array's stride.
     pub texel_scale: u32,
 }
