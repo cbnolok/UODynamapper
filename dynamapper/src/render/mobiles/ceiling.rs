@@ -11,7 +11,7 @@
 
 use bevy::prelude::*;
 use crate::content::{MapPlanesRes, TileMetaPackageRes};
-use crate::render::scene::SceneStateData;
+use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::settings::Settings;
 use crate::world::coords::scale_bevy_units_to_uo_z;
 use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
@@ -75,11 +75,13 @@ pub fn sys_update_mobile_ceilings(
     multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>),
     map_planes: Option<Res<MapPlanesRes>>,
     mut mobiles_q: Query<(&Transform, &mut MobileCeilingCache)>,
+    visible_land: Res<VisibleLandChunkTargets>,
     mut land: Local<PackageLand>,
 ) {
     let Some(tilemeta) = tilemeta_res else { return };
     let map_id = scene_state.map_id;
     let Some(statics_store) = statics_res.0.get(map_id as usize).and_then(Option::as_ref) else { return };
+    land.begin_frame(visible_land.package_chunks(map_id), mobiles_q.iter().count());
     let data_changed = statics_res.is_changed() || tilemeta.is_changed()
         || multis.0.as_ref().is_some_and(|definitions| definitions.is_changed()) || multis.1.is_changed();
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;

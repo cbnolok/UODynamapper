@@ -608,17 +608,118 @@ pub fn average_land_z(top: i32, right: i32, bottom: i32, left: i32) -> i32 {
     if (top - bottom).abs() <= (left - right).abs() { (top + bottom) >> 1 } else { (left + right) >> 1 }
 }
 
+/// The fewest package chunks a `PackageLand` kept across frames needs (`PackageLand::begin_frame`), whatever its view
+/// and readers: the player's surroundings, out past a server's update range, and the trail of a walk.
+pub const PACKAGE_LAND_MIN_CHUNKS: usize = 64;
+/// The package chunks one reader of a `PackageLand` reads at most: a mobile's ground (ground.rs
+/// `MobileGroundWindow`, at most a chunk's `PACKAGE_CHUNK_CELL_DIM` cells along a side) and the far corners of its
+/// cells, or a roof's cell and its corners, lie within a square a cell larger than a chunk at most, on at most 2 x 2
+/// chunks.
+pub const PACKAGE_LAND_CHUNKS_PER_READER: usize = 4;
+/// How many times the chunks it needs a `PackageLand` keeps after dropping the least recently read.
+pub const PACKAGE_LAND_KEPT_PER_NEEDED: usize = 2;
+/// How many times the chunks it needs a `PackageLand` holds before it drops any: past it the least recently read go,
+/// down to `PACKAGE_LAND_KEPT_PER_NEEDED` times, so a view on the edge of a budget does not drop and read them again.
+pub const PACKAGE_LAND_HELD_PER_NEEDED: usize = 3;
+
+/// The package chunks a `PackageLand` needs for `readers` readers on a view whose land covers `view_chunks` package
+/// chunks: its readers' (`PACKAGE_LAND_CHUNKS_PER_READER`), no more than the view holds, never fewer than
+/// `PACKAGE_LAND_MIN_CHUNKS`.
+fn needed_package_chunks(view_chunks: usize, readers: usize) -> usize {
+    view_chunks.min(readers.saturating_mul(PACKAGE_LAND_CHUNKS_PER_READER)).max(PACKAGE_LAND_MIN_CHUNKS)
+}
+
+/// Values read per package chunk, each stamped with its last read: past the budget of the frame (`begin_frame`) the
+/// least recently read are dropped, never one read since the frame began, and read again when asked for. Without a
+/// frame begun every value is kept.
+#[derive(Default)]
+struct ChunkLru<V> {
+    /// The values by package chunk, with their stamps.
+    entries: HashMap<u32, (V, u64)>,
+    /// The reads so far: a value's stamp is their count at its last read.
+    clock: u64,
+    /// The clock when the frame began: a value stamped after it was read in this frame.
+    frame_start: u64,
+    /// The values kept after dropping and the most held before it, while a frame has begun.
+    budget: Option<(usize, usize)>,
+    /// Whether the values read in this frame alone are more than held: nothing is left to drop until the next frame.
+    full_of_frame: bool,
+}
+
+impl<V> ChunkLru<V> {
+    /// Begins a frame needing `needed` chunks (`needed_package_chunks`).
+    fn begin_frame(&mut self, needed: usize) {
+        self.frame_start = self.clock;
+        self.full_of_frame = false;
+        self.budget = Some((needed * PACKAGE_LAND_KEPT_PER_NEEDED, needed * PACKAGE_LAND_HELD_PER_NEEDED));
+        self.drop_least_recent();
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.full_of_frame = false;
+    }
+
+    /// The value of the chunk `key`, read by `read` unless it is held.
+    fn get_or_read(&mut self, key: u32, read: impl FnOnce() -> V) -> &V {
+        self.clock += 1;
+        let stamp = self.clock;
+        let read_now = match self.entries.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().1 = stamp;
+                false
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((read(), stamp));
+                true
+            }
+        };
+        if read_now {
+            self.drop_least_recent();
+        }
+        &self.entries[&key].0
+    }
+
+    /// Past the values held, drops the least recently read down to those kept, none read in this frame.
+    fn drop_least_recent(&mut self) {
+        let Some((kept, held)) = self.budget else { return };
+        if self.full_of_frame || self.entries.len() <= held {
+            return;
+        }
+        let frame_start = self.frame_start;
+        let mut unread: Vec<(u64, u32)> = self.entries.iter().filter(|(_, entry)| entry.1 <= frame_start)
+            .map(|(&key, entry)| (entry.1, key)).collect();
+        let dropped = (self.entries.len() - kept).min(unread.len());
+        if dropped < unread.len() {
+            unread.select_nth_unstable(dropped);
+        }
+        for (_, key) in &unread[..dropped] {
+            self.entries.remove(key);
+        }
+        self.full_of_frame = self.entries.len() > held;
+    }
+}
+
 /// The averaged land z of the cells of a map (`average_land_z`), read from its map package, which holds every cell:
-/// a roof anywhere in the view finds its own land whether or not its map block is loaded. The chunks read are kept.
+/// a roof anywhere in the view finds its own land whether or not its map block is loaded. The chunks read are kept;
+/// a reader kept across frames begins each (`begin_frame`) and keeps those its view and readers need.
 #[derive(Default)]
 pub struct PackageLand {
     /// The map read, its package and its size in cells.
     map: Option<(u32, Arc<UddpReader>, MapSizeCells)>,
     /// The land z of the package chunks read, `None` for one the package could not give.
-    chunks: HashMap<u32, Option<Vec<i16>>>,
+    chunks: ChunkLru<Option<Vec<i16>>>,
 }
 
 impl PackageLand {
+    /// Begins a frame of a reader kept across frames, for `readers` readers on a view whose land covers `view_chunks`
+    /// package chunks (`VisibleLandChunkTargets::package_chunks`): of the chunks past a multiple of those it needs
+    /// (`needed_package_chunks`, `PACKAGE_LAND_HELD_PER_NEEDED`), the least recently read are dropped, none read in
+    /// this frame.
+    pub fn begin_frame(&mut self, view_chunks: usize, readers: usize) {
+        self.chunks.begin_frame(needed_package_chunks(view_chunks, readers));
+    }
+
     /// Reads the map `map_id`, opened now: a reader without `map_planes`, off the main thread, passes `None` to the
     /// other calls.
     pub fn opened(map_planes: Option<&MapPlanesRes>, map_id: u32) -> Self {
@@ -659,7 +760,7 @@ impl PackageLand {
     fn raw_land_z(&mut self, x: i32, y: i32) -> Option<i32> {
         let (_, package, size) = self.map.as_ref()?;
         let (chunk, cell) = package_chunk_cell(size.width, size.height, x, y)?;
-        let land_z = self.chunks.entry(chunk).or_insert_with(|| read_package_chunk_land_z(package, chunk).ok());
+        let land_z = self.chunks.get_or_read(chunk, || read_package_chunk_land_z(package, chunk).ok());
         Some(i32::from(*land_z.as_ref()?.get(cell)?))
     }
 }
@@ -1033,5 +1134,190 @@ mod tests {
         assert_eq!(average_land_z(10, 10, 10, 10), 10);
         assert_eq!(average_land_z(0, 20, 4, 40), 2);
         assert_eq!(average_land_z(0, 20, 40, 24), 22);
+    }
+
+    use crate::world::maps::PACKAGE_CHUNK_CELL_DIM;
+
+    /// Map 0's size in cells.
+    const MAP0: (u32, u32) = (7168, 4096);
+
+    /// The package chunks of map 0 a mobile on (`x`, `y`) reads its ground from (ground.rs `MOBILE_GROUND_DIM`).
+    fn ground_chunks(x: i32, y: i32) -> Vec<u32> {
+        use crate::render::mobiles::ground::MOBILE_GROUND_DIM;
+        const CORNERS: [(i32, i32); 4] =
+            [(0, 0), (MOBILE_GROUND_DIM, 0), (0, MOBILE_GROUND_DIM), (MOBILE_GROUND_DIM, MOBILE_GROUND_DIM)];
+        let mut chunks: Vec<u32> = CORNERS.into_iter()
+            .filter_map(|(dx, dy)| package_chunk_cell(MAP0.0, MAP0.1, x + dx, y + dy))
+            .map(|(chunk, _)| chunk).collect();
+        chunks.sort_unstable();
+        chunks.dedup();
+        chunks
+    }
+
+    /// One frame of `lru` needing `needed` chunks, for mobiles on `cells` of map 0: each reads the chunks of its
+    /// ground, `reads` counting by chunk those read from the package. Whether it dropped any.
+    fn ground_frame(lru: &mut ChunkLru<()>, needed: usize, cells: impl IntoIterator<Item = (i32, i32)>,
+        reads: &mut HashMap<u32, usize>) -> bool {
+        let before = lru.entries.len();
+        lru.begin_frame(needed);
+        let mut dropped = lru.entries.len() < before;
+        for (x, y) in cells {
+            for chunk in ground_chunks(x, y) {
+                let held = lru.entries.len() + usize::from(!lru.entries.contains_key(&chunk));
+                lru.get_or_read(chunk, || *reads.entry(chunk).or_default() += 1);
+                dropped |= lru.entries.len() < held;
+            }
+        }
+        dropped
+    }
+
+    /// A walk across map 0 holds no more chunks than its budget, reads each once, and walking back over the last of
+    /// its trail reads none again.
+    #[test]
+    fn package_land_keeps_a_bounded_trail_on_a_long_walk() {
+        use crate::render::mobiles::ground::MOBILE_GROUND_DIM;
+        const ROW: i32 = 2000;
+        const BACK: i32 = 1024;
+        let needed = needed_package_chunks(usize::MAX, 1);
+        assert_eq!(needed, PACKAGE_LAND_MIN_CHUNKS);
+        let held = needed * PACKAGE_LAND_HELD_PER_NEEDED;
+        let (mut lru, mut reads) = (ChunkLru::default(), HashMap::new());
+        let east = 0..MAP0.0 as i32 - MOBILE_GROUND_DIM;
+        for x in east.clone() {
+            ground_frame(&mut lru, needed, [(x, ROW)], &mut reads);
+            assert!(lru.entries.len() <= held, "x {x}: {} chunks", lru.entries.len());
+        }
+        assert!(reads.len() > held, "the walk reads more chunks than are held");
+        for x in (east.end - BACK..east.end).rev() {
+            ground_frame(&mut lru, needed, [(x, ROW)], &mut reads);
+        }
+        assert!(reads.values().all(|&count| count == 1), "no chunk is read twice");
+    }
+
+    /// A view oscillating every frame across what the readers need drops nothing read in every frame, and drops again
+    /// only once a walker has read anew the chunks between those held and those kept.
+    #[test]
+    fn package_land_does_not_churn_on_an_oscillating_view() {
+        const MOBILES: i32 = 50;
+        const FRAMES: i32 = 1000;
+        /// The walker's chunks along a row before it starts the next.
+        const WALK_COLUMNS: i32 = 200;
+        const CHUNK: i32 = PACKAGE_CHUNK_CELL_DIM as i32;
+        /// Where the mobiles and the walker read their ground: a quarter chunk into a chunk, so each reads one.
+        const INSET: i32 = CHUNK / 4;
+        /// The rows of chunks of the mobiles and of the walker's start.
+        const MOBILES_ROW: i32 = 32;
+        const WALKER_ROW: i32 = 96;
+        let readers = MOBILES as usize + 1;
+        let need = readers * PACKAGE_LAND_CHUNKS_PER_READER;
+        let views = [need * 3 / 4, need + 1];
+        let smallest = needed_package_chunks(views[0], readers);
+        let gap = smallest * (PACKAGE_LAND_HELD_PER_NEEDED - PACKAGE_LAND_KEPT_PER_NEEDED);
+        let (mut lru, mut reads, mut drops) = (ChunkLru::default(), HashMap::new(), 0);
+        for frame in 0..FRAMES {
+            let needed = needed_package_chunks(views[frame as usize % views.len()], readers);
+            let mobiles = (0..MOBILES).map(|mobile| (mobile * 2 * CHUNK + INSET, MOBILES_ROW * CHUNK + INSET));
+            let walker = ((frame % WALK_COLUMNS) * CHUNK + INSET, (WALKER_ROW + frame / WALK_COLUMNS) * CHUNK + INSET);
+            drops += usize::from(ground_frame(&mut lru, needed, mobiles.chain([walker]), &mut reads));
+        }
+        assert!(reads.values().all(|&count| count == 1), "no chunk is read twice");
+        assert!(drops >= 1, "the budget is crossed");
+        assert!(drops <= FRAMES as usize / gap + 1, "{drops} drops");
+    }
+
+    /// At the farthest zoom-out, mobiles walking all over map 0's view keep their land: the budget follows the view,
+    /// and none is dropped and read again.
+    #[test]
+    fn package_land_holds_the_farthest_view_within_its_budget() {
+        use crate::render::scene::{VisibleLandChunkTarget, VisibleLandChunkTargets};
+        use crate::render::terrain::draw_mesh::scale_from_zoom;
+        use crate::render::terrain::TILE_NUM_PER_CHUNK_DIM;
+        use crate::render::view::camera::MAX_ZOOM;
+        use crate::render::view::footprint::compute_visible_chunks;
+        /// A 1080p-class window.
+        const WINDOW: (f32, f32) = (1900.0, 1000.0);
+        const CHUNK: i32 = PACKAGE_CHUNK_CELL_DIM as i32;
+        /// Far enough for every mobile's ground to reach the next chunk.
+        const STEPS: i32 = CHUNK;
+        let scale = scale_from_zoom(MAX_ZOOM);
+        let centre = Vec3::new(MAP0.0 as f32 / 2.0, 0.0, MAP0.1 as f32 / 2.0);
+        let targets = VisibleLandChunkTargets { targets: compute_visible_chunks(centre, MAX_ZOOM, WINDOW.0, WINDOW.1,
+            MAP0.0, MAP0.1, scale).into_iter().map(|(gx, gy)| VisibleLandChunkTarget { map_id: 0, gx, gy, scale })
+            .collect() };
+        let view_chunks = targets.package_chunks(0);
+        let chunks_per_target = (scale * TILE_NUM_PER_CHUNK_DIM / PACKAGE_CHUNK_CELL_DIM).pow(2) as usize;
+        assert_eq!(view_chunks, targets.targets.len() * chunks_per_target);
+        // A mobile on every package chunk of the view.
+        let cells_per_target = (TILE_NUM_PER_CHUNK_DIM * scale) as i32;
+        let mobiles: Vec<(i32, i32)> = targets.targets.iter().flat_map(|target| {
+            let origin = ((target.gx * TILE_NUM_PER_CHUNK_DIM) as i32, (target.gy * TILE_NUM_PER_CHUNK_DIM) as i32);
+            (0..cells_per_target).step_by(CHUNK as usize).flat_map(move |x| (0..cells_per_target)
+                .step_by(CHUNK as usize).map(move |y| (origin.0 + x, origin.1 + y)))
+        }).collect();
+        assert_eq!(mobiles.len(), view_chunks);
+        let needed = needed_package_chunks(view_chunks, mobiles.len());
+        assert_eq!(needed, view_chunks, "the view bounds the mobiles' need");
+        let (mut lru, mut reads) = (ChunkLru::default(), HashMap::new());
+        for step in 0..STEPS {
+            ground_frame(&mut lru, needed, mobiles.iter().map(|&(x, y)| (x + step, y)), &mut reads);
+        }
+        assert!(reads.values().all(|&count| count == 1), "no chunk is read twice");
+    }
+
+    /// A chunk dropped past the budget reads its land from the package again; in the frame that reads more chunks
+    /// than held, none is dropped.
+    #[test]
+    fn package_land_reads_a_dropped_chunk_again() {
+        use udd_assets::map_metadata::encode_map_cell_z;
+        use udd_container::{AddFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder};
+        use uocf::world_z::WORLD_Z_MAX;
+        const MAP: u32 = 0;
+        const CHUNKS_PER_SIDE: u32 = 16;
+        const SIDE: u32 = CHUNKS_PER_SIDE * PACKAGE_CHUNK_CELL_DIM;
+        // Every z of the world's range, from the cell's coordinates.
+        let z_span = (i32::from(WORLD_Z_MAX) - i32::from(WORLD_Z_MIN) + 1) as u32;
+        let z_of = |x: u32, y: u32| ((x * 7 + y * 13) % z_span) as i16 + WORLD_Z_MIN;
+        let mut builder = UddpBuilder::new(LookupMode::DenseId);
+        // Chunks run down each column of chunks first, their cells row by row (`package_chunk_cell`), each a tile id
+        // and the cell's z.
+        for column in 0..CHUNKS_PER_SIDE {
+            for row in 0..CHUNKS_PER_SIDE {
+                let bytes: Vec<u8> = (0..PACKAGE_CHUNK_CELL_DIM * PACKAGE_CHUNK_CELL_DIM).flat_map(|index| {
+                    let x = column * PACKAGE_CHUNK_CELL_DIM + index % PACKAGE_CHUNK_CELL_DIM;
+                    let y = row * PACKAGE_CHUNK_CELL_DIM + index / PACKAGE_CHUNK_CELL_DIM;
+                    [0u16, encode_map_cell_z(z_of(x, y))].into_iter().flat_map(u16::to_le_bytes)
+                }).collect();
+                builder.add_file(AddFileRequest {
+                    data_type: DataType::Map as u8, compression: CompressionFlag::None, width: 0, height: 0,
+                    virtual_path: None, path_hash64: None, id: None, data: &bytes,
+                }).unwrap();
+            }
+        }
+        let package = UddpReader::open(builder.build().unwrap()).unwrap();
+        let mut land = PackageLand { map: Some((MAP, Arc::new(package), MapSizeCells { width: SIDE, height: SIDE })),
+            ..Default::default() };
+        let needed = needed_package_chunks(0, 0);
+        let held = needed * PACKAGE_LAND_HELD_PER_NEEDED;
+        let cells: Vec<(u32, u32)> = (0..CHUNKS_PER_SIDE).flat_map(|column| (0..CHUNKS_PER_SIDE)
+            .map(move |row| (column * PACKAGE_CHUNK_CELL_DIM + 3, row * PACKAGE_CHUNK_CELL_DIM + 5))).collect();
+        assert!(cells.len() > held, "the map has more chunks than are held");
+        land.begin_frame(0, 0);
+        for &(x, y) in &cells {
+            assert_eq!(land.land_z(None, MAP, x as i32, y as i32), Some(i32::from(z_of(x, y))));
+        }
+        assert_eq!(land.chunks.entries.len(), cells.len(), "none read in the frame is dropped");
+        land.begin_frame(0, 0);
+        assert_eq!(land.chunks.entries.len(), needed * PACKAGE_LAND_KEPT_PER_NEEDED);
+        // A chunk a frame, twice over the map: each read again after its drop gives the package's land.
+        for _ in 0..2 {
+            for &(x, y) in &cells {
+                land.begin_frame(0, 0);
+                let corner = |dx: u32, dy: u32| i32::from(z_of(x + dx, y + dy));
+                assert_eq!(land.land_z(None, MAP, x as i32, y as i32), Some(corner(0, 0)));
+                assert_eq!(land.averaged_land_z(None, MAP, x as i32, y as i32),
+                    Some(average_land_z(corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1))));
+                assert!(land.chunks.entries.len() <= held);
+            }
+        }
     }
 }

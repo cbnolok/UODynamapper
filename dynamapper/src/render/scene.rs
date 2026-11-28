@@ -14,6 +14,7 @@ use crate::render::terrain::draw_mesh::{scale_from_zoom, ChunkScale};
 use crate::render::terrain::TILE_NUM_PER_CHUNK_DIM;
 use crate::render::terrain;
 use crate::world::maps::WorldGeoData;
+use crate::world::maps::PACKAGE_CHUNK_CELL_DIM;
 
 #[derive(Resource)]
 pub struct SceneStateData {
@@ -36,6 +37,22 @@ pub struct VisibleLandChunkTarget {
 #[derive(Resource, Default, Clone, Debug, PartialEq, Eq)]
 pub struct VisibleLandChunkTargets {
     pub targets: Vec<VisibleLandChunkTarget>,
+}
+
+impl VisibleLandChunkTargets {
+    /// The map package chunks (`PACKAGE_CHUNK_CELL_DIM` cells square) the land in view covers on the map `map_id`: the
+    /// most the chunks of any one scale cover, as a scale handoff streams the view at two.
+    pub fn package_chunks(&self, map_id: u32) -> usize {
+        let covered = |scale: u32| (TILE_NUM_PER_CHUNK_DIM * scale).div_ceil(PACKAGE_CHUNK_CELL_DIM).pow(2) as usize;
+        let mut per_scale: Vec<(u32, usize)> = Vec::new();
+        for target in self.targets.iter().filter(|target| target.map_id == map_id) {
+            match per_scale.iter_mut().find(|(scale, _)| *scale == target.scale) {
+                Some((_, chunks)) => *chunks += covered(target.scale),
+                None => per_scale.push((target.scale, covered(target.scale))),
+            }
+        }
+        per_scale.into_iter().map(|(_, chunks)| chunks).max().unwrap_or(0)
+    }
 }
 
 #[derive(Message, Debug, Clone, PartialEq)]

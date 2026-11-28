@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use bytemuck::{Pod, Zeroable};
 use crate::content::{MapPlanesRes, TileMetaPackageRes};
-use crate::render::scene::SceneStateData;
+use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::render::statics::static_placement::{resolve_priority_z_units, CC_TILE_PIXEL_WIDTH, CC_WORLD_Y_PER_PIXEL};
 use crate::render::statics::static_source::StaticArtSourceState;
 use crate::settings::{ClientTextureSource, Settings};
@@ -59,6 +59,10 @@ pub const MOBILE_GROUND_DIM: i32 = MOBILE_GROUND_LAST_CELL_OFFSET - MOBILE_GROUN
 /// cells kept for a larger frame. At most 32 cells along a side, a ground of at most 384 words.
 const MOBILE_GROUND_MOST_CELLS_BEHIND: i32 = 10;
 const MOBILE_GROUND_MOST_CELLS_IN_FRONT: i32 = 21;
+// The largest ground, its cells and their far corners, lies on at most 2 x 2 package chunks
+// (`PACKAGE_LAND_CHUNKS_PER_READER`).
+const _: () = assert!(MOBILE_GROUND_MOST_CELLS_BEHIND + MOBILE_GROUND_MOST_CELLS_IN_FRONT + 1
+    <= crate::world::maps::PACKAGE_CHUNK_CELL_DIM as i32);
 /// How many cells past those a frame's pixels meet flat ground on a larger frame's ground reaches, on either side: the
 /// far corners of the cells, and the longer lines of sight of the perspective camera.
 const MOBILE_GROUND_WINDOW_MARGIN_CELLS: i32 = 2;
@@ -358,6 +362,7 @@ pub fn sys_update_mobile_grounds(
     (caves, z_view, art_source): (Res<CavesRes>, Res<ZViewLimit>, Option<Res<StaticArtSourceState>>),
     packages: Res<MobileAnimPackages>,
     mut mobiles_q: Query<(&Transform, &MobileAppearance, &MobileClipChoice, &mut MobileGroundCache)>,
+    visible_land: Res<VisibleLandChunkTargets>,
     (mut land, mut reaches): (Local<PackageLand>, Local<BodyFrameReaches>),
 ) {
     let Some(tilemeta) = tilemeta_res else { return };
@@ -366,6 +371,7 @@ pub fn sys_update_mobile_grounds(
     if packages.is_changed() {
         reaches.0.clear();
     }
+    land.begin_frame(visible_land.package_chunks(map_id), mobiles_q.iter().count());
     let data_changed = statics_res.is_changed() || tilemeta.is_changed()
         || multis.0.as_ref().is_some_and(|definitions| definitions.is_changed()) || multis.1.is_changed();
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
