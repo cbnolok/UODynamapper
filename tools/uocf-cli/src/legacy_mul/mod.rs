@@ -16,11 +16,11 @@ use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use flate2::read::ZlibDecoder;
 use uocf::uop_container::{
     compression::{mythic_decompress, zlib_bwt_codec},
-    encode_payload,
     hash::{hash_data_block, hash_file_name_single},
-    UopCompression,
+    package::UopPackage,
 };
 
+pub mod multis;
 mod pack;
 mod unpack;
 
@@ -29,7 +29,6 @@ pub enum FileType {
     ArtLegacyMul,
     GumpartLegacyMul,
     SoundLegacyMul,
-    MultiCollection,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,14 +81,14 @@ impl LegacyMulFileConverter {
         in_file_idx: Option<&Path>,
         out_file: &Path,
         file_type: FileType,
-        compression_flag: CompressionFlag,
+        template: Option<&UopPackage>,
     ) -> io::Result<()> {
         pack::to_uop(
             in_file,
             in_file_idx,
             out_file,
             file_type,
-            compression_flag,
+            template,
         )
     }
 
@@ -98,28 +97,13 @@ impl LegacyMulFileConverter {
         out_file: &Path,
         out_file_idx: Option<&Path>,
         file_type: FileType,
-        housing_bin_file: Option<&Path>,
     ) -> io::Result<()> {
         unpack::from_uop(
             in_file,
             out_file,
             out_file_idx,
             file_type,
-            housing_bin_file,
         )
-    }
-}
-
-fn compression_flag_for(file_type: FileType, compression_flag: CompressionFlag) -> CompressionFlag {
-    if matches!(
-        file_type,
-        FileType::ArtLegacyMul
-            | FileType::GumpartLegacyMul
-            | FileType::SoundLegacyMul
-    ) {
-        CompressionFlag::None
-    } else {
-        compression_flag
     }
 }
 
@@ -144,78 +128,30 @@ fn read_and_decompress_entry(
     }
 }
 
-fn get_hash_format(file_type: FileType) -> (String, String, i32) {
-    let mut max_id = 0x7FFFF;
+/// The original art index size is also expected by Classic art tools.
+const ART_ID_LIMIT: i32 = 0x13FDC;
+const OTHER_ID_LIMIT: i32 = 0x7FFFF;
 
-    let (format_0, format_1) = match file_type {
-        FileType::ArtLegacyMul => {
-            max_id = 0x13FDC;
-            (
-                "build/artlegacymul/{0:00000000}.tga".to_string(),
-                String::new(),
-            )
+impl FileType {
+    fn id_limit(self) -> i32 {
+        match self {
+            Self::ArtLegacyMul => ART_ID_LIMIT,
+            Self::GumpartLegacyMul | Self::SoundLegacyMul => OTHER_ID_LIMIT,
         }
-        FileType::GumpartLegacyMul => (
-            "build/gumpartlegacymul/{0:00000000}.tga".to_string(),
-            "build/gumpartlegacymul/{0:0000000}.tga".to_string(),
-        ),
-        FileType::SoundLegacyMul => (
-            "build/soundlegacymul/{0:00000000}.dat".to_string(),
-            String::new(),
-        ),
-        FileType::MultiCollection => {
-            max_id = 0x2200;
-            (
-                "build/multicollection/{0:000000}.bin".to_string(),
-                String::new(),
-            )
-        }
-    };
-
-    (format_0, format_1, max_id)
-}
-
-fn write_multi_uop_entry_to_mul(
-    mul_writer: &mut BufWriter<File>,
-    chunk_data: &[u8],
-) -> io::Result<()> {
-    let mut span = chunk_data;
-    let count = u32::from_le_bytes(read_exact_array::<4>(span, 4, "multi item count")?);
-    span = &span[8..];
-
-    for _ in 0..count {
-        let item_id = u16::from_le_bytes(read_exact_array::<2>(span, 0, "multi item id")?);
-        let x = i16::from_le_bytes(read_exact_array::<2>(span, 2, "multi item x")?);
-        let y = i16::from_le_bytes(read_exact_array::<2>(span, 4, "multi item y")?);
-        let z = i16::from_le_bytes(read_exact_array::<2>(span, 6, "multi item z")?);
-
-        let flag_value = u16::from_le_bytes(read_exact_array::<2>(span, 8, "multi item flag")?);
-        let clilocs_count =
-            u32::from_le_bytes(read_exact_array::<4>(span, 10, "multi item cliloc count")?);
-
-        let skip = (clilocs_count as usize).min(i32::MAX as usize) * 4;
-        let next_offset = 14usize.checked_add(skip).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "multi item cliloc list is too large",
-            )
-        })?;
-        span = span.get(next_offset..).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "truncated multi item cliloc list",
-            )
-        })?;
-
-        mul_writer.write_u16::<LittleEndian>(item_id)?;
-        mul_writer.write_i16::<LittleEndian>(x)?;
-        mul_writer.write_i16::<LittleEndian>(y)?;
-        mul_writer.write_i16::<LittleEndian>(z)?;
-        mul_writer.write_u32::<LittleEndian>(if flag_value != 0 { 0 } else { 1 })?;
-        mul_writer.write_u32::<LittleEndian>(0)?;
     }
 
-    Ok(())
+    fn filename_hash(self, id: i32) -> u64 {
+        let path = match self {
+            Self::ArtLegacyMul => format!("build/artlegacymul/{id:08}.tga"),
+            Self::GumpartLegacyMul => format!("build/gumpartlegacymul/{id:08}.tga"),
+            Self::SoundLegacyMul => format!("build/soundlegacymul/{id:08}.dat"),
+        };
+        hash_file_name_single(&path)
+    }
+}
+
+fn short_gump_hash(id: i32) -> u64 {
+    hash_file_name_single(&format!("build/gumpartlegacymul/{id:07}.tga"))
 }
 
 fn read_exact_array<const N: usize>(
@@ -247,46 +183,6 @@ fn read_exact_array<const N: usize>(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_file(name: &str) -> io::Result<(File, std::path::PathBuf)> {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "uocf-cli-{name}-{}-{unique}.tmp",
-            std::process::id()
-        ));
-        Ok((File::create(&path)?, path))
-    }
-
-    #[test]
-    fn truncated_multi_header_returns_error() -> io::Result<()> {
-        let (file, path) = temp_file("truncated-multi-header")?;
-        let mut writer = BufWriter::new(file);
-
-        let result = write_multi_uop_entry_to_mul(&mut writer, &[0, 1, 2]);
-
-        let _ = std::fs::remove_file(path);
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
-        Ok(())
-    }
-
-    #[test]
-    fn truncated_multi_item_returns_error() -> io::Result<()> {
-        let (file, path) = temp_file("truncated-multi-item")?;
-        let mut writer = BufWriter::new(file);
-        let mut data = Vec::new();
-        data.extend_from_slice(&0u32.to_le_bytes());
-        data.extend_from_slice(&1u32.to_le_bytes());
-        data.extend_from_slice(&[0; 10]);
-
-        let result = write_multi_uop_entry_to_mul(&mut writer, &data);
-
-        let _ = std::fs::remove_file(path);
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
-        Ok(())
-    }
 
     #[test]
     fn sound_mul_uop_roundtrip_preserves_payload() -> io::Result<()> {
@@ -320,14 +216,13 @@ mod tests {
             Some(&sound_idx),
             &sound_uop,
             FileType::SoundLegacyMul,
-                        CompressionFlag::Zlib,
+            None,
         )?;
         LegacyMulFileConverter::from_uop(
             &sound_uop,
             &out_mul,
             Some(&out_idx),
             FileType::SoundLegacyMul,
-                        None,
         )?;
 
         assert_eq!(std::fs::read(&out_mul)?, payload);
@@ -358,14 +253,13 @@ mod tests {
             Some(&art_idx),
             &art_uop,
             FileType::ArtLegacyMul,
-                        CompressionFlag::Zlib,
+            None,
         )?;
         LegacyMulFileConverter::from_uop(
             &art_uop,
             &out_mul,
             Some(&out_idx),
             FileType::ArtLegacyMul,
-                        None,
         )?;
 
         assert_eq!(std::fs::read(&out_mul)?, payload);
@@ -394,14 +288,13 @@ mod tests {
             Some(&gump_idx),
             &gump_uop,
             FileType::GumpartLegacyMul,
-                        CompressionFlag::Zlib,
+            None,
         )?;
         LegacyMulFileConverter::from_uop(
             &gump_uop,
             &out_mul,
             Some(&out_idx),
             FileType::GumpartLegacyMul,
-                        None,
         )?;
 
         assert_eq!(std::fs::read(&out_mul)?, payload);
@@ -412,31 +305,78 @@ mod tests {
     }
 
     #[test]
-    fn multi_uop_entry_unpack_writes_legacy_multi_record() -> io::Result<()> {
-        let (file, path) = temp_file("valid-multi-entry")?;
-        let mut writer = BufWriter::new(file);
-        let mut data = Vec::new();
-        data.extend_from_slice(&0u32.to_le_bytes());
-        data.extend_from_slice(&1u32.to_le_bytes());
-        data.extend_from_slice(&123u16.to_le_bytes());
-        data.extend_from_slice(&(-2i16).to_le_bytes());
-        data.extend_from_slice(&3i16.to_le_bytes());
-        data.extend_from_slice(&4i16.to_le_bytes());
-        data.extend_from_slice(&0u16.to_le_bytes());
-        data.extend_from_slice(&0u32.to_le_bytes());
+    fn gump_template_preserves_seven_digit_alias() -> io::Result<()> {
+        const OLD_SLOT: i32 = 9834;
+        const OLD_HASH: u64 = 0x9061_42ef_e9fd_b38a;
+        let temp = temp_dir("gump-short-name")?;
+        let gump_mul = temp.join("gumpart.mul");
+        let gump_idx = temp.join("gumpidx.mul");
+        let source = temp.join("source.uop");
+        let canonical = temp.join("canonical.uop");
+        let repacked = temp.join("repacked.uop");
+        let mut payload = vec![1, 0, 0, 0, 2, 0, 0, 0];
+        payload.extend_from_slice(b"gump-payload");
+        let mut template = UopPackage::new_default();
+        template.add_entry(
+            OLD_HASH,
+            &payload,
+            uocf::uop_container::package::NewEntryCompression::Flag(uocf::uop_container::file::CompressionFlag::None),
+        )?;
+        template.finalize_and_save(&source)?;
 
-        write_multi_uop_entry_to_mul(&mut writer, &data)?;
-        writer.flush()?;
+        let file_type = FileType::GumpartLegacyMul;
+        LegacyMulFileConverter::from_uop(&source, &gump_mul, Some(&gump_idx), file_type)?;
+        let records = mul_records(&gump_mul, Some(&gump_idx))?;
+        assert_eq!(records[OLD_SLOT as usize], Some((0x0001_0002, payload[8..].to_vec())));
 
-        let bytes = std::fs::read(&path)?;
-        let _ = std::fs::remove_file(path);
-        assert_eq!(bytes.len(), 16);
-        assert_eq!(u16::from_le_bytes(bytes[0..2].try_into().unwrap()), 123);
-        assert_eq!(i16::from_le_bytes(bytes[2..4].try_into().unwrap()), -2);
-        assert_eq!(i16::from_le_bytes(bytes[4..6].try_into().unwrap()), 3);
-        assert_eq!(i16::from_le_bytes(bytes[6..8].try_into().unwrap()), 4);
-        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
-        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0);
+        LegacyMulFileConverter::to_uop(&gump_mul, Some(&gump_idx), &canonical, file_type, None)?;
+        assert_eq!(payloads(&canonical)?, [(file_type.filename_hash(OLD_SLOT), payload.clone())].into());
+        LegacyMulFileConverter::to_uop(&gump_mul, Some(&gump_idx), &repacked, file_type, Some(&template))?;
+        assert_eq!(payloads(&repacked)?, [(OLD_HASH, payload)].into());
+        std::fs::remove_dir_all(temp)?;
+        Ok(())
+    }
+
+    #[test]
+    fn multi_conversion_preserves_high_ids_flags_and_housing() -> color_eyre::eyre::Result<()> {
+        use uocf::classic::multi_write::MultiMulFile;
+        use uocf::enhanced::multis::{MultiCollection, MultiItem, MultiItemPart, housing_hash};
+        use uocf::uop_container::file::CompressionFlag as Flag;
+        use uocf::uop_container::package::NewEntryCompression;
+
+        const NEW_CLIENT_MULTI: u32 = 9000;
+        let temp = temp_dir("multi-roundtrip")?;
+        let source = temp.join("source.uop");
+        let packed = temp.join("packed.uop");
+        let with_template = temp.join("with-template.uop");
+        let mul = temp.join("multi.mul");
+        let idx = temp.join("multiidx.mul");
+        let housing = temp.join("housing.bin");
+        let housing_bytes = [0u8; size_of::<u32>()];
+
+        let original = MultiItem::new(NEW_CLIENT_MULTI, vec![MultiItemPart {
+            item_id: 123, x: -2, y: 3, z: -260, not_drawn: false, flag2: 1, string_ids: vec![7],
+        }]);
+        let mut package = UopPackage::new_default();
+        MultiCollection::from_items(vec![original.clone()])?.apply_to_package(&mut package)?;
+        package.add_entry(housing_hash(), &housing_bytes, NewEntryCompression::Flag(Flag::Zlib))?;
+        package.finalize_and_save(&source)?;
+
+        multis::extract(&source, &mul, &idx, &housing)?;
+        assert_eq!(std::fs::read(&housing)?, housing_bytes);
+        let records = MultiMulFile::load(&temp)?.parts(NEW_CLIENT_MULTI as usize)?.unwrap();
+        assert_eq!((records[0].part.z, records[0].part.flags, records[0].high_seas_field), (-260, 1, 1));
+
+        multis::pack(&mul, &idx, &packed, &housing, None, None)?;
+        let mut untagged = original.clone();
+        untagged.parts[0].string_ids.clear();
+        assert_eq!(MultiCollection::load(&packed)?.get(NEW_CLIENT_MULTI), Some(&untagged));
+        assert_eq!(UopPackage::load(&packed)?.unpack_file_by_hash(housing_hash())?.unwrap(), housing_bytes);
+
+        multis::pack(&mul, &idx, &with_template, &housing, None, Some(UopPackage::load(&source)?))?;
+        assert_eq!(MultiCollection::load(&with_template)?.get(NEW_CLIENT_MULTI), Some(&original));
+        assert_eq!(std::fs::read(&source)?, std::fs::read(&with_template)?);
+        std::fs::remove_dir_all(temp)?;
         Ok(())
     }
 
@@ -509,14 +449,14 @@ mod tests {
             let (mul, idx) = (temp.join("out.mul"), temp.join("out.idx"));
             let (packed, mul_again, idx_again) = (temp.join("packed.uop"), temp.join("again.mul"), temp.join("again.idx"));
             let idx_arg = |path: &std::path::Path| has_idx.then(|| path.to_path_buf());
-            LegacyMulFileConverter::from_uop(&source, &mul, idx_arg(&idx).as_deref(), file_type, None)?;
-            LegacyMulFileConverter::to_uop(&mul, idx_arg(&idx).as_deref(), &packed, file_type, CompressionFlag::None)?;
+            LegacyMulFileConverter::from_uop(&source, &mul, idx_arg(&idx).as_deref(), file_type)?;
+            LegacyMulFileConverter::to_uop(&mul, idx_arg(&idx).as_deref(), &packed, file_type, None)?;
             let (original, repacked) = (payloads(&source)?, payloads(&packed)?);
             let missing = original.keys().filter(|hash| !repacked.contains_key(hash)).count();
             let differing = original.iter().filter(|(hash, bytes)| repacked.get(hash).is_some_and(|other| other != *bytes)).count();
             let extra = repacked.len().saturating_sub(original.len() - missing);
             println!("{name}: {} entries; repacked {}, missing {missing}, differing {differing}, extra {extra}", original.len(), repacked.len());
-            LegacyMulFileConverter::from_uop(&packed, &mul_again, idx_arg(&idx_again).as_deref(), file_type, None)?;
+            LegacyMulFileConverter::from_uop(&packed, &mul_again, idx_arg(&idx_again).as_deref(), file_type)?;
             let records = mul_records(&mul, idx_arg(&idx).as_deref())?;
             let same_records = records == mul_records(&mul_again, idx_arg(&idx_again).as_deref())?;
             let same_bytes = std::fs::read(&mul)? == std::fs::read(&mul_again)?;

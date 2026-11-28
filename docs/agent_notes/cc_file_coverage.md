@@ -64,15 +64,15 @@ UO_CC_CLIENT_DIR="$C/_Ultima Online Classic" cargo test --release -p uocf-cli --
   block order. What the client does with them is not traced. So the cells and statics of a Gold facet come back
   through the encoders, not the bytes; the inspector's Maps view copies the source files when
   nothing changes, and any changed save of an old client normalizes them.
-- **MUL/UOP repack**: `uocf-cli mul-convert extract|pack` (`tools/uocf-cli/src/legacy_mul`, 198974e4, 5f0b2381)
-  moves `art`, `gumpart`, `sound` and the multis between their MUL/IDX and `*LegacyMUL.uop`/`MultiCollection`
-  forms as raw copies; the maps go through the typed map writer (below). On the real `artLegacyMUL`, `gumpartLegacyMUL` and `soundLegacyMUL`, an
-  extract then pack gives every payload back under its name, and the packed UOP extracts to the same records
-  (`legacy_mul::tests::real_classic_packages_extract_and_pack_back_to_their_payloads`, `UO_CC_CLIENT_DIR`; the
-  MUL record order follows the package's entry order, so art and gump MULs differ in layout only). The test found
-  and fixed two pack bugs: gump 9834 was named with seven digits (both shipped clients use eight, the name the
-  client looks up), and a map whose size is not whole 4,096-block entries (every shipped one: a trailing block)
-  failed to pack. The multis' repack has synthetic tests only.
+- **MUL/UOP repack**: `uocf-cli mul-convert extract|pack` (`tools/uocf-cli/src/legacy_mul`) preserves Classic art,
+  gump and sound payloads under their entry hashes on the 2024 and 2026 clients
+  (`real_classic_packages_extract_and_pack_back_to_their_payloads`, `UO_CC_CLIENT_DIR`). Gump extraction accepts
+  seven- and eight-digit paths. Packing uses the canonical eight-digit spelling unless the source package
+  in `--uop-template-dir` uses only the seven-digit alias for that slot. The typed multi converter uses six-digit
+  paths and the full 16-bit id range, preserves the two part flags in High Seas MUL, and reads loose `housing.bin`
+  alongside the MUL pair. Part string ids and empty multis can be recovered from the source UOP template.
+  Both Classic MultiCollection packages repacked byte for byte with their templates. Maps use the typed map writer,
+  including the trailing block and partial last entry.
 
 ## UOP packages
 
@@ -230,7 +230,7 @@ black stored as 0x0001 in a static); a land tile is a 44x44 image with an opaque
 | 3 | ~~`tiledata.mul` writer, all 6 layouts~~ | **closed**: the reader keeps the unknown item bytes and the block headers; `TileData::to_bytes` writes the layout read; Gold, ML, 7.0.20, 2024 and fp come back byte for byte | done |
 | 4 | ~~Parse checks for `artLegacyMUL`, `soundLegacyMUL` and `map*LegacyMUL` entries~~ | **closed**: static or land diamond, whole map blocks, samples after the sound header; all 41,594 shipped entries pass (the land/static choice by entry id is left to the art encoder, #2) | done |
 | 5 | ~~`radarcol.mul` and `animdata.mul` writers~~ | **closed**: `encode_radarcol`, `AnimData::to_bytes`; byte for byte on every era | done |
-| 6 | ~~Real-file round trips of `mul-convert` and `Multimap.rle`~~ | **closed**: art, gump, map (now `classic_map_writers`) and sound payloads come back on the 2024 client (two pack bugs fixed, above); `Multimap.rle` byte for byte on every era. The `MultiCollection` repack stays synthetic | done |
+| 6 | ~~Real-file round trips of `mul-convert` and `Multimap.rle`~~ | **closed**: art, gump, map and sound payloads come back on the 2024 and 2026 Classic clients. `MultiCollection` repacks byte for byte with a source template. `Multimap.rle` comes back byte for byte on every era | done |
 | 7 | ~~`multi.mul`, `light.mul`, `texmaps.mul` writers~~ | **closed**: `classic/formats/indexed_mul.rs` lays the payloads out from 0 in the order read (id order in every shipped file but `skills.mul`, #9), and keeps each absent record as read (they differ by file and era: `(-1,-1,-1)`, `(-1,0,0)`, `(0,0,0)`, and Mondain's Legacy's mixed `texidx.mul` with its 4-byte tail); `multi_write.rs`, `light_write.rs`, `texmap_write.rs` type the payloads. Gold, ML, 7.0.20, 2024 and fp come back byte for byte; a grown entry changes only itself and reads back through the renderer's readers | done |
 | 8 | ~~`Anim1/2.def`, `Corpse.def`, `Equipconv.def`, `art.def`, `gump.def`, `TexTerr.def` readers; `Body.def`/`Bodyconv.def` writers~~ | **closed**: `classic/tables/def_files.rs` reads them as the 2024 client does (`ghidra-classic-defs`: `ID {T1, T2} VALUE`, the first line of an id wins, `{-1}` is target 1; `bodyconv.def` and `Equipconv.def` cut at `#`, the last line wins, the Equipconv hue is hexadecimal), strictly, with line and column errors where the client would skip text, drop or misread a line; every line is kept, so all 50 shipped files of Gold, ML, 7.0.20, 2024 and fp write back byte for byte, and an edited record changes only its line | done |
 | 9 | ~~`speech.mul`, `skills.mul`/`Skills.idx`, `skillgrp.mul` readers~~ | **closed**: readers and writers (`classic/tables/speech.rs`, `classic/tables/skills.rs`), byte for byte on Gold, ML, 7.0.20, 2024 and fp. From 7.0.20 on `skills.mul` holds 57, 56, 55 last, so `IndexedMul` keeps the data order read; UO Gold's `skillgrp.mul` name fields hold old text after the NUL, kept until a group is renamed | done |

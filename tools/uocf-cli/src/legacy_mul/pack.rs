@@ -5,9 +5,10 @@ pub(super) fn to_uop(
     in_file_idx: Option<&Path>,
     out_file: &Path,
     file_type: FileType,
-    compression_flag: CompressionFlag,
+    template: Option<&UopPackage>,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(File::open(in_file)?);
+    let data_len = reader.get_ref().metadata()?.len();
     let mut reader_idx = if let Some(path) = in_file_idx {
         Some(BufReader::new(File::open(path)?))
     } else {
@@ -15,18 +16,8 @@ pub(super) fn to_uop(
     };
     let mut writer = BufWriter::new(File::create(out_file)?);
 
-    let mut idx_entries = read_idx_entries(reader_idx.as_mut())?;
-    let mut file_count = idx_entries.len();
-
-    if file_type == FileType::MultiCollection {
-        file_count += 1;
-        idx_entries.push(IdxEntry {
-            id: -1,
-            offset: 0,
-            size: 0,
-            extra: 0,
-        });
-    }
+    let idx_entries = read_idx_entries(reader_idx.as_mut())?;
+    let file_count = idx_entries.len();
 
     write_uop_header(&mut writer, file_type, file_count as u32)?;
 
@@ -44,10 +35,6 @@ pub(super) fn to_uop(
         LegacyMulFileConverter::TABLE_SIZE as usize
     ];
 
-    // The second format (seven digits) is only read back (`unpack`): the shipped packages name every gump, 9834
-    // included, with eight digits, the name the client looks up.
-    let (hash_format_0, _, _max_id) = get_hash_format(file_type);
-
     for i in 0..table_count {
         let this_table = writer.stream_position()?;
         let idx_start = i * LegacyMulFileConverter::TABLE_SIZE as usize;
@@ -64,10 +51,8 @@ pub(super) fn to_uop(
                 &mut table_entries[table_idx],
                 idx_entry,
                 file_type,
-                file_count,
-                idx_start + table_idx,
-                &hash_format_0,
-                compression_flag,
+                data_len,
+                template,
             )?;
         }
 
@@ -84,7 +69,7 @@ pub(super) fn to_uop(
         writer.seek(SeekFrom::Start(next_table))?;
     }
 
-    Ok(())
+    writer.flush()
 }
 
 fn read_idx_entries(
@@ -149,99 +134,58 @@ fn write_uop_header(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn write_table_entry_data(
     reader: &mut BufReader<File>,
     writer: &mut BufWriter<File>,
     table_entry: &mut TableEntry,
     idx_entry: &IdxEntry,
     file_type: FileType,
-    file_count: usize,
-    entry_index: usize,
-    hash_format_0: &str,
-    compression_flag: CompressionFlag,
+    data_len: u64,
+    template: Option<&UopPackage>,
 ) -> io::Result<()> {
-    if file_type == FileType::MultiCollection && entry_index == file_count - 1 {
-        return write_housing_entry(writer, table_entry);
+    if idx_entry.id >= file_type.id_limit() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("MUL slot {} is beyond the supported index range", idx_entry.id),
+        ));
     }
-
-    reader.seek(SeekFrom::Start(idx_entry.offset as u64))?;
-    let mut data = vec![0; idx_entry.size as usize];
-    reader.read_exact(&mut data)?;
-    let mut size_decompressed = data.len();
-
+    let size = usize::try_from(idx_entry.size)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("negative length for MUL slot {}", idx_entry.id)))?;
+    let offset = idx_entry.offset as u64;
+    if offset + size as u64 > data_len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("MUL slot {} ends past the data file", idx_entry.id),
+        ));
+    }
+    reader.seek(SeekFrom::Start(offset))?;
+    let mut data = Vec::new();
     if file_type == FileType::GumpartLegacyMul {
         let width = (idx_entry.extra >> 16) & 0xFFFF;
         let height = idx_entry.extra & 0xFFFF;
-
-        let mut gump_art_data = Vec::new();
-        gump_art_data.write_u32::<LittleEndian>(width as u32)?;
-        gump_art_data.write_u32::<LittleEndian>(height as u32)?;
-        gump_art_data.write_all(&data)?;
-        data = gump_art_data;
-        size_decompressed = data.len();
+        data.write_u32::<LittleEndian>(width as u32)?;
+        data.write_u32::<LittleEndian>(height as u32)?;
     }
+    let payload_offset = data.len();
+    data.resize(payload_offset + size, 0);
+    reader.read_exact(&mut data[payload_offset..])?;
 
-    let identifier_str = hash_format_0.replace("{0:00000000}", &format!("{:08}", idx_entry.id));
-
-    table_entry.identifier = hash_file_name_single(&identifier_str);
-
-    let mut final_data = data;
-    let mut compressed_size = size_decompressed;
-    let current_compression_flag = compression_flag_for(file_type, compression_flag);
-
-    match current_compression_flag {
-        CompressionFlag::Zlib => {
-            final_data = encode_payload(&final_data, UopCompression::Zlib)?;
-            compressed_size = final_data.len();
-        }
-        CompressionFlag::Mythic => {
-            let original_len = final_data.len() as u32;
-            let transformed_data = mythic_decompress::transform(&final_data);
-            let mut temp_data = Vec::new();
-            temp_data.write_u32::<LittleEndian>(original_len ^ 0x8E2C9A3D)?;
-            temp_data.write_all(&transformed_data)?;
-            final_data = temp_data;
-            compressed_size = final_data.len();
-        }
-        CompressionFlag::ZlibBwt => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "ZlibBwt compression is not supported.",
-            ));
-        }
-        CompressionFlag::None => {}
-    }
+    let canonical = file_type.filename_hash(idx_entry.id);
+    table_entry.identifier = if let Some(template) = template.filter(|_| file_type == FileType::GumpartLegacyMul) {
+        let alternate = short_gump_hash(idx_entry.id);
+        let present = |hash| template.get_file_by_hash(hash).is_some_and(|file| !file.is_empty_slot());
+        if present(alternate) && !present(canonical) { alternate } else { canonical }
+    } else {
+        canonical
+    };
 
     table_entry.offset = writer.stream_position()?;
-    table_entry.size = compressed_size as u32;
-    table_entry.decompressed_size = size_decompressed as u32;
-    table_entry.compression_flag = current_compression_flag as i16;
-    table_entry.hash = hash_data_block(&final_data)?;
-    writer.write_all(&final_data)?;
-
-    Ok(())
-}
-
-fn write_housing_entry(writer: &mut BufWriter<File>, table_entry: &mut TableEntry) -> io::Result<()> {
-    table_entry.identifier = hash_file_name_single("build/multicollection/housing.bin");
-
-    let housing_path = Path::new("housing.bin");
-    if !housing_path.exists() {
-        table_entry.hash = 0;
-        table_entry.offset = 0;
-        table_entry.size = 0;
-        table_entry.decompressed_size = 0;
-        table_entry.compression_flag = CompressionFlag::None as i16;
-        return Ok(());
-    }
-
-    let data = std::fs::read(housing_path)?;
-    table_entry.hash = hash_data_block(&data)?;
-    table_entry.offset = writer.stream_position()?;
-    table_entry.size = data.len() as u32;
-    table_entry.decompressed_size = data.len() as u32;
+    table_entry.size = u32::try_from(data.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "MUL entry is too large for UOP"))?;
+    table_entry.decompressed_size = table_entry.size;
+    // The Classic client expects these three legacy packages to have uncompressed payloads.
     table_entry.compression_flag = CompressionFlag::None as i16;
+    table_entry.hash = hash_data_block(&data)?;
     writer.write_all(&data)?;
 
     Ok(())

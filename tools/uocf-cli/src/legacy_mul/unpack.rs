@@ -7,7 +7,6 @@ pub(super) fn from_uop(
     out_file: &Path,
     out_file_idx: Option<&Path>,
     file_type: FileType,
-    housing_bin_file: Option<&Path>,
 ) -> io::Result<()> {
     let (chunk_ids, chunk_ids2, max_id) = build_chunk_id_maps(file_type);
     let mut used = vec![false; max_id as usize];
@@ -43,17 +42,11 @@ pub(super) fn from_uop(
                 continue;
             }
 
-            if file_type == FileType::MultiCollection
-                && entry.identifier == 0x126D1E99DDEDEE0A
-                && housing_bin_file.is_some()
-            {
-                if let Some(housing_bin_file) = housing_bin_file {
-                    write_housing_bin(&mut reader, &entry, housing_bin_file)?;
-                }
+            let chunk_id = resolve_chunk_id(&chunk_ids, &chunk_ids2, entry.identifier)?;
+            // If both spellings are present, the canonical spelling supplies the MUL slot.
+            if used[chunk_id as usize] && !chunk_ids.contains_key(&entry.identifier) {
                 continue;
             }
-
-            let chunk_id = resolve_chunk_id(&chunk_ids, &chunk_ids2, entry.identifier)?;
             let decompressed_chunk_data = read_and_decompress_entry(&mut reader, &entry)?;
 
             write_non_map_chunk(
@@ -69,9 +62,9 @@ pub(super) fn from_uop(
 
     if let Some(idx_writer) = idx_writer.as_mut() {
         write_unused_idx_entries(idx_writer, &used)?;
+        idx_writer.flush()?;
     }
-
-    Ok(())
+    mul_writer.flush()
 }
 
 fn build_chunk_id_maps(
@@ -79,17 +72,11 @@ fn build_chunk_id_maps(
 ) -> (HashMap<u64, i32>, HashMap<u64, i32>, i32) {
     let mut chunk_ids = HashMap::new();
     let mut chunk_ids2 = HashMap::new();
-    let (format_0, format_1, max_id) = get_hash_format(file_type);
-
+    let max_id = file_type.id_limit();
     for i in 0..max_id {
-        let identifier_str = format_0.replace("{0:00000000}", &format!("{:08}", i));
-        chunk_ids.insert(hash_file_name_single(&identifier_str), i);
-    }
-
-    if !format_1.is_empty() {
-        for i in 0..max_id {
-            let identifier_str = format_1.replace("{0:0000000}", &format!("{:07}", i));
-            chunk_ids2.insert(hash_file_name_single(&identifier_str), i);
+        chunk_ids.insert(file_type.filename_hash(i), i);
+        if file_type == FileType::GumpartLegacyMul {
+            chunk_ids2.insert(short_gump_hash(i), i);
         }
     }
 
@@ -133,17 +120,6 @@ fn resolve_chunk_id(
     ))
 }
 
-fn write_housing_bin(
-    reader: &mut BufReader<File>,
-    entry: &TableEntry,
-    housing_path: &Path,
-) -> io::Result<()> {
-    let mut housing_writer = BufWriter::new(File::create(housing_path)?);
-    let bin_data = read_and_decompress_entry(reader, entry)?;
-    housing_writer.write_all(&bin_data)?;
-    Ok(())
-}
-
 fn write_non_map_chunk(
     mul_writer: &mut BufWriter<File>,
     idx_writer: Option<&mut BufWriter<File>>,
@@ -177,13 +153,6 @@ fn write_non_map_chunk(
                 idx_writer.write_u32::<LittleEndian>(decompressed_chunk_data.len() as u32)?;
                 idx_writer.write_u32::<LittleEndian>((chunk_id + 1) as u32)?;
             }
-            FileType::MultiCollection => {
-                let start_position = mul_writer.stream_position()?;
-                write_multi_uop_entry_to_mul(mul_writer, decompressed_chunk_data)?;
-                let end_position = mul_writer.stream_position()?;
-                idx_writer.write_u32::<LittleEndian>((end_position - start_position) as u32)?;
-                idx_writer.write_u32::<LittleEndian>(0)?;
-            }
             _ => {
                 idx_writer.write_u32::<LittleEndian>(decompressed_chunk_data.len() as u32)?;
                 idx_writer.write_u32::<LittleEndian>(0)?;
@@ -191,9 +160,7 @@ fn write_non_map_chunk(
         }
     }
 
-    if file_type != FileType::MultiCollection {
-        mul_writer.write_all(&decompressed_chunk_data[data_offset..])?;
-    }
+    mul_writer.write_all(&decompressed_chunk_data[data_offset..])?;
 
     Ok(())
 }

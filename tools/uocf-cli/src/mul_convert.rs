@@ -5,13 +5,23 @@ use color_eyre::eyre::{self, WrapErr};
 use log::{info, error};
 use uocf::classic::map::MapSizeCells;
 use uocf::classic::map_write::ClassicMapBlocks;
+use uocf::classic::multi_write::{MULTI_DATA_FILE, MULTI_INDEX_FILES};
 use uocf::classic::target_client::TargetClient;
+use uocf::enhanced::multis::MULTI_COLLECTION_UOP_NAME;
 use uocf::uop_container::package::UopPackage;
-use crate::legacy_mul::{CompressionFlag, FileType, LegacyMulFileConverter};
+use uocf::utils::output_file::{refuse_same_file, write_through_temp};
+use uocf::utils::path::find_file_ignoring_case;
+use crate::legacy_mul::{FileType, LegacyMulFileConverter, multis};
+use multis::{HOUSING_FILE, MultiLayout};
 
 /// The Classic map indices and editions converted.
 const MAP_INDICES: std::ops::RangeInclusive<u32> = 0..=5;
 const MAP_EDITION_SUFFIXES: [&str; 2] = ["", "x"];
+const INDEXED_ASSETS: [(&str, &str, &str, FileType); 3] = [
+    ("artLegacyMUL.uop", "art.mul", "artidx.mul", FileType::ArtLegacyMul),
+    ("gumpartLegacyMUL.uop", "gumpart.mul", "gumpidx.mul", FileType::GumpartLegacyMul),
+    ("soundLegacyMUL.uop", "sound.mul", "soundidx.mul", FileType::SoundLegacyMul),
+];
 
 /// UO Legacy MUL/UOP Converter - convert between legacy .mul/.idx files and .uop packages.
 #[derive(Subcommand, Debug)]
@@ -21,7 +31,7 @@ pub enum MulConvertCmd {
     Extract {
         #[arg(name = "path")]
         path: PathBuf,
-        /// Folder the maps are written to (default: the input folder).
+        /// Folder the converted files are written to (default: the input folder).
         #[arg(long)]
         output_dir: Option<PathBuf>,
     },
@@ -31,12 +41,15 @@ pub enum MulConvertCmd {
     Pack {
         #[arg(name = "path")]
         path: PathBuf,
-        /// Folder the maps are written to (default: the input folder).
+        /// Folder the converted files are written to (default: the input folder).
         #[arg(long)]
         output_dir: Option<PathBuf>,
-        /// Folder of the mapN[x]LegacyMUL.uop whose layouts the packed maps keep.
+        /// Original UOP folder to preserve map layouts, gump path aliases, and multi metadata.
         #[arg(long)]
         uop_template_dir: Option<PathBuf>,
+        /// Override auto-detection when a multi.mul fits both part sizes.
+        #[arg(long, value_enum)]
+        multi_layout: Option<MultiLayout>,
     },
 }
 
@@ -55,15 +68,7 @@ fn extract_map(uop: &Path, mul: &Path, map_index: u32, size: Option<MapSizeCells
 
 fn pack_map(mul: &Path, uop: &Path, map_index: u32, size: Option<MapSizeCells>, template: Option<&Path>) -> eyre::Result<()> {
     let map = ClassicMapBlocks::read_mul(mul, map_index, size)?;
-    let template = match template {
-        Some(path) if path.is_file() => {
-            if path.canonicalize().ok() == uop.canonicalize().ok() {
-                eyre::bail!("the template {} is the output; choose another output folder", path.display());
-            }
-            Some(UopPackage::load(path).wrap_err_with(|| format!("load {}", path.display()))?)
-        }
-        _ => None,
-    };
+    let template = load_template(template, uop)?;
     let kept = template.is_some();
     let report = map.write_uop(uop, map_index, template)?;
     let size = map.size_cells();
@@ -81,184 +86,126 @@ fn pack_map(mul: &Path, uop: &Path, map_index: u32, size: Option<MapSizeCells>, 
     Ok(())
 }
 
+fn load_template(template: Option<&Path>, output: &Path) -> eyre::Result<Option<UopPackage>> {
+    template.filter(|path| path.is_file()).map(|path| {
+        refuse_same_file([path], output, "UOP template")?;
+        UopPackage::load(path).wrap_err_with(|| format!("load {}", path.display()))
+    }).transpose()
+}
+
+fn template_path(dir: Option<&Path>, name: &str) -> Option<PathBuf> {
+    dir.and_then(|dir| find_file_ignoring_case(dir, name))
+}
+
+fn output_folder<'a>(input: &'a Path, output: Option<&'a Path>) -> eyre::Result<&'a Path> {
+    eyre::ensure!(input.is_dir(), "Directory '{}' does not exist", input.display());
+    let output = output.unwrap_or(input);
+    std::fs::create_dir_all(output).wrap_err_with(|| format!("create {}", output.display()))?;
+    Ok(output)
+}
+
 pub fn run(cmd: MulConvertCmd) -> eyre::Result<()> {
-    let mut success_count = 0;
-    let mut total_count = 0;
+    let mut total = 0;
+    let mut failed = 0;
+    let mut report = |input: &Path, result: eyre::Result<()>| {
+        total += 1;
+        match result {
+            Ok(()) => info!("Converted {}", input.display()),
+            Err(error) => {
+                failed += 1;
+                error!("Error converting {}: {error:#}", input.display());
+            }
+        }
+    };
 
-    match &cmd {
+    match cmd {
         MulConvertCmd::Extract { path, output_dir } => {
-            info!("Mode: Extract from UOP.");
-            info!("");
-
-            if !path.exists() || !path.is_dir() {
-                return Err(eyre::eyre!("Directory '{}' does not exist", path.display()));
+            let output = output_folder(&path, output_dir.as_deref())?;
+            for (uop_name, mul_name, idx_name, file_type) in INDEXED_ASSETS {
+                let Some(uop) = find_file_ignoring_case(&path, uop_name) else { continue };
+                let mul = output.join(mul_name);
+                let index = output.join(idx_name);
+                report(&uop, write_through_temp(&mul, |mul_temp| {
+                    write_through_temp(&index, |idx_temp| {
+                        Ok(LegacyMulFileConverter::from_uop(&uop, mul_temp, Some(idx_temp), file_type)?)
+                    })
+                }));
             }
-
-            let uop_dir = path;
-
-            total_count += 1;
-            if let Err(e) = LegacyMulFileConverter::from_uop(
-                &uop_dir.join("artLegacyMUL.uop"),
-                &uop_dir.join("art.mul"),
-                Some(&uop_dir.join("artidx.mul")),
-                FileType::ArtLegacyMul,
-                                None,
-            ) {
-                error!("Error extracting artLegacyMUL.uop: {}", e);
-            } else {
-                success_count += 1;
+            if let Some(uop) = find_file_ignoring_case(&path, MULTI_COLLECTION_UOP_NAME) {
+                report(&uop, multis::extract(
+                    &uop,
+                    &output.join(MULTI_DATA_FILE),
+                    &output.join(MULTI_INDEX_FILES[1]),
+                    &output.join(HOUSING_FILE),
+                ));
             }
-
-            total_count += 1;
-            if let Err(e) = LegacyMulFileConverter::from_uop(
-                &uop_dir.join("gumpartLegacyMUL.uop"),
-                &uop_dir.join("gumpart.mul"),
-                Some(&uop_dir.join("gumpidx.mul")),
-                FileType::GumpartLegacyMul,
-                                None,
-            ) {
-                error!("Error extracting gumpartLegacyMUL.uop: {}", e);
-            } else {
-                success_count += 1;
-            }
-
-            total_count += 1;
-            if let Err(e) = LegacyMulFileConverter::from_uop(
-                &uop_dir.join("MultiCollection.uop"),
-                &uop_dir.join("multi.mul"),
-                Some(&uop_dir.join("multiidx.mul")),
-                FileType::MultiCollection,
-                                Some(&uop_dir.join("housing.bin")),
-            ) {
-                error!("Error extracting MultiCollection.uop: {}", e);
-            } else {
-                success_count += 1;
-            }
-
-            total_count += 1;
-            if let Err(e) = LegacyMulFileConverter::from_uop(
-                &uop_dir.join("soundLegacyMUL.uop"),
-                &uop_dir.join("sound.mul"),
-                Some(&uop_dir.join("soundidx.mul")),
-                FileType::SoundLegacyMul,
-                                None,
-            ) {
-                error!("Error extracting soundLegacyMUL.uop: {}", e);
-            } else {
-                success_count += 1;
-            }
-
-            let output_dir = output_dir.as_deref().unwrap_or(uop_dir);
             for map_index in MAP_INDICES {
                 for x in MAP_EDITION_SUFFIXES {
-                    let uop = uop_dir.join(format!("map{map_index}{x}LegacyMUL.uop"));
-                    if !uop.is_file() {
-                        continue;
-                    }
-                    total_count += 1;
-                    let mul = output_dir.join(format!("map{map_index}{x}.mul"));
-                    match extract_map(&uop, &mul, map_index, client_map_size(uop_dir, map_index)) {
-                        Ok(()) => success_count += 1,
-                        Err(e) => error!("Error extracting {}: {e:#}", uop.display()),
-                    }
-                }
-            }
-        }
-        MulConvertCmd::Pack { path, output_dir, uop_template_dir } => {
-            info!("Mode: Pack to UOP.");
-            info!("");
-
-            if !path.exists() || !path.is_dir() {
-                return Err(eyre::eyre!("Directory '{}' does not exist", path.display()));
-            }
-
-            let mul_dir = path;
-
-            total_count += 1;
-            if let Err(e) = LegacyMulFileConverter::to_uop(
-                &mul_dir.join("art.mul"),
-                Some(&mul_dir.join("artidx.mul")),
-                &mul_dir.join("artLegacyMUL.uop"),
-                FileType::ArtLegacyMul,
-                                CompressionFlag::Zlib,
-            ) {
-                error!("Error packing art.mul: {}", e);
-            } else {
-                success_count += 1;
-            }
-
-            total_count += 1;
-            if let Err(e) = LegacyMulFileConverter::to_uop(
-                &mul_dir.join("gumpart.mul"),
-                Some(&mul_dir.join("gumpidx.mul")),
-                &mul_dir.join("gumpartLegacyMUL.uop"),
-                FileType::GumpartLegacyMul,
-                                CompressionFlag::Zlib,
-            ) {
-                error!("Error packing gumpart.mul: {}", e);
-            } else {
-                success_count += 1;
-            }
-
-            total_count += 1;
-            if let Err(e) = LegacyMulFileConverter::to_uop(
-                &mul_dir.join("multi.mul"),
-                Some(&mul_dir.join("multiidx.mul")),
-                &mul_dir.join("MultiCollection.uop"),
-                FileType::MultiCollection,
-                                CompressionFlag::None,
-            ) {
-                error!("Error packing multi.mul: {}", e);
-            } else {
-                success_count += 1;
-            }
-
-            total_count += 1;
-            if let Err(e) = LegacyMulFileConverter::to_uop(
-                &mul_dir.join("sound.mul"),
-                Some(&mul_dir.join("soundidx.mul")),
-                &mul_dir.join("soundLegacyMUL.uop"),
-                FileType::SoundLegacyMul,
-                                CompressionFlag::Zlib,
-            ) {
-                error!("Error packing sound.mul: {}", e);
-            } else {
-                success_count += 1;
-            }
-
-            let output_dir = output_dir.as_deref().unwrap_or(mul_dir);
-            for map_index in MAP_INDICES {
-                for x in MAP_EDITION_SUFFIXES {
-                    let mul = mul_dir.join(format!("map{map_index}{x}.mul"));
-                    if !mul.is_file() {
-                        continue;
-                    }
-                    total_count += 1;
                     let name = format!("map{map_index}{x}LegacyMUL.uop");
-                    let template = uop_template_dir.as_ref().map(|dir| dir.join(&name));
-                    let size = client_map_size(mul_dir, map_index);
-                    match pack_map(&mul, &output_dir.join(&name), map_index, size, template.as_deref()) {
-                        Ok(()) => success_count += 1,
-                        Err(e) => error!("Error packing {}: {e:#}", mul.display()),
-                    }
+                    let Some(uop) = find_file_ignoring_case(&path, &name) else { continue };
+                    let mul = output.join(format!("map{map_index}{x}.mul"));
+                    report(&uop, extract_map(&uop, &mul, map_index, client_map_size(&path, map_index)));
+                }
+            }
+        }
+        MulConvertCmd::Pack { path, output_dir, uop_template_dir, multi_layout } => {
+            let template_dir = uop_template_dir.as_deref();
+            if let Some(dir) = template_dir {
+                eyre::ensure!(dir.is_dir(), "UOP template directory '{}' does not exist", dir.display());
+            }
+            let output = output_folder(&path, output_dir.as_deref())?;
+            for (uop_name, mul_name, idx_name, file_type) in INDEXED_ASSETS {
+                let Some((mul, index)) = find_mul_pair(&path, mul_name, &[idx_name]) else { continue };
+                let uop = output.join(uop_name);
+                let result = (|| {
+                    let template = if file_type == FileType::GumpartLegacyMul {
+                        load_template(template_path(template_dir, uop_name).as_deref(), &uop)?
+                    } else {
+                        None
+                    };
+                    write_through_temp(&uop, |temp| {
+                        Ok(LegacyMulFileConverter::to_uop(&mul, Some(&index), temp, file_type, template.as_ref())?)
+                    })
+                })();
+                report(&mul, result);
+            }
+            if let Some((mul, index)) = find_mul_pair(&path, MULTI_DATA_FILE, &MULTI_INDEX_FILES) {
+                let uop = output.join(MULTI_COLLECTION_UOP_NAME);
+                let result = (|| {
+                    let template = load_template(template_path(template_dir, MULTI_COLLECTION_UOP_NAME).as_deref(), &uop)?;
+                    let housing = find_file_ignoring_case(&path, HOUSING_FILE).unwrap_or_else(|| path.join(HOUSING_FILE));
+                    multis::pack(&mul, &index, &uop, &housing, multi_layout, template)
+                })();
+                report(&mul, result);
+            }
+            for map_index in MAP_INDICES {
+                for x in MAP_EDITION_SUFFIXES {
+                    let Some(mul) = find_file_ignoring_case(&path, &format!("map{map_index}{x}.mul")) else { continue };
+                    let name = format!("map{map_index}{x}LegacyMUL.uop");
+                    let template = template_path(template_dir, &name);
+                    let size = client_map_size(&path, map_index);
+                    report(&mul, pack_map(&mul, &output.join(&name), map_index, size, template.as_deref()));
                 }
             }
         }
     }
 
-    info!("");
-    if success_count < total_count {
-        info!("Errors: {}", total_count - success_count);
-        return Err(eyre::eyre!(
-            "{} of {} actions failed",
-            total_count - success_count,
-            total_count
-        ));
-    } else {
-        info!("All actions completed successfully.");
-    }
-
+    eyre::ensure!(total != 0, "No supported source files found");
+    eyre::ensure!(failed == 0, "{failed} of {total} actions failed");
+    info!("All {total} actions completed successfully.");
     Ok(())
+}
+
+fn find_mul_pair(dir: &Path, mul: &str, index_names: &[&str]) -> Option<(PathBuf, PathBuf)> {
+    let mul_path = find_file_ignoring_case(dir, mul);
+    let index_path = index_names.iter().find_map(|name| find_file_ignoring_case(dir, name));
+    if mul_path.is_none() && index_path.is_none() {
+        return None;
+    }
+    Some((
+        mul_path.unwrap_or_else(|| dir.join(mul)),
+        index_path.unwrap_or_else(|| dir.join(index_names[0])),
+    ))
 }
 
 #[cfg(test)]
