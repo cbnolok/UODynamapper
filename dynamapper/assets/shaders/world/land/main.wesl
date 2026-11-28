@@ -881,17 +881,14 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
     cache: EcTerrainCache, fallback: EcTerrainStack, cached: bool, composed: bool, ec_transitions: bool) -> vec3<f32> {
   var stack = fallback;
   let count = select(0u, select(stack.count, cache.count, cached), composed);
-  var lead_tile = tile;
-  var lead_ordered_coverage = false;
-  var lead_grime_mask = 256u;
-  var second_tile = tile;
-  var second_grime_mask = 256u;
   var second_alpha = 0.0;
   var first = 0u;
   var liquid_material = 0xffffffffu;
   var bank_weight = 0.0;
+  var bank_cell = vec2<i32>(floor(in.world_position.xz));
+  // Whether the lead pass draws the bank's neighbouring tile at bank_cell, under the second pass's layer 0.
+  var lead_from_bank = false;
   if (composed) {
-    let cell = vec2<i32>(floor(in.world_position.xz));
     // Opaque later passes cover all earlier shading. This keeps homogeneous
     // terrain at one material sample while retaining the complete layer order.
     for (var index = 1u; index < count; index++) {
@@ -905,7 +902,6 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
         liquid_coverage = layer.alpha;
       }
     }
-    var bank_cell = cell;
     if (liquid_material != 0xffffffffu) {
       let bank = ec_liquid_bank(in.world_position.xyz, tile, liquid_material, liquid_coverage);
       bank_weight = bank.weight;
@@ -921,27 +917,19 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
         if (alpha == 1.0) { first = index; }
       }
     }
-    lead_ordered_coverage = true;
     if (first == 0u && bank_weight > 0.0 && ec_composition_layer(cache, &stack, cached, 0u).material.x == liquid_material) {
       // An all-liquid chunk can meet a bank across its edge without having
       // a local solid base pass. Only that case needs the neighboring material.
-      lead_tile = atlas_read_meta(bank_cell.x, bank_cell.y);
-      let layer = ec_composition_layer(cache, &stack, cached, 0u);
-      second_tile = ec_layer_tile(layer.material, tile.tile_height);
-      second_grime_mask = ec_composition_grime_mask(cache, layer.material, cached);
+      lead_from_bank = true;
       // Above 0 exactly while the bank weighs less than 1.
       second_alpha = 1.0 - bank_weight;
-    } else {
-      let layer = ec_composition_layer(cache, &stack, cached, first);
-      lead_tile = ec_layer_tile(layer.material, tile.tile_height);
-      lead_grime_mask = ec_composition_grime_mask(cache, layer.material, cached);
     }
   } else if (!ec_transitions && tile.texture_size == 2u && (tile.is_wet == 1u || (tile.terrain_flags & 4u) != 0u)) {
     // Disabling neighbor smoothing must not put level lava back onto raised
     // mountain quads. Keep the height/shore guard, using one dry bank material.
     let bank = ec_liquid_bank(in.world_position.xyz, tile, ec_coverage_params(tile.texture_payload).x, 1.0);
     if (bank.weight > 0.0) {
-      second_tile = atlas_read_meta(bank.cell.x, bank.cell.y);
+      bank_cell = bank.cell;
       second_alpha = bank.weight;
     }
   }
@@ -950,23 +938,40 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
   var hdr_rgb: vec3<f32>;
   // Every pass, the lead included, goes through the one shade_land call below: taking a pass out of the loop (the
   // lead alone made it four copies, 139,000 instructions, about 14 s cold) adds a whole inlined copy (see above).
+  // Each pass reads its tile inside the loop, from its source: an EC coverage layer (lead, second or later), the
+  // bank's cell (the composed lead, the uncomposed second) or the fragment's own tile (the uncomposed lead). A tile
+  // made before the loop stays live through the whole inlined shade_land: the lead's and the second's, with the stale
+  // results of the early returns in the functions the loop inlines (which therefore return once: atlas_read_meta,
+  // sample_tile_albedo), held the land pixel shader at 256 VGPRs and 4 waves; it now fits 168 and 6
+  // (docs/agent_notes/shader_compile_progress.md, "The land pipeline's registers").
   for (var pass_index = LAND_LEAD_PASS; pass_index < pass_count; pass_index++) {
-    var pass_tile = lead_tile;
-    var ordered_coverage = lead_ordered_coverage;
-    var grime_mask = lead_grime_mask;
+    var from_layer = composed;
+    var from_bank = false;
+    var layer_index = first + pass_index - 1u;
+    var ordered_coverage = true;
     var alpha = 1.0;
-    if (pass_index == LAND_SECOND_PASS) {
+    if (pass_index == LAND_LEAD_PASS) {
+      from_layer = composed && !lead_from_bank;
+      from_bank = lead_from_bank;
+      layer_index = first;
+      ordered_coverage = composed;
+    } else if (pass_index == LAND_SECOND_PASS) {
       if (!(second_alpha > 0.0)) { continue; }
-      pass_tile = second_tile;
-      ordered_coverage = true;
-      grime_mask = second_grime_mask;
+      from_bank = !composed;
+      layer_index = 0u;
       alpha = second_alpha;
-    } else if (pass_index > LAND_SECOND_PASS) {
-      let layer = ec_composition_layer(cache, &stack, cached, first + pass_index - 1u);
-      alpha = layer.alpha * select(1.0, 1.0 - bank_weight, layer.material.x == liquid_material);
-      if (!(alpha > 0.0)) { continue; }
+    }
+    var pass_tile = tile;
+    var grime_mask = 256u;
+    if (from_bank) {
+      pass_tile = atlas_read_meta(bank_cell.x, bank_cell.y);
+    } else if (from_layer) {
+      let layer = ec_composition_layer(cache, &stack, cached, layer_index);
+      if (pass_index > LAND_SECOND_PASS) {
+        alpha = layer.alpha * select(1.0, 1.0 - bank_weight, layer.material.x == liquid_material);
+        if (!(alpha > 0.0)) { continue; }
+      }
       pass_tile = ec_layer_tile(layer.material, tile.tile_height);
-      ordered_coverage = true;
       grime_mask = ec_composition_grime_mask(cache, layer.material, cached);
     }
     let pass_color = shade_land(in, pass_tile, ordered_coverage, world_gradients, surface_normal, client_shade, grime_mask);
