@@ -6,9 +6,10 @@
 //! patches on the hooves at SPAN 2x").
 //!
 //! For each frame it writes RGBA PNGs `{name}{encode}_{stage}.png`. The encode is empty for the frame as given, `Cpu`
-//! for the packers' CPU encoder (AnalyticalWide) and each [`Bc7Quality`] for the GPU encoder, the packers' at
-//! `GPU_BC7_QUALITY`; a packaged frame is only taken as stored. The stage is `1x` (the decoded frame), `2x` (its SPAN
-//! upscale) and each of [`RUNTIME_QUALITIES`] (the 2x frame encoded at run time, decoded).
+//! for the packers' CPU encoder (AnalyticalWide) and each [`Bc7Quality`] for the GPU encoder (the mobile animation
+//! packers' at `MOBILE_ANIM_BC7_QUALITY`, Fast since 2026-11-28); a packaged frame is only taken as stored. The stage
+//! is `1x` (the decoded frame), `2x` (its SPAN upscale) and each of [`RUNTIME_QUALITIES`] (the 2x frame encoded at run
+//! time, decoded).
 //! `docs/agent_notes/mobile_animation_motion/span_encode_table.py` turns them into the error table. Ignored: it needs a
 //! GPU adapter, the exported frames and, for packaged frames, the packages.
 //!

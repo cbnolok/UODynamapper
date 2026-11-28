@@ -599,7 +599,10 @@ RGBA8888 test packages. Slow, the last profile, was left out: Basic already cost
   on the Enhanced art and 0.3 dB above on the land, with blocks 0–1 % larger after Zstd. Alpha moves by at most 1.3
   dB, except on the Classic sprites, from 64 to 60 dB, where both are far above the RGB error. VeryFast and above gain 0.6–3
   dB, but cost 2–15 % in size and 5–20 times the time: that is a choice of quality, not of device. The packers use
-  UltraFast (`GPU_BC7_QUALITY` in `udd_conv::atlas::bc_encode_device`).
+  UltraFast (`GPU_BC7_QUALITY` in `udd_conv::atlas::bc_encode_device`), except the mobile animation packers: since
+  2026-11-28 they take Fast (`MOBILE_ANIM_BC7_QUALITY`, `--bc7-quality ultrafast|veryfast|fast`), which removes most
+  of the washed blocks SPAN 2x shows on the Enhanced hooves (mobile_animation_motion.md, "Pale patches on the hooves
+  at SPAN 2x").
 - **It was not faster.** At UltraFast the GPU took the CPU's wall time on 20 threads, give or take 0.05 s: the band
   uploads and readbacks and the one queue weighed as much as the kernel, which spent most of its time on transparent
   blocks. What it gave was CPU threads free for the rest of the pack. Below, it encodes a whole pack's pages 2.3 to

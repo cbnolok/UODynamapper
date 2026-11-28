@@ -6,7 +6,8 @@ use crate::logic::tasks::{
 };
 use crate::models::{
     AppSettings, AssetPackProgress, AssetPackProgressState, AssetPackTask, ClassicGumpsClient, ComputeDevice, GumpsEcSharing, HueRamp,
-    MobileBc7Lossy, MobilePageCoding, MobilePrescale, StrideMeasurement, TextureOptimization, DEFAULT_ZSTD_LEVEL,
+    MobileBc7Lossy, MobileBc7Quality, MobilePageCoding, MobilePrescale, StrideMeasurement, TextureOptimization,
+    DEFAULT_ZSTD_LEVEL,
 };
 use crate::ui::VALIDATE_AFTER_PACKING_TOOLTIP;
 use crate::ui::layout::{card_title, draw_card_grid, page_heading, section_heading, CardGrid};
@@ -189,6 +190,7 @@ impl UddConvApp {
         ui.add_enabled_ui(!is_busy, |ui| {
             draw_page_coding(ui, &mut self.settings.page_coding_mobile_anim_cc);
             draw_bc7_lossy(ui, &mut self.settings.bc7_lossy_mobile_anim_cc);
+            draw_bc7_quality(ui, &mut self.settings.bc7_quality_mobile_anim_cc);
             draw_stride_measurement(ui, &mut self.settings.measure_strides_mobile_anim_cc);
             draw_prescale(ui, &mut self.settings.prescale_mobile_anim_cc);
         });
@@ -315,6 +317,7 @@ impl UddConvApp {
         ui.add_enabled_ui(!is_busy, |ui| {
             draw_page_coding(ui, &mut self.settings.page_coding_mobile_anim_ec);
             draw_bc7_lossy(ui, &mut self.settings.bc7_lossy_mobile_anim_ec);
+            draw_bc7_quality(ui, &mut self.settings.bc7_quality_mobile_anim_ec);
             draw_stride_measurement(ui, &mut self.settings.measure_strides_mobile_anim_ec);
             draw_prescale(ui, &mut self.settings.prescale_mobile_anim_ec);
         });
@@ -810,6 +813,34 @@ fn draw_bc7_lossy(ui: &mut egui::Ui, lossy: &mut MobileBc7Lossy) {
                     .clicked()
                 {
                     *lossy = choice;
+                }
+            }
+        });
+    });
+}
+
+const BC7_QUALITY_CELL_WIDTH: f32 = 260.0;
+const BC7_QUALITY_TOOLTIP: &str = "How hard the GPU encoder searches each BC7 block of the pages (--bc7-quality). \
+Fast, the default: the fewest blocks washed across a change of hue (the Enhanced hooves' orange to grey, which SPAN 2x \
+shows as pale patches), for about 14 % more bytes and two minutes more on the Enhanced pack. VeryFast: in between, \
+about 6 % more bytes. UltraFast: the CPU encoder's quality, as the art and land pages are encoded. The CPU encoder \
+has one search, about UltraFast's, and ignores the choice; raw RGBA8 pages are not encoded.";
+
+/// The BC7 encode quality of a mobile animation card.
+fn draw_bc7_quality(ui: &mut egui::Ui, quality: &mut MobileBc7Quality) {
+    draw_control_cell(ui, "BC7 Quality", BC7_QUALITY_CELL_WIDTH, |ui| {
+        ui.horizontal(|ui| {
+            for (choice, label) in [
+                (MobileBc7Quality::UltraFast, "UltraFast"),
+                (MobileBc7Quality::VeryFast, "VeryFast"),
+                (MobileBc7Quality::Fast, "Fast"),
+            ] {
+                if ui
+                    .add(egui::Button::selectable(*quality == choice, label))
+                    .on_hover_text(BC7_QUALITY_TOOLTIP)
+                    .clicked()
+                {
+                    *quality = choice;
                 }
             }
         });

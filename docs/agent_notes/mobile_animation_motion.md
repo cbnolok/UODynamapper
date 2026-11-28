@@ -1626,9 +1626,38 @@ error and the block-edge excess.
   - Deblocking the 2x frame across the block lines brought those steps level with the other lines, with the error
     unchanged (5.31 → 5.29), but the patch stayed washed.
   - A clamp of SPAN's partly covered samples (below) does not touch the opaque inside of the hoof.
-- **Fix (proposed, not applied).** Encode the Enhanced mobile animation pages better than `GPU_BC7_QUALITY`
-  (`udd_conv::atlas::bc_encode_device`, UltraFast for every packer), with or without the `lossless` level for that
-  pack. Both need a repack. Costs, from the tables of atlas_page_compression.md ("BC7 encode on the GPU") and
+- **Fix (adopted 2026-11-28).** The mobile animation packers encode at Fast (`MOBILE_ANIM_BC7_QUALITY` in
+  `udd_conv::atlas::bc_encode_device`, `--bc7-quality ultrafast|veryfast|fast`). Every other packer keeps
+  `GPU_BC7_QUALITY`, UltraFast. The `lossless` level became the default the same day. The Enhanced repack with both
+  is 2144.94 MiB and took 451 s. For comparison:
+  - the installed test package (GPU UltraFast, `minimal`): 1753.0 MiB, 741 s;
+  - the CPU lossless pack: 1890 MiB, 320 s (bc7_anim_supercompression.md, "Adopted: encode quality").
+
+  The table compares the repack's frames with the installed package's, with the run-time UltraFast. The frames face
+  other directions than the study table's above:
+  - the daemon's stand and walk at world directions 6 and 7 (the client's frames 37 and 47 of actions 25 and 22);
+  - the dragon (the client's body 59), the ettin and the ogre standing at direction 6.
+
+  | 1x frame | daemon stand | daemon walk | dragon | ettin | ogre |
+  |---|---:|---:|---:|---:|---:|
+  | installed (UltraFast, `minimal`) | 1.78 | 1.93 | 3.18 | 1.64 | 1.66 |
+  | repack (Fast, `lossless`) | 0.79 | 0.94 | 2.60 | 1.08 | 0.68 |
+  | GPU Fast of the client's frame | 0.78 | 0.86 | 1.14 | 0.93 | 0.68 |
+  | client (lossless) | 0.40 | 0.47 | 0.66 | 0.33 | 0.29 |
+
+  - The daemon's and the ogre's error more than halves, the ettin's loses a third.
+  - The dragon's loses a fifth. Its packaged frames also carry MobileFrameFilters.kdl's `median` filter, which sets
+    them 9.7 RMS from the client's at 1x, against Fast's 4.8. The other bodies take the default `highlight`, which
+    moves them by up to 0.45 at 1x.
+  - On the bottom 48 rows of the silhouettes (the hooves), the daemon's stand goes from 2.31 to 1.13, the ettin's
+    from 2.30 to 1.39 and the ogre's from 2.26 to 1.01. The daemon's walk frame stays at 2.1 with every encode
+    (UltraFast 2.17, Fast 2.05). The dragon's rises from 2.01 to 2.47, as Fast's does on the client's frame (1.95
+    to 2.57).
+  - The lossless A/B recordings of the daemon on map 1 at 2111,790, SPAN 2x, standing then walking east, are in
+    `uodynamapper-scratch/bc7-pack-quality/out/`: `daemon-walk-ab.mp4`, `daemon-stand-2x-ab.png` and
+    `daemon-stand-1x-ab.png`.
+
+  The estimates before the repack, from the tables of atlas_page_compression.md ("BC7 encode on the GPU") and
   bc7_anim_supercompression.md:
   - **VeryFast** takes 17–20 % off UltraFast's patch error on the daemon and the ogre and 36 % on the dragon; the
     ettin's barely moves. It adds 4.8 % of Zstd bytes and about 1.1 s of GPU time per 16 pages before the encoder's

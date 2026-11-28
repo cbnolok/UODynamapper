@@ -103,7 +103,9 @@ use udd_conv::{
     CompressionFlag, PagePixelFormat,
 };
 use udd_conv::atlas::bc7_rdo_device::{set_bc7_rdo_device, Bc7RdoDevice};
-use udd_conv::atlas::bc_encode_device::{set_bc_encode_device, BcEncodeDevice};
+use udd_conv::atlas::bc_encode_device::{
+    set_bc_encode_device, Bc7EncodeQuality, BcEncodeDevice, MOBILE_ANIM_BC7_QUALITY,
+};
 use udd_conv::bc7::NO_BC7_RDO_LAMBDA;
 
 /// The level of a bare `--zstd` where it adds a pass over another encoding (BC7, raw texture pages).
@@ -122,6 +124,7 @@ const MOBILE_ANIM_ZSTD_HELP: &str = "Zstd level of the atlas pages (--zstd=LEVEL
 const MOBILE_ANIM_BC7_HELP: &str = "Write BC7 atlas pages without BC7 RDO and, without --zstd, uncompressed. The default is BC7 without RDO in the BC7 field split with Zstd 17.";
 const MOBILE_ANIM_PAGE_CODING_HELP: &str = "How the pages' compression pass codes them (the 2x pages of --prescale too): fields-zstd (the default) splits each BC7 page into its blocks' fields, then Zstd, about 8 % smaller than plain Zstd 9, and Dynamapper joins only a clip's blocks; fields-lz4hc splits them, then LZ4 HC, which takes no --zstd level: about 5 % larger than plain Zstd 9 and 2.4 times as fast to decode; zstd compresses the blocks as they are. RGBA8888 pages (--raw) aren't split: fields-zstd writes them with plain Zstd, fields-lz4hc with plain LZ4 HC. --bc7 or --raw without --zstd take no pass to code.";
 const MOBILE_ANIM_BC7_LOSSY_HELP: &str = "How much the BC7 pages are conditioned after the encode (and --bc7-rdo), before the page coding, so they code smaller: lossless (the default) keeps the blocks as encoded; minimal gives decent compression and the best quality with minimal loss, the package about 10 % (Classic) and 7 % (Enhanced) smaller under fields-zstd; slight, a slight quality loss for about 14 % and 12 %; moderate, a moderate quality loss for about 21 % and 18 %. Every level keeps each texel's alpha, so silhouettes stay exact, and the pages decode as any BC7 page. The 2x pages of --prescale are not conditioned. RGBA8888 pages (--raw) take only lossless.";
+const MOBILE_ANIM_BC7_QUALITY_HELP: &str = "How hard the GPU encoder searches each BC7 block of the pages: fast (the default) washes the fewest blocks across a change of hue (the Enhanced hooves' orange to grey, which SPAN 2x shows as pale patches), a sixth to two fifths less than ultrafast, for about 14 % more bytes and two minutes more on the Enhanced pack; veryfast, up to a third less, for about 6 %; ultrafast, the CPU encoder's quality and the other packers' encode. The CPU encoder (--bc-encode-device cpu) has one search, about ultrafast's, and ignores it. The 2x pages of --prescale take ultrafast. RGBA8888 pages (--raw) are not encoded and refuse it.";
 const GUMP_RAW_HELP: &str = "Store the single gumps as lossless RGBA8888 instead of the lossy default, with Zstd 7 unless --zstd=LEVEL.";
 const GUMP_BC1_HELP: &str = "Store every single (non-paperdoll) Classic gump as BC1, the default: lossy, with one bit of alpha (colour 0 is its transparent texel), and Zstd 19 unless --zstd=LEVEL. Paperdoll gumps (50001-69999) stay lossless on their atlas pages, and the paperdoll body gumps (12-15, 665, 666) stay RGBA8888: Classic partial hue needs exact greys.";
 const GUMP_BC7_HELP: &str = "Store the single (non-paperdoll) Enhanced gumps lossy, the default, with Zstd 19 unless --zstd=LEVEL: the gumps in the Classic colour space (alpha 0 or 255, opaque channels on Classic's steps of 8: the Classic gumps Interface.uop repeats) as BC1, the others as BC7 of premultiplied colour, soft alpha kept. The test runs after any upscale pass, so an interpolating upscaler sends a gump to BC7. Paperdoll gumps (50001-69999) stay lossless on their atlas pages, and the paperdoll body gumps (12-15, 665, 666) stay RGBA8888: the Enhanced client hues exact greys only.";
@@ -544,6 +547,15 @@ fn resolve_mobile_anim_bc7_lossy(level: Option<CliBc7Lossy>, pixel_format: PageP
     Ok(level.unwrap_or(MOBILE_ANIM_BC7_LOSSY_LEVEL))
 }
 
+/// The mobile animation pages' BC7 encode quality: `quality`, or [`MOBILE_ANIM_BC7_QUALITY`] without it. RGBA8888
+/// pages, which are not encoded, refuse one.
+fn resolve_mobile_anim_bc7_quality(quality: Option<CliBc7Quality>, pixel_format: PagePixelFormat)
+    -> eyre::Result<Bc7EncodeQuality> {
+    eyre::ensure!(pixel_format == PagePixelFormat::Bc7 || quality.is_none(),
+        "--bc7-quality sets the BC7 encode, which --raw does not run");
+    Ok(quality.map_or(MOBILE_ANIM_BC7_QUALITY, Bc7EncodeQuality::from))
+}
+
 fn percent_string(part: u64, total: u64) -> String {
     if total == 0 {
         "0.00%".to_string()
@@ -806,6 +818,26 @@ impl From<CliBc7Lossy> for Bc7LossyLevel {
             CliBc7Lossy::Minimal => Self::Minimal,
             CliBc7Lossy::Slight => Self::Slight,
             CliBc7Lossy::Moderate => Self::Moderate,
+        }
+    }
+}
+
+/// `--bc7-quality` of the mobile animation packers ([`Bc7EncodeQuality`]).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CliBc7Quality {
+    #[value(name = "ultrafast")]
+    UltraFast,
+    #[value(name = "veryfast")]
+    VeryFast,
+    Fast,
+}
+
+impl From<CliBc7Quality> for Bc7EncodeQuality {
+    fn from(quality: CliBc7Quality) -> Self {
+        match quality {
+            CliBc7Quality::UltraFast => Self::UltraFast,
+            CliBc7Quality::VeryFast => Self::VeryFast,
+            CliBc7Quality::Fast => Self::Fast,
         }
     }
 }
@@ -1159,6 +1191,8 @@ enum Commands {
         page_coding: Option<CliMobilePageCoding>,
         #[arg(long = "bc7-lossy", value_enum, help = MOBILE_ANIM_BC7_LOSSY_HELP)]
         bc7_lossy: Option<CliBc7Lossy>,
+        #[arg(long = "bc7-quality", value_enum, help = MOBILE_ANIM_BC7_QUALITY_HELP)]
+        bc7_quality: Option<CliBc7Quality>,
         #[arg(long = "bc7-rdo", help = "Write BC7 atlas pages with BC7 RDO.")]
         bc7_rdo: bool,
         #[arg(long, default_value_t = udd_conv::bc7::DEFAULT_BC7_RDO_LAMBDA, help = "BC7 RDO lambda. Use 0 to disable RDO.")]
@@ -1201,6 +1235,8 @@ enum Commands {
         page_coding: Option<CliMobilePageCoding>,
         #[arg(long = "bc7-lossy", value_enum, help = MOBILE_ANIM_BC7_LOSSY_HELP)]
         bc7_lossy: Option<CliBc7Lossy>,
+        #[arg(long = "bc7-quality", value_enum, help = MOBILE_ANIM_BC7_QUALITY_HELP)]
+        bc7_quality: Option<CliBc7Quality>,
         #[arg(long = "bc7-rdo", help = "Write BC7 atlas pages with BC7 RDO.")]
         bc7_rdo: bool,
         #[arg(long, default_value_t = udd_conv::bc7::DEFAULT_BC7_RDO_LAMBDA, help = "BC7 RDO lambda. Use 0 to disable RDO.")]
@@ -1863,6 +1899,7 @@ where
             bc7,
             page_coding,
             bc7_lossy,
+            bc7_quality,
             bc7_rdo,
             bc7_rdo_lambda,
             bc7_rdo_lookback_blocks,
@@ -1887,6 +1924,7 @@ where
                     bc7_rdo_lookback_blocks,
                 )?;
             let bc7_lossy = resolve_mobile_anim_bc7_lossy(bc7_lossy, output_format.pixel_format)?;
+            let bc7_quality = resolve_mobile_anim_bc7_quality(bc7_quality, output_format.pixel_format)?;
             let upscale_profile = load_optional_upscale_profile(upscale_profile)?;
             let summary = convert_anim_mul_to_mobile_anim_cc_uddp_from_sources(
                 &paths,
@@ -1900,6 +1938,7 @@ where
                     bc7_rdo_lambda: output_format.bc7_rdo_lambda,
                     bc7_rdo_lookback_blocks: output_format.bc7_rdo_lookback_blocks,
                     bc7_lossy,
+                    bc7_quality,
                     upscale_passes: convert_upscale_passes(upscale_passes),
                     upscale_profile,
                     frame_filters_path: frame_filters_kdl,
@@ -1912,9 +1951,10 @@ where
                 udd_conv::animation::mobile_strides::keep_strides_from(&out_file, &previous)?;
             }
             info!(
-                "Wrote {} pages ({}, BC7 lossy {}) for {} packed frames out of {} total frames across {} animations to '{}'.",
+                "Wrote {} pages ({}, BC7 quality {}, BC7 lossy {}) for {} packed frames out of {} total frames across {} animations to '{}'.",
                 summary.page_count,
                 output_format.label,
+                bc7_quality.name(),
                 bc7_lossy.name(),
                 summary.packed_frame_count,
                 summary.frame_count,
@@ -1948,6 +1988,7 @@ where
             bc7,
             page_coding,
             bc7_lossy,
+            bc7_quality,
             bc7_rdo,
             bc7_rdo_lambda,
             bc7_rdo_lookback_blocks,
@@ -1973,6 +2014,7 @@ where
                     bc7_rdo_lookback_blocks,
                 )?;
             let bc7_lossy = resolve_mobile_anim_bc7_lossy(bc7_lossy, output_format.pixel_format)?;
+            let bc7_quality = resolve_mobile_anim_bc7_quality(bc7_quality, output_format.pixel_format)?;
             let upscale_profile = load_optional_upscale_profile(upscale_profile)?;
             let summary = convert_animationframe_uop_to_mobile_anim_ec_uddp_from_sources(
                 &paths,
@@ -1986,6 +2028,7 @@ where
                     bc7_rdo_lambda: output_format.bc7_rdo_lambda,
                     bc7_rdo_lookback_blocks: output_format.bc7_rdo_lookback_blocks,
                     bc7_lossy,
+                    bc7_quality,
                     upscale_passes: convert_upscale_passes(upscale_passes),
                     upscale_profile,
                     frame_filters_path: resolve_frame_filters_kdl(frame_filters_kdl, tables.as_deref()),
@@ -2000,9 +2043,10 @@ where
                 udd_conv::animation::mobile_strides::keep_strides_from(&out_file, &previous)?;
             }
             info!(
-                "Wrote {} pages ({}, BC7 lossy {}) from {} EC animation UOPs for {} packed frames out of {} logical frames across {} EC animations from {} bodies with {} metadata items and {} source hints to '{}'.",
+                "Wrote {} pages ({}, BC7 quality {}, BC7 lossy {}) from {} EC animation UOPs for {} packed frames out of {} logical frames across {} EC animations from {} bodies with {} metadata items and {} source hints to '{}'.",
                 summary.page_count,
                 output_format.label,
+                bc7_quality.name(),
                 bc7_lossy.name(),
                 summary.source_uop_count,
                 summary.packed_frame_count,
@@ -3386,6 +3430,33 @@ mod tests {
             assert_eq!(level(command, &["--raw"]).unwrap(), Bc7LossyLevel::Lossless, "{command:?}");
             assert_eq!(level(command, &["--raw", "--bc7-lossy", "lossless"]).unwrap(), Bc7LossyLevel::Lossless);
             assert!(level(command, &["--raw", "--bc7-lossy", "minimal"]).is_err(), "{command:?}");
+        }
+    }
+
+    /// Both mobile animation packers encode their BC7 pages at Fast unless `--bc7-quality` names another; `--raw`
+    /// pages are not encoded and refuse it.
+    #[test]
+    fn cli_defaults_mobile_animation_bc7_quality_to_fast() {
+        let quality = |command: [&str; 3], args: &[&str]| -> eyre::Result<Bc7EncodeQuality> {
+            let cli = Cli::try_parse_from(["uddpack"].iter().chain(&command).chain(args))?;
+            let (Commands::PackMobileAnims { raw, zstd, bc7, bc7_rdo, page_coding, bc7_quality, .. }
+                | Commands::PackEcMobileAnims { raw, zstd, bc7, bc7_rdo, page_coding, bc7_quality, .. }) = cli.command
+            else {
+                panic!("unexpected command parsed");
+            };
+            let format = resolve_mobile_anim_output_format(raw, zstd, bc7, bc7_rdo, page_coding, 0.0,
+                udd_conv::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS)?;
+            resolve_mobile_anim_bc7_quality(bc7_quality, format.pixel_format)
+        };
+        assert_eq!(MOBILE_ANIM_BC7_QUALITY, Bc7EncodeQuality::Fast);
+        for command in [["pack-mobile-anims", "--ccdir", "/cc"], ["pack-ec-mobile-anims", "--ecdir", "/ec"]] {
+            assert_eq!(quality(command, &[]).unwrap(), Bc7EncodeQuality::Fast, "{command:?}");
+            assert_eq!(quality(command, &["--bc7-rdo"]).unwrap(), Bc7EncodeQuality::Fast, "{command:?}");
+            for expected in Bc7EncodeQuality::ALL {
+                assert_eq!(quality(command, &["--bc7-quality", expected.name()]).unwrap(), expected, "{command:?}");
+            }
+            assert!(quality(command, &["--raw", "--bc7-quality", "fast"]).is_err(), "{command:?}");
+            assert!(quality(command, &["--bc7-quality", "slow"]).is_err(), "{command:?}");
         }
     }
 

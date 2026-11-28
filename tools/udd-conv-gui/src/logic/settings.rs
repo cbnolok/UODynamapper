@@ -122,6 +122,8 @@ mod tests {
         assert_eq!(settings.page_coding_mobile_anim_ec, defaults.page_coding_mobile_anim_ec);
         assert_eq!(settings.bc7_lossy_mobile_anim_cc, defaults.bc7_lossy_mobile_anim_cc);
         assert_eq!(settings.bc7_lossy_mobile_anim_ec, defaults.bc7_lossy_mobile_anim_ec);
+        assert_eq!(settings.bc7_quality_mobile_anim_cc, defaults.bc7_quality_mobile_anim_cc);
+        assert_eq!(settings.bc7_quality_mobile_anim_ec, defaults.bc7_quality_mobile_anim_ec);
     }
 
     #[test]

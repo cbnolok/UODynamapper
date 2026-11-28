@@ -274,6 +274,8 @@ mod tests {
             bc_encode_device: ComputeDevice::Cpu,
             bc7_rdo_device: ComputeDevice::Gpu,
             gumps_cc_client: ClassicGumpsClient::EnhancedCopy,
+            bc7_quality_mobile_anim_cc: crate::models::MobileBc7Quality::UltraFast,
+            bc7_quality_mobile_anim_ec: crate::models::MobileBc7Quality::VeryFast,
             ..AppSettings::default()
         };
         let quick = quick_settings(&manual, QuickConvertMode::Everything);
@@ -292,6 +294,10 @@ mod tests {
         assert!(quick.upscale_profile_path.is_none());
         assert!(!quick.include_verdata);
         assert_eq!(quick.measure_strides_mobile_anim_cc, StrideMeasurement::Off);
+        // The mobile animation pages are encoded at the packers' default quality, Fast.
+        let default_quality = udd_conv::atlas::bc_encode_device::MOBILE_ANIM_BC7_QUALITY;
+        assert_eq!(quick.bc7_quality_mobile_anim_cc.quality(), default_quality);
+        assert_eq!(quick.bc7_quality_mobile_anim_ec.quality(), default_quality);
         assert_eq!(quick.input_uddp_dir, quick.output_uddp_dir);
         // The devices are the user's, as in the manual jobs.
         assert_eq!(quick.bc_encode_device, ComputeDevice::Cpu);

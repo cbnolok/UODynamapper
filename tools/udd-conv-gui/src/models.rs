@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use udd_conv::atlas::bc7_rdo_device::Bc7RdoDevice;
-use udd_conv::atlas::bc_encode_device::BcEncodeDevice;
+use udd_conv::atlas::bc_encode_device::{Bc7EncodeQuality, BcEncodeDevice, MOBILE_ANIM_BC7_QUALITY};
 use udd_conv::classic_sources::SourceFormatPreference;
 /// Which client folder the Classic gumps job reads, as `pack-gumps` chooses it: the Enhanced client's copy of the
 /// Classic gumps only when chosen, never as a fallback for a Classic folder without gumps.
@@ -87,6 +87,37 @@ impl Default for MobileBc7Lossy {
             Bc7LossyLevel::Minimal => Self::Minimal,
             Bc7LossyLevel::Slight => Self::Slight,
             Bc7LossyLevel::Moderate => Self::Moderate,
+        }
+    }
+}
+
+/// How hard a mobile animation job's GPU encode searches each BC7 block (`--bc7-quality`, [`Bc7EncodeQuality`]); a
+/// job writing RGBA8888 pages, or encoding on the CPU, ignores it.
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MobileBc7Quality {
+    /// The CPU encoder's quality, the fastest.
+    UltraFast,
+    VeryFast,
+    /// The fewest washed blocks across a change of hue: the default.
+    Fast,
+}
+
+impl MobileBc7Quality {
+    pub const fn quality(self) -> Bc7EncodeQuality {
+        match self {
+            Self::UltraFast => Bc7EncodeQuality::UltraFast,
+            Self::VeryFast => Bc7EncodeQuality::VeryFast,
+            Self::Fast => Bc7EncodeQuality::Fast,
+        }
+    }
+}
+
+impl Default for MobileBc7Quality {
+    fn default() -> Self {
+        match MOBILE_ANIM_BC7_QUALITY {
+            Bc7EncodeQuality::UltraFast => Self::UltraFast,
+            Bc7EncodeQuality::VeryFast => Self::VeryFast,
+            Bc7EncodeQuality::Fast => Self::Fast,
         }
     }
 }
@@ -228,6 +259,9 @@ pub struct AppSettings {
     /// How much each mobile animation package conditions its BC7 pages.
     pub bc7_lossy_mobile_anim_cc: MobileBc7Lossy,
     pub bc7_lossy_mobile_anim_ec: MobileBc7Lossy,
+    /// How hard each mobile animation package's GPU encode searches its BC7 blocks.
+    pub bc7_quality_mobile_anim_cc: MobileBc7Quality,
+    pub bc7_quality_mobile_anim_ec: MobileBc7Quality,
     pub zstd_tex_aux_ec: i32,
     pub bc7_rdo_lambda: f32,
     pub bc7_rdo_lookback_blocks: usize,
@@ -347,6 +381,8 @@ impl Default for AppSettings {
             page_coding_mobile_anim_ec: MobilePageCoding::default(),
             bc7_lossy_mobile_anim_cc: MobileBc7Lossy::default(),
             bc7_lossy_mobile_anim_ec: MobileBc7Lossy::default(),
+            bc7_quality_mobile_anim_cc: MobileBc7Quality::default(),
+            bc7_quality_mobile_anim_ec: MobileBc7Quality::default(),
             zstd_tex_aux_ec: BC7_PAGE_ZSTD_LEVEL,
             bc7_rdo_lambda: default_bc7_rdo_lambda(),
             bc7_rdo_lookback_blocks: default_bc7_rdo_lookback_blocks(),
@@ -571,6 +607,9 @@ mod tests {
         assert_eq!(settings.page_coding_mobile_anim_ec, MobilePageCoding::FieldsZstd);
         assert_eq!(settings.bc7_lossy_mobile_anim_cc, MobileBc7Lossy::Lossless);
         assert_eq!(settings.bc7_lossy_mobile_anim_ec, MobileBc7Lossy::Lossless);
+        assert_eq!(settings.bc7_quality_mobile_anim_cc, MobileBc7Quality::Fast);
+        assert_eq!(settings.bc7_quality_mobile_anim_ec, MobileBc7Quality::Fast);
+        assert_eq!(MobileBc7Quality::default().quality(), MOBILE_ANIM_BC7_QUALITY);
     }
 
     #[test]

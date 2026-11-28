@@ -124,6 +124,14 @@ loss, about 21 % and 18 %). It is saved as `bc7_lossy_mobile_anim_cc` and
 `bc7_lossy_mobile_anim_ec` (`Lossless`, `Minimal`, `Slight`, `Moderate`); a card writing raw RGBA8
 pages ignores it, and Quick Convert always packs the default, Lossless.
 
+Their **BC7 Quality** is `--bc7-quality`: how hard the GPU encoder searches each BC7 block.
+Fast (the default since 2026-11-28) washes the fewest blocks across a change of hue, such as the
+Enhanced hooves' orange to grey that SPAN 2x shows as pale patches. VeryFast is in between.
+UltraFast is the CPU encoder's quality, which the art and land pages take. It is saved as
+`bc7_quality_mobile_anim_cc` and `bc7_quality_mobile_anim_ec` (`UltraFast`, `VeryFast`, `Fast`).
+The CPU encoder ignores it, as does a card writing raw RGBA8 pages, and Quick Convert always packs
+the default, Fast.
+
 When an upscale profile is selected in the GUI, it is loaded at conversion start
 and used only for image targets that match the profile. Existing GUI upscale
 filter controls remain the fallback for unmatched targets.

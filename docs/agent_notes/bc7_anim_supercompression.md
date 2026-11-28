@@ -830,6 +830,38 @@ order in the file (a lossless pack never runs the conditioning).
 Both conditioned `minimal` packages render in Dynamapper (map 1 at 2111,790, Classic and Enhanced art, a human, a
 daemon, a dragon, an ogre, an earth elemental and a rider) with nothing out of place at 1x.
 
+### Adopted: encode quality (2026-11-28)
+
+The user approved Fast as the mobile animation packers' GPU encode, for the washed blocks SPAN 2x shows on the Enhanced
+hooves (mobile_animation_motion.md, "Pale patches on the hooves at SPAN 2x"). The option is `--bc7-quality
+ultrafast|veryfast|fast`, `fast` the default (`udd_conv::atlas::bc_encode_device::MOBILE_ANIM_BC7_QUALITY`). Every
+other packer keeps UltraFast (`GPU_BC7_QUALITY`). The CPU encoder (`--bc-encode-device cpu`, or a GPU fallback) has
+one search, about UltraFast's, and ignores the option. In the GUI it is the cards' **BC7 Quality**, saved as
+`bc7_quality_mobile_anim_cc` and `bc7_quality_mobile_anim_ec`. Quick Convert packs the default.
+
+| Enhanced package | Encode | Level | Size | Pack |
+|---|---|---|---:|---:|
+| 2026-11-28 repack (the new defaults) | GPU Fast | `lossless` | 2144.94 MiB | 451 s |
+| study pack (above) | CPU | `lossless` | 1890.17 MiB | 320 s |
+| study pack (above) | CPU | `minimal` | 1763.78 MiB | 559 s |
+| installed test package | GPU UltraFast | `minimal` | 1753.0 MiB | 741 s |
+
+- **Source.** `pack-ec-mobile-anims --ecdir "_Ultima Online Enhanced fp" --strides-from` the installed package, on
+  the Radeon 880M (the iGPU), at idle priority (`lowprio.sh`). It encodes 2473 pages: 279 s of page encode wall time,
+  625 thread-seconds over the pages encoded at once.
+- **Cost against UltraFast.**
+  - Size: 13.5 % over the CPU lossless pack, whose blocks are UltraFast's size within 1 % (atlas_page_compression.md,
+    "BC7 encode on the GPU"). On 32 of its pages, the GPU's Fast is 14.7 % over its UltraFast and VeryFast 6.2 %
+    (fields layout, Zstd 17).
+  - Time: about two minutes more than the CPU lossless pack. On those pages Fast takes 0.050 s a page on the GPU,
+    UltraFast 0.006 s, so about 110 s over the pack.
+- **Quality.** Against UltraFast, Fast takes a sixth (the ettin) to two fifths (the dragon) off the patch error under
+  SPAN 2x. With the `lossless` level, the error of the packaged frames against the installed package's:
+  - more than halves on the daemon (1.78 → 0.79) and the ogre (1.66 → 0.68);
+  - loses a third on the ettin.
+
+  The tables are in mobile_animation_motion.md.
+
 ### The study's recommendation (2026-11-25)
 
 **Not worth it as a default; nothing in the packers or the format changes.** Against the brief's gates (at least 3 %

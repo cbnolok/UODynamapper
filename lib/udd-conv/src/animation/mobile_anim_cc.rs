@@ -36,7 +36,7 @@ use super::mobile_prescale::{prescale_package, PrescaleEncoding, PrescaleOptions
 use super::frame_filter_table::{load_mobile_frame_filters, FramePackage, ResolvedFrameFilters};
 use super::stride_cache::load_packer_stride_cache;
 use super::frame_filters::{apply_frame_filter, FrameFilter};
-use crate::atlas::bc_encode_device::on_bc7_devices;
+use crate::atlas::bc_encode_device::{on_bc7_devices_at, Bc7EncodeQuality, MOBILE_ANIM_BC7_QUALITY};
 use crate::bc7::{
     encode_for_vram_with_bc7_rdo_options_and_stage_progress_timed, Bc7ProgressStage,
     Bc7RdoOptions, Bc7StageTimings, preferred_bc7_encoder_backend, ImageExtent, RawImageFormat,
@@ -125,6 +125,9 @@ pub struct MobileAnimCcAtlasOptions {
     /// The lossy conditioning of the BC7 pages after the encode ([`crate::bc7_lossy`]); ignored for RGBA8888 pages
     /// and the 2x pages of `prescale`.
     pub bc7_lossy: Bc7LossyLevel,
+    /// How hard the GPU encode of the BC7 pages searches ([`Bc7EncodeQuality`]); ignored for RGBA8888 pages and the
+    /// 2x pages of `prescale`, which take UltraFast.
+    pub bc7_quality: Bc7EncodeQuality,
     pub upscale_passes: Vec<UpscalePass>,
     pub upscale_profile: Option<Arc<UpscaleProfile>>,
     /// The MobileFrameFilters.kdl to read; when unset, the copy shipped with the tools
@@ -148,6 +151,7 @@ impl Default for MobileAnimCcAtlasOptions {
             bc7_rdo_lambda: 0.0,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             bc7_lossy: MOBILE_ANIM_BC7_LOSSY_LEVEL,
+            bc7_quality: MOBILE_ANIM_BC7_QUALITY,
             upscale_passes: Vec::new(),
             upscale_profile: None,
             frame_filters_path: None,
@@ -933,10 +937,11 @@ fn encode_and_add_mobile_anim_page_chunk(
     })
 }
 
-/// Encodes the chunk's pages in parallel, one task per page, in page order. A page's BC7 encode and RDO split it as
-/// they would alone (the RDO by rows, sized from the pool's thread count, which a nested task sees unchanged), so the
-/// blocks are those of encoding the pages one after another; a page with clips is then conditioned at
-/// `options.bc7_lossy` on its task. The timings (the conditioning's last) are summed over the pages.
+/// Encodes the chunk's pages in parallel, one task per page, in page order. A page's BC7 encode (at
+/// `options.bc7_quality`) and RDO split it as they would alone (the RDO by rows, sized from the pool's thread count,
+/// which a nested task sees unchanged), so the blocks are those of encoding the pages one after another; a page with
+/// clips is then conditioned at `options.bc7_lossy` on its task. The timings (the conditioning's last) are summed over
+/// the pages.
 fn encode_mobile_anim_page_chunk(
     pages: &[BuiltMobileAnimPage],
     options: &MobileAnimCcAtlasOptions,
@@ -945,10 +950,10 @@ fn encode_mobile_anim_page_chunk(
 ) -> eyre::Result<(Vec<(String, Vec<u8>, u32, u32)>, Bc7StageTimings, Duration)> {
     debug_assert!(options.pixel_format == PagePixelFormat::Bc7);
     let encoding = VramTextureEncoding::Bc7(preferred_bc7_encoder_backend());
-    let rdo_options = on_bc7_devices(Bc7RdoOptions::sparse_atlas(
+    let rdo_options = on_bc7_devices_at(Bc7RdoOptions::sparse_atlas(
         options.bc7_rdo_lambda,
         options.bc7_rdo_lookback_blocks,
-    ));
+    ), options.bc7_quality);
     let pending_progress = AtomicU64::new(0);
     let encoded = pages
         .par_iter()
@@ -3253,6 +3258,7 @@ mod tests {
             bc7_rdo_lambda: PARALLEL_TEST_RDO_LAMBDA,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             bc7_lossy: crate::bc7_lossy::Bc7LossyLevel::Lossless,
+            bc7_quality: MOBILE_ANIM_BC7_QUALITY,
             upscale_passes: Vec::new(),
             upscale_profile: None,
             frame_filters_path: None,
@@ -3441,6 +3447,7 @@ mod tests {
             bc7_rdo_lambda: 0.0,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             bc7_lossy: crate::bc7_lossy::Bc7LossyLevel::Lossless,
+            bc7_quality: MOBILE_ANIM_BC7_QUALITY,
             upscale_passes: Vec::new(),
             upscale_profile: None,
             frame_filters_path: None,
@@ -3495,6 +3502,7 @@ mod tests {
             bc7_rdo_lambda: 0.0,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             bc7_lossy: crate::bc7_lossy::Bc7LossyLevel::Lossless,
+            bc7_quality: MOBILE_ANIM_BC7_QUALITY,
             upscale_passes: Vec::new(),
             upscale_profile: None,
             frame_filters_path: None,
@@ -3541,6 +3549,7 @@ mod tests {
             bc7_rdo_lambda: 0.0,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             bc7_lossy: crate::bc7_lossy::Bc7LossyLevel::Lossless,
+            bc7_quality: MOBILE_ANIM_BC7_QUALITY,
             upscale_passes: Vec::new(),
             upscale_profile: None,
             frame_filters_path: None,
@@ -3582,6 +3591,7 @@ mod tests {
             bc7_rdo_lambda: 0.0,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             bc7_lossy: crate::bc7_lossy::Bc7LossyLevel::Lossless,
+            bc7_quality: MOBILE_ANIM_BC7_QUALITY,
             upscale_passes: Vec::new(),
             upscale_profile: None,
             frame_filters_path: None,
@@ -3619,6 +3629,7 @@ mod tests {
             bc7_rdo_lambda: 0.0,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             bc7_lossy: crate::bc7_lossy::Bc7LossyLevel::Lossless,
+            bc7_quality: MOBILE_ANIM_BC7_QUALITY,
             upscale_passes: Vec::new(),
             upscale_profile: None,
             frame_filters_path: None,
@@ -3658,6 +3669,7 @@ mod tests {
             bc7_rdo_lambda: 0.0,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             bc7_lossy: crate::bc7_lossy::Bc7LossyLevel::Lossless,
+            bc7_quality: MOBILE_ANIM_BC7_QUALITY,
             upscale_passes: Vec::new(),
             upscale_profile: None,
             frame_filters_path: None,
@@ -3943,6 +3955,7 @@ mod tests {
             bc7_rdo_lambda: 0.0,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             bc7_lossy: crate::bc7_lossy::Bc7LossyLevel::Lossless,
+            bc7_quality: MOBILE_ANIM_BC7_QUALITY,
             upscale_passes: Vec::new(),
             upscale_profile: None,
             frame_filters_path: None,

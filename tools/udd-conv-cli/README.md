@@ -97,6 +97,24 @@ count. The 2x pages of `--prescale` are not conditioned. RGBA8888 pages (`--raw`
 blocks: they take `lossless` (the default with `--raw`), and a lossy level with `--raw` is
 refused. The chains are those of the study in `docs/agent_notes/bc7_anim_supercompression.md`.
 
+### Mobile animation BC7 encode quality
+
+`pack-mobile-anims` and `pack-ec-mobile-anims` encode their BC7 pages on the GPU at the
+profile `--bc7-quality` names; every other packer's BC7 pages take `ultrafast`.
+
+- `fast`, the default (since 2026-11-28): the fewest blocks washed across a change of hue,
+  such as the Enhanced daemon's hooves going from orange to grey, which SPAN 2x shows as pale
+  patches with straight edges. Against `ultrafast` it takes a sixth to two fifths off that
+  error, for about 14 % more bytes and two minutes more on the Enhanced pack (2145 MiB in
+  451 s, lossless, against 1890 MiB in 320 s).
+- `veryfast`: up to a third off, for about 6 % more bytes.
+- `ultrafast`: the CPU encoder's quality, as before 2026-11-28.
+
+The CPU encoder (`--bc-encode-device cpu`, or a GPU fallback) has one search, about
+`ultrafast`'s, and ignores the choice. The 2x pages of `--prescale` take `ultrafast`, and
+`--raw` refuses the option. The measurements are in
+`docs/agent_notes/mobile_animation_motion.md`, "Pale patches on the hooves at SPAN 2x".
+
 ### Enhanced paperdoll: what a robe takes off
 
 `pack-ec-paperdoll` also reads `tileart.uop` and `string_dictionary.uop` and measures,

@@ -3,7 +3,8 @@
 //! the CPU without one or when the GPU fails (the user, 2026-11-22: the GPU's whole BC7 packs come out 0.5 % smaller
 //! after Zstd than the CPU's, its encode 2.3 to 2.9 times as fast with the CPU's threads free, the pack time level).
 //! The GPU encodes BC7 at [`GPU_BC7_QUALITY`], the profile whose quality matches the CPU encoder's, with blocks of its
-//! own; both give the same blocks from run to run. The GPU's BC1
+//! own; both give the same blocks from run to run. The mobile animation pages take a [`Bc7EncodeQuality`] of their own
+//! ([`MOBILE_ANIM_BC7_QUALITY`] unless the packer is asked for another, [`on_bc7_devices_at`]). The GPU's BC1
 //! ([`encode_bc1_on_device`]: the single Classic gumps) keeps the CPU's one bit of alpha on every texel, ten times
 //! faster, half a dB below its colour (docs/agent_notes/atlas_page_compression.md, "GPU block encoding"). The device
 //! starts at the first image encoded and stays for the process, compiling each format's pipeline at its first image;
@@ -25,9 +26,51 @@ use uot_texture_codecs::bc7::{
 /// Bytes of a BC7 block.
 const BLOCK_BYTES: usize = 16;
 
-/// The GPU encoder's profile: the one whose quality matches the CPU encoder's on the mobile animation, art and land
-/// pages (docs/agent_notes/atlas_page_compression.md, "BC7 encode on the GPU").
-pub const GPU_BC7_QUALITY: Bc7Quality = Bc7Quality::UltraFast;
+/// How hard the BC7 page encode searches each block: the GPU encoder's profile of that name. The CPU encoder has one
+/// search, about UltraFast's, and ignores the choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Bc7EncodeQuality {
+    /// The one-subset modes alone (and the two-plane ones on blocks with alpha): the CPU encoder's quality, the
+    /// fastest.
+    UltraFast,
+    /// The two-subset modes too, on a few of their partitions.
+    VeryFast,
+    /// More of the two-subset partitions: the fewest blocks washed across a change of hue. The mobile animation
+    /// packers' default.
+    #[default]
+    Fast,
+}
+
+/// The quality of the mobile animation pages unless their packer is asked for another (the user, 2026-11-28): the
+/// 4x4 blocks across the Enhanced hooves' change from orange to grey come out washed at UltraFast, which SPAN 2x
+/// shows (docs/agent_notes/mobile_animation_motion.md, "Pale patches on the hooves at SPAN 2x").
+pub const MOBILE_ANIM_BC7_QUALITY: Bc7EncodeQuality = Bc7EncodeQuality::Fast;
+
+/// The quality of every other BC7 page (art, land, auxiliary textures, the 2x pages of `--prescale`): the GPU profile
+/// whose quality matches the CPU encoder's (docs/agent_notes/atlas_page_compression.md, "BC7 encode on the GPU").
+pub const GPU_BC7_QUALITY: Bc7EncodeQuality = Bc7EncodeQuality::UltraFast;
+
+impl Bc7EncodeQuality {
+    pub const ALL: [Self; 3] = [Self::UltraFast, Self::VeryFast, Self::Fast];
+
+    /// The name the CLI and the GUI config use.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::UltraFast => "ultrafast",
+            Self::VeryFast => "veryfast",
+            Self::Fast => "fast",
+        }
+    }
+
+    /// The GPU encoder's profile.
+    pub const fn gpu_quality(self) -> Bc7Quality {
+        match self {
+            Self::UltraFast => Bc7Quality::UltraFast,
+            Self::VeryFast => Bc7Quality::VeryFast,
+            Self::Fast => Bc7Quality::Fast,
+        }
+    }
+}
 
 /// Where the BC7 page encode and the BC1 gump encode run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,24 +137,30 @@ pub fn bc_encode_device() -> BcEncodeDevice {
     BcEncodeDevice::from_u8(DEVICE.load(Ordering::Relaxed))
 }
 
-/// `options` with the page encoded on the device [`bc_encode_device`] names.
+/// `options` with the page encoded on the device [`bc_encode_device`] names, at [`GPU_BC7_QUALITY`].
 pub fn on_bc_encode_device(options: Bc7RdoOptions) -> Bc7RdoOptions {
-    options.with_encoder(bc7_encoder(bc_encode_device()))
+    options.with_encoder(bc7_encoder(bc_encode_device(), GPU_BC7_QUALITY))
 }
 
-/// The BC7 encoder `device` places the pages on: none for the CPU's own.
-fn bc7_encoder(device: BcEncodeDevice) -> Option<Arc<dyn Bc7EncodeAccelerator>> {
+/// The BC7 encoder `device` places the pages on, at `quality`: none for the CPU's own.
+fn bc7_encoder(device: BcEncodeDevice, quality: Bc7EncodeQuality) -> Option<Arc<dyn Bc7EncodeAccelerator>> {
     match device.encode_on(EncodedFormat::Bc7) {
         EncodeOn::Cpu => None,
-        EncodeOn::GpuOrCpu => Some(Arc::new(GpuEncode { fall_back: true })),
-        EncodeOn::Gpu => Some(Arc::new(GpuEncode { fall_back: false })),
+        EncodeOn::GpuOrCpu => Some(Arc::new(GpuEncode { fall_back: true, quality })),
+        EncodeOn::Gpu => Some(Arc::new(GpuEncode { fall_back: false, quality })),
     }
 }
 
 /// `options` with the encode on the device [`bc_encode_device`] names and the RDO on the one
-/// [`bc7_rdo_device`](crate::atlas::bc7_rdo_device::bc7_rdo_device) names: what the packers encode their pages with.
+/// [`bc7_rdo_device`](crate::atlas::bc7_rdo_device::bc7_rdo_device) names: what the packers encode their pages with,
+/// at [`GPU_BC7_QUALITY`].
 pub fn on_bc7_devices(options: Bc7RdoOptions) -> Bc7RdoOptions {
-    on_bc_encode_device(on_bc7_rdo_device(options))
+    on_bc7_devices_at(options, GPU_BC7_QUALITY)
+}
+
+/// [`on_bc7_devices`] with the GPU encoding at `quality`: the mobile animation pages'.
+pub fn on_bc7_devices_at(options: Bc7RdoOptions, quality: Bc7EncodeQuality) -> Bc7RdoOptions {
+    on_bc7_rdo_device(options).with_encoder(bc7_encoder(bc_encode_device(), quality))
 }
 
 /// Encodes `rgba` (straight RGBA8888 of `extent`) to BC1 blocks on the device [`bc_encode_device`] names: the GPU's
@@ -152,16 +201,17 @@ fn gpu() -> &'static Result<PageEncoderGpu, String> {
     })
 }
 
-/// The GPU encode, falling back on the CPU's when told to.
+/// The GPU encode at `quality`, falling back on the CPU's when told to.
 struct GpuEncode {
     fall_back: bool,
+    quality: Bc7EncodeQuality,
 }
 
 impl Bc7EncodeAccelerator for GpuEncode {
     fn encode(&self, rgba: &[u8], extent: ImageExtent, progress: &(dyn Fn(usize) + Sync))
         -> Result<Vec<[u8; BLOCK_BYTES]>, String> {
         let result = match gpu() {
-            Ok(gpu) => gpu.encode(rgba, extent.width(), extent.height(), GPU_BC7_QUALITY)
+            Ok(gpu) => gpu.encode(rgba, extent.width(), extent.height(), self.quality.gpu_quality())
                 .map_err(|error| format!("{error:#}")),
             Err(error) => Err(error.clone()),
         };
@@ -209,7 +259,23 @@ mod tests {
             (BcEncodeDevice::Gpu, Gpu, Gpu)] {
             assert_eq!(device.encode_on(EncodedFormat::Bc7), bc7, "{device:?} BC7");
             assert_eq!(device.encode_on(EncodedFormat::Bc1), bc1, "{device:?} BC1");
-            assert_eq!(bc7_encoder(device).is_some(), bc7 != Cpu, "{device:?} BC7 encoder");
+            assert_eq!(bc7_encoder(device, GPU_BC7_QUALITY).is_some(), bc7 != Cpu, "{device:?} BC7 encoder");
         }
+    }
+
+    /// The mobile animation pages take Fast, every other BC7 page UltraFast; each quality is the GPU profile of its
+    /// name.
+    #[test]
+    fn the_mobile_pages_encode_at_fast_and_the_others_at_ultrafast() {
+        assert_eq!(Bc7EncodeQuality::default(), MOBILE_ANIM_BC7_QUALITY);
+        assert_eq!(MOBILE_ANIM_BC7_QUALITY, Bc7EncodeQuality::Fast);
+        assert_eq!(GPU_BC7_QUALITY, Bc7EncodeQuality::UltraFast);
+        for (quality, gpu, name) in [(Bc7EncodeQuality::UltraFast, Bc7Quality::UltraFast, "ultrafast"),
+            (Bc7EncodeQuality::VeryFast, Bc7Quality::VeryFast, "veryfast"),
+            (Bc7EncodeQuality::Fast, Bc7Quality::Fast, "fast")] {
+            assert_eq!(quality.gpu_quality(), gpu);
+            assert_eq!(quality.name(), name);
+        }
+        assert_eq!(Bc7EncodeQuality::ALL.len(), 3);
     }
 }
