@@ -95,6 +95,11 @@
 - `housing pack <directory> <housing.bin>`: rebuild the binary from the seven tables.
   Add `--base <MultiCollection.uop>` and give a UOP output path to replace `housing.bin`
   in a copy of the package, preserving the other entries.
+- `housing export-kdl <MultiCollection.uop|housing.bin> <housing.kdl>`: export the
+  complete catalog to the same lossless single-file format as the editor GUI.
+- `housing pack-kdl <housing.kdl> <housing.bin>`: rebuild the binary from one KDL
+  file. Use `--base <MultiCollection.uop>` with a UOP output path to write a copy
+  of the package containing the rebuilt catalog.
 
 Edit ordinary rows in the generated `.txt` files. The companion keeps values that
 the table columns cannot express, including some tooltip IDs and exceptional slot

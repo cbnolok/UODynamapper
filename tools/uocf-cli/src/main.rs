@@ -108,7 +108,7 @@ enum Commands {
     /// UO Legacy MUL/UOP format converter.
     #[command(subcommand)]
     MulConvert(mul_convert::MulConvertCmd),
-    /// Convert housing.bin to Classic house tables with a KDL companion and rebuild it from those files.
+    /// Convert housing.bin to a single KDL file or Classic house tables and rebuild it from either format.
     #[command(subcommand)]
     Housing(housing::HousingCmd),
     /// Classic hues.mul <-> Enhanced Client Hues.uop converter.
