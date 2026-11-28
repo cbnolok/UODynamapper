@@ -7403,11 +7403,9 @@ dependencies = [
 name = "uocf-cli"
 version = "0.1.0"
 dependencies = [
- "byteorder",
  "clap",
  "color-eyre",
  "dds",
- "flate2",
  "gamebryo-nif",
  "image",
  "log",

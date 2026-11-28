@@ -2,24 +2,23 @@
 
 use std::path::Path;
 
-use clap::ValueEnum;
 use color_eyre::eyre::{self, WrapErr};
-use uocf::classic::indexed_mul::{IndexedEntry, IndexedMul};
-use uocf::classic::multi::MultiPart;
-use uocf::classic::multi_write::{
+use crate::classic::indexed_mul::{IndexedEntry, IndexedMul};
+use crate::classic::multi::MultiPart;
+use crate::classic::multi_write::{
     HIGH_SEAS_PART_BYTES, LEGACY_PART_BYTES, MultiMulFile, MultiPartRecord, encode_parts,
 };
-use uocf::enhanced::multis::{MAX_MULTI_COLLECTION_ID, MultiCollection, MultiItem, MultiItemPart, housing_hash};
-use uocf::uop_container::file::CompressionFlag;
-use uocf::uop_container::package::{NewEntryCompression, UopPackage};
-use uocf::utils::output_file::write_through_temp;
+use crate::enhanced::multis::{MAX_MULTI_COLLECTION_ID, MultiCollection, MultiItem, MultiItemPart, housing_hash};
+use crate::uop_container::file::CompressionFlag;
+use crate::uop_container::package::{NewEntryCompression, UopPackage};
+use crate::utils::output_file::write_through_temp;
 
 pub const HOUSING_FILE: &str = "housing.bin";
 const VISIBLE_PART_FLAG: u32 = 1;
 const ABSENT_LOOKUP: u32 = u32::MAX;
 const MULTI_PACKAGE_VERSION: u32 = 4;
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MultiLayout {
     /// The 12-byte MUL records used before High Seas.
     Legacy,

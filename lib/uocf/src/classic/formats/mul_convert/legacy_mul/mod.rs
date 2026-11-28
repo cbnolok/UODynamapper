@@ -3,7 +3,7 @@
 // BWT decompression from ClassicUO.
 // Most of the other code from LegacyMUL(CL)-N.
 
-// TODO: use uocf::uop_container library instead of reinventing the wheel.
+// TODO: use crate::uop_container library instead of reinventing the wheel.
 
 use std::{
     collections::HashMap,
@@ -14,7 +14,7 @@ use std::{
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use flate2::read::ZlibDecoder;
-use uocf::uop_container::{
+use crate::uop_container::{
     compression::{mythic_decompress, zlib_bwt_codec},
     hash::{hash_data_block, hash_file_name_single},
     package::UopPackage,
@@ -320,7 +320,7 @@ mod tests {
         template.add_entry(
             OLD_HASH,
             &payload,
-            uocf::uop_container::package::NewEntryCompression::Flag(uocf::uop_container::file::CompressionFlag::None),
+            crate::uop_container::package::NewEntryCompression::Flag(crate::uop_container::file::CompressionFlag::None),
         )?;
         template.finalize_and_save(&source)?;
 
@@ -339,10 +339,10 @@ mod tests {
 
     #[test]
     fn multi_conversion_preserves_high_ids_flags_and_housing() -> color_eyre::eyre::Result<()> {
-        use uocf::classic::multi_write::MultiMulFile;
-        use uocf::enhanced::multis::{MultiCollection, MultiItem, MultiItemPart, housing_hash};
-        use uocf::uop_container::file::CompressionFlag as Flag;
-        use uocf::uop_container::package::NewEntryCompression;
+        use crate::classic::multi_write::MultiMulFile;
+        use crate::enhanced::multis::{MultiCollection, MultiItem, MultiItemPart, housing_hash};
+        use crate::uop_container::file::CompressionFlag as Flag;
+        use crate::uop_container::package::NewEntryCompression;
 
         const NEW_CLIENT_MULTI: u32 = 9000;
         let temp = temp_dir("multi-roundtrip")?;
@@ -403,7 +403,7 @@ mod tests {
 
     /// Every payload of an unpacked real package, by name hash (empty slots left out).
     fn payloads(path: &std::path::Path) -> io::Result<std::collections::BTreeMap<u64, Vec<u8>>> {
-        let package = uocf::uop_container::package::UopPackage::load(path)?;
+        let package = crate::uop_container::package::UopPackage::load(path)?;
         let hashes: Vec<u64> =
             package.iter_files().filter(|file| !file.is_empty_slot()).map(|file| file.filename_hash()).collect();
         hashes.into_iter().map(|hash| Ok((hash, package.unpack_file_by_hash(hash)?.unwrap_or_default()))).collect()

@@ -20,10 +20,8 @@ uot-logging = { path = "../../lib/support/uot-logging" }
 log.workspace = true
 clap = { workspace = true, features = ["derive", "unicode"] }
 color-eyre.workspace = true
-byteorder.workspace = true
 dds.workspace = true
 #ddsfile.workspace = true
-flate2.workspace = true
 image = { workspace = true, features = ["bmp", "png"] }
 uot-texture-codecs = { path = "../../lib/support/uot-texture-codecs", features = ["ktx2"] }
 workspace-hack.workspace = true

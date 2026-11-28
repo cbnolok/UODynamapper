@@ -9,7 +9,6 @@ mod facet_convert;
 mod housing;
 mod hues;
 mod image_census;
-mod legacy_mul;
 mod login;
 mod mul_convert;
 mod multimap;

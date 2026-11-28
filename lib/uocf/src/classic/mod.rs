@@ -21,7 +21,7 @@ pub use maps::{
 };
 pub use multis::{multi, multi_write};
 pub use formats::{
-    generic_index, iff, indexed_mul, michelangelo_uop_codec, small_binaries, vd_codec, verdata,
+    generic_index, iff, indexed_mul, michelangelo_uop_codec, mul_convert, small_binaries, vd_codec, verdata,
 };
 pub(crate) use tables::text_mode_lines;
 pub use tables::{
