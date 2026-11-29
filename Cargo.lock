@@ -7560,6 +7560,7 @@ dependencies = [
  "color-eyre",
  "knuffel",
  "miette",
+ "unicode-width 0.1.14",
  "workspace-hack",
 ]
 

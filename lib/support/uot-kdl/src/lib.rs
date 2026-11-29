@@ -3,7 +3,8 @@
 //! knuffel's chumsky grammar is generic over the span type, so `knuffel::parse`, `parse_with_context` and
 //! `parse_ast` compile it again in every crate that calls them. Its type names run to about a megabyte each and
 //! made up most of the workspace's debug info. The parsers here are not generic and never inlined, so the grammar
-//! is compiled only in this crate; callers compile only their own decoders.
+//! is compiled only in this crate with byte offsets. Callers compile only their own decoders.
+//! Readers that need line and column spans get them from the byte-offset AST.
 //!
 //! Derived decoders (`#[derive(Decode)]`) name the `knuffel` crate, so a crate that derives them still depends on
 //! `knuffel` directly.
@@ -18,6 +19,7 @@ use knuffel::span::{LineSpan, Span};
 pub use knuffel::{Decode, DecodeChildren, DecodeScalar, Error};
 pub use knuffel::{ast, decode, errors, span, traits};
 
+mod line_spans;
 pub mod strict;
 
 /// Parses KDL text into an AST with byte-offset spans.
@@ -29,7 +31,7 @@ pub fn parse_ast(file_name: &str, text: &str) -> Result<Document<Span>, Error> {
 /// Parses KDL text into an AST with line and column spans.
 #[inline(never)]
 pub fn parse_ast_line_span(file_name: &str, text: &str) -> Result<Document<LineSpan>, Error> {
-    knuffel::parse_ast(file_name, text)
+    parse_ast(file_name, text).map(|document| line_spans::with_positions(document, text))
 }
 
 /// Parses KDL text and decodes a Rust value, like `knuffel::parse`.
@@ -43,79 +45,30 @@ where
 /// Parses KDL text and decodes a Rust value with extra decoder context, like `knuffel::parse_with_context`.
 ///
 /// `T` must be `'static`: the decoded value comes back through the non-generic parser as a `Box<dyn Any>`.
-pub fn parse_with_context<T, S, F>(file_name: &str, text: &str, set_ctx: F) -> Result<T, Error>
+pub fn parse_with_context<T, F>(file_name: &str, text: &str, set_ctx: F) -> Result<T, Error>
 where
-    F: FnOnce(&mut Context<S>),
-    T: DecodeChildren<S> + 'static,
-    S: KdlSpan,
+    F: FnOnce(&mut Context<Span>),
+    T: DecodeChildren<Span> + 'static,
 {
     let mut set_ctx = Some(set_ctx);
-    let mut set_ctx_once = |ctx: &mut Context<S>| {
+    let mut set_ctx_once = |ctx: &mut Context<Span>| {
         if let Some(set_ctx) = set_ctx.take() {
             set_ctx(ctx);
         }
     };
-    let decoded = S::parse_erased(file_name, text, &mut set_ctx_once, DecodeFn(decode_boxed::<T, S>))?;
+    let decoded = parse_erased(file_name, text, &mut set_ctx_once, DecodeFn(decode_boxed::<T>))?;
     Ok(*decoded.downcast::<T>().expect("the decoder returns the requested type"))
 }
 
-/// The span types the parsers here support: knuffel's `Span` and `LineSpan`.
-pub trait KdlSpan: knuffel::traits::Span + sealed::Sealed {
-    #[doc(hidden)]
-    fn parse_erased(
-        file_name: &str,
-        text: &str,
-        set_ctx: &mut dyn FnMut(&mut Context<Self>),
-        decode: DecodeFn<Self>,
-    ) -> Result<Box<dyn Any>, Error>;
-}
-
-impl KdlSpan for Span {
-    fn parse_erased(
-        file_name: &str,
-        text: &str,
-        set_ctx: &mut dyn FnMut(&mut Context<Self>),
-        decode: DecodeFn<Self>,
-    ) -> Result<Box<dyn Any>, Error> {
-        parse_erased_span(file_name, text, set_ctx, decode)
-    }
-}
-
-impl KdlSpan for LineSpan {
-    fn parse_erased(
-        file_name: &str,
-        text: &str,
-        set_ctx: &mut dyn FnMut(&mut Context<Self>),
-        decode: DecodeFn<Self>,
-    ) -> Result<Box<dyn Any>, Error> {
-        parse_erased_line_span(file_name, text, set_ctx, decode)
-    }
-}
-
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for knuffel::span::Span {}
-    impl Sealed for knuffel::span::LineSpan {}
-}
-
 /// The caller's decoder, passed to the non-generic parser through the decode context.
-#[doc(hidden)]
-pub struct DecodeFn<S: knuffel::traits::ErrorSpan>(
-    fn(&[SpannedNode<S>], &mut Context<S>) -> Result<Box<dyn Any>, DecodeError<S>>,
+#[derive(Clone, Copy)]
+struct DecodeFn(
+    fn(&[SpannedNode<Span>], &mut Context<Span>) -> Result<Box<dyn Any>, DecodeError<Span>>,
 );
 
-impl<S: knuffel::traits::ErrorSpan> Clone for DecodeFn<S> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<S: knuffel::traits::ErrorSpan> Copy for DecodeFn<S> {}
-
-fn decode_boxed<T, S>(nodes: &[SpannedNode<S>], ctx: &mut Context<S>) -> Result<Box<dyn Any>, DecodeError<S>>
+fn decode_boxed<T>(nodes: &[SpannedNode<Span>], ctx: &mut Context<Span>) -> Result<Box<dyn Any>, DecodeError<Span>>
 where
-    T: DecodeChildren<S> + 'static,
-    S: knuffel::traits::ErrorSpan,
+    T: DecodeChildren<Span> + 'static,
 {
     T::decode_children(nodes, ctx).map(|value| Box::new(value) as Box<dyn Any>)
 }
@@ -123,9 +76,9 @@ where
 /// The document as decoded by the caller's decoder, which it reads from the context.
 struct Decoded(Box<dyn Any>);
 
-impl<S: knuffel::traits::ErrorSpan> DecodeChildren<S> for Decoded {
-    fn decode_children(nodes: &[SpannedNode<S>], ctx: &mut Context<S>) -> Result<Self, DecodeError<S>> {
-        let decode = *ctx.get::<DecodeFn<S>>().expect("the parser sets the decoder");
+impl DecodeChildren<Span> for Decoded {
+    fn decode_children(nodes: &[SpannedNode<Span>], ctx: &mut Context<Span>) -> Result<Self, DecodeError<Span>> {
+        let decode = *ctx.get::<DecodeFn>().expect("the parser sets the decoder");
         (decode.0)(nodes, ctx).map(Decoded)
     }
 }
@@ -133,27 +86,13 @@ impl<S: knuffel::traits::ErrorSpan> DecodeChildren<S> for Decoded {
 // knuffel builds the error value itself (its fields are private), so decoding runs inside `knuffel::parse_with_context`,
 // called here with concrete types only.
 #[inline(never)]
-fn parse_erased_span(
+fn parse_erased(
     file_name: &str,
     text: &str,
     set_ctx: &mut dyn FnMut(&mut Context<Span>),
-    decode: DecodeFn<Span>,
+    decode: DecodeFn,
 ) -> Result<Box<dyn Any>, Error> {
     knuffel::parse_with_context::<Decoded, Span, _>(file_name, text, |ctx| {
-        set_ctx(ctx);
-        ctx.set(decode);
-    })
-    .map(|decoded| decoded.0)
-}
-
-#[inline(never)]
-fn parse_erased_line_span(
-    file_name: &str,
-    text: &str,
-    set_ctx: &mut dyn FnMut(&mut Context<LineSpan>),
-    decode: DecodeFn<LineSpan>,
-) -> Result<Box<dyn Any>, Error> {
-    knuffel::parse_with_context::<Decoded, LineSpan, _>(file_name, text, |ctx| {
         set_ctx(ctx);
         ctx.set(decode);
     })
@@ -219,13 +158,14 @@ mod tests {
     #[test]
     fn parse_with_context_passes_the_context() {
         let ours: Prefixed =
-            parse_with_context("items.kdl", VALID, |ctx: &mut Context<LineSpan>| ctx.set(Prefix("x-"))).expect("parse");
+            parse_with_context("items.kdl", VALID, |ctx| ctx.set(Prefix("x-"))).expect("parse");
         assert_eq!(ours, Prefixed("x-item".into()));
     }
 
     #[test]
     fn parse_ast_matches_knuffel() {
-        for text in [VALID, SYNTAX_ERROR] {
+        const WIDE_AND_NESTED: &str = "(group)items \"界e\u{301}\"\tcount=(u32)1 {\r\n\titem \"a\" count=2\r\n}\u{2028}item \"b\" count=3";
+        for text in [VALID, SYNTAX_ERROR, WIDE_AND_NESTED] {
             let ours = parse_ast("items.kdl", text).map(|document| format!("{document:?}"));
             let theirs = knuffel::parse_ast::<Span>("items.kdl", text).map(|document| format!("{document:?}"));
             assert_eq!(ours.map_err(|error| error_text(&error)), theirs.map_err(|error| error_text(&error)));
