@@ -79,7 +79,7 @@ jobs:
         run: just build-ci-workspace
 
       - name: Package binary and assets
-        run: just package-release dynamapper-linux-x86_64
+        run: just package-release-native dynamapper-linux-x86_64
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
@@ -134,7 +134,7 @@ jobs:
         run: just build-ci-workspace --target aarch64-unknown-linux-gnu
 
       - name: Package binary and assets
-        run: just package-release dynamapper-linux-arm64 aarch64-unknown-linux-gnu
+        run: just package-release-native dynamapper-linux-arm64 aarch64-unknown-linux-gnu
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
@@ -275,7 +275,7 @@ jobs:
         run: just build-ci-workspace
 
       - name: Package binary and assets
-        run: just package-release dynamapper-windows-x86_64
+        run: just package-release-native dynamapper-windows-x86_64
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
@@ -339,7 +339,7 @@ jobs:
           just build-ci-workspace --target x86_64-pc-windows-gnu
 
       - name: Package binary and assets
-        run: just package-release dynamapper-windows-x86_64-clang x86_64-pc-windows-gnu
+        run: just package-release-native dynamapper-windows-x86_64-clang x86_64-pc-windows-gnu
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
@@ -384,7 +384,7 @@ jobs:
         run: just build-ci-workspace --target aarch64-pc-windows-msvc
 
       - name: Package binary and assets
-        run: just package-release dynamapper-windows-arm64 aarch64-pc-windows-msvc
+        run: just package-release-native dynamapper-windows-arm64 aarch64-pc-windows-msvc
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
@@ -435,7 +435,7 @@ jobs:
         run: just build-ci-workspace --target x86_64-apple-darwin
 
       - name: Package binary and assets
-        run: just package-release dynamapper-macos-x86_64 x86_64-apple-darwin
+        run: just package-release-native dynamapper-macos-x86_64 x86_64-apple-darwin
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
@@ -480,7 +480,7 @@ jobs:
         run: just build-ci-workspace --target aarch64-apple-darwin
 
       - name: Package binary and assets
-        run: just package-release dynamapper-macos-arm64 aarch64-apple-darwin
+        run: just package-release-native dynamapper-macos-arm64 aarch64-apple-darwin
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6

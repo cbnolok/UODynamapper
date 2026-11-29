@@ -7490,6 +7490,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "uot-cli-launcher"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "workspace-hack",
+]
+
+[[package]]
+name = "uot-cli-runtime"
+version = "0.1.0"
+dependencies = [
+ "color-eyre",
+ "udd-conv-cli",
+ "uocf-cli",
+ "uoppackage-cli",
+ "webmap-export-cli",
+ "workspace-hack",
+]
+
+[[package]]
 name = "uot-gpu-compute"
 version = "0.1.0"
 dependencies = [

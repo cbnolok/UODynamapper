@@ -1,3 +1,4 @@
+mod cli;
 pub mod ec_material_audit;
 pub mod extract;
 pub mod pack_cli;
@@ -8,3 +9,5 @@ pub mod prescale_cli;
 pub mod strides_cli;
 pub mod tool_cli;
 pub mod upscale_profile_config;
+
+pub use cli::run;

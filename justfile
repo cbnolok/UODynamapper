@@ -164,8 +164,8 @@ app_assets_unread := "regression_fixtures" +\
     " cc_ec_convtables/TilemetaOverrides.kdl cc_ec_convtables/MobileStrides.tsv"
 app_assets_unread_ext := "md"
 tool_docs := "README.md docs/USER_TROUBLESHOOTING.md tools/udd-conv-cli/UPSCALE_PROFILES.md"
-# The end-user tools. uocf-devtools-cli and udd-devtools-cli stay out: opt-in research and diagnostics.
-tool_bins := "udd-cli udd-conv-gui uddp-inspector-gui uo-client-patcher-gui uocf-cli uocf-editor-gui uop-dict-populator-gui uoppackage-cli webmap-export-cli"
+# The end-user GUI tools. The CLI list is shared with the static musl package below.
+gui_tool_bins := "udd-conv-gui uddp-inspector-gui uo-client-patcher-gui uocf-editor-gui uop-dict-populator-gui"
 # The data files the tools read, each copied into the tools package's shared/ folder (a folder keeps its name), where
 # uocf::utils::bundled_files finds them from bin/. The CLI-only package ships them too: udd-cli reads the tables.
 tool_shared := "lib/uocf/assets/Dictionary.dic lib/uocf/assets/kr/kr_delta.uddp dynamapper/assets/cc_ec_convtables"
@@ -173,6 +173,9 @@ tool_shared := "lib/uocf/assets/Dictionary.dic lib/uocf/assets/kr/kr_delta.uddp 
 # loading not supported"), and dynamapper and the GUI tools load their windowing, GPU and audio libraries that way.
 cli_bins := "udd-cli uocf-cli uoppackage-cli webmap-export-cli"
 cli_packages := "-p udd-conv-cli -p uocf-cli -p uoppackage-cli -p webmap-export-cli"
+# The dynamic CLI package ships a single runtime beside the launchers, renamed to the public command names.
+cli_launcher_prefix := "uot-launch-"
+cli_runtime_file := if is_windows == "true" { "uot_cli_runtime.dll" } else if is_macos == "true" { "libuot_cli_runtime.dylib" } else { "libuot_cli_runtime.so" }
 
 # --- Recipes ---
 
@@ -186,6 +189,10 @@ build-local-workspace-release *args:
     @echo "Using RUSTFLAGS: {{RUSTFLAGS_RELEASE_STABLE}}"
     @echo "Using features: {{build_features}}"
     {{cargo_release_stable}} build --release --locked --workspace --no-default-features {{features_args}} {{args}}
+
+# Build the shared CLI runtime and launchers with the stable release settings.
+build-local-shared-cli-release *args:
+    {{cargo_release_stable}} build --release --locked -p uot-cli-runtime -p uot-cli-launcher --no-default-features {{args}}
 
 # Build the full workspace in release mode with nightly build-std optimizations.
 build-local-workspace-release-nightly *args:
@@ -329,13 +336,21 @@ package-release-cli name="dynamapper-pkg" target="":
 package-release name="dynamapper-pkg" target="":
     #!/usr/bin/env bash
     set -euo pipefail
-    RELEASE_DIR="target/release"
+    TARGET_DIR="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+    RELEASE_DIR="$TARGET_DIR/release"
     if [ -n "{{target}}" ]; then
-        RELEASE_DIR="target/{{target}}/release"
+        RELEASE_DIR="$TARGET_DIR/{{target}}/release"
     fi
     echo "Verifying release package inputs in $RELEASE_DIR..."
     missing=0
-    for input in "$RELEASE_DIR/dynamapper" $(printf "$RELEASE_DIR/%s " {{tool_bins}}) {{app_docs}} {{tool_docs}}; do
+    inputs=("$RELEASE_DIR/dynamapper" "$RELEASE_DIR/{{cli_runtime_file}}" {{app_docs}} {{tool_docs}})
+    for util in {{gui_tool_bins}}; do
+        inputs+=("$RELEASE_DIR/$util")
+    done
+    for util in {{cli_bins}}; do
+        inputs+=("$RELEASE_DIR/{{cli_launcher_prefix}}$util")
+    done
+    for input in "${inputs[@]}"; do
         if [ ! -f "$input" ]; then
             echo "missing file: $input"
             missing=1
@@ -366,9 +381,13 @@ package-release name="dynamapper-pkg" target="":
         [ -f "$doc" ] && cp "$doc" "$APP_DIR/docs/"
     done
 
-    for util in {{tool_bins}}; do
-        [ -f "$RELEASE_DIR/$util" ] && cp "$RELEASE_DIR/$util" "$TOOLS_DIR/bin/"
+    for util in {{gui_tool_bins}}; do
+        cp "$RELEASE_DIR/$util" "$TOOLS_DIR/bin/"
     done
+    for util in {{cli_bins}}; do
+        cp "$RELEASE_DIR/{{cli_launcher_prefix}}$util" "$TOOLS_DIR/bin/$util"
+    done
+    cp "$RELEASE_DIR/{{cli_runtime_file}}" "$TOOLS_DIR/bin/"
     for item in {{tool_shared}}; do
         [ -e "$item" ] && cp -r "$item" "$TOOLS_DIR/shared/"
     done
@@ -383,9 +402,19 @@ package-release name="dynamapper-pkg" target="":
 [extension(".ps1")]
 package-release name="dynamapper-pkg" target="":
     $ErrorActionPreference = 'Stop'
-    $releaseDir = if ('{{target}}' -ne '') { 'target/{{target}}/release' } else { 'target/release' }
+    $targetDir = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).target_directory
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $releaseDir = if ('{{target}}' -ne '') { Join-Path $targetDir '{{target}}/release' } else { Join-Path $targetDir 'release' }
     Write-Host "Verifying release package inputs in $releaseDir..."
-    $inputs = @("$releaseDir/dynamapper.exe") + ('{{tool_bins}}'.Split(' ') | ForEach-Object { "$releaseDir/$_.exe" }) + '{{app_docs}} {{tool_docs}}'.Split(' ') + 'dynamapper/assets' + '{{tool_shared}}'.Split(' ')
+    $guiToolBins = '{{gui_tool_bins}}'.Split(' ')
+    $cliBins = '{{cli_bins}}'.Split(' ')
+    $inputs = @(
+        "$releaseDir/dynamapper.exe"
+        "$releaseDir/{{cli_runtime_file}}"
+        foreach ($util in $guiToolBins) { "$releaseDir/$util.exe" }
+        foreach ($util in $cliBins) { "$releaseDir/{{cli_launcher_prefix}}$util.exe" }
+        '{{app_docs}} {{tool_docs}} dynamapper/assets {{tool_shared}}'.Split(' ')
+    )
     $missing = @($inputs | Where-Object { -not (Test-Path -Path $_) })
     if ($missing.Count -gt 0) { $missing | ForEach-Object { Write-Host "missing: $_" }; exit 1 }
     $appDir = 'artifact/{{name}}/UODynamapper'
@@ -401,10 +430,51 @@ package-release name="dynamapper-pkg" target="":
     Get-ChildItem -Path "$appDir/assets" -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending | Where-Object { -not (Get-ChildItem -LiteralPath $_.FullName -Force) } | Remove-Item -Force
     if (Test-Path 'README.md') { Copy-Item 'README.md' "$appDir/" }
     foreach ($doc in '{{app_docs}}'.Split(' ')) { if (Test-Path $doc) { Copy-Item $doc "$appDir/docs/" } }
-    foreach ($util in '{{tool_bins}}'.Split(' ')) { if (Test-Path "$releaseDir/$util.exe") { Copy-Item "$releaseDir/$util.exe" "$toolsDir/bin/" } }
+    foreach ($util in $guiToolBins) { Copy-Item -LiteralPath "$releaseDir/$util.exe" -Destination "$toolsDir/bin/" }
+    foreach ($util in $cliBins) { Copy-Item -LiteralPath "$releaseDir/{{cli_launcher_prefix}}$util.exe" -Destination "$toolsDir/bin/$util.exe" }
+    Copy-Item -LiteralPath "$releaseDir/{{cli_runtime_file}}" -Destination "$toolsDir/bin/"
     foreach ($item in '{{tool_shared}}'.Split(' ')) { if (Test-Path $item) { Copy-Item -Recurse $item "$toolsDir/shared/" } }
     foreach ($doc in '{{tool_docs}}'.Split(' ')) { if (Test-Path $doc) { Copy-Item $doc "$toolsDir/docs/" } }
     Write-Host "Packaging complete: $appDir and $toolsDir"
+
+# Smoke-test the staged CLI tools on a host that can execute the packaged target.
+[unix]
+verify-packaged-cli name="dynamapper-pkg":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    BIN_DIR="$PWD/artifact/{{name}}-tools/UODynamapper-tools/bin"
+    cd "${TMPDIR:-/tmp}"
+    "$BIN_DIR/udd-cli" tool --help >/dev/null
+    "$BIN_DIR/udd-cli" pack --help >/dev/null
+    for util in {{cli_bins}}; do
+        if [ "$util" != udd-cli ]; then
+            "$BIN_DIR/$util" --help >/dev/null
+        fi
+    done
+
+[windows]
+[script("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
+verify-packaged-cli name="dynamapper-pkg":
+    $ErrorActionPreference = 'Stop'
+    $binDir = (Resolve-Path -LiteralPath 'artifact/{{name}}-tools/UODynamapper-tools/bin').Path
+    Push-Location ([System.IO.Path]::GetTempPath())
+    try {
+        foreach ($command in @('tool', 'pack')) {
+            & "$binDir/udd-cli.exe" $command --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "udd-cli $command --help failed with exit status $LASTEXITCODE" }
+        }
+        foreach ($util in '{{cli_bins}}'.Split(' ')) {
+            if ($util -eq 'udd-cli') { continue }
+            & "$binDir/$util.exe" --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "$util --help failed with exit status $LASTEXITCODE" }
+        }
+    } finally {
+        Pop-Location
+    }
+
+# Package a native release and smoke-test its staged CLI tools.
+package-release-native name="dynamapper-pkg" target="": (package-release name target) (verify-packaged-cli name)
 
 # --- Maintenance ---
 

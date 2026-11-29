@@ -1,0 +1,19 @@
+[package]
+name = "uot-cli-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+color-eyre.workspace = true
+udd-conv-cli = { path = "../udd-conv-cli" }
+uocf-cli = { path = "../uocf-cli" }
+uoppackage-cli = { path = "../uoppackage-cli" }
+webmap-export-cli = { path = "../webmap-export-cli" }
+workspace-hack.workspace = true
