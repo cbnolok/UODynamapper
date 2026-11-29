@@ -5,10 +5,11 @@ use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::Arc;
 use uocf::classic::statics::{PackedStaticTile, StaticTile};
-use uocf::world_z::world_z;
+use uocf::world_z::{is_world_z, WORLD_Z_MAX, WORLD_Z_MIN};
 use udd_assets::map_metadata::read_statics_package_metadata;
 use udd_container::UddpReader;
 
+use crate::console_logger::{self, LogAbout, LogSev};
 use crate::content::land_routes::{AreaRoutes, MapRouteAreas};
 
 const PACKAGE_CHUNK_BLOCK_DIM: u32 = 4;
@@ -161,7 +162,7 @@ impl LazyStaticsStore {
             .map(|_| Vec::new())
             .collect::<Vec<Vec<PackedStaticTile>>>();
 
-        for tile in static_tiles.iter().copied() {
+        for tile in statics_within_world_z(package_chunk_index, static_tiles.iter().copied()) {
             if tile.x_offset >= PACKAGE_CHUNK_TILE_DIM || tile.y_offset >= PACKAGE_CHUNK_TILE_DIM {
                 return Err(eyre::eyre!(
                     "invalid statics chunk local offset ({}, {})",
@@ -170,7 +171,6 @@ impl LazyStaticsStore {
                 ));
             }
 
-            let tile = checked_package_static_z(tile)?;
             let local_block_x = (tile.x_offset / 8) as u32;
             let local_block_y = (tile.y_offset / 8) as u32;
             let block_slot = (local_block_x * PACKAGE_CHUNK_BLOCK_DIM + local_block_y) as usize;
@@ -209,13 +209,19 @@ pub fn read_package_chunk_statics(package: &UddpReader, chunk_index: u32) -> eyr
         return Err(eyre::eyre!("invalid statics chunk size {}", bytes.len()));
     }
     // A borrowed chunk may be unaligned: the statics are read from their bytes.
-    bytes.chunks_exact(TILE_BYTES).map(|tile| checked_package_static_z(bytemuck::pod_read_unaligned(tile))).collect()
+    Ok(statics_within_world_z(chunk_index, bytes.chunks_exact(TILE_BYTES).map(bytemuck::pod_read_unaligned)))
 }
 
-/// `tile`, or an error when its z lies outside the world's range (`uocf::world_z`).
-fn checked_package_static_z(tile: StaticTile) -> eyre::Result<StaticTile> {
-    world_z(tile.z.into()).map_err(|error| eyre::eyre!("static {:#06x} in a statics chunk: {error}", tile.graphic))?;
-    Ok(tile)
+/// The statics `tiles` of the package chunk `chunk_index` whose z lies within the world's range (`uocf::world_z`):
+/// the others are left out, with a warning, and the rest of the chunk loads.
+fn statics_within_world_z(chunk_index: u32, tiles: impl IntoIterator<Item = StaticTile>) -> Vec<StaticTile> {
+    let (kept, left_out): (Vec<_>, Vec<_>) = tiles.into_iter().partition(|tile| is_world_z(tile.z.into()));
+    if let Some(first) = left_out.first() {
+        console_logger::one(LogSev::Warn, LogAbout::RenderWorldArt, &format!(
+            "Statics chunk {chunk_index}: left out {} statics with a z outside the world's range \
+             {WORLD_Z_MIN}..={WORLD_Z_MAX}, the first {:#06x} at z {}.", left_out.len(), first.graphic, first.z));
+    }
+    kept
 }
 
 /// The graphic a static at the tile `x`, `y` draws under `item_routes`: their inside table where `areas` (the
@@ -238,6 +244,15 @@ mod tests {
     fn routes_of(text: &str, profile: &str) -> AreaRoutes<Vec<u16>> {
         crate::content::land_routes::LandRoutesFile::decode("LandRoutes.kdl", text)
             .unwrap_or_else(|error| panic!("{error:#}")).item_routes_by_area(Some(profile)).unwrap()
+    }
+
+    /// A static whose z lies outside the world's range is left out of its chunk, the others kept in their order.
+    #[test]
+    fn statics_outside_the_world_z_are_left_out() {
+        let tile = |graphic, z| StaticTile { graphic, x_offset: 1, y_offset: 2, z, hue: 0 };
+        let tiles = [tile(1, WORLD_Z_MIN), tile(2, WORLD_Z_MAX + 1), tile(3, WORLD_Z_MAX), tile(4, i16::MIN), tile(5, 0)];
+        let kept = statics_within_world_z(7, tiles);
+        assert_eq!(kept.iter().map(|tile| tile.graphic).collect::<Vec<_>>(), [1, 3, 5]);
     }
 
     #[test]

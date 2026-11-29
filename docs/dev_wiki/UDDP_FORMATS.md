@@ -97,7 +97,7 @@ The final dense id has data type `Metadata` and stores:
 
 Runtime loading requires this metadata; map dimensions are no longer configured through TOML.
 
-The packer takes `min_z` and `max_z` from the land and, when the facet has them, the statics; the renderer's streaming pad follows them. A record must hold `min_z <= max_z`, both within the world's range. A record of 24 bytes, without the z bounds, was written before them: it declares the client files' range, -128..=127, so those packages read unchanged.
+The packer takes `min_z` and `max_z` from the land and, when the facet has them, the statics; the renderer's z band follows them: the free camera's streaming, the cave lift and the perspective camera's depth range. A record must hold `min_z <= max_z`, both within the world's range. A record of 24 bytes, without the z bounds, was written before them: it declares the client files' range, -128..=127, so those packages read unchanged. A writer of a map with any z outside the client files' range must therefore write the bounds; without them the renderer takes the map as within -128..=127.
 
 The version was a `u16` followed by a zero `u16` until 2026-11-12. Version 1 has the same bytes either way, so map packages written before then still load.
 

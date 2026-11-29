@@ -124,8 +124,12 @@ const CEILING_SKIP_FLAGS: u64 = TaeFlag::Foliage.bits() | TaeFlag::Transparent.b
 const ROOF_SKIP_FLAGS: u64 = TaeFlag::Transparent.bits() | TaeFlag::Surface.bits();
 /// Statics the rule ignores, as they are never drawn.
 const NEVER_DRAWN_FLAGS: u64 = TaeFlag::NoDraw.bits();
-/// `ZViewCut::max_ground_z` when every land cell is hidden, below the lowest land z.
-pub const ALL_LAND_HIDDEN_Z: i32 = WORLD_Z_MIN as i32 - 1;
+/// How far either side of the land cut the black of the player's cave's mouth turns from the inside's to the
+/// outside's (land/main.wesl `CAVE_MOUTH_TUNNEL_Z_SPAN`).
+const CAVE_MOUTH_TUNNEL_Z_SPAN: i32 = 12;
+/// `ZViewCut::max_ground_z` when every land cell is hidden: below the lowest land z by more than the cave mouth's
+/// turn (land/main.wesl `cave_mouth_tunnel_opacity`), so the mouth's land is outside the cut at any world z.
+pub const ALL_LAND_HIDDEN_Z: i32 = WORLD_Z_MIN as i32 - CAVE_MOUTH_TUNNEL_Z_SPAN - 1;
 /// The cells a side of the building-only cut's area (`ZViewArea`): the region read around the player.
 const Z_VIEW_AREA_DIM: usize = (2 * Z_VIEW_REGION_RADIUS + 1) as usize;
 const Z_VIEW_AREA_WORDS: usize = (Z_VIEW_AREA_DIM * Z_VIEW_AREA_DIM).div_ceil(u64::BITS as usize);
@@ -1093,6 +1097,16 @@ mod tests {
         let cut = player_cave_z_view_cut(0, CaveSurroundings::Black);
         assert_eq!((cut.max_z, cut.max_ground_z), (headroom, ALL_LAND_HIDDEN_Z));
         assert!(cut.land_max_z() < f32::from(WORLD_Z_MIN));
+    }
+
+    /// A cut of all the land lies below the lowest world z by more than the cave mouth's turn from the inside's black
+    /// to the outside's, so the mouth's land shows the outside's at any z, the lowest included.
+    #[test]
+    fn a_cut_of_all_the_land_is_below_the_cave_mouths_turn() {
+        use crate::util_lib::wesl_source::wesl_f32_const;
+        const LAND_WESL: &str = include_str!("../../assets/shaders/world/land/main.wesl");
+        assert_eq!(wesl_f32_const(LAND_WESL, "CAVE_MOUTH_TUNNEL_Z_SPAN"), CAVE_MOUTH_TUNNEL_Z_SPAN as f32);
+        assert!(ALL_LAND_HIDDEN_Z + CAVE_MOUTH_TUNNEL_Z_SPAN < i32::from(WORLD_Z_MIN));
     }
 
     /// A land cut over all of the map's land is none, so the land shader tells it from a cut by the world's z
