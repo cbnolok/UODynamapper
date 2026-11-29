@@ -131,7 +131,7 @@ impl eframe::App for UddConvApp {
         self.persist_settings();
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.persist_settings();
     }
 }
