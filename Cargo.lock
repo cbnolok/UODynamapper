@@ -7490,21 +7490,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "uot-cli-launcher"
-version = "0.1.0"
-dependencies = [
- "libloading",
- "workspace-hack",
-]
-
-[[package]]
 name = "uot-cli-runtime"
 version = "0.1.0"
 dependencies = [
- "color-eyre",
  "udd-conv-cli",
  "uocf-cli",
  "uoppackage-cli",
+ "uot-tool-launcher",
  "webmap-export-cli",
  "workspace-hack",
 ]
@@ -7534,6 +7526,19 @@ dependencies = [
  "egui_extras",
  "rfd",
  "serde",
+ "workspace-hack",
+]
+
+[[package]]
+name = "uot-gui-runtime"
+version = "0.1.0"
+dependencies = [
+ "udd-conv-gui",
+ "uddp-inspector-gui",
+ "uo-client-patcher-gui",
+ "uocf-editor-gui",
+ "uop-dict-populator-gui",
+ "uot-tool-launcher",
  "workspace-hack",
 ]
 
@@ -7585,6 +7590,14 @@ dependencies = [
  "wide",
  "workspace-hack",
  "zstd",
+]
+
+[[package]]
+name = "uot-tool-launcher"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "workspace-hack",
 ]
 
 [[package]]

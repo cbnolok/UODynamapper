@@ -11,9 +11,9 @@ crate-type = ["cdylib"]
 workspace = true
 
 [dependencies]
-color-eyre.workspace = true
 udd-conv-cli = { path = "../udd-conv-cli" }
 uocf-cli = { path = "../uocf-cli" }
 uoppackage-cli = { path = "../uoppackage-cli" }
+uot-tool-launcher = { path = "../uot-tool-launcher" }
 webmap-export-cli = { path = "../webmap-export-cli" }
 workspace-hack.workspace = true

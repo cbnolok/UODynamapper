@@ -1,0 +1,20 @@
+[package]
+name = "uot-gui-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+udd-conv-gui = { path = "../udd-conv-gui" }
+uddp-inspector-gui = { path = "../uddp-inspector-gui" }
+uo-client-patcher-gui = { path = "../uo-client-patcher-gui" }
+uocf-editor-gui = { path = "../uocf-editor-gui" }
+uop-dict-populator-gui = { path = "../uop-dict-populator-gui" }
+uot-tool-launcher = { path = "../uot-tool-launcher" }
+workspace-hack.workspace = true

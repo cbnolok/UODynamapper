@@ -68,7 +68,7 @@ Explore with orthographic or free perspective cameras, pick visible map objects,
 
 The workspace ships graphical and command-line tools for original Classic, Enhanced, and Kingdom Reborn client files, alongside tools for packing, inspecting, and editing UDDP packages. The renderer can also export regions as a WebP tile pyramid with a Leaflet viewer. [Tools showcase and guide](tools/README.md) · [Web export validation](docs/reviews/2026-11-01-webmap-export-renderer.md).
 
-The tools archives for Linux (glibc), macOS, and Windows put the command-line programs and their shared `uot_cli_runtime` library in `bin/`. Keep the four commands beside the library from the same release when moving the tools.
+The tools archives for Linux (glibc), macOS, and Windows put the launchers and their shared libraries in `bin/`. Keep the command-line tools beside `uot_cli_runtime` and the graphical tools beside `uot_gui_runtime` from the same release when moving them. The Linux GUI runtime requires ALSA (`libasound.so.2`) for the editor’s audio playback.
 
 ## Documentation
 

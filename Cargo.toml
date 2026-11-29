@@ -28,7 +28,8 @@ members = [
     "tools/uo-client-patcher-gui",
     "tools/webmap-export-cli",
     "tools/uot-cli-runtime",
-    "tools/uot-cli-launcher",
+    "tools/uot-gui-runtime",
+    "tools/uot-tool-launcher",
 ]
 
 [workspace.dependencies]

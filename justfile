@@ -173,9 +173,10 @@ tool_shared := "lib/uocf/assets/Dictionary.dic lib/uocf/assets/kr/kr_delta.uddp 
 # loading not supported"), and dynamapper and the GUI tools load their windowing, GPU and audio libraries that way.
 cli_bins := "udd-cli uocf-cli uoppackage-cli webmap-export-cli"
 cli_packages := "-p udd-conv-cli -p uocf-cli -p uoppackage-cli -p webmap-export-cli"
-# The dynamic CLI package ships a single runtime beside the launchers, renamed to the public command names.
-cli_launcher_prefix := "uot-launch-"
-cli_runtime_file := if is_windows == "true" { "uot_cli_runtime.dll" } else if is_macos == "true" { "libuot_cli_runtime.dylib" } else { "libuot_cli_runtime.so" }
+# The dynamic tools package renames the launchers to their public command names and ships both runtimes beside them.
+tool_launchers := cli_bins + " " + gui_tool_bins
+tool_launcher_prefix := "uot-launch-"
+tool_runtime_files := if is_windows == "true" { "uot_cli_runtime.dll uot_gui_runtime.dll" } else if is_macos == "true" { "libuot_cli_runtime.dylib libuot_gui_runtime.dylib" } else { "libuot_cli_runtime.so libuot_gui_runtime.so" }
 
 # --- Recipes ---
 
@@ -192,7 +193,11 @@ build-local-workspace-release *args:
 
 # Build the shared CLI runtime and launchers with the stable release settings.
 build-local-shared-cli-release *args:
-    {{cargo_release_stable}} build --release --locked -p uot-cli-runtime -p uot-cli-launcher --no-default-features {{args}}
+    {{cargo_release_stable}} build --release --locked -p uot-cli-runtime -p uot-tool-launcher --no-default-features {{args}}
+
+# Build the shared GUI runtime and launchers with the stable release settings.
+build-local-shared-gui-release *args:
+    {{cargo_release_stable}} build --release --locked -p uot-gui-runtime -p uot-tool-launcher --no-default-features {{args}}
 
 # Build the full workspace in release mode with nightly build-std optimizations.
 build-local-workspace-release-nightly *args:
@@ -343,12 +348,12 @@ package-release name="dynamapper-pkg" target="":
     fi
     echo "Verifying release package inputs in $RELEASE_DIR..."
     missing=0
-    inputs=("$RELEASE_DIR/dynamapper" "$RELEASE_DIR/{{cli_runtime_file}}" {{app_docs}} {{tool_docs}})
-    for util in {{gui_tool_bins}}; do
-        inputs+=("$RELEASE_DIR/$util")
+    inputs=("$RELEASE_DIR/dynamapper" {{app_docs}} {{tool_docs}})
+    for util in {{tool_launchers}}; do
+        inputs+=("$RELEASE_DIR/{{tool_launcher_prefix}}$util")
     done
-    for util in {{cli_bins}}; do
-        inputs+=("$RELEASE_DIR/{{cli_launcher_prefix}}$util")
+    for runtime in {{tool_runtime_files}}; do
+        inputs+=("$RELEASE_DIR/$runtime")
     done
     for input in "${inputs[@]}"; do
         if [ ! -f "$input" ]; then
@@ -381,13 +386,12 @@ package-release name="dynamapper-pkg" target="":
         [ -f "$doc" ] && cp "$doc" "$APP_DIR/docs/"
     done
 
-    for util in {{gui_tool_bins}}; do
-        cp "$RELEASE_DIR/$util" "$TOOLS_DIR/bin/"
+    for util in {{tool_launchers}}; do
+        cp "$RELEASE_DIR/{{tool_launcher_prefix}}$util" "$TOOLS_DIR/bin/$util"
     done
-    for util in {{cli_bins}}; do
-        cp "$RELEASE_DIR/{{cli_launcher_prefix}}$util" "$TOOLS_DIR/bin/$util"
+    for runtime in {{tool_runtime_files}}; do
+        cp "$RELEASE_DIR/$runtime" "$TOOLS_DIR/bin/"
     done
-    cp "$RELEASE_DIR/{{cli_runtime_file}}" "$TOOLS_DIR/bin/"
     for item in {{tool_shared}}; do
         [ -e "$item" ] && cp -r "$item" "$TOOLS_DIR/shared/"
     done
@@ -406,13 +410,12 @@ package-release name="dynamapper-pkg" target="":
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $releaseDir = if ('{{target}}' -ne '') { Join-Path $targetDir '{{target}}/release' } else { Join-Path $targetDir 'release' }
     Write-Host "Verifying release package inputs in $releaseDir..."
-    $guiToolBins = '{{gui_tool_bins}}'.Split(' ')
-    $cliBins = '{{cli_bins}}'.Split(' ')
+    $toolLaunchers = '{{tool_launchers}}'.Split(' ')
+    $toolRuntimes = '{{tool_runtime_files}}'.Split(' ')
     $inputs = @(
         "$releaseDir/dynamapper.exe"
-        "$releaseDir/{{cli_runtime_file}}"
-        foreach ($util in $guiToolBins) { "$releaseDir/$util.exe" }
-        foreach ($util in $cliBins) { "$releaseDir/{{cli_launcher_prefix}}$util.exe" }
+        foreach ($util in $toolLaunchers) { "$releaseDir/{{tool_launcher_prefix}}$util.exe" }
+        foreach ($runtime in $toolRuntimes) { "$releaseDir/$runtime" }
         '{{app_docs}} {{tool_docs}} dynamapper/assets {{tool_shared}}'.Split(' ')
     )
     $missing = @($inputs | Where-Object { -not (Test-Path -Path $_) })
@@ -430,9 +433,8 @@ package-release name="dynamapper-pkg" target="":
     Get-ChildItem -Path "$appDir/assets" -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending | Where-Object { -not (Get-ChildItem -LiteralPath $_.FullName -Force) } | Remove-Item -Force
     if (Test-Path 'README.md') { Copy-Item 'README.md' "$appDir/" }
     foreach ($doc in '{{app_docs}}'.Split(' ')) { if (Test-Path $doc) { Copy-Item $doc "$appDir/docs/" } }
-    foreach ($util in $guiToolBins) { Copy-Item -LiteralPath "$releaseDir/$util.exe" -Destination "$toolsDir/bin/" }
-    foreach ($util in $cliBins) { Copy-Item -LiteralPath "$releaseDir/{{cli_launcher_prefix}}$util.exe" -Destination "$toolsDir/bin/$util.exe" }
-    Copy-Item -LiteralPath "$releaseDir/{{cli_runtime_file}}" -Destination "$toolsDir/bin/"
+    foreach ($util in $toolLaunchers) { Copy-Item -LiteralPath "$releaseDir/{{tool_launcher_prefix}}$util.exe" -Destination "$toolsDir/bin/$util.exe" }
+    foreach ($runtime in $toolRuntimes) { Copy-Item -LiteralPath "$releaseDir/$runtime" -Destination "$toolsDir/bin/" }
     foreach ($item in '{{tool_shared}}'.Split(' ')) { if (Test-Path $item) { Copy-Item -Recurse $item "$toolsDir/shared/" } }
     foreach ($doc in '{{tool_docs}}'.Split(' ')) { if (Test-Path $doc) { Copy-Item $doc "$toolsDir/docs/" } }
     Write-Host "Packaging complete: $appDir and $toolsDir"
