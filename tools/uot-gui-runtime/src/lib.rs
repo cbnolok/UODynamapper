@@ -5,7 +5,7 @@ use uot_tool_launcher::runtime::run_tool;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn uot_gui_run_udd_conv_v1() -> c_int {
-    run_tool(udd_conv_gui::run)
+    run_tool(|| udd_conv_gui::run_with_effects_packer(udd_conv_cli::effects_job::pack_effects_in_runtime))
 }
 
 #[unsafe(no_mangle)]

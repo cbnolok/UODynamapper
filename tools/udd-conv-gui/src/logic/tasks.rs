@@ -56,7 +56,7 @@ use udd_conv::ec_gumps::{
     convert_ec_gumps_to_uddp_from_sources_with_progress, EcGumpsBuildSummary, EcGumpsOptions,
     EC_CLASSIC_COLOUR_SPACE_SINGLE_GUMP_FORMAT, EC_LOSSY_SINGLE_GUMP_FORMAT, GUMPS_EC_DEFAULT_OUTPUT,
 };
-use udd_conv::effects_ec::{pack_effects_ec, EffectsEcPackOptions};
+use udd_conv::effects_ec::EffectsEcPackOptions;
 use udd_conv::paperdoll_ec::{pack_paperdoll_ec, PaperdollEcPackOptions};
 use udd_conv::hues::{convert_hues_to_hues_uddp_from_sources, HuesOptions};
 use udd_conv::source_paths::find_first_existing_file;
@@ -72,6 +72,7 @@ use udd_conv::single_gumps::{default_single_gump_compression, GumpPixelFormat};
 use udd_conv::upscale_profile::UpscaleProfile;
 use udd_conv::package_progress::{AssetTaskProgress, AssetTaskProgressStage};
 use udd_conv_cli::{
+    effects_job::EffectsPacker,
     package_info::get_package_info_string,
     package_validate::{report_lines, validate_inputs, ReportLineKind, ValidateCounts},
     extract::extract_package,
@@ -767,7 +768,7 @@ fn effects_ec_options(settings: &AppSettings) -> EffectsEcPackOptions {
 }
 
 /// Packs the Enhanced effects as `pack-ec-effects` does.
-fn pack_effects_ec_job(settings: &AppSettings, output: &Path) -> eyre::Result<String> {
+fn pack_effects_ec_job(settings: &AppSettings, output: &Path, pack_effects: EffectsPacker) -> eyre::Result<String> {
     let sources = gather_ec_source_dirs(settings.ec_dir.as_ref());
     if sources.is_empty() { eyre::bail!("No Enhanced source dir configured"); }
     ensure_output_parent(output)?;
@@ -776,7 +777,7 @@ fn pack_effects_ec_job(settings: &AppSettings, output: &Path) -> eyre::Result<St
     if let Some(report) = &options.report {
         ensure_output_parent(report)?;
     }
-    let summary = pack_effects_ec(&sources, output, &options)?;
+    let summary = pack_effects(&sources, output, &options)?;
     log::info!("effects_ec: {summary}");
     Ok(format!("Wrote {EFFECTS_EC_OUTPUT} to {}", output.display()))
 }
@@ -1604,13 +1605,14 @@ impl UddConvApp {
     pub fn convert_effects_ec(&self) {
         let settings = self.settings.clone();
         let output = self.get_output_path(EFFECTS_EC_OUTPUT);
+        let pack_effects = self.pack_effects;
         self.spawn_asset_task(
             AssetPackTask::EffectsEc,
             "Enhanced Effects Packing".to_string(),
             vec![output.clone()],
             move |progress| {
                 progress.set(AssetPackProgressState::Running, UNREPORTED_PACKING_PROGRESS, "Packing Enhanced effects");
-                pack_effects_ec_job(&settings, &output)
+                pack_effects_ec_job(&settings, &output, pack_effects)
             },
         );
     }
@@ -2320,7 +2322,7 @@ mod tests {
             for message in [
                 pack_hues(settings, &dir.join(HUES_OUTPUT)),
                 pack_world_lights(settings, &dir.join(WORLD_LIGHTS_OUTPUT)),
-                pack_effects_ec_job(settings, &dir.join(EFFECTS_EC_OUTPUT)),
+                pack_effects_ec_job(settings, &dir.join(EFFECTS_EC_OUTPUT), udd_conv_cli::effects_job::pack_effects_locally),
                 pack_paperdoll_ec_job(settings, &dir.join(PAPERDOLL_EC_OUTPUT)),
             ] {
                 log::info!("{}", message.expect("pack"));

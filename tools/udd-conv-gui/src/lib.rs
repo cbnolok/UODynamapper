@@ -1,5 +1,6 @@
 use eframe::egui;
 use color_eyre::eyre;
+use udd_conv_cli::effects_job::{EffectsPacker, pack_effects_locally};
 use uot_gui::{run_native_with_setup, show_log_text, NativeWindow};
 
 mod app;
@@ -20,6 +21,10 @@ const LOG_PANEL_MIN_HEIGHT: f32 = 80.0;
 const MIN_CONTENT_HEIGHT: f32 = 160.0;
 
 pub fn run() -> eyre::Result<()> {
+    run_with_effects_packer(pack_effects_locally)
+}
+
+pub fn run_with_effects_packer(pack_effects: EffectsPacker) -> eyre::Result<()> {
     color_eyre::install()?;
 
     run_native_with_setup(
@@ -32,7 +37,7 @@ pub fn run() -> eyre::Result<()> {
             min_height: APP_MIN_VIEWPORT_HEIGHT,
         },
         false,
-        |cc| Ok(Box::new(UddConvApp::new(cc))),
+        move |cc| Ok(Box::new(UddConvApp::new(cc, pack_effects))),
     ).map_err(|e| eyre::eyre!("eframe error: {}", e))?;
 
     Ok(())

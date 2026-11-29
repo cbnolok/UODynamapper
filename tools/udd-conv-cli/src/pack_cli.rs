@@ -44,7 +44,7 @@ use udd_conv::{
         convert_statics_mul_to_uddp_from_sources_with_dimensions_and_patches,
         convert_statics_mul_to_uddp_from_sources_with_patches,
     },
-    effects_ec::{pack_effects_ec, EffectsEcPackOptions},
+    effects_ec::EffectsEcPackOptions,
     paperdoll_ec::{pack_paperdoll_ec, PaperdollEcPackOptions},
     ec_gumps::{
         convert_ec_gumps_to_uddp_from_sources, EcGumpsOptions, EC_CLASSIC_COLOUR_SPACE_SINGLE_GUMP_FORMAT,
@@ -1763,6 +1763,14 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    run_with_args_and_effects_packer(args, crate::effects_job::pack_effects_locally)
+}
+
+pub(crate) fn run_with_args_and_effects_packer<I, T>(args: I, pack_effects: crate::effects_job::EffectsPacker) -> eyre::Result<()>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
     let cli = Cli::parse_from(args);
     set_bc7_rdo_device(cli.bc7_rdo_device.into());
     set_bc_encode_device(cli.bc_encode_device.into());
@@ -2519,7 +2527,7 @@ where
         Commands::PackEcEffects { source_dirs: source_dir_args, output, bc7: _, raw, zstd, report, strict } => {
             let paths = collect_ec_source_dirs(&source_dir_args)?;
             let out_file = resolve_output_path(&output);
-            let summary = pack_effects_ec(
+            let summary = pack_effects(
                 &paths,
                 &out_file,
                 &EffectsEcPackOptions {

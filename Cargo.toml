@@ -30,6 +30,7 @@ members = [
     "tools/uot-cli-runtime",
     "tools/uot-gui-runtime",
     "tools/uot-tool-launcher",
+    "tools/uocf-rt-common",
 ]
 
 [workspace.dependencies]

@@ -1,0 +1,17 @@
+[package]
+name = "uocf-rt-common"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+log.workspace = true
+udd-conv = { path = "../../lib/udd-conv" }
+uot-tool-launcher = { path = "../uot-tool-launcher" }
+workspace-hack.workspace = true

@@ -9,4 +9,5 @@ workspace = true
 
 [dependencies]
 libloading = "0.8.9"
+log.workspace = true
 workspace-hack.workspace = true

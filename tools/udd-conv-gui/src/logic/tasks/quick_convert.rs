@@ -58,7 +58,9 @@ impl PackageJob {
         name.to_string()
     }
 
-    fn pack(self, settings: &AppSettings, output: &Path, progress: &AssetProgressReporter) -> eyre::Result<()> {
+    fn pack(
+        self, settings: &AppSettings, output: &Path, progress: &AssetProgressReporter, pack_effects: EffectsPacker,
+    ) -> eyre::Result<()> {
         match self {
             Self::TileMeta => pack_tilemeta(settings, output, progress).map(drop),
             Self::Hues => pack_hues(settings, output).map(drop),
@@ -78,15 +80,17 @@ impl PackageJob {
                 let share = ec_gumps_share(settings.gumps_ec_sharing, &cc, cc.is_file());
                 pack_gumps_ec(settings, output, &share, progress).map(drop)
             }
-            Self::EffectsEc => pack_effects_ec_job(settings, output).map(drop),
+            Self::EffectsEc => pack_effects_ec_job(settings, output, pack_effects).map(drop),
             Self::PaperdollEc => pack_paperdoll_ec_job(settings, output).map(drop),
         }
     }
 
-    fn write(self, settings: &AppSettings, output: &Path, progress: &AssetProgressReporter) -> eyre::Result<()> {
+    fn write(
+        self, settings: &AppSettings, output: &Path, progress: &AssetProgressReporter, pack_effects: EffectsPacker,
+    ) -> eyre::Result<()> {
         write_through_temp(output, |temp| {
             let pack = || {
-                self.pack(settings, temp, progress)?;
+                self.pack(settings, temp, progress, pack_effects)?;
                 progress.panic_if_cancelled();
                 // The packer normally reads those records at its own output path. Carry them across staging, over
                 // the stride cache's, then measure the clips neither gave a stride (none for an unmodified client).
@@ -209,6 +213,7 @@ impl UddConvApp {
             self.push_log("Choose an output folder before converting.", LogLevel::Error);
             return;
         }
+        let pack_effects = self.pack_effects;
         self.spawn_asset_task(AssetPackTask::QuickConvert, "Quick Convert".to_string(), Vec::new(), move |progress| {
             if let Some(ec_dir) = settings.ec_dir.as_deref()
                 && (mode != QuickConvertMode::Metadata || settings.cc_dir.is_some())
@@ -248,7 +253,7 @@ impl UddConvApp {
                 format_log::start_file(format_args!("Quick Convert {}/{total}: ", index + 1), &output);
                 progress.set(AssetPackProgressState::Running, index as f32 / total as f32, format!("{}/{total}: {name}", index + 1));
                 package_progress.start();
-                job.write(&settings, &output, &package_progress)
+                job.write(&settings, &output, &package_progress, pack_effects)
                     .map_err(|error| eyre::eyre!("pack {name} after writing {index} of {total} packages: {error:#}"))?;
                 format_log::written_package(&output);
             }

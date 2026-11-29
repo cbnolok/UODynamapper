@@ -1,5 +1,5 @@
 [package]
-name = "uot-gui-runtime"
+name = "uocf-rt-gui"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 workspace = true
 
 [dependencies]
+udd-conv-cli = { path = "../udd-conv-cli" }
 udd-conv-gui = { path = "../udd-conv-gui" }
 uddp-inspector-gui = { path = "../uddp-inspector-gui" }
 uo-client-patcher-gui = { path = "../uo-client-patcher-gui" }

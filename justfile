@@ -176,10 +176,16 @@ gpu_models := "lib/support/uot-gpu-compute/models/span_4x_mssim_f16.safetensors 
 # loading not supported"), and dynamapper and the GUI tools load their windowing, GPU and audio libraries that way.
 cli_bins := "udd-cli uocf-cli uoppackage-cli webmap-export-cli"
 cli_packages := "-p udd-conv-cli -p uocf-cli -p uoppackage-cli -p webmap-export-cli"
-# The dynamic tools package renames the launchers to their public command names and ships both runtimes beside them.
+# The dynamic tools package renames the launchers to their public command names and ships all three runtimes beside them.
 tool_launchers := cli_bins + " " + gui_tool_bins
 tool_launcher_prefix := "uot-launch-"
-tool_runtime_files := if is_windows == "true" { "uot_cli_runtime.dll uot_gui_runtime.dll" } else if is_macos == "true" { "libuot_cli_runtime.dylib libuot_gui_runtime.dylib" } else { "libuot_cli_runtime.so libuot_gui_runtime.so" }
+tool_runtime_files := if is_windows == "true" {
+    "uocf_rt_common.dll uocf_rt_cli.dll uocf_rt_gui.dll"
+} else if is_macos == "true" {
+    "libuocf_rt_common.dylib libuocf_rt_cli.dylib libuocf_rt_gui.dylib"
+} else {
+    "libuocf_rt_common.so libuocf_rt_cli.so libuocf_rt_gui.so"
+}
 
 # --- Recipes ---
 
@@ -194,13 +200,13 @@ build-local-workspace-release *args:
     @echo "Using features: {{build_features}}"
     {{cargo_release_stable}} build --release --locked --workspace --no-default-features {{features_args}} {{args}}
 
-# Build the shared CLI runtime and launchers with the stable release settings.
+# Build the common and CLI runtimes and launchers with the stable release settings.
 build-local-shared-cli-release *args:
-    {{cargo_release_stable}} build --release --locked -p uot-cli-runtime -p uot-tool-launcher --no-default-features {{args}}
+    {{cargo_release_stable}} build --release --locked -p uocf-rt-common -p uocf-rt-cli -p uot-tool-launcher --no-default-features {{args}}
 
-# Build the shared GUI runtime and launchers with the stable release settings.
+# Build the common and GUI runtimes and launchers with the stable release settings.
 build-local-shared-gui-release *args:
-    {{cargo_release_stable}} build --release --locked -p uot-gui-runtime -p uot-tool-launcher --no-default-features {{args}}
+    {{cargo_release_stable}} build --release --locked -p uocf-rt-common -p uocf-rt-gui -p uot-tool-launcher --no-default-features {{args}}
 
 # Build the full workspace in release mode with nightly build-std optimizations.
 build-local-workspace-release-nightly *args:

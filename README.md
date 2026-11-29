@@ -68,7 +68,7 @@ Explore with orthographic or free perspective cameras, pick visible map objects,
 
 The workspace ships graphical and command-line tools for original Classic, Enhanced, and Kingdom Reborn client files, alongside tools for packing, inspecting, and editing UDDP packages. The renderer can also export regions as a WebP tile pyramid with a Leaflet viewer. [Tools showcase and guide](tools/README.md) · [Web export validation](docs/reviews/2026-11-01-webmap-export-renderer.md).
 
-The tools archives for Linux (glibc), macOS, and Windows put the launchers and their shared libraries in `bin/`. Keep the command-line tools beside `uot_cli_runtime` and the graphical tools beside `uot_gui_runtime` from the same release when moving them. The Linux GUI runtime requires ALSA (`libasound.so.2`) for the editor’s audio playback.
+The tools archives for Linux (glibc), macOS, and Windows put the launchers and their shared libraries in `bin/`. Keep `uocf_rt_cli` beside command-line tools and `uocf_rt_gui` beside graphical tools when moving them. `udd-cli` and `udd-conv-gui` also use `uocf_rt_common` for shared packing code. Keep libraries from the same release. The Linux GUI runtime requires ALSA (`libasound.so.2`) for the editor’s audio playback.
 
 Keep `shared/models/` beside `bin/` in desktop and static musl tools bundles. It contains the SPAN and RIFE `.safetensors` files used by the GPU conversion features.
 

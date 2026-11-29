@@ -1,16 +1,17 @@
 //! Loads the private runtime library beside each installed tool.
 
+pub mod common;
 pub mod runtime;
 
 use std::env;
 use std::ffi::{CStr, c_int};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use libloading::Library;
 
-const CLI_RUNTIME: &str = "uot_cli_runtime";
-const GUI_RUNTIME: &str = "uot_gui_runtime";
+const CLI_RUNTIME: &str = "uocf_rt_cli";
+const GUI_RUNTIME: &str = "uocf_rt_gui";
 const STARTUP_FAILURE: c_int = 1;
 
 pub enum Tool {
@@ -47,11 +48,17 @@ pub fn launch(tool: Tool) -> ! {
     process::exit(status);
 }
 
-fn run(runtime: &str, symbol: &CStr) -> Result<c_int, String> {
+/// Loads a runtime by file stem from the executable's directory.
+pub fn load_bundled_runtime(runtime: &str) -> Result<(PathBuf, Library), String> {
     let executable = env::current_exe().map_err(|err| format!("could not locate the executable ({err})"))?;
     let runtime_name = format!("{}{runtime}{}", env::consts::DLL_PREFIX, env::consts::DLL_SUFFIX);
     let path = executable.with_file_name(runtime_name);
     let library = load_runtime(&path).map_err(|err| format!("could not load '{}' ({err})", path.display()))?;
+    Ok((path, library))
+}
+
+fn run(runtime: &str, symbol: &CStr) -> Result<c_int, String> {
+    let (path, library) = load_bundled_runtime(runtime)?;
 
     // The release stages the launchers and library together. The versioned symbol
     // identifies the matching no-argument C ABI entry point.
