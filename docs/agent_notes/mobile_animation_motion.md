@@ -36,8 +36,8 @@ CPU version it replaced): no CPU cost or uploads at any refresh rate.
   them for ×4. The run-time cost is small, so files don't grow.
 - wgpu compute shaders on Bevy's own device (Vulkan/DX12/Metal), not OpenCL (patchy, deprecated on macOS), not ncnn or
   ONNX Runtime (separate devices and thread pools), not burn/CubeCL (its own wgpu version).
-- Weights embedded as fp16, 11.3 MB; fp16 vs fp32 changes the output by at most 0.64/255. The port matches PyTorch
-  within 0.00025 px of flow and 0.014/255 of colour.
+- The 11.3 MB fp16 weights ship with the app and tools packages. Compared with fp32, fp16 changes the output by at most
+  0.64/255. The port matches PyTorch within 0.00025 px of flow and 0.014/255 of colour.
 - Cost on a Radeon 880M per in-between: 1.4 ms (64²), 2.0 (128²), 4.8 (256²), 17 ms (576×512), about half what it
   was before naga's loop bounding was turned off (wgsl_loop_bounding_blocks_unrolling.md). PyTorch on one CPU
   thread: 19 / 49 / 145 / 618 ms — the CPU is a fallback at best.

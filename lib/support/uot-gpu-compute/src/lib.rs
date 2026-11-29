@@ -4,13 +4,14 @@
 //! frames ([`in_betweens`]), and the BC7 and BC1 encode ([`page_encode`]) and RDO ([`bc7_rdo`]) of texture pages.
 //! Dynamapper runs the networks on its own device; the udd tools measure the strides of the animation packages,
 //! preview the in-betweens and encode and RDO the packages' pages on a device of their own. [`warm_up`] compiles the
-//! networks' pipelines ahead of use (the block encoder and the RDO compile on their own). Shaders and weights are
-//! embedded in the binary.
+//! networks' pipelines ahead of use (the block encoder and the RDO compile on their own). Shaders are embedded.
+//! The model weights are loaded from the bundled safetensors files when each model is initialized.
 
 pub mod bc7_rdo;
 pub mod block_encode;
 pub mod frame_upscales;
 pub mod in_betweens;
+mod model_files;
 pub mod page_encode;
 pub mod rife;
 pub mod strides;

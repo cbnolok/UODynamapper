@@ -320,7 +320,7 @@ impl UpscaleModel {
 
     /// Uploads the bundled weights for pipelines compiled already ([`crate::warm_up`]).
     pub fn with_pipelines(device: &wgpu::Device, pipelines: UpscalePipelines) -> Result<Self, String> {
-        let packed = PackedParams::parse(WEIGHTS_FILE)?;
+        let packed = crate::model_files::load(WEIGHTS_FILE, PackedParams::parse)?;
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("upscale weights"), contents: bytemuck::cast_slice(&packed.halves), usage: wgpu::BufferUsages::STORAGE,
         });

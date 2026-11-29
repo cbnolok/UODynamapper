@@ -169,6 +169,9 @@ gui_tool_bins := "udd-conv-gui uddp-inspector-gui uo-client-patcher-gui uocf-edi
 # The data files the tools read, each copied into the tools package's shared/ folder (a folder keeps its name), where
 # uocf::utils::bundled_files finds them from bin/. The CLI-only package ships them too: udd-cli reads the tables.
 tool_shared := "lib/uocf/assets/Dictionary.dic lib/uocf/assets/kr/kr_delta.uddp dynamapper/assets/cc_ec_convtables"
+# The app and both tools packages ship the neural model weights used by GPU conversion and rendering.
+gpu_models := "lib/support/uot-gpu-compute/models/span_4x_mssim_f16.safetensors " +\
+    "lib/support/uot-gpu-compute/models/rife_v4_25_f16.safetensors"
 # The static musl builds ship only these. A static musl binary can't load shared libraries (dlopen fails with "Dynamic
 # loading not supported"), and dynamapper and the GUI tools load their windowing, GPU and audio libraries that way.
 cli_bins := "udd-cli uocf-cli uoppackage-cli webmap-export-cli"
@@ -310,7 +313,7 @@ package-release-cli name="dynamapper-pkg" target="":
     fi
     TOOLS_DIR="artifact/{{name}}-tools/UODynamapper-tools"
     missing=0
-    for input in $(printf "$RELEASE_DIR/%s " {{cli_bins}}) {{tool_docs}}; do
+    for input in $(printf "$RELEASE_DIR/%s " {{cli_bins}}) {{tool_docs}} {{gpu_models}}; do
         if [ ! -f "$input" ]; then
             echo "missing file: $input"
             missing=1
@@ -324,13 +327,14 @@ package-release-cli name="dynamapper-pkg" target="":
     done
     [ "$missing" = 0 ] || exit 1
     rm -rf "artifact/{{name}}-tools"
-    mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/shared" "$TOOLS_DIR/docs"
+    mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/shared/models" "$TOOLS_DIR/docs"
     for util in {{cli_bins}}; do
         cp "$RELEASE_DIR/$util" "$TOOLS_DIR/bin/"
     done
     for item in {{tool_shared}}; do
         cp -r "$item" "$TOOLS_DIR/shared/"
     done
+    cp {{gpu_models}} "$TOOLS_DIR/shared/models/"
     for doc in {{tool_docs}}; do
         cp "$doc" "$TOOLS_DIR/docs/"
     done
@@ -348,7 +352,7 @@ package-release name="dynamapper-pkg" target="":
     fi
     echo "Verifying release package inputs in $RELEASE_DIR..."
     missing=0
-    inputs=("$RELEASE_DIR/dynamapper" {{app_docs}} {{tool_docs}})
+    inputs=("$RELEASE_DIR/dynamapper" {{app_docs}} {{tool_docs}} {{gpu_models}})
     for util in {{tool_launchers}}; do
         inputs+=("$RELEASE_DIR/{{tool_launcher_prefix}}$util")
     done
@@ -371,7 +375,7 @@ package-release name="dynamapper-pkg" target="":
     APP_DIR="artifact/{{name}}/UODynamapper"
     TOOLS_DIR="artifact/{{name}}-tools/UODynamapper-tools"
     rm -rf "artifact/{{name}}" "artifact/{{name}}-tools"
-    mkdir -p "$APP_DIR" "$TOOLS_DIR/bin" "$TOOLS_DIR/shared" "$TOOLS_DIR/docs"
+    mkdir -p "$APP_DIR" "$TOOLS_DIR/bin" "$TOOLS_DIR/shared/models" "$TOOLS_DIR/docs"
     echo "Packaging {{name}} from $RELEASE_DIR..."
     [ -f "$RELEASE_DIR/dynamapper" ] && cp "$RELEASE_DIR/dynamapper" "$APP_DIR/"
     cp -r dynamapper/assets "$APP_DIR/"
@@ -380,6 +384,8 @@ package-release name="dynamapper-pkg" target="":
     done
     find "$APP_DIR/assets" -type f -name '*.{{app_assets_unread_ext}}' -delete
     find "$APP_DIR/assets" -type d -empty -delete
+    mkdir -p "$APP_DIR/assets/models"
+    cp {{gpu_models}} "$APP_DIR/assets/models/"
     [ -f "README.md" ] && cp "README.md" "$APP_DIR/"
     mkdir -p "$APP_DIR/docs"
     for doc in {{app_docs}}; do
@@ -395,6 +401,7 @@ package-release name="dynamapper-pkg" target="":
     for item in {{tool_shared}}; do
         [ -e "$item" ] && cp -r "$item" "$TOOLS_DIR/shared/"
     done
+    cp {{gpu_models}} "$TOOLS_DIR/shared/models/"
     for doc in {{tool_docs}}; do
         [ -f "$doc" ] && cp "$doc" "$TOOLS_DIR/docs/"
     done
@@ -412,6 +419,7 @@ package-release name="dynamapper-pkg" target="":
     Write-Host "Verifying release package inputs in $releaseDir..."
     $toolLaunchers = '{{tool_launchers}}'.Split(' ')
     $toolRuntimes = '{{tool_runtime_files}}'.Split(' ')
+    $gpuModels = '{{gpu_models}}'.Split(' ')
     $inputs = @(
         "$releaseDir/dynamapper.exe"
         foreach ($util in $toolLaunchers) { "$releaseDir/{{tool_launcher_prefix}}$util.exe" }
@@ -419,11 +427,12 @@ package-release name="dynamapper-pkg" target="":
         '{{app_docs}} {{tool_docs}} dynamapper/assets {{tool_shared}}'.Split(' ')
     )
     $missing = @($inputs | Where-Object { -not (Test-Path -Path $_) })
+    $missing += @($gpuModels | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
     if ($missing.Count -gt 0) { $missing | ForEach-Object { Write-Host "missing: $_" }; exit 1 }
     $appDir = 'artifact/{{name}}/UODynamapper'
     $toolsDir = 'artifact/{{name}}-tools/UODynamapper-tools'
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'artifact/{{name}}', 'artifact/{{name}}-tools'
-    New-Item -ItemType Directory -Force -Path "$appDir", "$appDir/docs", "$toolsDir/bin", "$toolsDir/shared", "$toolsDir/docs" | Out-Null
+    New-Item -ItemType Directory -Force -Path "$appDir", "$appDir/docs", "$toolsDir/bin", "$toolsDir/shared/models", "$toolsDir/docs" | Out-Null
     Write-Host "Packaging {{name}} from $releaseDir..."
     if (Test-Path "$releaseDir/dynamapper.exe") { Copy-Item "$releaseDir/dynamapper.exe" "$appDir/" }
     Copy-Item -Recurse 'dynamapper/assets' "$appDir/assets"
@@ -431,11 +440,14 @@ package-release name="dynamapper-pkg" target="":
     Get-ChildItem -Path "$appDir/assets" -Recurse -File -Filter '*.{{app_assets_unread_ext}}' | Remove-Item -Force
     # Deepest first, so a folder holding only empty folders goes too.
     Get-ChildItem -Path "$appDir/assets" -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending | Where-Object { -not (Get-ChildItem -LiteralPath $_.FullName -Force) } | Remove-Item -Force
+    New-Item -ItemType Directory -Force -Path "$appDir/assets/models" | Out-Null
+    Copy-Item -LiteralPath $gpuModels -Destination "$appDir/assets/models/"
     if (Test-Path 'README.md') { Copy-Item 'README.md' "$appDir/" }
     foreach ($doc in '{{app_docs}}'.Split(' ')) { if (Test-Path $doc) { Copy-Item $doc "$appDir/docs/" } }
     foreach ($util in $toolLaunchers) { Copy-Item -LiteralPath "$releaseDir/{{tool_launcher_prefix}}$util.exe" -Destination "$toolsDir/bin/$util.exe" }
     foreach ($runtime in $toolRuntimes) { Copy-Item -LiteralPath "$releaseDir/$runtime" -Destination "$toolsDir/bin/" }
     foreach ($item in '{{tool_shared}}'.Split(' ')) { if (Test-Path $item) { Copy-Item -Recurse $item "$toolsDir/shared/" } }
+    Copy-Item -LiteralPath $gpuModels -Destination "$toolsDir/shared/models/"
     foreach ($doc in '{{tool_docs}}'.Split(' ')) { if (Test-Path $doc) { Copy-Item $doc "$toolsDir/docs/" } }
     Write-Host "Packaging complete: $appDir and $toolsDir"
 

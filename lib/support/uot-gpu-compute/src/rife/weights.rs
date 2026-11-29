@@ -1,11 +1,11 @@
-//! The RIFE v4.25 weights: the fp16 safetensors file bundled with the binary, read and laid out again for the
+//! The RIFE v4.25 weights: the bundled fp16 safetensors file, read and laid out again for the
 //! convolution shader, which reads each kernel tap's weights for consecutive output channels together.
 
 use std::collections::HashMap;
 use serde::Deserialize;
 
-/// The 158 tensors the network uses at inference, fp16, named as in Practical-RIFE's IFNet_HDv3.py.
-pub(super) const WEIGHTS_FILE: &[u8] = include_bytes!("../../models/rife_v4_25_f16.safetensors");
+/// The file with the 158 fp16 tensors the network uses at inference, named as in Practical-RIFE's IFNet_HDv3.py.
+pub(super) const WEIGHTS_FILE: &str = "rife_v4_25_f16.safetensors";
 
 /// Bytes of the little-endian header length that starts a safetensors file.
 const HEADER_LENGTH_BYTES: usize = 8;

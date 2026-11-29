@@ -1,13 +1,13 @@
-//! The SPAN weights: the fp16 safetensors file bundled with the binary, read and laid out again for the convolution
+//! The SPAN weights: the bundled fp16 safetensors file, read and laid out again for the convolution
 //! shader, which reads each kernel tap's weights for consecutive output channels together. The reader follows
 //! `rife/weights.rs`, with square kernels of any side (SPAN has 3x3 and 1x1) and no transposed convolutions.
 
 use std::collections::HashMap;
 use serde::Deserialize;
 
-/// The 44 tensors the network uses at inference, fp16, named as in spandrel's SPAN: each Conv3XC already folded into
+/// The file with the 44 fp16 tensors the network uses at inference, named as in spandrel's SPAN with each Conv3XC folded into
 /// its `eval_conv`.
-pub(super) const WEIGHTS_FILE: &[u8] = include_bytes!("../../models/span_4x_mssim_f16.safetensors");
+pub(super) const WEIGHTS_FILE: &str = "span_4x_mssim_f16.safetensors";
 
 /// Bytes of the little-endian header length that starts a safetensors file.
 const HEADER_LENGTH_BYTES: usize = 8;

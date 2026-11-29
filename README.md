@@ -36,7 +36,7 @@ Britain's square in the same afternoon light and from the same camera position.
 
 ## Creature animation and upscaling
 
-**RIFE generates new poses between the original sprite frames.** The default shader crossfade softens pose changes. RIFE ×2 and ×4 use a neural model to estimate how the sprite moves and generate one or three new frames per gap. Dynamapper embeds the model weights and a compact inference engine built on wgpu compute shaders. The new frames are made on demand and add no data to the animation packages.
+**RIFE generates new poses between the original sprite frames.** The default shader crossfade softens pose changes. RIFE ×2 and ×4 use a neural model to estimate how the sprite moves and generate one or three new frames per gap. Dynamapper loads the bundled weights from `assets/models/` and runs inference with wgpu compute shaders. The new frames are made on demand and add no data to the animation packages.
 
 [![Enhanced daemon walking in four panels labeled Original frames, Crossfade, RIFE ×2, and RIFE ×4](docs/images/showcase/anim-rife-daemon-loop.webp)](docs/SHOWCASE.md#rife-frame-interpolation)
 
@@ -69,6 +69,8 @@ Explore with orthographic or free perspective cameras, pick visible map objects,
 The workspace ships graphical and command-line tools for original Classic, Enhanced, and Kingdom Reborn client files, alongside tools for packing, inspecting, and editing UDDP packages. The renderer can also export regions as a WebP tile pyramid with a Leaflet viewer. [Tools showcase and guide](tools/README.md) · [Web export validation](docs/reviews/2026-11-01-webmap-export-renderer.md).
 
 The tools archives for Linux (glibc), macOS, and Windows put the launchers and their shared libraries in `bin/`. Keep the command-line tools beside `uot_cli_runtime` and the graphical tools beside `uot_gui_runtime` from the same release when moving them. The Linux GUI runtime requires ALSA (`libasound.so.2`) for the editor’s audio playback.
+
+Keep `shared/models/` beside `bin/` in desktop and static musl tools bundles. It contains the SPAN and RIFE `.safetensors` files used by the GPU conversion features.
 
 ## Documentation
 
