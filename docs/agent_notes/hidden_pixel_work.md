@@ -1,0 +1,599 @@
+# Hidden pixel and hidden data work
+
+2026-11-29, on dev at 11a11c9f: the land pixel shader at 168 VGPRs and 6 waves (c3bcebf0). The question: does the
+renderer skip reading data and shading pixels that end up hidden, or whole tiles that are never seen? What is
+skipped, what is not, what the rest costs, and what each way of skipping it would gain.
+
+Measured on the Radeon 880M (RADV/ACO), 1900x1000, orthographic, afternoon, with a prototype build. The prototype
+puts every option behind an environment switch; it is not committed, and the parts that matter are quoted
+[below](#prototype-code). The scripts are in [`hidden_pixel_work/`](hidden_pixel_work/):
+
+- `hp_measure.py` launches the preview on Desktop 4 and visits the scenes. For each scene it samples the frame time,
+  the GPU time and the pipeline statistics of each pass, and the prototype's streaming counters. It can also capture
+  the frame, with the statics on and off.
+- `hp_analyse.py markers` counts the pixels each surface shows, from two captures with marker colours.
+- `hp_table.py` builds the wasted-work table.
+- `hp_compare.py` and `hp_summary.py` compare an option's runs with the baseline's.
+- `hp_walk.py` summarises the walks: streaming counters and frames.
+- `hp_identity.py` checks pixel identity.
+- `hp_stats.py` reads the RADV shader statistics.
+- `run_timings.sh` is the list of timed launches.
+
+## Bottom line
+
+**Mostly not.**
+
+- **The land shades every fragment, also those a static covers.** It is drawn first and writes its depth in its pixel
+  shader, so the GPU can reject nothing early. At zoom 1, 28 to 64 % of the land's fragments end up hidden, and 100 %
+  in a black cave. That costs 1.7 to 5.8 ms per frame in Enhanced and KR-like, and up to about 11 ms in UOD-Painterly.
+  Classic is CPU-bound and loses no frame time to it.
+- **Each sprite card is shaded twice.** Its opaque pass and its transparent pass both shade all of its texels, and
+  each keeps only its own (art_alpha_passes.md). This costs most in KR-like: its transparent pass is 4.3 ms in the
+  city.
+- **Off screen, the renderer streams 25 times the tiles shown.** It vertex-shades every static of them three times
+  (opaque, shadow, transparent): 93 to 96 % of those triangles fall off screen at zoom 1. That is cheap at zoom 1.
+  At zoom 50, culling the batches takes 16-30 % off the frame.
+
+The options; the recommendation below ranks them. The frame times are at zoom 1 unless noted. "Pixel-identical"
+means no pixel of any capture changed by more than 4 levels.
+
+| # | Option | Frame time gained | Pixel-identical | Pipelines and variants | Size |
+|---|---|---|---|---|---|
+| 1 | **Opaque statics before the land, land depth declared conservative** | Enhanced 0.95-3.7 ms (9-27 %), KR-like 0.9-3.2 ms (6-17 %). UOD-Painterly: timed only with 3, where its GPU time falls 2.3-8.5 ms. Classic: 0.2-1.0 ms of GPU, no frame time (CPU-bound). Far zoom: none | Yes in all 4 styles (UOD-Painterly checked through 1+3) and every scene, but for the cave mouth's veil, which the prototype broke and an implementation keeps (cause known, [below](#1-opaque-statics-before-the-land)) | None added. The land moves to the alpha-mask phase and the opaque statics to the opaque phase; the land's fragment entry gets one attribute. Land pixel shader unchanged: 80,776 instructions, 168 VGPRs, 6 waves | Small: about 40 lines of Rust and WGSL |
+| 2 | **No shadow batches when nothing casts a shadow** (Classic, Enhanced) | Zoom 1: 0-0.3 ms. Far zoom: Classic 16.6 ms (25 %), Enhanced 6.8 ms (8 %) | Yes (exact) in Classic and Enhanced. KR-like (client shadows) and UOD-Painterly (projected shadows on) need the batch: it does not apply there | One draw per batch fewer | Tiny: about 10 lines |
+| 3 | **Art depth from the vertex, transparent pass rejects the card's own opaque texels** | KR-like 1.2-3.5 ms (8-19 %); Enhanced 0.05-0.7 ms; Classic none; far zoom within noise | No, as prototyped: blended flat statics lying on the land (water foam) vanish (0.4 % of a shore scene). A fix costs a pipeline or a batch split | 1 or 2 variants (see [3](#3-art-depth-from-the-vertex-and-a-strict-transparent-test)) | Medium |
+| 1+3 | **Both** | Enhanced 1.2-4.3 ms (11-32 %), KR-like 1.7-6.8 ms (13-36 %), UOD-Painterly 2.3-5.2 ms (12-20 %) | As 1 and 3 | As 1 and 3 | |
+| 4 | **Static batches frustum-culled** | Zoom 1: Classic 0.1-0.3 ms, KR-like within noise. Far zoom: Classic 20.3 ms (30 %), KR-like 13.3 ms (16 %). Overlaps 2 there | Yes (exact) in Classic and KR-like | None | Small: about 30 lines. The box must come from the batch's data ([risks](#4-static-batches-frustum-culled)) |
+| 5 | Smaller streaming pad (64 to 16 tiles) | No frame time. Walking: 60 µs of collect a frame, 16 MB uploaded instead of 61 per 20 s, 16 chunks resident instead of 56 | Not checked: below 37 tiles an i8 map can show gaps at the edge | None | Belongs to the pad that follows the player's z ([wide_z_range_cost.md](wide_z_range_cost.md#streaming-footprint)) |
+| 6 | Opaque statics front to back (on top of 3) | KR-like city 0.5 ms; elsewhere within noise | Yes (as 3) | None | Small |
+| 7 | Early discard at the top of the land shader | Costs 0.3-0.6 ms (2-5 %) in every scene but a black cave. There the GPU time falls 0.2-2.8 ms, but only UOD-Painterly is GPU-bound: its frame falls 0.8 ms | Yes | None; +268 instructions, VGPRs unchanged | Small |
+
+Rejected without timing: a depth prepass, and a CPU proof of the land cells statics cover. See
+[Rejected](#rejected).
+
+**Recommendation.**
+1. Implement **1** first. It is pixel-identical and adds no pipeline. It gains the most where the frame is
+   GPU-bound, and the cave veil's fix is known.
+2. Implement **2** with it (the coordinator plans to). It is exact and tiny.
+3. Then **4**. It is exact, adds no pipeline, and gives the far zoom its largest saving. Its box must be derived
+   from the data, not fixed as in the prototype.
+4. Take **3** only after the design question on the water foam is answered ([Open questions](#open-questions)).
+   Add **6** with it if the KR-like city's 0.5 ms is worth a second batch mesh.
+5. Leave **5** to the pad that follows the player's z. It saves CPU, uploads and memory, not frame time.
+6. Do not implement **7**.
+
+## Method
+
+**The build.** Dev 11a11c9f plus the prototype: every option is an environment switch, so one binary times them all
+and the baseline runs the same binary with no switch set. Its shader statistics: the land pixel shader has
+168 VGPRs and 6 waves in every variant timed.
+
+| Variant | Instructions | VGPRs | Waves per SIMD |
+|---|---|---|---|
+| dev | 80,776 | 168 | 6 |
+| 1 (land bound) | 80,776 | 168 | 6 |
+| 7 (early discard) | 81,044 | 168 | 6 |
+| land vertex depth ([rejected](#rejected)) | 80,208 | 168 | 6 |
+
+**The scenes.** All at zoom 1 unless noted.
+
+| Scene | Map | Position | Notes |
+|---|---|---|---|
+| city-britain | 1 | 1496,1628,10 | |
+| yew-forest | 1 | 620,1020,0 | |
+| deceit-dungeon | 1 | 5317,742,0 | |
+| ter-mur-hall | 5 | 664,3427,15 | zoom 0.75, the player's floor only |
+| britain-house-zcut | 1 | 1409,1596,30 | upstairs in a house, the player's floor only |
+| land-mountains | 1 | 2542,488,-5 | |
+| trammel-overview | 1 | 2550,2025,0 | zoom 50 |
+| cave-black | 1 | 2557,499,0 | the player's floor only, black surroundings |
+| walk-field | 1 | 2111,817,0 | walking north for 20 s |
+
+**Timing.**
+- Each scene: 3 s to settle, then 5 s of samples.
+- Frame time: the median of the control socket's frame_ms.
+- GPU time: the render diagnostics' timestamp queries, summed over the passes.
+- The pipeline statistics give the fragment, vertex and clipper counts per pass.
+- Frame limiter and vsync off.
+- Each timed launch held BENCHMARK_RUNNING for itself alone.
+
+The timing noise comes from a repeat of the baseline (base3, in Enhanced, KR-like and UOD-Painterly):
+- at zoom 1, frames within 0.25 ms and GPU times within 0.3 ms;
+- at zoom 50, frames within 2.6 ms (3 %) and GPU times within 1.9 ms.
+- One exception: the first baseline's KR-like cave-black frame, 8.42 ms, was a stall. Its repeat gives
+  6.11 ms, and every table here uses that: those cells compare the option's run with base3's row, the others with
+  base2's.
+- cave-black is CPU-bound at 6.0-6.3 ms in Classic, Enhanced and KR-like, so its frame changes there are noise.
+  Its GPU time in KR-like also varies by up to 0.6 ms between launches.
+
+**The markers.** Two launches, statics on and off, the land and the art each tinted a marker colour:
+- launch A: land (1,0,1), art (0,0,1);
+- launch B: land (0,1,0), art (1,1,0).
+
+The sign of each pixel's red change between them (threshold 8) says which surface shows there. The markers were
+taken on the build before c3bcebf0. They count pixels, not time, so the shader's speed-up does not change them.
+
+**Pixel identity.** Each option's capture is compared with the baseline's at a threshold of 4 levels. The baseline
+repeats exactly:
+- this build against the one before c3bcebf0: every Classic, Enhanced and KR-like scene is identical (maximum
+  difference 0);
+- two launches of UOD-Painterly (baseline, and option 7 where it changes nothing) are identical too.
+- Some KR-like and UOD-Painterly captures show up to a few hundred scattered pixels off by 1 or 2 levels. Two
+  launches of the baseline show the same (up to 0.012 % of the pixels), so they are launch noise, not a change.
+
+## Wasted work
+
+The land's fragments, and the pixels the land shows, per style.
+- **Land ms** is the opaque pass with the statics off, which is the land alone.
+- **Hidden** is the share of the land's fragments that the frame does not show (1 - visible / shaded).
+- **Wasted** is land ms × hidden.
+- **Art frags per px** is the art's fragments (opaque and transparent passes) per pixel the art shows.
+
+The land shades 1 fragment per pixel (1.90 M at 1900x1000; it never overlaps itself), so all the hidden land is under
+statics, or discarded.
+
+| Scene | Hidden land | Classic: frame / land / wasted ms | Enhanced | KR-like | UOD-Painterly (hidden share from KR-like) | Art frags per px (Classic, KR-like) |
+|---|---|---|---|---|---|---|
+| city-britain | 53 % | 6.53 / 2.64 / 1.39 | 13.43 / 10.43 / 5.49 | 18.97 / 9.39 / 4.94 | 28.27 / 21.82 / 11.6 | 12.6, 9.7 |
+| yew-forest | 35-36 % | 6.46 / 2.49 / 0.87 | 10.74 / 8.62 / 3.09 | 15.00 / 7.79 / 2.82 | 21.05 / 15.76 / 5.7 | 10.7, 11.6 |
+| deceit-dungeon | 28 % | 6.29 / 2.33 / 0.65 | 9.01 / 7.48 / 2.07 | 10.11 / 6.10 / 1.69 | 18.26 / 14.51 / 4.1 | 8.4, 6.9 |
+| ter-mur-hall | 59-64 % | 6.31 / 2.41 / 1.55 | 11.70 / 9.09 / 5.78 | 17.25 / 7.93 / 4.67 | 23.67 / 17.49 / 10.3 | 11.0, 9.0 |
+| britain-house-zcut | 49 % (39 % under statics, 10 % cut) | 6.41 / 3.39 / 1.65 | 12.83 / 10.73 / 5.24 | 15.61 / 10.60 / 5.18 | 26.31 / 21.88 / 10.7 | 7.8, 6.3 |
+| land-mountains | 46 % | 6.52 / 2.85 / 1.32 | 12.24 / 9.91 / 4.54 | 14.30 / 10.01 / 4.59 | 24.35 / 19.62 / 9.0 | 6.6, 6.0 |
+| trammel-overview (zoom 50) | 11 % | 66.95 / 4.12 / 0.44 | 81.56 / 36.19 / 3.93 | 84.72 / 39.31 / 4.27 | 87.10 / 38.67 / 4.3 | 15.2, 11.3 |
+| cave-black | 100 % (all discarded) | 6.00 / 1.42 / 1.42 | 6.16 / 4.09 / 4.09 | 6.11 / 2.48 / 2.48 | 6.98 / 3.54 / 3.5 | 4.6, 4.9 |
+
+- **Classic** is CPU-bound: the GPU is 67-81 % busy, and the frame is 6.0-6.5 ms with or without the statics. Its
+  hidden land costs GPU time but no frame time.
+- **Enhanced, KR-like and UOD-Painterly** are GPU-bound (98-99 % busy). The wasted land is 17-49 % of their frame at
+  zoom 1.
+- **A discarded land fragment is not free.** `land_color` computes the screen gradients, the surface normal and the
+  client shade before its NODRAW and z-cut discards (land/main.wesl `land_color`). In cave-black, where all of the
+  land is discarded, the land still costs 40-55 % of a shaded frame's land in Enhanced.
+- **The art overdraws 5 to 15 fragments per pixel it shows.** Every card is drawn by three materials (opaque, shadow,
+  transparent) over all its texels. In Classic and Enhanced the shadow material culls non-casters in its vertex stage
+  and discards casters in its fragment stage, because projected shadows are off.
+
+## Data never seen
+
+**Streaming.**
+- The follow view keeps a pad of 64 tiles past the footprint at chunk scale 1 and 2
+  (`render/view/footprint.rs:57`, `chunk_edge_pad_tiles`). The pad dates from the 8-tile chunks.
+- With 32-tile chunks at zoom 1 that is 49 chunks: 50,176 tiles, 25.6 times the 1,963 on screen.
+- [wide_z_range_cost.md](wide_z_range_cost.md#streaming-footprint) finds that an i8 map needs at most 37 tiles of pad
+  (its worst-case height reach), and proposes a pad that follows the player's z.
+
+**Land.** Bevy frustum-culls the land per chunk:
+- 15 of the 49 chunks are drawn;
+- 13 % of their triangles reach the screen (30,720 in, 4,059 out of the clipper).
+
+**Statics.** Every static batch is spawned with `NoFrustumCulling` (`render/statics/statics_draw.rs`):
+- every static of the 49 chunks is drawn, three times (opaque, shadow, transparent);
+- at zoom 1 in the city, 73,618 opaque static triangles go in and 4,810 come out: 93.5 % off screen (93-96 %
+  across the scenes);
+- the vertex cost of that is small at zoom 1: the static vertex shader runs 150 k times in the opaque pass and 299 k
+  times in the transparent one (shadow and transparent);
+- at zoom 50 it is 11.3 M and 22.6 M, and 76 % of the triangles are off screen.
+
+**Pages of cut statics.** `bind_chunk_pages` (`render/statics/statics_collect.rs:1721`) binds all of a chunk's art
+pages, also those of statics the z-cut hides. `StaticCut::hides` drops those statics only when the instances are
+assembled. So with the player indoors, a house's upper floors and roof keep their pages resident. Their memory is not
+measured here.
+
+**Uploads and collection.**
+- At rest, `sys_collect_visible_statics` costs 100-135 µs per frame and uploads nothing.
+- A teleport at zoom 1 costs 0.03-0.1 s of collect time and uploads 8-38 MB.
+- Switching to the zoom 50 view costs 5.6-7.7 s of collect time and uploads 5.5-5.7 GB, in 29-62 uploads of whole
+  buffers.
+- Going back to zoom 1 costs 0.4 s and 400 MB.
+- Walking north at zoom 1, the collect costs 148 µs a frame, at most 1 ms, and uploads 61 MB in 20 s (74 uploads).
+  [5](#5-a-smaller-streaming-pad) measures how much of that the pad causes.
+
+## Options
+
+The frame and GPU times per scene and style are in the tables under each option. A cell reads "baseline → option
+(change, %)".
+
+### 1. Opaque statics before the land
+
+**What it changes.**
+- The opaque statics (and the ground's opaque art) move to Bevy's opaque phase, and the land moves to the
+  alpha-mask phase, which draws after it.
+- The land's depth test becomes `Greater`, so a land fragment at exactly a static's depth still loses the tie, as it
+  does today when it draws first.
+- The land's vertex stage writes a bound of its fragments' depth: the nearest of the 3x3 cells around the vertex, at
+  the land priority.
+- Its fragment entry declares `@early_depth_test(less_equal)`: the depth it writes is never nearer than that bound.
+  The GPU then rejects a land fragment behind a static before shading it, and the final depth and colour are the
+  same as today's.
+
+Conservative depth was tried before and gained nothing
+([DEPTH_SCALE_AND_KR_CLIENT.md](../dev_wiki/rendering/DEPTH_SCALE_AND_KR_CLIENT.md)). That was because the land drew
+first, with nothing in front of it to reject against. It is the reordering that makes the declaration pay.
+
+The frame time (GPU time for Classic):
+
+| Scene | Classic (GPU) | Enhanced | KR-like |
+|---|---|---|---|
+| city-britain | 4.61 → 3.61 (-1.00, -22 %) | 13.43 → 9.74 (-3.69, -27 %) | 18.97 → 15.82 (-3.15, -17 %) |
+| yew-forest | 3.48 → 3.47 (-0.01, -0 %) | 10.74 → 9.79 (-0.95, -9 %) | 15.00 → 14.07 (-0.93, -6 %) |
+| deceit-dungeon | 3.63 → 3.14 (-0.49, -13 %) | 9.01 → 8.01 (-0.99, -11 %) | 10.11 → 9.22 (-0.89, -9 %) |
+| britain-house-zcut | 4.13 → 3.76 (-0.37, -9 %) | 12.83 → 10.27 (-2.56, -20 %) | 15.61 → 12.99 (-2.62, -17 %) |
+| land-mountains | 4.04 → 3.47 (-0.58, -14 %) | 12.24 → 10.27 (-1.97, -16 %) | 14.30 → 12.52 (-1.77, -12 %) |
+| trammel-overview | 55.76 → 57.92 (+2.16, +4 %) | 81.56 → 81.34 (-0.22, -0 %) | 84.72 → 83.29 (-1.43, -2 %) |
+| cave-black | 1.78 → 1.61 (-0.18, -10 %) | 6.16 → 6.16 (-0.00, -0 %) | 6.11 → 6.31 (+0.20, +3 %) |
+
+**UOD-Painterly** was timed only with 3 ([1+3](#13-together)). There its opaque pass, which holds the land, took
+7.6 ms less in the city, against 0.16 ms for 3's share of that pass in the other styles.
+
+The gain follows the hidden land:
+- it recovers 35-70 % of the "wasted" column above, most in the city;
+- what is left is land under blended texels and card edges, which must be shaded, plus the bound's slack.
+- In cave-black Enhanced, the GPU time falls 0.5 ms, but the frame was already at the CPU's 6.2 ms.
+
+**Pixel identity.** Every capture in Classic, Enhanced and KR-like is identical (UOD-Painterly through 1+3), with one
+exception: the black cave's mouth (0.37-0.48 % of cave-black, up to 17 levels).
+- The cause: the cave mouth veil and its backdrop are blended copies of the land's material
+  (`render/terrain/cave_mouth_veil.rs`). The veil draws at the land's own depth, and the prototype's `Greater`
+  reached its pipeline too, so the veil failed against the depth the land had just written.
+- The fix: an implementation sets `Greater` only on the land's own pipeline, not on blended copies. That is the
+  material's alpha mode, which the pipeline key already carries.
+- The fix was not re-timed. The veil draws only at a cave mouth.
+
+**Risks.**
+- **The bound holds for the full-detail mesh only.** It is exact when each quad is one cell. The coarse meshes of the
+  far zooms span several cells per triangle: there the bound must cover the triangle's span (the vertex knows the LOD
+  step), or the entry must drop the declaration. The zoom 50 captures were identical, but that view is not a proof.
+- **Only part of the space was tested.** The perspective camera, night (the light scene pass reads the depth after
+  the opaque pass) and the free camera were not timed or compared. Their final depth buffer is the same by
+  construction: the same ties, the same values.
+- **Bevy's mask phase** sorts front to back and adds no shader definitions the land reads. The prepass is not used
+  for the land.
+
+**Size.**
+- Rust: the land material's alpha mode, the statics' and ground's alpha modes, and the land pipeline's compare
+  function (about 15 lines).
+- WGSL: the vertex bound (9 atlas reads per vertex) and the entry attribute (about 15 lines).
+- It keeps land-regs' rules: nothing in the pass loop changes.
+
+### 2. No shadow batches when nothing casts a shadow
+
+`sys_sync_static_sprite_shadow_entities` spawns one shadow entity per sprite batch, whatever the style.
+
+**Where the batch draws nothing.** In Classic and Enhanced every factory preset has
+`enable_art_projected_shadows = 0` and no client shadows, so the shadow material draws nothing:
+- its vertex stage collapses every non-caster to `SHADOW_CULLED_POSITION`;
+- its fragment stage discards every caster's fragment (art/main.wesl, `PASS_MODE_SHADOW`).
+
+**Where it draws.** KR-like draws the client's shadows through the same batch (`PASS_MODE_CLIENT_SHADOW`), and
+UOD-Painterly has projected shadows on (`enable_art_projected_shadows = 1`).
+- The prototype skipped the batch in UOD-Painterly too, and its tree shadows vanished: 1-6 % of each scene.
+- So the condition is: no client shadows, and projected shadows off or at zero strength. These are the same tests the
+  fragment stage makes, plus `shadow_pass_mode`.
+
+| Scene | Classic | Enhanced |
+|---|---|---|
+| city-britain | 6.53 → 6.46 (-0.07, -1 %) | 13.43 → 13.22 (-0.21, -2 %) |
+| yew-forest | 6.46 → 6.33 (-0.13, -2 %) | 10.74 → 10.60 (-0.14, -1 %) |
+| deceit-dungeon | 6.29 → 6.21 (-0.08, -1 %) | 9.01 → 9.00 (-0.00, -0 %) |
+| britain-house-zcut | 6.41 → 6.48 (+0.08, +1 %) | 12.83 → 12.77 (-0.06, -0 %) |
+| land-mountains | 6.52 → 6.26 (-0.26, -4 %) | 12.24 → 12.16 (-0.07, -1 %) |
+| trammel-overview | 66.95 → 50.37 (-16.57, -25 %) | 81.56 → 74.77 (-6.80, -8 %) |
+| cave-black | 6.00 → 6.13 (+0.13, +2 %) | 6.16 → 6.07 (-0.08, -1 %) |
+| ter-mur-hall | 6.31 → 6.18 (-0.13, -2 %) | 11.70 → 11.88 (+0.18, +2 %) |
+
+- At zoom 1 it saves 0.1-0.4 ms of GPU time (0.4-1.4 M fragments discarded, 0.02-0.15 M vertices), which is about
+  noise in the frame.
+- At zoom 50 it halves the transparent pass's vertex work (22.6 M to 11.3 M in Classic): 15 ms of GPU time in Classic,
+  11 ms in Enhanced.
+- **Pixel identity:** exact (maximum difference 0) in every Classic and Enhanced scene.
+- **Risk:** the shadow entities must come back when a user turns projected shadows on in a style's shader settings,
+  or switches to KR-like or UOD-Painterly. The sync already re-runs on a batch signature; the shadow switch has to
+  enter it.
+
+### 3. Art depth from the vertex and a strict transparent test
+
+The art writes its depth in the fragment shader, though in the orthographic view it is constant per card
+(`shade_fragment` sets `out.depth = view_z_depth(in.logical_view_z)`). That forces late depth testing, so a card
+behind another card's opaque texels is shaded before it is rejected.
+
+The prototype:
+- writes that depth from the vertex stage instead, for the sprites and the ground's art (not the mobiles, the shadow
+  passes, or the client shadow);
+- sets the blended pipelines' test to `Greater`. The transparent pass then also rejects, before shading, its card's
+  own opaque texels, which the opaque pass wrote at the same depth.
+
+| Scene | Classic | Enhanced | KR-like |
+|---|---|---|---|
+| city-britain | 6.53 → 6.44 (-0.09, -1 %) | 13.43 → 12.74 (-0.69, -5 %) | 18.97 → 15.43 (-3.54, -19 %) |
+| yew-forest | 6.46 → 6.29 (-0.17, -3 %) | 10.74 → 10.57 (-0.17, -2 %) | 15.00 → 13.67 (-1.33, -9 %) |
+| deceit-dungeon | 6.29 → 6.11 (-0.19, -3 %) | 9.01 → 8.96 (-0.05, -1 %) | 10.11 → 8.93 (-1.18, -12 %) |
+| britain-house-zcut | 6.41 → 6.49 (+0.09, +1 %) | 12.83 → 12.52 (-0.31, -2 %) | 15.61 → 14.25 (-1.36, -9 %) |
+| land-mountains | 6.52 → 6.36 (-0.16, -2 %) | 12.24 → 11.75 (-0.49, -4 %) | 14.30 → 13.08 (-1.21, -8 %) |
+| trammel-overview | 66.95 → 64.42 (-2.53, -4 %) | 81.56 → 81.88 (+0.31, +0 %) | 84.72 → 82.22 (-2.49, -3 %) |
+| cave-black | 6.00 → 6.12 (+0.12, +2 %) | 6.16 → 6.16 (+0.00, +0 %) | 6.11 → 6.55 (+0.44, +7 %) |
+
+- The transparent pass's fragments fall by 60-75 % in every style (city: 6.99 M to 2.04 M in Classic).
+- That matters in KR-like, whose transparent pass costs 1.5-4.3 ms. It does little in Enhanced and Classic, whose
+  art fragments are cheap.
+
+**Pixel identity: no.**
+- **The water foam.** In land-mountains, 0.43 % of the pixels change (up to 66 levels) in Enhanced, KR-like and
+  UOD-Painterly: the light foam lines on the water vanish. The foam statics (0x1796-0x17B2, 0x346E-0x34D2) are
+  blended flat art that lies exactly at the land's depth. `GreaterEqual` lets them draw over the land; `Greater`
+  does not.
+- **The far zoom.** At zoom 50, 40-70 pixels differ (up to 177 levels).
+- The other scenes are identical.
+
+**Fixes, each with a cost.**
+- Draw the blended flat statics that can lie at the land's depth in batches of their own with `GreaterEqual`: one
+  more transparent pipeline, and a batch split by class.
+- Or lift them by one depth step: a depth change, which needs the user's confirmation and its own validation.
+
+**Other limits.**
+- **The perspective camera's wall caps** move their depth per fragment (`perspective_cap_row_shift`). They need the
+  fragment depth: a variant per camera mode, or the conservative declaration of 1 instead of a vertex depth.
+- **The mobiles** keep their per-fragment ground and ceiling depth: no change there.
+
+**Pipelines.** A colour-only art entry next to the current one: one variant per art pipeline that takes it. Plus the
+foam pipeline.
+
+### 1+3 together
+
+| Scene | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| city-britain | 6.53 → 6.42 (-0.10, -2 %) | 13.43 → 9.13 (-4.30, -32 %) | 18.97 → 12.17 (-6.80, -36 %) | 28.27 → 23.17 (-5.10, -18 %) |
+| yew-forest | 6.46 → 6.30 (-0.16, -2 %) | 10.74 → 9.59 (-1.15, -11 %) | 15.00 → 13.05 (-1.95, -13 %) | 21.05 → 18.60 (-2.45, -12 %) |
+| deceit-dungeon | 6.29 → 6.06 (-0.23, -4 %) | 9.01 → 7.85 (-1.16, -13 %) | 10.11 → 8.37 (-1.74, -17 %) | 18.26 → 16.00 (-2.26, -12 %) |
+| britain-house-zcut | 6.41 → 6.40 (-0.00, -0 %) | 12.83 → 9.99 (-2.84, -22 %) | 15.61 → 11.77 (-3.84, -25 %) | 26.31 → 21.07 (-5.23, -20 %) |
+| land-mountains | 6.52 → 6.35 (-0.17, -3 %) | 12.24 → 9.90 (-2.34, -19 %) | 14.30 → 11.69 (-2.61, -18 %) | 24.35 → 20.31 (-4.04, -17 %) |
+| trammel-overview | 66.95 → 64.25 (-2.70, -4 %) | 81.56 → 80.95 (-0.62, -1 %) | 84.72 → 81.49 (-3.23, -4 %) | 87.10 → 83.33 (-3.77, -4 %) |
+| cave-black | 6.00 → 6.06 (+0.06, +1 %) | 6.16 → 6.26 (+0.10, +2 %) | 6.11 → 6.61 (+0.50, +8 %) | 6.98 → 6.31 (-0.67, -10 %) |
+| ter-mur-hall | 6.31 → 6.29 (-0.02, -0 %) | 11.70 → 9.72 (-1.98, -17 %) | 17.25 → 14.96 (-2.29, -13 %) | 23.67 → 22.53 (-1.14, -5 %) |
+
+- The gains add up: in the city, Enhanced 3.69 + 0.69 = 4.38 against 4.30 measured; KR-like 3.15 + 3.54 = 6.69
+  against 6.80.
+- In UOD-Painterly the city's GPU time falls 8.5 ms (31 %). The frame falls 5.1 ms, because the frame is then no
+  longer bound by the passes measured alone.
+- Pixel identity: that of 1 and 3 together. UOD-Painterly is identical but for the same three places: the foam, the
+  cave veil and the far zoom's few pixels.
+
+### 4. Static batches frustum-culled
+
+The prototype removes `NoFrustumCulling` from the static batch entities and gives each the box of its chunk, padded
+8 tiles on each side, from world Y -16 to 32. Bevy then skips a batch whose box is outside the view.
+
+| Scene | Classic | Classic (GPU) | KR-like |
+|---|---|---|---|
+| city-britain | 6.53 → 6.41 (-0.12, -2 %) | 4.61 → 4.16 (-0.45, -10 %) | 18.97 → 18.77 (-0.20, -1 %) |
+| yew-forest | 6.46 → 6.22 (-0.24, -4 %) | 3.48 → 3.31 (-0.18, -5 %) | 15.00 → 14.94 (-0.06, -0 %) |
+| deceit-dungeon | 6.29 → 6.11 (-0.18, -3 %) | 3.63 → 3.93 (+0.31, +8 %) | 10.11 → 10.08 (-0.03, -0 %) |
+| britain-house-zcut | 6.41 → 6.35 (-0.06, -1 %) | 4.13 → 3.63 (-0.50, -12 %) | 15.61 → 15.49 (-0.12, -1 %) |
+| land-mountains | 6.52 → 6.24 (-0.28, -4 %) | 4.04 → 3.46 (-0.59, -15 %) | 14.30 → 14.31 (+0.01, +0 %) |
+| trammel-overview | 66.95 → 46.61 (-20.34, -30 %) | 55.76 → 37.66 (-18.10, -32 %) | 84.72 → 71.41 (-13.31, -16 %) |
+| cave-black | 6.00 → 6.20 (+0.20, +3 %) | 1.78 → 1.93 (+0.15, +8 %) | 6.11 → 6.21 (+0.10, +2 %) |
+
+- **At zoom 1** the statics' vertex work halves: in the city, 0.19 to 0.10 M vertices in the opaque pass and 0.29 to
+  0.12 M in the transparent one. The fragments do not change, since a culled batch had none on screen. The frame
+  changes within the noise in KR-like and falls 0.1-0.3 ms in Classic.
+- **At zoom 50** the statics' vertices fall from 11.3 to 6.8 M (opaque) and from 22.6 to 13.6 M (transparent). That
+  is 18 ms of GPU time in both styles.
+- **2 and 4 overlap at the far zoom.** Both cut the transparent pass's vertices in Classic, and they were not timed
+  together: their sum (16.6 + 20.3 ms) overstates what both give.
+- **Pixel identity:** exact in Classic and KR-like. Three KR-like scenes have scattered pixels off by 1 level, the
+  launch noise described under [Method](#method).
+
+**Risks.**
+- **The box must hold everything the batch draws.**
+  - The prototype's box is fixed. Its 8 tiles of pad cover cards wider than their tile and the shadows. Its Y range
+    covers i8 heights (±11.6 world units at 4/44 per z unit) plus the tallest card (591 px, 13.4 world units).
+  - A box that is too small drops visible statics at the screen's edges. The captures show none, but that is not a
+    proof.
+  - An implementation takes the box from the batch's own data: the chunk's lowest and highest z, the tallest card,
+    and the longest shadow (KR-like's client shadows, UOD-Painterly's projected ones). With
+    [10-bit z](wide_z_range_cost.md) the fixed Y range does not hold.
+- **Only the follow camera was tested.** The perspective and free cameras cull against their own frustum and were
+  not compared.
+
+**Pipelines:** none. **Size:** small, about 30 lines. The box comes from the collect, which already knows each
+chunk's statics.
+
+### 5. A smaller streaming pad
+
+The prototype overrides `chunk_edge_pad_tiles` with a fixed pad. Three walks in KR-like at zoom 1: 20 s north from
+walk-field, about 410 tiles, from open field into trees.
+
+| Pad (tiles) | Live chunks | Collect over the walk | Collect per frame | Longest collect | Uploaded | Walk frame ms (median, p95) | Frames over 33 ms |
+|---|---|---|---|---|---|---|---|
+| 64 (dev) | 56 | 0.24 s | 148 µs | 1.03 ms | 61 MB in 74 | 13.84, 20.16 | 21 |
+| 32 | 30 | 0.18 s | 111 µs | 0.62 ms | 34 MB in 78 | 13.81, 19.78 | 21 |
+| 16 | 16 | 0.14 s | 88 µs | 0.40 ms | 16 MB in 68 | 13.15, 18.98 | 17 |
+
+- **The frame time does not change.** At rest the three pads give 9.8 ms. While walking, the frame follows the
+  scenery: the land and the trees on the route double the opaque fragments, whatever the pad.
+- **What the pad costs** is CPU and memory, not frame time. From 64 to 16 tiles:
+  - the collect falls by 60 µs a frame;
+  - the uploads fall from 61 to 16 MB over the walk;
+  - the resident chunks fall from 56 to 16. Their memory was not measured.
+- **The risk is gaps at the screen's edge.** An i8 map needs up to 37 tiles of pad for its tallest terrain and
+  statics ([wide_z_range_cost.md](wide_z_range_cost.md#streaming-footprint)), so 32 and 16 are below the worst case.
+  The walks took no captures, so they do not show whether a gap appeared. At pad 32, one sample in 40 saw 6 land
+  chunks unbuilt.
+- **The better form** is the pad that follows the player's z, which wide_z_range_cost.md proposes. That work owns the
+  pad; this note adds only its cost.
+
+### 6. Opaque statics front to back
+
+A batch's instances are in painter's order, back to front, and its opaque pass draws them in that order. The
+prototype gives the opaque batches a mesh that reads them in reverse, front first. A card behind an opaque texel
+drawn before it is then rejected before shading.
+
+This pays only with 3. Without it, the art writes its depth in the fragment shader, so the GPU tests late and order
+saves nothing. It was timed in KR-like on top of 3.
+
+| Scene | KR-like, 3 → 3 + 6 | GPU |
+|---|---|---|
+| city-britain | 15.43 → 14.92 (-0.51, -3 %) | 14.58 → 13.96 (-0.61, -4 %) |
+| yew-forest | 13.67 → 13.49 (-0.17, -1 %) | 12.53 → 12.44 (-0.09, -1 %) |
+| deceit-dungeon | 8.93 → 8.85 (-0.08, -1 %) | 8.08 → 8.03 (-0.05, -1 %) |
+| britain-house-zcut | 14.25 → 14.32 (+0.07, +0 %) | 13.34 → 13.32 (-0.02, -0 %) |
+| land-mountains | 13.08 → 13.06 (-0.02, -0 %) | 12.14 → 12.12 (-0.02, -0 %) |
+| trammel-overview | 82.22 → 84.74 (+2.51, +3 %) | 82.41 → 83.19 (+0.77, +1 %) |
+| cave-black | 6.55 → 6.25 (-0.30, -5 %) | 3.49 → 4.38 (+0.89, +26 %) |
+
+- **The city is the only gain.** Its opaque fragments fall 13 % (5.47 to 4.75 M), and the opaque pass falls 0.6 ms.
+  Elsewhere the change is within the noise.
+- **Pixel identity:** identical to 3 (at most 2 levels).
+- **Pipelines:** none. A second batch mesh per size, or the opaque batches' instances in reverse.
+- It does not change 1. The land is rejected against the statics' final depth, whatever order they drew in.
+
+### 7. Early discard at the top of the land shader
+
+The NODRAW and z-cut discards moved to the fragment entry's top, before the gradients, normal and shade that
+`land_color` computes today. No new pipeline.
+
+| Scene | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| city-britain | 6.53 → 6.44 (-0.09, -1 %) | 13.43 → 13.80 (+0.37, +3 %) | 18.97 → 19.43 (+0.46, +2 %) | 28.27 → 28.50 (+0.23, +1 %) |
+| deceit-dungeon | 6.29 → 6.09 (-0.21, -3 %) | 9.01 → 9.47 (+0.46, +5 %) | 10.11 → 10.52 (+0.40, +4 %) | 18.26 → 18.57 (+0.31, +2 %) |
+| britain-house-zcut | 6.41 → 6.38 (-0.03, -0 %) | 12.83 → 13.41 (+0.58, +5 %) | 15.61 → 16.03 (+0.42, +3 %) | 26.31 → 26.65 (+0.34, +1 %) |
+| cave-black | 6.00 → 5.93 (-0.07, -1 %) | 6.16 → 6.01 (-0.15, -2 %) | 6.11 → 6.41 (+0.30, +5 %) | 6.98 → 6.21 (-0.77, -11 %) |
+
+- **Where it gains:** only where whole areas of land are discarded. In cave-black the GPU time falls from 4.90 to
+  2.26 ms in Enhanced, 4.13 to 3.46 in KR-like and 6.34 to 3.53 in UOD-Painterly. Only UOD-Painterly is GPU-bound
+  there, so only its frame falls (0.8 ms).
+- **Where it costs:** everywhere else, 0.3-0.6 ms (2-5 %). The two extra metadata and height reads run for every
+  fragment, and the house scene's z-cut removes too little land to pay for them.
+- **Pixel identity:** identical in all four styles.
+- 1 does not take this gain. Nothing covers the black cave's discarded land, so there is nothing to reject it
+  against. But the frame gains only in UOD-Painterly's black caves, and it pays in every other scene.
+
+## Rejected
+
+- **A depth prepass** (Bevy's `DepthPrepass`, or a custom pass of the statics' opaque texels).
+  - It draws every static a fourth time, with its alpha test, before the main passes.
+  - 1 gets the same rejection with the statics' own opaque pass, at no extra pass.
+- **The land's vertex depth instead of the conservative bound** (land writes no fragment depth).
+  - It gives the GPU an exact early test, but the land's depth is per cell (the cell's average z, ClassicUO's
+    `Land.AverageZ`), not linear across a triangle that spans two cells' corners.
+  - Not pixel-identical by construction: it changes 0.5-1.6 % of the pixels, by up to 216 levels.
+  - Timed for reference, with 1's ordering. It gains 1.3-4.5 ms, against 0.9-3.7 ms for 1's bound.
+
+    | Scene | Enhanced | KR-like |
+    |---|---|---|
+    | city-britain | -4.54 (bound -3.69) | -3.94 (bound -3.15) |
+    | yew-forest | -1.45 (bound -0.95) | -1.27 (bound -0.93) |
+    | land-mountains | -3.27 (bound -1.97) | -3.02 (bound -1.77) |
+
+  - So the bound's slack costs 0.3-1.3 ms. A tighter bound could recover part of that, for example over fewer cells
+    than the 3x3 the prototype reads, or at the vertex's own position. Each would need its own proof that no
+    fragment writes a nearer depth.
+- **A CPU proof of the land cells statics cover.**
+  - A floor or a roof covers a cell only at some z, shifted by its height, cut by the z-view, lifted in caves, and
+    different per style (KR-like's client filter).
+  - The proof would duplicate the depth test on the CPU and be stale on every change. 1 does it per pixel on the GPU.
+
+## Prototype code
+
+The load-bearing parts, against 11a11c9f.
+
+**1. The land's depth bound** (land/main.wesl `vertex`, after `out.position`). The nearest land depth any fragment of
+the cells around the vertex can write:
+
+```wgsl
+var zmax = atlas_read_z(wx, wz);
+for (var dz = -1; dz <= 1; dz++) {
+  for (var dx = -1; dx <= 1; dx++) {
+    zmax = max(zmax, atlas_read_z(wx + dx, wz + dz));
+  }
+}
+let bound = logical_view_z(vec2<f32>(f32(wx) + 1.0, f32(wz) + 1.0),
+  priority_logical_height(f32(zmax) + LAND_PRIORITY_Z_OFFSET, 1.0)) + land_view_z_lift;
+out.position.z = view_z_depth(bound) * out.position.w;
+```
+
+**1. The fragment entry.** Reverse-Z: `less_equal` promises that the depth written is never nearer than the
+position's:
+
+```wgsl
+@fragment @early_depth_test(less_equal)
+fn fragment(in: LandVertexOutput) -> LandFragmentOutput { ... }
+```
+
+**1. The phases and the land's test** (render/assets/land.rs, render/statics/statics_draw.rs,
+render/terrain/mesh_material.rs `specialize`):
+
+```rust
+// The land material: drawn after the opaque statics.
+alpha_mode: AlphaMode::Mask(0.5),
+// The statics' opaque material and the ground's: drawn first.
+alpha_mode: AlphaMode::Opaque,
+// LandMaterialExtension::specialize, for the land's own pipeline only (not the veil's blended copies):
+depth_stencil.depth_compare = Some(CompareFunction::Greater);
+```
+
+**2. The shadow batches** (render/statics/statics_draw.rs, `sys_sync_static_sprite_shadow_entities`). The prototype
+returned early unconditionally; an implementation tests the active preset (no client shadows, projected shadows off
+or at zero strength) and despawns the existing shadow entities when it turns false:
+
+```rust
+if std::env::var_os("HP_NO_SHADOW_BATCH").is_some() {
+    return;
+}
+```
+
+**3. The art's vertex depth and the strict blended test** (art/main.wesl `vertex`, ArtSpriteMaterialExtension
+`specialize`):
+
+```wgsl
+out.position.z = view_z_depth(out.logical_view_z) * out.position.w;
+```
+
+```rust
+if !depth_stencil.depth_write_enabled.unwrap_or(true) {
+    depth_stencil.depth_compare = Some(CompareFunction::Greater);
+}
+```
+
+**4. The batch box** (render/statics/statics_draw.rs, on each batch entity spawned). The prototype's fixed box; an
+implementation derives it from the chunk's z range, its tallest card and its longest shadow:
+
+```rust
+entity.remove::<NoFrustumCulling>().insert((
+    NoAutoAabb,
+    Aabb::from_min_max(
+        Vec3::new(x0 - HP_CULL_PAD_TILES, HP_CULL_MIN_Y, z0 - HP_CULL_PAD_TILES),
+        Vec3::new(x0 + span + HP_CULL_PAD_TILES, HP_CULL_MAX_Y, z0 + span + HP_CULL_PAD_TILES),
+    ),
+));
+```
+
+**6. Front to back** (`ArtBatchMeshes`, for the opaque batches only). The batch mesh's per-quad instance index,
+reversed:
+
+```rust
+let reversed: Vec<[f32; 2]> = (0..count).flat_map(|local| [[(count - 1 - local) as f32, 0.0]; 4]).collect();
+mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, reversed);
+```
+
+**7. The early discard** (land/main.wesl `fragment`, after the backdrop's return):
+
+```wgsl
+let tile = atlas_read_meta(cell.x, cell.y);
+if (tile.texture_size == LAND_SOURCE_NODRAW) { discard; }
+if ((tile.terrain_flags & TERRAIN_FLAG_PLAYER_CAVE) == 0u && f32(atlas_read_z(cell.x, cell.y)) > scene.land_max_z) {
+  discard;
+}
+```
+
+## Open questions
+
+1. **The water foam (option 3).** Blended flat statics lying at the land's depth need `GreaterEqual`. Which fix?
+   - their own batch and pipeline (one more pipeline, pixel-identical);
+   - a one-step depth lift (no pipeline, a depth change to validate);
+   - or keep option 3 out, and take 1 and 2 only.
+2. **The far zooms (option 1).** Should the coarse land meshes compute the bound over their LOD span, or draw without
+   the declaration? The first keeps one pipeline; the second needs the entry without the attribute, which is a
+   variant.
+3. **Night and the perspective camera.** Neither was timed or compared here. Should the implementation's validation
+   add them to the regression fixtures?
