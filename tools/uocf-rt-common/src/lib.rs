@@ -2,11 +2,100 @@
 
 use std::ffi::{c_int, c_void};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use udd_conv::CompressionFlag;
+use udd_conv::{cc_gumps::CcGumpsOptions, classic_patches::ClassicPatchOptions, ec_gumps::EcGumpsOptions};
 use udd_conv::effects_ec::{EffectsEcPackOptions, pack_effects_ec};
-use uot_tool_launcher::common::{Bytes, JOB_FAILED, JOB_OK, JobMessage, LogMessage, PackEffectsV1};
+use udd_conv::{mobile_anim_cc::MobileAnimCcAtlasOptions, mobile_anim_ec::MobileAnimEcAtlasOptions};
+use udd_conv::runtime_jobs::{self, Progress, ProgressEvent, Request};
+use uot_tool_launcher::common::{
+    Bytes, CLASSIC_GUMPS, CLASSIC_MOBILES, ENHANCED_GUMPS, ENHANCED_MOBILES, JOB_CANCELLED, JOB_FAILED, JOB_OK,
+    JobMessage, LogMessage, PackEffectsV1, PackJobV1,
+};
+
+/// Runs a shared packing job. Returns `JOB_CANCELLED` on cooperative cancellation before package assembly.
+///
+/// # Safety
+/// All request views must remain valid through the synchronous call. The progress and cancellation callbacks
+/// must be safe to invoke concurrently. The logging callback must remain callable for the process lifetime.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uocf_rt_pack_job_v1(request: *const PackJobV1) -> c_int {
+    let request = unsafe { &*request };
+    install_forwarding_logger(request.log_message, request.log_level);
+    let callbacks = PackCallbacks(request);
+    let report = |event| callbacks.report(event);
+    let cancelled = || callbacks.cancelled();
+    let progress = Progress { report: request.progress.is_some().then_some(&report), cancelled: &cancelled };
+    let data = unsafe { request.data.read() };
+    let result = match request.kind {
+        CLASSIC_GUMPS => run_job(data, |job: Request<(ClassicPatchOptions, CcGumpsOptions)>| {
+            udd_conv::cc_gumps::convert_gumps_to_uddp_from_sources_with_control(
+                &job.sources, &job.output, &job.options.0, &job.options.1,
+                |event| progress.payload(event), |event| progress.package(event), progress.cancelled,
+            )
+        }),
+        ENHANCED_GUMPS => run_job(data, |job: Request<EcGumpsOptions>| {
+            udd_conv::ec_gumps::convert_ec_gumps_to_uddp_from_sources_with_control(
+                &job.sources, &job.output, &job.options,
+                |event| progress.payload(event), |event| progress.package(event), progress.cancelled,
+            )
+        }),
+        CLASSIC_MOBILES => run_job(data, |job: Request<MobileAnimCcAtlasOptions>| {
+            udd_conv::mobile_anim_cc::convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_control(
+                &job.sources, &job.output, &job.options,
+                |event| progress.payload(event), |event| progress.package(event), progress.cancelled,
+            )
+        }),
+        ENHANCED_MOBILES => run_job(data, |job: Request<MobileAnimEcAtlasOptions>| {
+            udd_conv::mobile_anim_ec::convert_animationframe_uop_to_mobile_anim_ec_uddp_from_sources_with_control(
+                &job.sources, &job.output, &job.options,
+                |event| progress.payload(event), |event| progress.package(event), progress.cancelled,
+            )
+        }),
+        _ => Err(color_eyre::eyre::eyre!("unknown pack job {}", request.kind)),
+    };
+    let (status, message) = match result {
+        Ok(bytes) => (JOB_OK, bytes),
+        Err(error) if error.is::<udd_conv::package_progress::ConversionCancelled>() => return JOB_CANCELLED,
+        Err(error) => (JOB_FAILED, format!("{error:#}").into_bytes()),
+    };
+    unsafe { (request.result)(request.context, Bytes::from_slice(&message)) };
+    status
+}
+
+fn run_job<T: serde::de::DeserializeOwned, S: serde::Serialize>(
+    data: &[u8], run: impl FnOnce(Request<T>) -> color_eyre::eyre::Result<S>,
+) -> color_eyre::eyre::Result<Vec<u8>> {
+    use udd_conv::atlas::{bc7_rdo_device::set_bc7_rdo_device, bc_encode_device::set_bc_encode_device};
+
+    // Device selection is process-wide in the packers and stays fixed across each job's workers.
+    static PACK_JOB: Mutex<()> = Mutex::new(());
+    let job: Request<T> = runtime_jobs::decode(data)?;
+    let _guard = PACK_JOB.lock().map_err(|_| color_eyre::eyre::eyre!("shared pack job lock poisoned"))?;
+    set_bc_encode_device(job.encode_device);
+    set_bc7_rdo_device(job.rdo_device);
+    runtime_jobs::encode(&run(job)?)
+}
+
+struct PackCallbacks<'a>(&'a PackJobV1);
+
+// The caller guarantees that the borrowed context stays valid and the worker callbacks are thread-safe.
+unsafe impl Sync for PackCallbacks<'_> {}
+
+impl PackCallbacks<'_> {
+    fn report(&self, event: ProgressEvent) {
+        if let Some(send) = self.0.progress {
+            if let Ok(bytes) = runtime_jobs::encode(&event) {
+                unsafe { send(self.0.context, Bytes::from_slice(&bytes)) };
+            }
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        unsafe { (self.0.cancelled)(self.0.context) != 0 }
+    }
+}
 
 /// Runs a complete Enhanced effects pack and returns a borrowed summary or error through `message` before returning.
 ///

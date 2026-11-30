@@ -59,7 +59,7 @@ impl PackageJob {
     }
 
     fn pack(
-        self, settings: &AppSettings, output: &Path, progress: &AssetProgressReporter, pack_effects: EffectsPacker,
+        self, settings: &AppSettings, output: &Path, progress: &AssetProgressReporter, jobs: PackJobs,
     ) -> eyre::Result<()> {
         match self {
             Self::TileMeta => pack_tilemeta(settings, output, progress).map(drop),
@@ -67,38 +67,38 @@ impl PackageJob {
             Self::WorldLights => pack_world_lights(settings, output).map(drop),
             Self::ArtCc => pack_tex_art_cc(settings, output, progress).map(drop),
             Self::LandCc => pack_tex_land_cc(settings, output, progress).map(drop),
-            Self::MobileCc => pack_mobile_anim_cc(settings, output, progress).map(drop),
-            Self::GumpsCc => pack_gumps_cc(settings, output, progress).map(drop),
+            Self::MobileCc => pack_mobile_anim_cc(settings, output, progress, jobs).map(drop),
+            Self::GumpsCc => pack_gumps_cc(settings, output, progress, jobs).map(drop),
             Self::Map(id) => pack_map(settings, output, id).map(drop),
             Self::Statics(id) => pack_statics(settings, output, id).map(drop),
             Self::ArtEc => pack_tex_art_ec(settings, output, progress).map(drop),
             Self::LandEc => pack_tex_land_ec(settings, output, progress).map(drop),
             Self::AuxEc => pack_tex_aux_ec_job(settings, output, &settings.input_uddp_dir.join(Self::TileMeta.file_name()), progress).map(drop),
-            Self::MobileEc => pack_mobile_anim_ec(settings, output, progress).map(drop),
+            Self::MobileEc => pack_mobile_anim_ec(settings, output, progress, jobs).map(drop),
             Self::GumpsEc => {
                 let cc = settings.output_uddp_dir.join(GUMPS_CC_DEFAULT_OUTPUT);
                 let share = ec_gumps_share(settings.gumps_ec_sharing, &cc, cc.is_file());
-                pack_gumps_ec(settings, output, &share, progress).map(drop)
+                pack_gumps_ec(settings, output, &share, progress, jobs).map(drop)
             }
-            Self::EffectsEc => pack_effects_ec_job(settings, output, pack_effects).map(drop),
+            Self::EffectsEc => pack_effects_ec_job(settings, output, jobs).map(drop),
             Self::PaperdollEc => pack_paperdoll_ec_job(settings, output).map(drop),
         }
     }
 
     fn write(
-        self, settings: &AppSettings, output: &Path, progress: &AssetProgressReporter, pack_effects: EffectsPacker,
+        self, settings: &AppSettings, output: &Path, progress: &AssetProgressReporter, jobs: PackJobs,
     ) -> eyre::Result<()> {
         write_through_temp(output, |temp| {
             let pack = || {
-                self.pack(settings, temp, progress, pack_effects)?;
-                progress.panic_if_cancelled();
+                self.pack(settings, temp, progress, jobs)?;
+                progress.check_cancelled()?;
                 // The packer normally reads those records at its own output path. Carry them across staging, over
                 // the stride cache's, then measure the clips neither gave a stride (none for an unmodified client).
                 if matches!(self, Self::MobileCc | Self::MobileEc) {
                     keep_staged_strides(temp, output)?;
-                    progress.panic_if_cancelled();
+                    progress.check_cancelled()?;
                     measure_strides_after_packing(temp, QUICK_STRIDE_MEASUREMENT, progress)?;
-                    progress.panic_if_cancelled();
+                    progress.check_cancelled()?;
                 }
                 Ok(())
             };
@@ -213,7 +213,7 @@ impl UddConvApp {
             self.push_log("Choose an output folder before converting.", LogLevel::Error);
             return;
         }
-        let pack_effects = self.pack_effects;
+        let packers = self.pack_jobs;
         self.spawn_asset_task(AssetPackTask::QuickConvert, "Quick Convert".to_string(), Vec::new(), move |progress| {
             if let Some(ec_dir) = settings.ec_dir.as_deref()
                 && (mode != QuickConvertMode::Metadata || settings.cc_dir.is_some())
@@ -247,13 +247,13 @@ impl UddConvApp {
             };
             let total = jobs.len();
             for (index, job) in jobs.into_iter().enumerate() {
-                progress.panic_if_cancelled();
+                progress.check_cancelled()?;
                 let name = job.file_name();
                 let output = settings.output_uddp_dir.join(&name);
                 format_log::start_file(format_args!("Quick Convert {}/{total}: ", index + 1), &output);
                 progress.set(AssetPackProgressState::Running, index as f32 / total as f32, format!("{}/{total}: {name}", index + 1));
                 package_progress.start();
-                job.write(&settings, &output, &package_progress, pack_effects)
+                job.write(&settings, &output, &package_progress, packers)
                     .map_err(|error| eyre::eyre!("pack {name} after writing {index} of {total} packages: {error:#}"))?;
                 format_log::written_package(&output);
             }

@@ -13,10 +13,10 @@ use uocf::enhanced::textures::{ECImageFormat, TextureFile, TextureItem};
 use uocf::uop_container::package::{LoadMode, UopPackage};
 
 use crate::gump_atlas::{
-    add_gump_atlas_files_with_progress, is_paperdoll_equipment_gump_id, DecodedGump, GumpAtlasOptions,
+    add_gump_atlas_files_with_control, is_paperdoll_equipment_gump_id, DecodedGump, GumpAtlasOptions,
 };
 use crate::package_progress::{
-    build_and_write_package_with_progress, AssetProgressReporter, AssetTaskProgress, AssetTaskProgressStage,
+    build_and_write_package_with_control, check_cancelled, AssetProgressReporter, AssetTaskProgress, AssetTaskProgressStage,
 };
 use crate::page_compression::LOSSLESS_PAGE_COMPRESSION;
 use crate::single_gumps::{
@@ -54,6 +54,7 @@ const ALPHA_BYTE: usize = 3;
 const PURE_BLACK: [u8; RGB_BYTES] = [0; RGB_BYTES];
 const TRANSPARENT_BLACK: [u8; RGBA_BYTES] = [0; RGBA_BYTES];
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct EcGumpsOptions {
     pub max_id: u32,
     /// How single gumps are stored: BC7 when packing lossy (the default), with the gumps in the Classic colour space as
@@ -69,6 +70,7 @@ pub struct EcGumpsOptions {
     /// The `gumps_cc.uddp` to share the Classic twins with (`--share-with`): each single gump it draws the same, and
     /// each paperdoll equipment gump it has at the same size (`shared_classic_paperdoll_gump`), is left out and listed
     /// in the shared Classic gump table, for Dynamapper to draw from the Classic source. `None` packs standalone.
+    #[serde(with = "crate::runtime_jobs::native_path::option")]
     pub share_with: Option<PathBuf>,
 }
 
@@ -135,6 +137,7 @@ fn load_share_source(share_with: &Path, output_path: &Path) -> eyre::Result<Arc<
     Ok(Arc::new(classic))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct EcGumpsBuildSummary {
     pub gump_count: u32,
     pub single_gump_count: u32,
@@ -176,6 +179,21 @@ pub fn convert_ec_gumps_to_uddp_from_sources_with_progress(
     payload_progress: impl Fn(AssetTaskProgress) + Sync,
     package_progress: impl FnMut(udd_container::BuildProgress),
 ) -> eyre::Result<EcGumpsBuildSummary> {
+    convert_ec_gumps_to_uddp_from_sources_with_control(
+        source_dirs, output_path, options, payload_progress, package_progress, &|| false,
+    )
+}
+
+/// Pack Enhanced gumps, with cooperative cancellation until package assembly starts.
+pub fn convert_ec_gumps_to_uddp_from_sources_with_control(
+    source_dirs: &[PathBuf],
+    output_path: &Path,
+    options: &EcGumpsOptions,
+    payload_progress: impl Fn(AssetTaskProgress) + Sync,
+    package_progress: impl FnMut(udd_container::BuildProgress),
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> eyre::Result<EcGumpsBuildSummary> {
+    check_cancelled(is_cancelled)?;
     let payload_progress_reporter = AssetProgressReporter::new(payload_progress);
     let payload_progress = |progress| payload_progress_reporter.report(progress);
     ensure_single_gump_format_for_package(options.single_pixel_format, EC_LOSSY_SINGLE_GUMP_FORMAT, "gumps_ec")?;
@@ -203,6 +221,7 @@ pub fn convert_ec_gumps_to_uddp_from_sources_with_progress(
             shared_with.as_ref(),
             &payload_progress,
             package_progress,
+            is_cancelled,
         )
     } else if let Some(gumpart_dir) = find_ec_gumpart_dir(source_dirs) {
         println!(
@@ -216,6 +235,7 @@ pub fn convert_ec_gumps_to_uddp_from_sources_with_progress(
             shared_with.as_ref(),
             &payload_progress,
             package_progress,
+            is_cancelled,
         )
     } else {
         eyre::bail!(
@@ -254,6 +274,7 @@ fn convert_ec_gumps_from_interface_uop(
     shared_with: Option<&Arc<GumpsPackage>>,
     task_progress: &(impl Fn(AssetTaskProgress) + Sync),
     package_progress: impl FnMut(udd_container::BuildProgress),
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<EcGumpsBuildSummary> {
     let package = UopPackage::load_with_mode(interface_uop, LoadMode::Lazy)
         .wrap_err_with(|| format!("load {}", interface_uop.display()))?;
@@ -286,6 +307,7 @@ fn convert_ec_gumps_from_interface_uop(
             completed: u64::from(gump_id) + 1,
             total: gump_id_count,
         });
+        check_cancelled(is_cancelled)?;
         let Some((format, payload)) = unpack_ec_gump_payload(&package, gump_id)? else {
             continue;
         };
@@ -335,8 +357,9 @@ fn convert_ec_gumps_from_interface_uop(
         }
     }
 
+    check_cancelled(is_cancelled)?;
     let single_summary = single_gumps.finish(&mut builder)?;
-    let atlas_gump_count = add_gump_atlas_files_with_progress(
+    let atlas_gump_count = add_gump_atlas_files_with_control(
         &mut builder,
         atlas_gumps,
         &GumpAtlasOptions {
@@ -344,10 +367,11 @@ fn convert_ec_gumps_from_interface_uop(
             ..GumpAtlasOptions::default()
         },
         task_progress,
+        is_cancelled,
     )?;
     log_shared_classic_paperdoll_gumps(shared_with, paperdoll_shared_classic_count, atlas_gump_count);
     pb.finish_with_message("EC gumps extracted from Interface.uop");
-    build_and_write_package_with_progress(builder, output_path, package_progress)?;
+    build_and_write_package_with_control(builder, output_path, package_progress, is_cancelled)?;
 
     Ok(EcGumpsBuildSummary {
         // A shared gump is left out of the package.
@@ -370,6 +394,7 @@ fn convert_ec_gumps_from_extracted_dir(
     shared_with: Option<&Arc<GumpsPackage>>,
     task_progress: &(impl Fn(AssetTaskProgress) + Sync),
     package_progress: impl FnMut(udd_container::BuildProgress),
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<EcGumpsBuildSummary> {
     let sources = collect_extracted_gumps(gumpart_dir)?;
     let mut builder = UddpBuilder::new(LookupMode::SparseId);
@@ -401,6 +426,7 @@ fn convert_ec_gumps_from_extracted_dir(
             completed: source_index as u64 + 1,
             total: source_count,
         });
+        check_cancelled(is_cancelled)?;
         let payload = match fs::read(&source.path) {
             Ok(payload) => payload,
             Err(error) => {
@@ -456,8 +482,9 @@ fn convert_ec_gumps_from_extracted_dir(
         }
     }
 
+    check_cancelled(is_cancelled)?;
     let single_summary = single_gumps.finish(&mut builder)?;
-    let atlas_gump_count = add_gump_atlas_files_with_progress(
+    let atlas_gump_count = add_gump_atlas_files_with_control(
         &mut builder,
         atlas_gumps,
         &GumpAtlasOptions {
@@ -465,10 +492,11 @@ fn convert_ec_gumps_from_extracted_dir(
             ..GumpAtlasOptions::default()
         },
         task_progress,
+        is_cancelled,
     )?;
     log_shared_classic_paperdoll_gumps(shared_with, paperdoll_shared_classic_count, atlas_gump_count);
     pb.finish_with_message("EC gumps extracted from extracted files");
-    build_and_write_package_with_progress(builder, output_path, package_progress)?;
+    build_and_write_package_with_control(builder, output_path, package_progress, is_cancelled)?;
 
     Ok(EcGumpsBuildSummary {
         // A shared gump is left out of the package.
@@ -1127,9 +1155,6 @@ mod tests {
         fs::remove_dir_all(&dir).expect("remove gumpart dir");
     }
 
-    /// The payload the progress callback panics with to cancel the job.
-    struct Cancelled;
-
     #[test]
     fn progress_reports_every_extracted_gump_then_the_package_build() {
         let dir = synthetic_gumpart_dir("udd-conv-ec-gumps-progress");
@@ -1159,29 +1184,31 @@ mod tests {
         fs::remove_dir_all(&dir).expect("remove gumpart dir");
     }
 
-    /// A job cancelled from its progress callback mid-extraction unwinds before the package file is created.
+    /// A job cancelled during extraction reports cancellation before the package file is created.
     #[test]
     fn cancelling_from_the_progress_callback_leaves_no_package() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         const CANCEL_AFTER_GUMPS: u64 = 2;
         let dir = synthetic_gumpart_dir("udd-conv-ec-gumps-cancel");
         let output = dir.join(GUMPS_EC_DEFAULT_OUTPUT);
+        let cancelled = AtomicBool::new(false);
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            convert_ec_gumps_to_uddp_from_sources_with_progress(
-                &[dir.clone()],
-                &output,
-                &EcGumpsOptions::default(),
-                |progress| {
-                    if progress.stage == AssetTaskProgressStage::Extracting && progress.completed >= CANCEL_AFTER_GUMPS {
-                        std::panic::panic_any(Cancelled);
-                    }
-                },
-                |_| {},
-            )
-        }));
+        let result = convert_ec_gumps_to_uddp_from_sources_with_control(
+            &[dir.clone()],
+            &output,
+            &EcGumpsOptions::default(),
+            |progress| {
+                if progress.stage == AssetTaskProgressStage::Extracting && progress.completed >= CANCEL_AFTER_GUMPS {
+                    cancelled.store(true, Ordering::Relaxed);
+                }
+            },
+            |_| {},
+            &|| cancelled.load(Ordering::Relaxed),
+        );
 
-        let payload = result.err().expect("the job unwinds");
-        assert!(payload.is::<Cancelled>());
+        let error = result.err().expect("the job returns cancellation");
+        assert!(error.is::<crate::package_progress::ConversionCancelled>());
         assert!(!output.exists());
         fs::remove_dir_all(&dir).expect("remove gumpart dir");
     }

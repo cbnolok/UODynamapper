@@ -11,7 +11,7 @@ use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use byteorder::{LittleEndian, WriteBytesExt};
@@ -46,7 +46,7 @@ use crate::bc7_lossy::{condition_page, Bc7LossyLevel, ClipNeighbours, PageClips,
 use crate::bc7::condition::Placement;
 use crate::page_compression::mobile_anim_page_compression;
 use crate::package_progress::{
-    build_and_write_package_with_progress, AssetProgressReporter, AssetTaskProgress,
+    build_and_write_package_with_control, check_cancelled, AssetProgressReporter, AssetTaskProgress,
     AssetTaskProgressStage,
 };
 use crate::rgba_bounds::{count_nonzero_alpha, nonzero_alpha_bounds, RgbaBounds};
@@ -99,7 +99,7 @@ pub(crate) const CLASSIC_ANIMATIONFRAME_FILES: &[&str] = &[
     "animationframe6.uop",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MobileAnimCcBuildSummary {
     pub animation_count: u32,
     pub frame_count: u32,
@@ -114,6 +114,7 @@ pub struct MobileAnimCcBuildSummary {
     pub skipped_animation_count: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct MobileAnimCcAtlasOptions {
     pub atlas_width: u32,
     pub atlas_height: u32,
@@ -132,9 +133,11 @@ pub struct MobileAnimCcAtlasOptions {
     pub upscale_profile: Option<Arc<UpscaleProfile>>,
     /// The MobileFrameFilters.kdl to read; when unset, the copy shipped with the tools
     /// ([`crate::conversion_tables::MOBILE_FRAME_FILTERS_KDL`]).
+    #[serde(with = "crate::runtime_jobs::native_path::option")]
     pub frame_filters_path: Option<PathBuf>,
     /// The stride cache (MobileStrides.tsv) to fill the clips from; when unset, the copy shipped with the tools
     /// ([`crate::conversion_tables::MOBILE_STRIDES_TSV`]).
+    #[serde(with = "crate::runtime_jobs::native_path::option")]
     pub stride_cache_path: Option<PathBuf>,
     /// The 2x frames made ahead of time and packed beside the frames ([`super::mobile_prescale`]); off by default.
     pub prescale: PrescaleOptions,
@@ -376,8 +379,23 @@ pub fn convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_progress(
     out_file: &Path,
     options: &MobileAnimCcAtlasOptions,
     payload_progress: impl Fn(AssetTaskProgress) + Sync,
-    mut package_progress: impl FnMut(udd_container::BuildProgress),
+    package_progress: impl FnMut(udd_container::BuildProgress),
 ) -> eyre::Result<MobileAnimCcBuildSummary> {
+    convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_control(
+        source_dirs, out_file, options, payload_progress, package_progress, &|| false,
+    )
+}
+
+/// Pack the Classic mobile atlas with cooperative cancellation before package assembly starts.
+pub fn convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_control(
+    source_dirs: &[PathBuf],
+    out_file: &Path,
+    options: &MobileAnimCcAtlasOptions,
+    payload_progress: impl Fn(AssetTaskProgress) + Sync,
+    mut package_progress: impl FnMut(udd_container::BuildProgress),
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> eyre::Result<MobileAnimCcBuildSummary> {
+    check_cancelled(is_cancelled)?;
     validate_options(options)?;
     let stride_cache = load_packer_stride_cache(options.stride_cache_path.as_deref())?;
     let payload_progress_reporter = AssetProgressReporter::new(payload_progress);
@@ -408,7 +426,7 @@ pub fn convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_progress(
     });
     let stage_timer = Instant::now();
     let (mut planned_frames, mut animation_records, mut frame_records, skipped_animation_count) =
-        plan_present_animations(&client_dir, &anim_map)?;
+        plan_present_animations(&client_dir, &anim_map, is_cancelled)?;
     stage_timings.plan = stage_timer.elapsed();
     let stage_timer = Instant::now();
     apply_planned_transparent_trim(
@@ -416,16 +434,18 @@ pub fn convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_progress(
         &mut frame_records,
         &anim_map,
         options,
+        is_cancelled,
     )?;
     stage_timings.trim = stage_timer.elapsed();
     let stage_timer = Instant::now();
-    apply_planned_upscale(&mut planned_frames, &mut frame_records, options)?;
+    apply_planned_upscale(&mut planned_frames, &mut frame_records, options, is_cancelled)?;
     stage_timings.upscale = stage_timer.elapsed();
     payload_progress(AssetTaskProgress {
         stage: AssetTaskProgressStage::Extracting,
         completed: 1,
         total: 1,
     });
+    check_cancelled(is_cancelled)?;
     let packed_frame_count = planned_frames.len() as u32;
     let stage_timer = Instant::now();
     let body_resolve_records = build_body_resolve_records(&client_dir)?;
@@ -459,6 +479,7 @@ pub fn convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_progress(
         options,
         clip_neighbours.as_ref(),
         &payload_progress,
+        is_cancelled,
     )?;
     info!(
         "CC mobile animation atlas and texture payload build wrote {} pages in {:.3}s",
@@ -494,7 +515,7 @@ pub fn convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_progress(
 
     let package_timer = Instant::now();
     let previous_strides = super::mobile_strides::strides_before_repack(out_file);
-    build_and_write_package_with_progress(package, out_file, &mut package_progress)?;
+    build_and_write_package_with_control(package, out_file, &mut package_progress, is_cancelled)?;
     super::mobile_strides::keep_repacked_strides(out_file, &client_dir,
         |path| udd_assets::MobileAnimCcPackage::load(path), &previous_strides, &stride_cache)?;
     prescale_package(out_file, out_file, &options.prescale, &PrescaleEncoding { compression: options.compression,
@@ -822,7 +843,9 @@ fn encode_and_add_mobile_anim_page_chunk(
     payload_completed: &AtomicU64,
     rdo_payload_completed: &AtomicU64,
     payload_total: u64,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<MobileAnimEncodeTimings> {
+    check_cancelled(is_cancelled)?;
     let chunk_frames = pages
         .iter()
         .map(|page| page.record.frame_count as u64)
@@ -893,7 +916,9 @@ fn encode_and_add_mobile_anim_page_chunk(
         } else {
             None
         },
+        is_cancelled,
     )?;
+    check_cancelled(is_cancelled)?;
     let register_timer = Instant::now();
     for (page_path, stored_page, width, height) in encoded_pages {
         package.add_owned_file(AddOwnedFileRequest {
@@ -947,6 +972,7 @@ fn encode_mobile_anim_page_chunk(
     options: &MobileAnimCcAtlasOptions,
     pb: Option<&ProgressBar>,
     progress: Option<&(dyn Fn(Bc7ProgressStage, u64) + Sync)>,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<(Vec<(String, Vec<u8>, u32, u32)>, Bc7StageTimings, Duration)> {
     debug_assert!(options.pixel_format == PagePixelFormat::Bc7);
     let encoding = VramTextureEncoding::Bc7(preferred_bc7_encoder_backend());
@@ -958,6 +984,7 @@ fn encode_mobile_anim_page_chunk(
     let encoded = pages
         .par_iter()
         .map(|page| {
+            check_cancelled(is_cancelled)?;
             let extent = ImageExtent::new(page.record.used_width, page.record.used_height)
                 .map_err(|e| eyre::eyre!("{e}"))?;
             let (encoded, timings) = encode_for_vram_with_bc7_rdo_options_and_stage_progress_timed(
@@ -1042,7 +1069,9 @@ fn flush_bc7_progress(pb: Option<&ProgressBar>, pending: &AtomicU64) {
 fn plan_present_animations(
     client_dir: &Path,
     anim_map: &AnimMap,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<(Vec<PlannedMobileAnimFrame>, Vec<MobileAnimCcAnimationRecord>, Vec<MobileAnimCcFrameRecord>, u32)> {
+    check_cancelled(is_cancelled)?;
     let mut planned_frames = Vec::new();
     let mut animation_records = Vec::new();
     let mut frame_records = Vec::new();
@@ -1050,8 +1079,7 @@ fn plan_present_animations(
 
     let mut candidates = collect_present_animation_candidates(anim_map);
     let animationframe_paths = discover_classic_animationframe_paths(client_dir);
-    let animationframe_candidates =
-        decode_classic_animationframe_packages(&animationframe_paths)?;
+    let animationframe_candidates = decode_classic_animationframe_packages(&animationframe_paths, is_cancelled)?;
     candidates.extend(animationframe_candidates);
     let source_summary = format_candidate_source_summary(&candidates);
     println!(
@@ -1068,6 +1096,7 @@ fn plan_present_animations(
 
     let mut active_source = String::new();
     for candidate in candidates {
+        check_cancelled(is_cancelled)?;
         pb.inc(1);
         let source_label = candidate_source_label(&candidate);
         if source_label != active_source {
@@ -1160,12 +1189,14 @@ fn apply_planned_upscale(
     planned_frames: &mut [PlannedMobileAnimFrame],
     frame_records: &mut [MobileAnimCcFrameRecord],
     options: &MobileAnimCcAtlasOptions,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<()> {
     if options.upscale_passes.is_empty() && options.upscale_profile.is_none() {
         return Ok(());
     }
 
     for frame in planned_frames {
+        check_cancelled(is_cancelled)?;
         let scale = mobile_upscale_passes_for(
             options,
             u32::from(frame.body_id),
@@ -1194,8 +1225,9 @@ fn apply_planned_transparent_trim(
     frame_records: &mut [MobileAnimCcFrameRecord],
     anim_map: &AnimMap,
     options: &MobileAnimCcAtlasOptions,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<()> {
-    let frame_bounds = planned_frame_opaque_bounds(planned_frames, anim_map)?;
+    let frame_bounds = planned_frame_opaque_bounds(planned_frames, anim_map, is_cancelled)?;
     for (frame, bounds) in planned_frames.iter_mut().zip(frame_bounds) {
         let Some(bounds) = bounds else {
             continue;
@@ -1292,6 +1324,7 @@ fn decode_candidate_animation_frame_metadata<'a>(
 fn planned_frame_opaque_bounds(
     planned_frames: &[PlannedMobileAnimFrame],
     anim_map: &AnimMap,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<Vec<Option<RgbaBounds>>> {
     let animationframe_packages = load_planned_animationframe_packages(planned_frames)?;
     let runs: Vec<&[PlannedMobileAnimFrame]> =
@@ -1299,6 +1332,7 @@ fn planned_frame_opaque_bounds(
     let run_bounds = runs
         .par_iter()
         .map(|run| -> eyre::Result<Vec<Option<RgbaBounds>>> {
+            check_cancelled(is_cancelled)?;
             let Some(first) = run.first() else {
                 return Ok(Vec::new());
             };
@@ -1524,13 +1558,15 @@ fn discover_classic_animationframe_paths(client_dir: &Path) -> Vec<PathBuf> {
 
 fn decode_classic_animationframe_packages(
     paths: &[PathBuf],
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<Vec<PresentAnimationCandidate>> {
     let mut candidates = Vec::new();
     for path in paths {
+        check_cancelled(is_cancelled)?;
         let package = UopPackage::load_with_mode(path, LoadMode::Lazy)
             .wrap_err_with(|| format!("load {}", path.display()))?;
         let file_index = classic_animationframe_uop_index(path)? - 1;
-        let mut decoded = decode_classic_animationframe_package(&package, file_index, path)?;
+        let mut decoded = decode_classic_animationframe_package(&package, file_index, path, is_cancelled)?;
         candidates.append(&mut decoded);
     }
     Ok(candidates)
@@ -1540,6 +1576,7 @@ fn decode_classic_animationframe_package(
     package: &UopPackage,
     file_index: u8,
     path: &Path,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<Vec<PresentAnimationCandidate>> {
     let file_hashes = package
         .iter_files()
@@ -1555,11 +1592,16 @@ fn decode_classic_animationframe_package(
         .progress_chars("#>-"));
     pb.set_message(format!("extracting {file_name}"));
 
+    let cancelled = AtomicBool::new(false);
     let parsed = file_hashes
         .par_iter()
         .map_init(
             || package.open_payload_reader(),
             |reader, &file_hash| {
+                if is_cancelled() {
+                    cancelled.store(true, Ordering::Relaxed);
+                    return None;
+                }
                 pb.inc(1);
                 let Ok(reader) = reader.as_mut() else {
                     return None;
@@ -1598,6 +1640,7 @@ fn decode_classic_animationframe_package(
             },
         )
         .collect::<Vec<_>>();
+    check_cancelled(&|| cancelled.load(Ordering::Relaxed) || is_cancelled())?;
     let candidates = parsed.into_iter().flatten().flatten().collect::<Vec<_>>();
     pb.finish_with_message(format!("{file_name} extracted"));
     Ok(candidates)
@@ -1981,6 +2024,7 @@ fn pack_frames_into_package(
                 &payload_completed,
                 &rdo_payload_completed,
                 total_frames,
+                &|| false,
             )?;
             encode_timings.add_assign(timings);
         }
@@ -1997,6 +2041,7 @@ fn pack_frames_into_package(
             &payload_completed,
             &rdo_payload_completed,
             total_frames,
+            &|| false,
         )?;
         encode_timings.add_assign(timings);
     }
@@ -2024,6 +2069,7 @@ fn pack_planned_frames_into_package(
     options: &MobileAnimCcAtlasOptions,
     clip_neighbours: Option<&ClipNeighbours>,
     payload_progress: &(dyn Fn(AssetTaskProgress) + Sync),
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<PackedMobileAnimPages> {
     let mut remaining = frames;
     let total_frames = remaining.len() as u64;
@@ -2061,6 +2107,7 @@ fn pack_planned_frames_into_package(
     let mut timings = AtlasStageTimings::default();
 
     while !remaining.is_empty() {
+        check_cancelled(is_cancelled)?;
         pb.set_message(format!("creating mobile animation atlas page {page_index}"));
         let bucket_timer = Instant::now();
         let (page_size, prefix_len) = select_planned_page_bucket(&remaining, options)?;
@@ -2132,6 +2179,7 @@ fn pack_planned_frames_into_package(
                 &payload_completed,
                 &rdo_payload_completed,
                 total_frames,
+                is_cancelled,
             )?;
             timings.page_encode += encode_timer.elapsed();
             encode_timings.add_assign(chunk_timings);
@@ -2150,6 +2198,7 @@ fn pack_planned_frames_into_package(
             &payload_completed,
             &rdo_payload_completed,
             total_frames,
+            is_cancelled,
         )?;
         timings.page_encode += encode_timer.elapsed();
         encode_timings.add_assign(chunk_timings);
@@ -3280,7 +3329,7 @@ mod tests {
                 clips: None,
             })
             .collect();
-        let (parallel, _, _) = encode_mobile_anim_page_chunk(&pages, &options, None, None).unwrap();
+        let (parallel, _, _) = encode_mobile_anim_page_chunk(&pages, &options, None, None, &|| false).unwrap();
 
         let rdo_options =
             Bc7RdoOptions::sparse_atlas(options.bc7_rdo_lambda, options.bc7_rdo_lookback_blocks);

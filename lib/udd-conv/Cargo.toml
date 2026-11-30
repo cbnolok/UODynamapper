@@ -38,8 +38,9 @@ xxhash-rust = { version = "0.8", default-features = false, features = ["xxh64"] 
 uot-texture-codecs = { path = "../support/uot-texture-codecs", features = ["bc7-encode"] }
 wgpu-types.workspace = true
 ddsfile.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+bincode = { version = "2.0.1", default-features = false, features = ["std", "serde"] }
 uot-image-postprocess = { path = "../support/uot-image-postprocess" }
 # The stride measurement of the mobile animation packages (animation/mobile_strides.rs), on the GPU.
 uot-gpu-compute = { path = "../support/uot-gpu-compute" }

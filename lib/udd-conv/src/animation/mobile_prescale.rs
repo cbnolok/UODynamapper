@@ -58,7 +58,7 @@ fn encode_batch() -> usize {
 }
 
 /// Whether and which frames get their 2x frames ahead of time.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PrescaleOptions {
     /// Make them at all. Off by default.
     pub enabled: bool,
@@ -66,6 +66,7 @@ pub struct PrescaleOptions {
     /// table's "always" bodies alone.
     pub max_side: Option<u16>,
     /// The MobilePrescale.kdl to read; when unset, the copy shipped with the tools.
+    #[serde(with = "crate::runtime_jobs::native_path::option")]
     pub table_path: Option<PathBuf>,
 }
 

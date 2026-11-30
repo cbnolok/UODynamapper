@@ -8,14 +8,12 @@ use udd_conv::{
     classic_patches::ClassicPatchOptions,
     tex_aux_ec::{pack_tex_aux_ec, TexAuxEcPackOptions},
     mobile_anim_cc::{
-        convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_progress,
         MobileAnimCcAtlasOptions,
         DEFAULT_ATLAS_GUTTER as CC_MOBILE_ANIM_DEFAULT_ATLAS_GUTTER,
         DEFAULT_ATLAS_PAGE_HEIGHT as CC_MOBILE_ANIM_DEFAULT_ATLAS_PAGE_HEIGHT,
         DEFAULT_ATLAS_PAGE_WIDTH as CC_MOBILE_ANIM_DEFAULT_ATLAS_PAGE_WIDTH,
     },
     mobile_anim_ec::{
-        convert_animationframe_uop_to_mobile_anim_ec_uddp_from_sources_with_progress,
         MobileAnimEcAtlasOptions,
         DEFAULT_ATLAS_GUTTER as EC_MOBILE_ANIM_DEFAULT_ATLAS_GUTTER,
         DEFAULT_ATLAS_PAGE_HEIGHT as EC_MOBILE_ANIM_DEFAULT_ATLAS_PAGE_HEIGHT,
@@ -49,11 +47,11 @@ use udd_conv::{
     PagePixelFormat,
 };
 use udd_conv::cc_gumps::{
-    convert_gumps_to_uddp_from_sources_with_patches_options_and_progress, CcGumpsBuildSummary, CcGumpsOptions,
+    CcGumpsBuildSummary, CcGumpsOptions,
     CC_LOSSY_SINGLE_GUMP_FORMAT, GUMPS_CC_DEFAULT_OUTPUT,
 };
 use udd_conv::ec_gumps::{
-    convert_ec_gumps_to_uddp_from_sources_with_progress, EcGumpsBuildSummary, EcGumpsOptions,
+    EcGumpsBuildSummary, EcGumpsOptions,
     EC_CLASSIC_COLOUR_SPACE_SINGLE_GUMP_FORMAT, EC_LOSSY_SINGLE_GUMP_FORMAT, GUMPS_EC_DEFAULT_OUTPUT,
 };
 use udd_conv::effects_ec::EffectsEcPackOptions;
@@ -70,9 +68,10 @@ use udd_conv::atlas::bc7_rdo_device::set_bc7_rdo_device;
 use udd_conv::atlas::bc_encode_device::set_bc_encode_device;
 use udd_conv::single_gumps::{default_single_gump_compression, GumpPixelFormat};
 use udd_conv::upscale_profile::UpscaleProfile;
-use udd_conv::package_progress::{AssetTaskProgress, AssetTaskProgressStage};
+use udd_conv::package_progress::{AssetTaskProgress, AssetTaskProgressStage, ConversionCancelled as PackCancelled};
+use udd_conv::runtime_jobs::{Progress, ProgressEvent};
 use udd_conv_cli::{
-    effects_job::EffectsPacker,
+    pack_jobs::PackJobs,
     package_info::get_package_info_string,
     package_validate::{report_lines, validate_inputs, ReportLineKind, ValidateCounts},
     extract::extract_package,
@@ -176,12 +175,28 @@ impl AssetProgressReporter {
         }
     }
 
+    fn check_cancelled(&self) -> eyre::Result<()> {
+        udd_conv::package_progress::check_cancelled(&|| self.cancel_requested())
+    }
+
+    fn with_pack_progress<T>(&self, extract_label: &'static str, run: impl FnOnce(Progress<'_>) -> T) -> T {
+        let report = |event| match event {
+            ProgressEvent::Payload(progress) => self.report_payload(progress, extract_label),
+            ProgressEvent::Package(progress) => self.report_package(progress),
+        };
+        run(Progress { report: Some(&report), cancelled: &|| self.cancel_requested() })
+    }
+
     fn task_progress_with_extract_label(
         &self,
         progress: AssetTaskProgress,
         extract_label: &'static str,
     ) {
         self.panic_if_cancelled();
+        self.report_payload(progress, extract_label);
+    }
+
+    fn report_payload(&self, progress: AssetTaskProgress, extract_label: &'static str) {
         let fraction = if progress.total == 0 {
             0.0
         } else {
@@ -207,6 +222,10 @@ impl AssetProgressReporter {
         if progress.phase != BuildProgressPhase::Assembling {
             self.panic_if_cancelled();
         }
+        self.report_package(progress);
+    }
+
+    fn report_package(&self, progress: BuildProgress) {
         let phase_fraction = if progress.total == 0 {
             0.0
         } else {
@@ -518,6 +537,7 @@ fn pack_gumps_cc(
     settings: &AppSettings,
     output: &Path,
     progress: &AssetProgressReporter,
+    jobs: PackJobs,
 ) -> eyre::Result<CcGumpsBuildSummary> {
     let sources = cc_gumps_source_dirs(settings);
     if sources.is_empty() { eyre::bail!("No {} configured for the Classic gumps", settings.gumps_cc_client.folder_label()); }
@@ -528,14 +548,13 @@ fn pack_gumps_cc(
         upscale_filter_active(settings.upscale_gumps_cc_paperdoll) || upscale_filter_active(settings.upscale_gumps_cc_single),
         settings,
     );
-    convert_gumps_to_uddp_from_sources_with_patches_options_and_progress(
+    progress.with_pack_progress(label, |events| (jobs.classic_gumps)(
         &sources,
         output,
         &classic_patch_options(settings),
         &options,
-        |task_progress| progress.task_progress_with_extract_label(task_progress, label),
-        |build_progress| progress.build_progress(build_progress),
-    )
+        events,
+    ))
 }
 
 fn describe_gumps_cc(settings: &AppSettings, output: &Path, summary: &CcGumpsBuildSummary) -> String {
@@ -557,6 +576,7 @@ fn pack_gumps_ec(
     output: &Path,
     share: &EcGumpsShare,
     progress: &AssetProgressReporter,
+    jobs: PackJobs,
 ) -> eyre::Result<EcGumpsBuildSummary> {
     let sources = ec_gumps_source_dirs(settings);
     if sources.is_empty() { eyre::bail!("No Enhanced source dir or extracted gumpart folder configured"); }
@@ -574,13 +594,12 @@ fn pack_gumps_ec(
         upscale_filter_active(settings.upscale_gumps_ec_paperdoll) || upscale_filter_active(settings.upscale_gumps_ec_single),
         settings,
     );
-    convert_ec_gumps_to_uddp_from_sources_with_progress(
+    progress.with_pack_progress(label, |events| (jobs.enhanced_gumps)(
         &sources,
         output,
         &options,
-        |task_progress| progress.task_progress_with_extract_label(task_progress, label),
-        |build_progress| progress.build_progress(build_progress),
-    )
+        events,
+    ))
 }
 
 fn describe_gumps_ec(settings: &AppSettings, output: &Path, summary: &EcGumpsBuildSummary) -> String {
@@ -615,18 +634,19 @@ fn pack_gumps_cc_and_ec(
     cc_output: &Path,
     ec_output: &Path,
     progress: &AssetProgressReporter,
+    jobs: PackJobs,
 ) -> eyre::Result<(CcGumpsBuildSummary, EcGumpsBuildSummary)> {
     let cc_progress = progress.for_task(AssetPackTask::GumpsCc);
     progress.set(AssetPackProgressState::Running, 0.0, "Waiting for the Classic gumps");
     cc_progress.start();
     format_log::start_file(format_args!(""), cc_output);
-    let cc_summary = match panic::catch_unwind(AssertUnwindSafe(|| pack_gumps_cc(settings, cc_output, &cc_progress))) {
+    let cc_summary = match panic::catch_unwind(AssertUnwindSafe(|| pack_gumps_cc(settings, cc_output, &cc_progress, jobs))) {
         Ok(Ok(summary)) => {
             cc_progress.finish();
             summary
         }
         Ok(Err(error)) => {
-            cc_progress.fail();
+            if error.is::<PackCancelled>() { cc_progress.cancelled(); } else { cc_progress.fail(); }
             return Err(error.wrap_err("pack the Classic gumps"));
         }
         // A stop while the Classic gumps pack ends both cards.
@@ -640,10 +660,10 @@ fn pack_gumps_cc_and_ec(
         }
     };
     format_log::written_package(cc_output);
-    progress.panic_if_cancelled();
+    progress.check_cancelled()?;
     let share = ec_gumps_share(settings.gumps_ec_sharing, cc_output, true);
     format_log::start_file(format_args!(""), ec_output);
-    let ec_summary = pack_gumps_ec(settings, ec_output, &share, progress)?;
+    let ec_summary = pack_gumps_ec(settings, ec_output, &share, progress, jobs)?;
     format_log::written_package(ec_output);
     Ok((cc_summary, ec_summary))
 }
@@ -768,7 +788,7 @@ fn effects_ec_options(settings: &AppSettings) -> EffectsEcPackOptions {
 }
 
 /// Packs the Enhanced effects as `pack-ec-effects` does.
-fn pack_effects_ec_job(settings: &AppSettings, output: &Path, pack_effects: EffectsPacker) -> eyre::Result<String> {
+fn pack_effects_ec_job(settings: &AppSettings, output: &Path, jobs: PackJobs) -> eyre::Result<String> {
     let sources = gather_ec_source_dirs(settings.ec_dir.as_ref());
     if sources.is_empty() { eyre::bail!("No Enhanced source dir configured"); }
     ensure_output_parent(output)?;
@@ -777,7 +797,7 @@ fn pack_effects_ec_job(settings: &AppSettings, output: &Path, pack_effects: Effe
     if let Some(report) = &options.report {
         ensure_output_parent(report)?;
     }
-    let summary = pack_effects(&sources, output, &options)?;
+    let summary = (jobs.effects)(&sources, output, &options)?;
     log::info!("effects_ec: {summary}");
     Ok(format!("Wrote {EFFECTS_EC_OUTPUT} to {}", output.display()))
 }
@@ -1116,7 +1136,7 @@ fn mobile_bc7_lossy(optimization: TextureOptimization, lossy: MobileBc7Lossy) ->
     }
 }
 
-fn pack_mobile_anim_cc(settings: &AppSettings, output: &Path, progress: &AssetProgressReporter) -> eyre::Result<String> {
+fn pack_mobile_anim_cc(settings: &AppSettings, output: &Path, progress: &AssetProgressReporter, jobs: PackJobs) -> eyre::Result<String> {
     let sources = mobile_anim_cc_source_dirs(settings);
     if sources.is_empty() { eyre::bail!("No Classic source dir configured"); }
     ensure_output_parent(output)?;
@@ -1135,7 +1155,7 @@ fn pack_mobile_anim_cc(settings: &AppSettings, output: &Path, progress: &AssetPr
         "Extracting"
     };
 
-    let summary = convert_anim_mul_to_mobile_anim_cc_uddp_from_sources_with_progress(
+    let summary = progress.with_pack_progress(extract_label, |events| (jobs.classic_mobiles)(
         &sources,
         output,
         &MobileAnimCcAtlasOptions {
@@ -1157,9 +1177,8 @@ fn pack_mobile_anim_cc(settings: &AppSettings, output: &Path, progress: &AssetPr
             stride_cache_path: Some(stride_cache_table(settings)?),
             prescale: prescale_options(settings, settings.prescale_mobile_anim_cc)?,
         },
-        |task_progress| progress.task_progress_with_extract_label(task_progress, extract_label),
-        |build_progress| progress.build_progress(build_progress),
-    )?;
+        events,
+    ))?;
     let strides = measure_strides_after_packing(output, settings.measure_strides_mobile_anim_cc, progress)?;
     Ok(format!(
         "Wrote {} pages for {} packed frames out of {} total frames to {}{strides}",
@@ -1170,7 +1189,7 @@ fn pack_mobile_anim_cc(settings: &AppSettings, output: &Path, progress: &AssetPr
     ))
 }
 
-fn pack_mobile_anim_ec(settings: &AppSettings, output: &Path, progress: &AssetProgressReporter) -> eyre::Result<String> {
+fn pack_mobile_anim_ec(settings: &AppSettings, output: &Path, progress: &AssetProgressReporter, jobs: PackJobs) -> eyre::Result<String> {
     let sources = gather_ec_source_dirs(settings.ec_dir.as_ref());
     if sources.is_empty() { eyre::bail!("No source dirs"); }
     ensure_output_parent(output)?;
@@ -1195,7 +1214,7 @@ fn pack_mobile_anim_ec(settings: &AppSettings, output: &Path, progress: &AssetPr
         "Extracting"
     };
 
-    let summary = convert_animationframe_uop_to_mobile_anim_ec_uddp_from_sources_with_progress(
+    let summary = progress.with_pack_progress(extract_label, |events| (jobs.enhanced_mobiles)(
         &sources,
         output,
         &MobileAnimEcAtlasOptions {
@@ -1219,9 +1238,8 @@ fn pack_mobile_anim_ec(settings: &AppSettings, output: &Path, progress: &AssetPr
             stride_cache_path: Some(stride_cache_table(settings)?),
             prescale: prescale_options(settings, settings.prescale_mobile_anim_ec)?,
         },
-        |task_progress| progress.task_progress_with_extract_label(task_progress, extract_label),
-        |build_progress| progress.build_progress(build_progress),
-    )?;
+        events,
+    ))?;
     let strides = measure_strides_after_packing(output, settings.measure_strides_mobile_anim_ec, progress)?;
     Ok(format!(
         "Wrote {} pages for {} packed frames out of {} total frames and {} animation records for {} bodies ({} without a sequence) to {}{strides}",
@@ -1511,17 +1529,19 @@ impl UddConvApp {
 
     pub fn convert_mobile_anim_cc(&self) {
         let settings = self.settings.clone();
+        let jobs = self.pack_jobs;
         let output = self.get_output_path("mobile_anim_cc.uddp");
         self.spawn_asset_task(AssetPackTask::MobileAnimCc, "CC Mobile Animation Packing".to_string(), vec![output.clone()], move |progress| {
-            pack_mobile_anim_cc(&settings, &output, &progress)
+            pack_mobile_anim_cc(&settings, &output, &progress, jobs)
         });
     }
 
     pub fn convert_mobile_anim_ec(&self) {
         let settings = self.settings.clone();
+        let jobs = self.pack_jobs;
         let output = self.get_output_path("mobile_anim_ec.uddp");
         self.spawn_asset_task(AssetPackTask::MobileAnimEc, "EC Mobile Animation Packing".to_string(), vec![output.clone()], move |progress| {
-            pack_mobile_anim_ec(&settings, &output, &progress)
+            pack_mobile_anim_ec(&settings, &output, &progress, jobs)
         });
     }
 
@@ -1541,20 +1561,22 @@ impl UddConvApp {
 
     pub fn convert_gumps_cc(&self) {
         let settings = self.settings.clone();
+        let jobs = self.pack_jobs;
         let output = self.gumps_cc_output();
         self.spawn_asset_task(AssetPackTask::GumpsCc, "Classic Gumps Packing".to_string(), vec![output.clone()], move |progress| {
-            let summary = pack_gumps_cc(&settings, &output, &progress)?;
+            let summary = pack_gumps_cc(&settings, &output, &progress, jobs)?;
             Ok(describe_gumps_cc(&settings, &output, &summary))
         });
     }
 
     pub fn convert_gumps_ec(&self) {
         let settings = self.settings.clone();
+        let jobs = self.pack_jobs;
         let output = self.get_output_path(GUMPS_EC_DEFAULT_OUTPUT);
         let gumps_cc = self.gumps_cc_output();
         self.spawn_asset_task(AssetPackTask::GumpsEc, "Enhanced Gumps Packing".to_string(), vec![output.clone()], move |progress| {
             let share = ec_gumps_share(settings.gumps_ec_sharing, &gumps_cc, gumps_cc.is_file());
-            let summary = pack_gumps_ec(&settings, &output, &share, &progress)?;
+            let summary = pack_gumps_ec(&settings, &output, &share, &progress, jobs)?;
             Ok(describe_gumps_ec(&settings, &output, &summary))
         });
     }
@@ -1562,6 +1584,7 @@ impl UddConvApp {
     /// Packs the Classic gumps, then the Enhanced gumps, which share with the new gumps_cc when sharing is chosen.
     pub fn convert_gumps_cc_and_ec(&self) {
         let settings = self.settings.clone();
+        let jobs = self.pack_jobs;
         let cc_output = self.gumps_cc_output();
         let ec_output = self.get_output_path(GUMPS_EC_DEFAULT_OUTPUT);
         self.spawn_asset_task(
@@ -1569,7 +1592,7 @@ impl UddConvApp {
             "Classic + Enhanced Gumps Packing".to_string(),
             vec![cc_output.clone(), ec_output.clone()],
             move |progress| {
-                let (cc_summary, ec_summary) = pack_gumps_cc_and_ec(&settings, &cc_output, &ec_output, &progress)?;
+                let (cc_summary, ec_summary) = pack_gumps_cc_and_ec(&settings, &cc_output, &ec_output, &progress, jobs)?;
                 Ok(format!(
                     "{}. {}",
                     describe_gumps_cc(&settings, &cc_output, &cc_summary),
@@ -1605,14 +1628,14 @@ impl UddConvApp {
     pub fn convert_effects_ec(&self) {
         let settings = self.settings.clone();
         let output = self.get_output_path(EFFECTS_EC_OUTPUT);
-        let pack_effects = self.pack_effects;
+        let jobs = self.pack_jobs;
         self.spawn_asset_task(
             AssetPackTask::EffectsEc,
             "Enhanced Effects Packing".to_string(),
             vec![output.clone()],
             move |progress| {
                 progress.set(AssetPackProgressState::Running, UNREPORTED_PACKING_PROGRESS, "Packing Enhanced effects");
-                pack_effects_ec_job(&settings, &output, pack_effects)
+                pack_effects_ec_job(&settings, &output, jobs)
             },
         );
     }
@@ -2194,11 +2217,10 @@ mod tests {
         BuildProgress { phase, completed: 0, total: 1, active_file: None }
     }
 
-    /// A stop unwinds from the gump packers' callbacks while they extract, pack and compress, but not once the
-    /// package file is being written.
+    /// Legacy progress callbacks unwind before assembly. The shared pack callbacks report progress without unwinding.
     #[test]
     fn a_stop_unwinds_from_the_progress_callbacks_until_the_package_is_written() {
-        let progress = test_reporter(AssetPackTask::GumpsEc);
+        let progress = test_reporter(AssetPackTask::TexArtCc);
         progress.cancel.store(true, Ordering::Relaxed);
         let unwinds = |callback: &dyn Fn()| {
             panic::catch_unwind(AssertUnwindSafe(callback)).err().is_some_and(|payload| payload.is::<ConversionCancelled>())
@@ -2220,10 +2242,9 @@ mod tests {
         const HALF_EXTRACTED: f32 = 0.10;
         let progress = test_reporter(AssetPackTask::GumpsEc);
 
-        progress.task_progress_with_extract_label(
-            AssetTaskProgress { stage: AssetTaskProgressStage::Extracting, completed: 1, total: 2 },
-            "Extracting",
-        );
+        progress.with_pack_progress("Extracting", |callbacks| callbacks.payload(AssetTaskProgress {
+            stage: AssetTaskProgressStage::Extracting, completed: 1, total: 2,
+        }));
 
         let state = progress.progress.lock().expect("progress map")[&AssetPackTask::GumpsEc].clone();
         assert_eq!(state.state, AssetPackProgressState::Running);
@@ -2261,7 +2282,7 @@ mod tests {
         let progress = test_reporter(AssetPackTask::GumpsEc);
 
         let (cc_summary, ec_summary) =
-            pack_gumps_cc_and_ec(&settings, &cc_output, &ec_output, &progress).expect("pack the gumps");
+            pack_gumps_cc_and_ec(&settings, &cc_output, &ec_output, &progress, PackJobs::LOCAL).expect("pack the gumps");
 
         assert!(cc_summary.single_gump_count > 0);
         assert!(ec_summary.single_gump_count > 0);
@@ -2322,7 +2343,7 @@ mod tests {
             for message in [
                 pack_hues(settings, &dir.join(HUES_OUTPUT)),
                 pack_world_lights(settings, &dir.join(WORLD_LIGHTS_OUTPUT)),
-                pack_effects_ec_job(settings, &dir.join(EFFECTS_EC_OUTPUT), udd_conv_cli::effects_job::pack_effects_locally),
+                pack_effects_ec_job(settings, &dir.join(EFFECTS_EC_OUTPUT), PackJobs::LOCAL),
                 pack_paperdoll_ec_job(settings, &dir.join(PAPERDOLL_EC_OUTPUT)),
             ] {
                 log::info!("{}", message.expect("pack"));
@@ -2373,40 +2394,37 @@ mod tests {
             })
         };
 
-        let result = panic::catch_unwind(AssertUnwindSafe(|| {
-            pack_gumps_ec(&settings, &output, &EcGumpsShare::Standalone, &progress)
-        }));
+        let result = pack_gumps_ec(&settings, &output, &EcGumpsShare::Standalone, &progress, PackJobs::LOCAL);
         done.store(true, Ordering::Relaxed);
 
         let stopped_at = watcher.join().expect("watcher").expect("the bar reached the stop point");
         log::info!("Stop pressed at {:.3}: {}", stopped_at.fraction, stopped_at.text);
-        assert!(result.err().is_some_and(|payload| payload.is::<ConversionCancelled>()), "the job did not stop");
+        assert!(result.err().is_some_and(|error| error.is::<PackCancelled>()), "the job did not stop");
         assert!(!output.exists(), "a stopped job left {}", output.display());
 
         // The package's compression reports in a burst at its end, too fast for a watcher: the build callback requests
         // the stop once half the package is compressed, before the reporter sees it.
         let progress = test_reporter(AssetPackTask::GumpsEc);
         let options = ec_gumps_options(&settings, None, None);
-        let result = panic::catch_unwind(AssertUnwindSafe(|| {
-            convert_ec_gumps_to_uddp_from_sources_with_progress(
+        let result = udd_conv::ec_gumps::convert_ec_gumps_to_uddp_from_sources_with_control(
                 &ec_gumps_source_dirs(&settings),
                 &output,
                 &options,
-                |task_progress| progress.task_progress_with_extract_label(task_progress, "Extracting"),
+                |task_progress| progress.report_payload(task_progress, "Extracting"),
                 |build_progress| {
                     if build_progress.phase == BuildProgressPhase::CompressingFiles
                         && build_progress.completed * 2 >= build_progress.total
                     {
                         progress.cancel.store(true, Ordering::Relaxed);
                     }
-                    progress.build_progress(build_progress)
+                    progress.report_package(build_progress)
                 },
-            )
-        }));
+                &|| progress.cancel_requested(),
+            );
 
         let stopped_at = card_state(&progress).expect("the bar moved");
         log::info!("Stop requested mid-compression; the bar stands at {:.3}: {}", stopped_at.fraction, stopped_at.text);
-        assert!(result.err().is_some_and(|payload| payload.is::<ConversionCancelled>()), "the job did not stop");
+        assert!(result.err().is_some_and(|error| error.is::<PackCancelled>()), "the job did not stop");
         assert!(stopped_at.text.starts_with("Compressing package"), "{}", stopped_at.text);
         assert!(!output.exists(), "a stopped job left {}", output.display());
     }

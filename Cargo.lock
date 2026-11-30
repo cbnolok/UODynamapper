@@ -2016,6 +2016,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bincode"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36eaf5d7b090263e8150820482d5d93cd964a81e4019913c972f4edcc6edb740"
+dependencies = [
+ "serde",
+ "unty",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7145,6 +7155,7 @@ dependencies = [
  "lz4",
  "memmap2",
  "rayon",
+ "serde",
  "workspace-hack",
  "xxhash-rust",
  "zstd",
@@ -7154,6 +7165,7 @@ dependencies = [
 name = "udd-conv"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "bytemuck",
  "byteorder",
  "color-eyre",
@@ -7346,6 +7358,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unty"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
+
+[[package]]
 name = "uo-client-patcher-gui"
 version = "0.1.0"
 dependencies = [
@@ -7473,7 +7491,9 @@ dependencies = [
 name = "uocf-rt-common"
 version = "0.1.0"
 dependencies = [
+ "color-eyre",
  "log",
+ "serde",
  "udd-conv",
  "uot-tool-launcher",
  "workspace-hack",

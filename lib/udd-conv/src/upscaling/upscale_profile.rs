@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::upscale_pipeline::UpscalePass;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum UpscaleImageType {
     ArtLand,
     ArtItems,
@@ -70,7 +70,7 @@ impl UpscaleTarget {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct UpscaleProfile {
     defaults: HashMap<UpscaleImageType, Vec<UpscalePass>>,
     overrides: Vec<UpscaleProfileOverride>,
@@ -107,7 +107,7 @@ impl UpscaleProfile {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UpscaleProfileOverride {
     pub image_type: UpscaleImageType,
     pub family: Option<u32>,

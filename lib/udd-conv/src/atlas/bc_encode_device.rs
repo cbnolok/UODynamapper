@@ -28,7 +28,7 @@ const BLOCK_BYTES: usize = 16;
 
 /// How hard the BC7 page encode searches each block: the GPU encoder's profile of that name. The CPU encoder has one
 /// search, about UltraFast's, and ignores the choice.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Bc7EncodeQuality {
     /// The one-subset modes alone (and the two-plane ones on blocks with alpha): the CPU encoder's quality, the
     /// fastest.
@@ -73,7 +73,7 @@ impl Bc7EncodeQuality {
 }
 
 /// Where the BC7 page encode and the BC1 gump encode run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum BcEncodeDevice {
     /// Both on the GPU when an adapter is there, the CPU otherwise (and when the GPU fails).

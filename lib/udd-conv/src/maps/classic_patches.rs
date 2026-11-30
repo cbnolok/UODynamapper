@@ -8,7 +8,7 @@ use uocf::map_edition::MapEdition;
 /// The patch files to apply to Classic sources, and the edition of the facet files to read. The edition is no
 /// patch: the variant reads the facets' `x` files in place of the standard ones (`uocf::map_edition`), and is used
 /// by the map, statics and radar converters only.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClassicPatchOptions {
     pub verdata: bool,
     pub map_difs: bool,

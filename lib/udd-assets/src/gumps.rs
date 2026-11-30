@@ -138,7 +138,7 @@ fn parse_shared_classic_gump_table(bytes: &[u8]) -> eyre::Result<Vec<SharedClass
 }
 
 /// How a single gump's pixels are stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum GumpPixelFormat {
     /// Lossless RGBA8888 rows.

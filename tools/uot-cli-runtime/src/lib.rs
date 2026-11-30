@@ -8,7 +8,7 @@ use uot_tool_launcher::runtime::run_tool;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn uot_cli_run_udd_v1() -> c_int {
-    run_tool(|| udd_conv_cli::run_with_effects_packer(udd_conv_cli::effects_job::pack_effects_in_runtime))
+    run_tool(|| udd_conv_cli::run_with_pack_jobs(udd_conv_cli::pack_jobs::PackJobs::SHARED))
 }
 
 #[unsafe(no_mangle)]

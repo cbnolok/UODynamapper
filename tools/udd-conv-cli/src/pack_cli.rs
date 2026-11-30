@@ -13,6 +13,8 @@ use crate::ec_material_audit::{
     write_terrain_definition_owner_audit, write_tileart_owner_audit,
     write_terrain_definition_review, write_tileart_liquid_surface_report,
 };
+use crate::pack_jobs::PackJobs;
+use udd_conv::runtime_jobs::Progress;
 use crate::upscale_profile_config::load_upscale_profile;
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use color_eyre::eyre;
@@ -29,7 +31,7 @@ use udd_conv::{
     tex_aux_ec::pack_tex_aux_ec,
     classic_sources::{ClassicGumpsClient, SourceFormatPreference},
     cc_gumps::{
-        convert_gumps_to_uddp_from_sources_with_patches_and_options, CcGumpsOptions,
+        CcGumpsOptions,
         CC_LOSSY_SINGLE_GUMP_FORMAT, GUMPS_CC_DEFAULT_OUTPUT,
     },
     cc_map::convert_map_mul_to_uddp_from_sources_with_patches,
@@ -47,18 +49,18 @@ use udd_conv::{
     effects_ec::EffectsEcPackOptions,
     paperdoll_ec::{pack_paperdoll_ec, PaperdollEcPackOptions},
     ec_gumps::{
-        convert_ec_gumps_to_uddp_from_sources, EcGumpsOptions, EC_CLASSIC_COLOUR_SPACE_SINGLE_GUMP_FORMAT,
+        EcGumpsOptions, EC_CLASSIC_COLOUR_SPACE_SINGLE_GUMP_FORMAT,
         EC_GUMP_DEFAULT_MAX_ID, EC_LOSSY_SINGLE_GUMP_FORMAT, GUMPS_EC_DEFAULT_OUTPUT,
     },
     hues::{convert_hues_to_hues_uddp_from_sources, HueRampMode, HuesOptions},
     mobile_anim_cc::{
-        convert_anim_mul_to_mobile_anim_cc_uddp_from_sources, MobileAnimCcAtlasOptions,
+        MobileAnimCcAtlasOptions,
         DEFAULT_ATLAS_GUTTER as CC_MOBILE_ANIM_DEFAULT_ATLAS_GUTTER,
         DEFAULT_ATLAS_PAGE_HEIGHT as CC_MOBILE_ANIM_DEFAULT_ATLAS_PAGE_HEIGHT,
         DEFAULT_ATLAS_PAGE_WIDTH as CC_MOBILE_ANIM_DEFAULT_ATLAS_PAGE_WIDTH,
     },
     mobile_anim_ec::{
-        convert_animationframe_uop_to_mobile_anim_ec_uddp_from_sources, MobileAnimEcAtlasOptions,
+        MobileAnimEcAtlasOptions,
         DEFAULT_ATLAS_GUTTER as EC_MOBILE_ANIM_DEFAULT_ATLAS_GUTTER,
         DEFAULT_ATLAS_PAGE_HEIGHT as EC_MOBILE_ANIM_DEFAULT_ATLAS_PAGE_HEIGHT,
         DEFAULT_ATLAS_PAGE_WIDTH as EC_MOBILE_ANIM_DEFAULT_ATLAS_PAGE_WIDTH,
@@ -1763,10 +1765,10 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    run_with_args_and_effects_packer(args, crate::effects_job::pack_effects_locally)
+    run_with_args_and_pack_jobs(args, PackJobs::LOCAL)
 }
 
-pub(crate) fn run_with_args_and_effects_packer<I, T>(args: I, pack_effects: crate::effects_job::EffectsPacker) -> eyre::Result<()>
+pub(crate) fn run_with_args_and_pack_jobs<I, T>(args: I, jobs: PackJobs) -> eyre::Result<()>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
@@ -1934,7 +1936,7 @@ where
             let bc7_lossy = resolve_mobile_anim_bc7_lossy(bc7_lossy, output_format.pixel_format)?;
             let bc7_quality = resolve_mobile_anim_bc7_quality(bc7_quality, output_format.pixel_format)?;
             let upscale_profile = load_optional_upscale_profile(upscale_profile)?;
-            let summary = convert_anim_mul_to_mobile_anim_cc_uddp_from_sources(
+            let summary = (jobs.classic_mobiles)(
                 &paths,
                 &out_file,
                 &MobileAnimCcAtlasOptions {
@@ -1953,6 +1955,7 @@ where
                     stride_cache_path: stride_cache,
                     prescale: prescale.into(),
                 },
+                Progress::NONE,
             )?;
             if let Some(strides_from) = strides_from {
                 let previous = udd_conv::animation::mobile_strides::PreviousStrides::read(&strides_from)?;
@@ -2024,7 +2027,7 @@ where
             let bc7_lossy = resolve_mobile_anim_bc7_lossy(bc7_lossy, output_format.pixel_format)?;
             let bc7_quality = resolve_mobile_anim_bc7_quality(bc7_quality, output_format.pixel_format)?;
             let upscale_profile = load_optional_upscale_profile(upscale_profile)?;
-            let summary = convert_animationframe_uop_to_mobile_anim_ec_uddp_from_sources(
+            let summary = (jobs.enhanced_mobiles)(
                 &paths,
                 &out_file,
                 &MobileAnimEcAtlasOptions {
@@ -2045,6 +2048,7 @@ where
                     stride_cache_path: stride_cache,
                     prescale: prescale.into(),
                 },
+                Progress::NONE,
             )?;
             if let Some(strides_from) = strides_from {
                 let previous = udd_conv::animation::mobile_strides::PreviousStrides::read(&strides_from)?;
@@ -2527,7 +2531,7 @@ where
         Commands::PackEcEffects { source_dirs: source_dir_args, output, bc7: _, raw, zstd, report, strict } => {
             let paths = collect_ec_source_dirs(&source_dir_args)?;
             let out_file = resolve_output_path(&output);
-            let summary = pack_effects(
+            let summary = (jobs.effects)(
                 &paths,
                 &out_file,
                 &EffectsEcPackOptions {
@@ -2832,7 +2836,7 @@ where
             let out_file = resolve_output_path(&output);
             let upscale_profile = load_optional_upscale_profile(upscale_profile)?;
             let single_pixel_format = single_gump_pixel_format(raw, CC_LOSSY_SINGLE_GUMP_FORMAT);
-            let summary = convert_gumps_to_uddp_from_sources_with_patches_and_options(
+            let summary = (jobs.classic_gumps)(
                 &paths,
                 &out_file,
                 &classic_patches.into(),
@@ -2850,6 +2854,7 @@ where
                         SourceFormatPreference::Mul
                     },
                 },
+                Progress::NONE,
             )
             .map_err(|error| error.wrap_err(format!("pack the Classic gumps of the {}", client.folder_label())))?;
             info!(
@@ -2878,7 +2883,7 @@ where
             let out_file = resolve_output_path(&output);
             let upscale_profile = load_optional_upscale_profile(upscale_profile)?;
             let single_pixel_format = single_gump_pixel_format(raw, EC_LOSSY_SINGLE_GUMP_FORMAT);
-            let summary = convert_ec_gumps_to_uddp_from_sources(
+            let summary = (jobs.enhanced_gumps)(
                 &paths,
                 &out_file,
                 &EcGumpsOptions {
@@ -2892,6 +2897,7 @@ where
                     upscale_profile,
                     share_with: share_with.as_deref().map(resolve_output_path),
                 },
+                Progress::NONE,
             )?;
             let single_formats = match summary.single_classic_colour_space_count {
                 0 => single_pixel_format.label().to_string(),

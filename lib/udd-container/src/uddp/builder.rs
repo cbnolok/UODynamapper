@@ -31,6 +31,15 @@ pub(super) const PACKAGE_FILE_WRITE_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 /// Package hash seed, matching `canonical_package_hash64`.
 const PACKAGE_HASH_SEED: u64 = 0;
 
+pub(super) type CancelCheck<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
+
+pub(super) fn check_cancelled(cancel: CancelCheck<'_>) -> Result<(), BuildError> {
+    if cancel.is_some_and(|check| check()) {
+        return Err(BuildError::Cancelled);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PendingKey {
     PathHash(u64),
@@ -153,14 +162,14 @@ struct BuildPlan {
     files: Vec<BuiltFile>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BuildProgressPhase {
     TrainingDictionaries,
     CompressingFiles,
     Assembling,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildProgress {
     pub phase: BuildProgressPhase,
     pub completed: usize,
@@ -168,7 +177,7 @@ pub struct BuildProgress {
     pub active_file: Option<BuildProgressFile>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildProgressFile {
     pub index: usize,
     pub total: usize,
@@ -383,7 +392,7 @@ impl UddpBuilder {
         F: FnMut(BuildProgress),
     {
         let files = std::mem::take(&mut self.files);
-        let plan = plan_build_consuming_with_progress(files, &mut progress)?;
+        let plan = plan_build_consuming_with_progress(files, &mut progress, None)?;
         self.emit_package_with_progress(plan, &mut progress)
     }
 
@@ -398,15 +407,37 @@ impl UddpBuilder {
     /// Consume the builder and write the package to `path` while reporting
     /// coarse progress for the expensive compression and assembly passes.
     pub fn into_file_with_progress<F>(
-        mut self,
+        self,
         path: impl AsRef<Path>,
-        mut progress: F,
+        progress: F,
     ) -> Result<(), BuildError>
     where
         F: FnMut(BuildProgress),
     {
+        self.write_file(path.as_ref(), progress, None)
+    }
+
+    /// Check for cancellation during planning and compression, before opening the destination for assembly.
+    /// Once assembly starts, finish writing the package even if cancellation is requested.
+    pub fn into_file_with_control<F>(
+        self,
+        path: impl AsRef<Path>,
+        progress: F,
+        is_cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(), BuildError>
+    where
+        F: FnMut(BuildProgress),
+    {
+        self.write_file(path.as_ref(), progress, Some(is_cancelled))
+    }
+
+    fn write_file<F>(mut self, path: &Path, mut progress: F, cancel: CancelCheck<'_>) -> Result<(), BuildError>
+    where
+        F: FnMut(BuildProgress),
+    {
         let files = std::mem::take(&mut self.files);
-        let plan = plan_build_consuming_with_progress(files, &mut progress)?;
+        let plan = plan_build_consuming_with_progress(files, &mut progress, cancel)?;
+        check_cancelled(cancel)?;
         let file = File::create(path).map_err(BuildError::Io)?;
         let mut writer = HashingWriter::new(BufWriter::with_capacity(
             PACKAGE_FILE_WRITE_BUFFER_BYTES,
@@ -555,7 +586,7 @@ impl UddpBuilder {
     where
         F: FnMut(BuildProgress),
     {
-        let dicts_by_type = train_dictionaries_with_progress(&self.files, &mut progress)?;
+        let dicts_by_type = train_dictionaries_with_progress(&self.files, &mut progress, None)?;
 
         progress(BuildProgress {
             phase: BuildProgressPhase::CompressingFiles,
@@ -881,11 +912,12 @@ pub(crate) fn stored_compression_flag(meta32: Meta32, stored: &[u8]) -> Compress
 fn plan_build_consuming_with_progress<F>(
     files: Vec<PendingFile>,
     mut progress: F,
+    cancel: CancelCheck<'_>,
 ) -> Result<BuildPlan, BuildError>
 where
     F: FnMut(BuildProgress),
 {
-    let dicts_by_type = train_dictionaries_with_progress(&files, &mut progress)?;
+    let dicts_by_type = train_dictionaries_with_progress(&files, &mut progress, cancel)?;
 
     let file_count = files.len();
     progress(BuildProgress {
@@ -896,7 +928,7 @@ where
     });
 
     let compressed_files =
-        compress_owned_files_with_progress(files, &dicts_by_type, |compression_progress| {
+        compress_owned_files_with_progress(files, &dicts_by_type, cancel, |compression_progress| {
             progress(BuildProgress {
                 phase: BuildProgressPhase::CompressingFiles,
                 completed: compression_progress.completed,
@@ -924,10 +956,12 @@ where
 fn train_dictionaries_with_progress<F>(
     files: &[PendingFile],
     mut progress: F,
+    cancel: CancelCheck<'_>,
 ) -> Result<HashMap<u8, Vec<u8>>, BuildError>
 where
     F: FnMut(BuildProgress),
 {
+    check_cancelled(cancel)?;
     let mut samples_by_type: HashMap<u8, Vec<&[u8]>> = HashMap::new();
     let mut dictionary_candidate_types = HashSet::new();
     for file in files {
@@ -958,6 +992,7 @@ where
         });
 
         for (completed, (data_type, samples)) in training_samples_by_type.iter().enumerate() {
+            check_cancelled(cancel)?;
             let dict_size = choose_dict_size(samples);
             let dict = train_zstd_dict(samples, dict_size)?;
             if !dict.is_empty() {
@@ -972,6 +1007,7 @@ where
         }
     }
 
+    check_cancelled(cancel)?;
     Ok(dicts_by_type)
 }
 
@@ -1004,6 +1040,7 @@ where
             .collect(),
         files.len(),
         |file| compress_file(file, dicts_by_type),
+        None,
         &mut compressed_files,
         &mut completed,
         &mut progress,
@@ -1022,11 +1059,13 @@ where
 pub(super) fn compress_owned_files_with_progress<F>(
     files: Vec<PendingFile>,
     dicts_by_type: &HashMap<u8, Vec<u8>>,
+    cancel: CancelCheck<'_>,
     mut progress: F,
 ) -> Result<Vec<BuiltFile>, BuildError>
 where
     F: FnMut(CompressionProgress),
 {
+    check_cancelled(cancel)?;
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -1049,12 +1088,14 @@ where
         let results = parallel_files
             .into_par_iter()
             .map(|(index, file)| {
+                check_cancelled(cancel)?;
                 compress_file_owned(file, dicts_by_type).map(|built_file| (index, built_file))
             })
             .collect::<Vec<_>>();
 
         let mut first_error = None;
         for result in results {
+            check_cancelled(cancel)?;
             completed += 1;
             progress(CompressionProgress {
                 completed,
@@ -1081,6 +1122,7 @@ where
         large_zstd_files,
         file_count,
         |file| compress_file_owned(file, dicts_by_type),
+        cancel,
         &mut compressed_files,
         &mut completed,
         &mut progress,
@@ -1174,6 +1216,7 @@ fn compress_large_zstd_files_with_progress<T, C, F>(
     files: Vec<(usize, T)>,
     total: usize,
     compress: C,
+    cancel: CancelCheck<'_>,
     compressed_files: &mut [Option<BuiltFile>],
     completed: &mut usize,
     progress: &mut F,
@@ -1193,6 +1236,10 @@ where
             files
                 .into_par_iter()
                 .for_each_with(sender, |sender, (index, file)| {
+                    if let Err(error) = check_cancelled(cancel) {
+                        let _ = sender.send(LargeZstdEvent::Finished(index, Err(error)));
+                        return;
+                    }
                     let _ = sender.send(LargeZstdEvent::Started(progress_file(index, total, file.borrow())));
                     let result = compress(file);
                     let _ = sender.send(LargeZstdEvent::Finished(index, result));
@@ -1202,6 +1249,7 @@ where
         let mut running: Vec<BuildProgressFile> = Vec::new();
         let mut first_error = None;
         for event in receiver {
+            check_cancelled(cancel)?;
             match event {
                 LargeZstdEvent::Started(file) => {
                     running.push(file);
@@ -1752,6 +1800,57 @@ fn train_zstd_dict(samples: &[&[u8]], dict_size: usize) -> Result<Vec<u8>, Build
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_preserves_output_before_assembly_and_finishes_after_it_starts() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const PREVIOUS_OUTPUT: &[u8] = b"existing package";
+        const PAYLOAD: &[u8] = b"replacement package payload";
+        let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("uddp-cancel-{}-{timestamp}.uddp", std::process::id()));
+        let build = || {
+            let mut builder = UddpBuilder::new(LookupMode::DenseId);
+            builder.add_owned_file(AddOwnedFileRequest {
+                data_type: DataType::Metadata as u8,
+                compression: CompressionFlag::ZstdNoDict,
+                width: 0,
+                height: 0,
+                virtual_path: None,
+                path_hash64: None,
+                id: Some(0),
+                data: PAYLOAD.to_vec(),
+            }).unwrap();
+            builder
+        };
+
+        std::fs::write(&path, PREVIOUS_OUTPUT).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let is_cancelled = || cancelled.load(Ordering::Relaxed);
+        let stopped = build().into_file_with_control(&path, |progress| {
+            if progress.phase == BuildProgressPhase::CompressingFiles && progress.completed == progress.total {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+        }, &is_cancelled);
+        assert!(matches!(stopped, Err(BuildError::Cancelled)));
+        assert_eq!(std::fs::read(&path).unwrap(), PREVIOUS_OUTPUT);
+
+        let streaming = UddpStreamingBuilder::create(LookupMode::DenseId, path.as_path()).unwrap();
+        let stopped = streaming.finish_with_control(|_| unreachable!("cancelled before assembly"), &is_cancelled);
+        assert!(matches!(stopped, Err(BuildError::Cancelled)));
+        assert_eq!(std::fs::read(&path).unwrap(), PREVIOUS_OUTPUT);
+
+        cancelled.store(false, Ordering::Relaxed);
+        build().into_file_with_control(&path, |progress| {
+            if progress.phase == BuildProgressPhase::Assembling {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+        }, &is_cancelled).unwrap();
+        assert!(is_cancelled());
+        let written = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(written, build().into_bytes().unwrap());
+    }
 
     #[test]
     fn build_skips_dictionary_training_when_no_file_can_use_dictionary() {

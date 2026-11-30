@@ -10,10 +10,10 @@ use udd_container::{CompressionFlag, LookupMode, UddpBuilder};
 use crate::classic_patches::{load_verdata_if_enabled, ClassicPatchOptions};
 use crate::classic_sources::{resolve_classic_gump_source, SourceFormat, SourceFormatPreference};
 use crate::gump_atlas::{
-    add_gump_atlas_files_with_progress, is_paperdoll_equipment_gump_id, DecodedGump, GumpAtlasOptions,
+    add_gump_atlas_files_with_control, is_paperdoll_equipment_gump_id, DecodedGump, GumpAtlasOptions,
 };
 use crate::package_progress::{
-    build_and_write_package_with_progress, AssetProgressReporter, AssetTaskProgress, AssetTaskProgressStage,
+    build_and_write_package_with_control, check_cancelled, AssetProgressReporter, AssetTaskProgress, AssetTaskProgressStage,
 };
 use crate::page_compression::LOSSLESS_PAGE_COMPRESSION;
 use crate::single_gumps::{
@@ -25,6 +25,7 @@ use crate::upscale_profile::{UpscaleImageType, UpscaleProfile, UpscaleTarget};
 
 pub const GUMPS_CC_DEFAULT_OUTPUT: &str = "gumps_cc.uddp";
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CcGumpsBuildSummary {
     pub gump_count: u32,
     pub single_gump_count: u32,
@@ -36,6 +37,7 @@ pub struct CcGumpsBuildSummary {
 /// The lossy format of Classic single gumps: Classic draws colour 0 as transparent, which is BC1's one bit of alpha.
 pub const CC_LOSSY_SINGLE_GUMP_FORMAT: GumpPixelFormat = GumpPixelFormat::Bc1;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CcGumpsOptions {
     /// How single gumps are stored: BC1 when packing lossy (the default), or lossless RGBA8888. Paperdoll gumps stay
     /// lossless: Classic partial hue needs exact greys.
@@ -115,6 +117,22 @@ pub fn convert_gumps_to_uddp_from_sources_with_patches_options_and_progress(
     payload_progress: impl Fn(AssetTaskProgress) + Sync,
     package_progress: impl FnMut(udd_container::BuildProgress),
 ) -> eyre::Result<CcGumpsBuildSummary> {
+    convert_gumps_to_uddp_from_sources_with_control(
+        source_dirs, output_path, patch_options, options, payload_progress, package_progress, &|| false,
+    )
+}
+
+/// Pack Classic gumps, with cooperative cancellation until package assembly starts.
+pub fn convert_gumps_to_uddp_from_sources_with_control(
+    source_dirs: &[PathBuf],
+    output_path: &Path,
+    patch_options: &ClassicPatchOptions,
+    options: &CcGumpsOptions,
+    payload_progress: impl Fn(AssetTaskProgress) + Sync,
+    package_progress: impl FnMut(udd_container::BuildProgress),
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> eyre::Result<CcGumpsBuildSummary> {
+    check_cancelled(is_cancelled)?;
     let payload_progress_reporter = AssetProgressReporter::new(payload_progress);
     let payload_progress = |progress| payload_progress_reporter.report(progress);
     ensure_single_gump_format_for_package(options.single_pixel_format, CC_LOSSY_SINGLE_GUMP_FORMAT, "gumps_cc")?;
@@ -165,6 +183,7 @@ pub fn convert_gumps_to_uddp_from_sources_with_patches_options_and_progress(
             completed: u64::from(gump_id) + 1,
             total: gump_id_count,
         });
+        check_cancelled(is_cancelled)?;
         if !gumps.has_id(gump_id) {
             continue;
         }
@@ -215,8 +234,9 @@ pub fn convert_gumps_to_uddp_from_sources_with_patches_options_and_progress(
         gump_count += 1;
     }
 
+    check_cancelled(is_cancelled)?;
     let single_summary = single_gumps.finish(&mut builder)?;
-    let atlas_gump_count = add_gump_atlas_files_with_progress(
+    let atlas_gump_count = add_gump_atlas_files_with_control(
         &mut builder,
         atlas_gumps,
         &GumpAtlasOptions {
@@ -224,9 +244,10 @@ pub fn convert_gumps_to_uddp_from_sources_with_patches_options_and_progress(
             ..GumpAtlasOptions::default()
         },
         &payload_progress,
+        is_cancelled,
     )?;
     pb.finish_with_message("CC gumps extracted");
-    build_and_write_package_with_progress(builder, output_path, package_progress)?;
+    build_and_write_package_with_control(builder, output_path, package_progress, is_cancelled)?;
 
     Ok(CcGumpsBuildSummary {
         gump_count,

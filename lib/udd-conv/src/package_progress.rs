@@ -10,7 +10,7 @@ use udd_container::{
     UddpBuilder, UddpStreamingBuilder,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AssetTaskProgressStage {
     Extracting,
     PackingAtlas,
@@ -19,11 +19,29 @@ pub enum AssetTaskProgressStage {
     RegisteringPages,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AssetTaskProgress {
     pub stage: AssetTaskProgressStage,
     pub completed: u64,
     pub total: u64,
+}
+
+#[derive(Debug)]
+pub struct ConversionCancelled;
+
+impl std::fmt::Display for ConversionCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("conversion cancelled")
+    }
+}
+
+impl std::error::Error for ConversionCancelled {}
+
+pub fn check_cancelled(is_cancelled: &dyn Fn() -> bool) -> eyre::Result<()> {
+    if is_cancelled() {
+        return Err(ConversionCancelled.into());
+    }
+    Ok(())
 }
 
 const MIN_PROGRESS_FRACTION: f64 = 0.0005;
@@ -285,6 +303,22 @@ where
     })
 }
 
+/// Build a package with a cancellation checkpoint before assembly opens the destination.
+pub fn build_and_write_package_with_control<F>(
+    builder: UddpBuilder,
+    out_file: &Path,
+    progress_callback: F,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> eyre::Result<()>
+where
+    F: FnMut(BuildProgress),
+{
+    let compression_summary = builder.compression_summary();
+    write_package_with_progress(out_file, compression_summary, progress_callback, |progress| {
+        builder.into_file_with_control(out_file, progress, is_cancelled)
+    })
+}
+
 /// Write a package whose payloads were compressed and spilled to disk as they were added.
 pub fn finish_streaming_package_with_progress<F>(
     builder: UddpStreamingBuilder,
@@ -297,6 +331,22 @@ where
     let compression_summary = builder.compression_summary();
     write_package_with_progress(&out_file, compression_summary, progress_callback, |progress| {
         builder.finish_with_progress(progress)
+    })
+}
+
+/// Publish a streamed package if the job has not been cancelled before assembly.
+pub fn finish_streaming_package_with_control<F>(
+    builder: UddpStreamingBuilder,
+    progress_callback: F,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> eyre::Result<()>
+where
+    F: FnMut(BuildProgress),
+{
+    let out_file = builder.output_path().to_path_buf();
+    let compression_summary = builder.compression_summary();
+    write_package_with_progress(&out_file, compression_summary, progress_callback, |progress| {
+        builder.finish_with_control(progress, is_cancelled)
     })
 }
 
@@ -371,6 +421,10 @@ where
                 bar.set_position(progress.completed.min(progress.total) as u64);
             }
         }
+    })
+    .map_err(|error| match error {
+        BuildError::Cancelled => eyre::Report::new(ConversionCancelled),
+        error => eyre::Report::new(error),
     })
     .wrap_err_with(|| format!("save {}", out_file.display()))?;
     if let Some(phase) = active_phase {

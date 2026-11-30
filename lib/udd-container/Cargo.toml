@@ -21,6 +21,7 @@ lz4 = "1.28"
 byteorder.workspace = true
 rayon.workspace = true
 memmap2 = "0.9"
+serde.workspace = true
 workspace-hack.workspace = true
 
 #[lib]

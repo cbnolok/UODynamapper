@@ -6,7 +6,7 @@ use uot_image_postprocess::upscaling::{
     EnhancementFilter, UpscaleFilter, UpscalePass as FilterUpscalePass,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum UpscalePass {
     Filter(FilterUpscalePass),
     PaletteSnapStrict,

@@ -540,6 +540,8 @@ impl std::error::Error for FormatError {}
 /// Errors produced while building runtime or patch packages.
 #[derive(Debug)]
 pub enum BuildError {
+    /// Cancelled before assembly began.
+    Cancelled,
     MissingIdForSparseMode,
     MissingPathForPathMode,
     InvalidType(u8),
@@ -562,6 +564,7 @@ pub enum BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => write!(f, "package build cancelled"),
             Self::MissingIdForSparseMode => write!(f, "missing id for sparse-id package"),
             Self::MissingPathForPathMode => {
                 write!(f, "missing path or path hash for path-hash package")

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use eframe::egui;
-use udd_conv_cli::effects_job::EffectsPacker;
+use udd_conv_cli::pack_jobs::PackJobs;
 use crate::models::{AppSettings, AssetPackProgress, AssetPackTask, LogMessage, LogLevel, QuickConvertMode, Tab};
 use crate::logic::settings::{load_settings_report, save_settings};
 
@@ -13,7 +13,7 @@ pub struct UddConvApp {
     pub asset_progress: Arc<Mutex<HashMap<AssetPackTask, AssetPackProgress>>>,
     pub is_converting: Arc<Mutex<bool>>,
     pub cancel_conversion: Arc<AtomicBool>,
-    pub(crate) pack_effects: EffectsPacker,
+    pub(crate) pack_jobs: PackJobs,
     pub current_tab: Tab,
     pub(crate) quick_convert_overwrite: Option<QuickConvertMode>,
 
@@ -30,7 +30,7 @@ pub struct UddConvApp {
 }
 
 impl UddConvApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>, pack_effects: EffectsPacker) -> Self {
+    pub fn new(_cc: &eframe::CreationContext<'_>, pack_jobs: PackJobs) -> Self {
         let (settings, settings_warning) = load_settings_report();
         let logs = Arc::new(Mutex::new(Vec::new()));
         let asset_progress = Arc::new(Mutex::new(HashMap::new()));
@@ -56,7 +56,7 @@ impl UddConvApp {
             logs,
             asset_progress,
             cancel_conversion,
-            pack_effects,
+            pack_jobs,
             is_converting: Arc::new(Mutex::new(false)),
             current_tab: Tab::QuickConvert,
             quick_convert_overwrite: None,

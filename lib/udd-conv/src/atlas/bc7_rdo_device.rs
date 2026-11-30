@@ -12,7 +12,7 @@ use uot_texture_codecs::bc7::rdo::{reduce_entropy_bc7_parallel_with_progress, Bc
 use uot_texture_codecs::bc7::{Bc7RdoAccelerator, Bc7RdoOptions};
 
 /// Where the BC7 RDO runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Bc7RdoDevice {
     /// The GPU when an adapter is there, the CPU otherwise (and when the GPU fails).

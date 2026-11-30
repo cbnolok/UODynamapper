@@ -45,7 +45,7 @@ const MODERATE_STEPS: [Step; 2] = [
 ];
 
 /// How much the BC7 mobile animation pages are conditioned after the encode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum Bc7LossyLevel {
     /// The blocks as encoded: the default.
     #[default]

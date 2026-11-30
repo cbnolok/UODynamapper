@@ -14,9 +14,9 @@ use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use super::builder::{
-    BuiltFile, FileLayout, HashingWriter, PACKAGE_FILE_WRITE_BUFFER_BYTES,
+    BuiltFile, CancelCheck, FileLayout, HashingWriter, PACKAGE_FILE_WRITE_BUFFER_BYTES,
     PACKAGE_HEAD_ASSEMBLY_STEPS, PendingFile, assembly_step_count,
-    compress_owned_files_with_progress, make_pending_file, patch_file_package_hash64,
+    check_cancelled, compress_owned_files_with_progress, make_pending_file, patch_file_package_hash64,
     serialize_package_head, validate_keys,
 };
 use super::*;
@@ -129,7 +129,7 @@ impl UddpStreamingBuilder {
             self.compression_summary.add(file.compression);
         }
         let no_dictionaries = HashMap::new();
-        let built_files = compress_owned_files_with_progress(files, &no_dictionaries, |_| {})?;
+        let built_files = compress_owned_files_with_progress(files, &no_dictionaries, None, |_| {})?;
         for file in built_files {
             self.append(file)?;
         }
@@ -156,15 +156,36 @@ impl UddpStreamingBuilder {
 
     /// Write the package to the output path and remove the spill file, reporting
     /// assembly progress.
-    pub fn finish_with_progress<F>(mut self, mut progress: F) -> Result<(), BuildError>
+    pub fn finish_with_progress<F>(self, progress: F) -> Result<(), BuildError>
     where
         F: FnMut(BuildProgress),
     {
+        self.write_file(progress, None)
+    }
+
+    /// Check for cancellation before assembly, leaving the destination intact when cancelled.
+    pub fn finish_with_control<F>(
+        self,
+        progress: F,
+        is_cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(), BuildError>
+    where
+        F: FnMut(BuildProgress),
+    {
+        self.write_file(progress, Some(is_cancelled))
+    }
+
+    fn write_file<F>(mut self, mut progress: F, cancel: CancelCheck<'_>) -> Result<(), BuildError>
+    where
+        F: FnMut(BuildProgress),
+    {
+        check_cancelled(cancel)?;
         let spill = self.spill.take().ok_or(BuildError::MalformedOutput)?;
         spill
             .into_inner()
             .map_err(|error| BuildError::Io(error.into_error()))?;
         validate_keys(self.lookup_mode, &self.files)?;
+        check_cancelled(cancel)?;
 
         let total_steps = assembly_step_count(0, self.files.len());
         progress(BuildProgress {

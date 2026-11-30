@@ -26,6 +26,7 @@ pub mod kr_delta;
 pub mod kr_sections;
 pub mod package_progress;
 mod progress;
+pub mod runtime_jobs;
 pub mod source_paths;
 pub mod effects_ec;
 pub mod upscale {

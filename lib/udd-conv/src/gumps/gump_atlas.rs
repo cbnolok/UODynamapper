@@ -4,7 +4,7 @@ use guillotiere::{size2, AtlasAllocator};
 use crate::progress::{ProgressBar, ProgressStyle};
 use udd_container::{AddFileRequest, AddOwnedFileRequest, CompressionFlag, DataType, UddpBuilder};
 
-use crate::package_progress::{AssetTaskProgress, AssetTaskProgressStage};
+use crate::package_progress::{check_cancelled, AssetTaskProgress, AssetTaskProgressStage};
 use crate::page_compression::{atlas_page_compression, LOSSLESS_PAGE_COMPRESSION};
 use udd_assets::tex_art_cc::PagePixelFormat;
 use crate::rgba_bounds::nonzero_alpha_bounds;
@@ -154,8 +154,19 @@ pub fn add_gump_atlas_files_with_progress(
     options: &GumpAtlasOptions,
     task_progress: &(impl Fn(AssetTaskProgress) + Sync),
 ) -> eyre::Result<u32> {
+    add_gump_atlas_files_with_control(builder, gumps, options, task_progress, &|| false)
+}
+
+pub(super) fn add_gump_atlas_files_with_control(
+    builder: &mut UddpBuilder,
+    gumps: Vec<DecodedGump>,
+    options: &GumpAtlasOptions,
+    task_progress: &(impl Fn(AssetTaskProgress) + Sync),
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> eyre::Result<u32> {
+    check_cancelled(is_cancelled)?;
     validate_options(options)?;
-    let (pages, slots) = pack_gumps_into_pages(gumps, options, task_progress)?;
+    let (pages, slots) = pack_gumps_into_pages(gumps, options, task_progress, is_cancelled)?;
     let page_manifest = serialize_page_manifest(options, &pages)?;
     let slot_manifest = serialize_slot_manifest(options, &slots)?;
 
@@ -181,6 +192,7 @@ pub fn add_gump_atlas_files_with_progress(
     })?;
 
     for page in &pages {
+        check_cancelled(is_cancelled)?;
         let payload = crop_rgba_page(
             &page.pixels,
             options.atlas_width,
@@ -278,10 +290,14 @@ fn pack_gumps_into_pages(
     gumps: Vec<DecodedGump>,
     options: &GumpAtlasOptions,
     task_progress: &(impl Fn(AssetTaskProgress) + Sync),
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> eyre::Result<(Vec<BuiltGumpAtlasPage>, Vec<GumpAtlasSlotRecord>)> {
     let mut pages = Vec::new();
     let mut slots = Vec::new();
-    let mut remaining = gumps.into_iter().map(trim_to_drawn_texels).collect::<eyre::Result<Vec<_>>>()?;
+    let mut remaining = gumps.into_iter().map(|gump| {
+        check_cancelled(is_cancelled)?;
+        trim_to_drawn_texels(gump)
+    }).collect::<eyre::Result<Vec<_>>>()?;
     let total_gumps = remaining.len() as u64;
     remaining.sort_by_key(|gump| gump.gump_id);
     let mut page_index = 0u32;
@@ -299,6 +315,7 @@ fn pack_gumps_into_pages(
     let mut packed_gumps = 0u64;
 
     while !remaining.is_empty() {
+        check_cancelled(is_cancelled)?;
         pb.set_message(format!("creating gump atlas page {page_index}"));
         let (page_gumps, leftovers) = take_page_gump_prefix(remaining, options)?;
         let (page, unplaced) = build_page(page_index, page_gumps, options)?;
@@ -651,7 +668,7 @@ mod tests {
             compression: CompressionFlag::None,
         };
 
-        let (pages, slots) = pack_gumps_into_pages(gumps, &options, &|_| {}).unwrap();
+        let (pages, slots) = pack_gumps_into_pages(gumps, &options, &|_| {}, &|| false).unwrap();
         let page_manifest = serialize_page_manifest(&options, &pages).unwrap();
         let slot_manifest = serialize_slot_manifest(&options, &slots).unwrap();
 
@@ -825,6 +842,7 @@ mod tests {
             vec![solid_gump(50_001, 3, 3), solid_gump(50_002, 3, 3)],
             &options,
             &|progress| reported.lock().unwrap().push(progress),
+            &|| false,
         )
         .expect("pack gumps");
 
@@ -858,7 +876,7 @@ mod tests {
             compression: CompressionFlag::None,
         };
 
-        let error = pack_gumps_into_pages(vec![solid_gump(50_001, 5, 4)], &options, &|_| {})
+        let error = pack_gumps_into_pages(vec![solid_gump(50_001, 5, 4)], &options, &|_| {}, &|| false)
             .expect_err("oversized gump should not fit");
 
         assert!(error.to_string().contains("does not fit into atlas page"));

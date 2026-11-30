@@ -198,7 +198,7 @@ impl Codec {
 }
 
 /// User-facing compression preference for package builders.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CompressionFlag {
     /// Never compress this file.
     None,
@@ -242,7 +242,7 @@ pub enum CompressionFlag {
 
 /// When a payload is worth storing in strips: when it is large enough to decode slowly as one frame, and the strips
 /// add little to its size. Sizes stand in for decode time so that the same input always packs the same way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StripsWorth {
     /// Payloads with fewer raw bytes stay one frame without trying strips.
     pub min_raw_bytes: u32,
