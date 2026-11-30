@@ -7628,6 +7628,7 @@ dependencies = [
 name = "uot-tool-launcher"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libloading",
  "log",
  "workspace-hack",

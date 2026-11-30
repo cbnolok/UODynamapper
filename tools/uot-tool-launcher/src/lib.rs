@@ -10,34 +10,9 @@ use std::process;
 
 use libloading::Library;
 
-const CLI_RUNTIME: &str = "uocf_rt_cli";
-const GUI_RUNTIME: &str = "uocf_rt_gui";
 const STARTUP_FAILURE: c_int = 1;
 
-pub enum Tool {
-    Udd,
-    Uocf,
-    UopPackage,
-    WebmapExport,
-    UddConvGui,
-    UddpInspectorGui,
-    UocfEditorGui,
-    UoClientPatcherGui,
-    UopDictPopulatorGui,
-}
-
-pub fn launch(tool: Tool) -> ! {
-    let (tool, runtime, symbol) = match tool {
-        Tool::Udd => ("udd-cli", CLI_RUNTIME, c"uot_cli_run_udd_v1"),
-        Tool::Uocf => ("uocf-cli", CLI_RUNTIME, c"uot_cli_run_uocf_v1"),
-        Tool::UopPackage => ("uoppackage-cli", CLI_RUNTIME, c"uot_cli_run_uoppackage_v1"),
-        Tool::WebmapExport => ("webmap-export-cli", CLI_RUNTIME, c"uot_cli_run_webmap_export_v1"),
-        Tool::UddConvGui => ("udd-conv-gui", GUI_RUNTIME, c"uot_gui_run_udd_conv_v1"),
-        Tool::UddpInspectorGui => ("uddp-inspector-gui", GUI_RUNTIME, c"uot_gui_run_uddp_inspector_v1"),
-        Tool::UocfEditorGui => ("uocf-editor-gui", GUI_RUNTIME, c"uot_gui_run_uocf_editor_v1"),
-        Tool::UoClientPatcherGui => ("uo-client-patcher-gui", GUI_RUNTIME, c"uot_gui_run_uo_client_patcher_v1"),
-        Tool::UopDictPopulatorGui => ("uop-dict-populator-gui", GUI_RUNTIME, c"uot_gui_run_uop_dict_populator_v1"),
-    };
+pub fn launch(tool: &str, runtime: &str, symbol: &CStr) -> ! {
     let status = match run(runtime, symbol) {
         Ok(status) => status,
         Err(error) => {

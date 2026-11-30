@@ -4,6 +4,10 @@ The desktop launchers load the CLI or GUI library from the executable directory.
 `PackJobs::LOCAL`, including the static musl tools. The packaged runtime entries supply `PackJobs::SHARED`, which
 loads the common library only when a shared job runs. Keep both paths through the same packer and options.
 
+GNU/Linux launchers built with panic abort use the C process entry point. glibc passes the original arguments to
+the Rust runtime library's initializer when the launcher opens it. The launcher protects closed standard file
+descriptors and ignores SIGPIPE before loading the library. Keep the dispatch on the original process thread.
+
 `uocf_rt_pack_job_v1` takes a borrowed binary request. The request, progress events, and result use the private
 `udd_conv::runtime_jobs` encoding. Paths in that encoding use Unix bytes or Windows UTF-16. The caller and common
 library own their respective allocations. ABI changes need matching release artifacts and a new symbol version.
