@@ -33,6 +33,8 @@ puts every option behind an environment switch; it is not committed, and the par
 - **Off screen, the renderer streams 25 times the tiles shown.** It vertex-shades every static of them three times
   (opaque, shadow, transparent): 93 to 96 % of those triangles fall off screen at zoom 1. That is cheap at zoom 1.
   At zoom 50, culling the batches takes 16-30 % off the frame.
+  - Fixed since 2026-12-03 by options 2 and 4: the batches are culled per view, and no shadow batch is drawn where
+    the style casts no shadow. At zoom 50 the frame is 18-50 % shorter ([2 and 4](#2-and-4-as-implemented)).
 
 The options; the recommendation below ranks them. The frame times are at zoom 1 unless noted. "Pixel-identical"
 means no pixel of any capture changed by more than 4 levels.
@@ -40,10 +42,10 @@ means no pixel of any capture changed by more than 4 levels.
 | # | Option | Frame time gained | Pixel-identical | Pipelines and variants | Size |
 |---|---|---|---|---|---|
 | 1 | **Opaque statics before the land, land depth declared conservative** | Enhanced 0.95-3.7 ms (9-27 %), KR-like 0.9-3.2 ms (6-17 %). UOD-Painterly: timed only with 3, where its GPU time falls 2.3-8.5 ms. Classic: 0.2-1.0 ms of GPU, no frame time (CPU-bound). Far zoom: none | Yes in all 4 styles (UOD-Painterly checked through 1+3) and every scene, but for the cave mouth's veil, which the prototype broke and an implementation keeps (cause known, [below](#1-opaque-statics-before-the-land)) | None added. The land moves to the alpha-mask phase and the opaque statics to the opaque phase; the land's fragment entry gets one attribute. Land pixel shader unchanged: 80,776 instructions, 168 VGPRs, 6 waves | Small: about 40 lines of Rust and WGSL |
-| 2 | **No shadow batches when nothing casts a shadow** (Classic, Enhanced) | Zoom 1: 0-0.3 ms. Far zoom: Classic 16.6 ms (25 %), Enhanced 6.8 ms (8 %) | Yes (exact) in Classic and Enhanced. KR-like (client shadows) and UOD-Painterly (projected shadows on) need the batch: it does not apply there | One draw per batch fewer | Tiny: about 10 lines |
+| 2 | **No shadow batches when nothing casts a shadow** (Classic, Enhanced). **Implemented** 2026-12-03 | Zoom 1: 0-0.3 ms. Far zoom: Classic 16.6 ms (25 %), Enhanced 6.8 ms (8 %). As implemented: far zoom Classic 16.7 ms (26 %), Enhanced 7.1 ms (9 %); with 4, 0-2.3 ms more ([2 and 4](#2-and-4-as-implemented)) | Yes (exact) in Classic and Enhanced. KR-like (client shadows) and UOD-Painterly (projected shadows on) need the batch: it does not apply there | One draw per batch fewer | Tiny: about 10 lines |
 | 3 | **Art depth from the vertex, transparent pass rejects the card's own opaque texels** | KR-like 1.2-3.5 ms (8-19 %); Enhanced 0.05-0.7 ms; Classic none; far zoom within noise | No, as prototyped: blended flat statics lying on the land (water foam) vanish (0.4 % of a shore scene). A fix costs a pipeline or a batch split | 1 or 2 variants (see [3](#3-art-depth-from-the-vertex-and-a-strict-transparent-test)) | Medium |
 | 1+3 | **Both** | Enhanced 1.2-4.3 ms (11-32 %), KR-like 1.7-6.8 ms (13-36 %), UOD-Painterly 2.3-5.2 ms (12-20 %) | As 1 and 3 | As 1 and 3 | |
-| 4 | **Static batches frustum-culled** | Zoom 1: Classic 0.1-0.3 ms, KR-like within noise. Far zoom: Classic 20.3 ms (30 %), KR-like 13.3 ms (16 %). Overlaps 2 there | Yes (exact) in Classic and KR-like | None | Small: about 30 lines. The box must come from the batch's data ([risks](#4-static-batches-frustum-culled)) |
+| 4 | **Static batches frustum-culled**. **Implemented** 2026-12-03, boxes from the data | Zoom 1: Classic 0.1-0.3 ms, KR-like within noise. Far zoom: Classic 20.3 ms (30 %), KR-like 13.3 ms (16 %). Overlaps 2 there. As implemented: far zoom Classic 30 ms (46 %), Enhanced, KR-like and UOD-Painterly 16-17 ms (19-20 %); zoom 1 up to 0.5 ms ([2 and 4](#2-and-4-as-implemented)) | Yes (exact) in Classic and KR-like. As implemented: in all four styles, both cameras, zoom 1 to 50 and at night | None | Small: about 30 lines. The box must come from the batch's data ([risks](#4-static-batches-frustum-culled)). As implemented: about 250 lines and tests |
 | 5 | Smaller streaming pad (64 to 16 tiles) | No frame time. Walking: 60 µs of collect a frame, 16 MB uploaded instead of 61 per 20 s, 16 chunks resident instead of 56 | Not checked: below 37 tiles an i8 map can show gaps at the edge | None | Belongs to the pad that follows the player's z ([wide_z_range_cost.md](wide_z_range_cost.md#streaming-footprint)) |
 | 6 | Opaque statics front to back (on top of 3) | KR-like city 0.5 ms; elsewhere within noise | Yes (as 3) | None | Small |
 | 7 | Early discard at the top of the land shader | Costs 0.3-0.6 ms (2-5 %) in every scene but a black cave. There the GPU time falls 0.2-2.8 ms, but only UOD-Painterly is GPU-bound: its frame falls 0.8 ms | Yes | None; +268 instructions, VGPRs unchanged | Small |
@@ -54,9 +56,10 @@ Rejected without timing: a depth prepass, and a CPU proof of the land cells stat
 **Recommendation.**
 1. Implement **1** first. It is pixel-identical and adds no pipeline. It gains the most where the frame is
    GPU-bound, and the cave veil's fix is known.
-2. Implement **2** with it (the coordinator plans to). It is exact and tiny.
+2. Implement **2** with it (the coordinator plans to). It is exact and tiny. **Done** 2026-12-03.
 3. Then **4**. It is exact, adds no pipeline, and gives the far zoom its largest saving. Its box must be derived
-   from the data, not fixed as in the prototype.
+   from the data, not fixed as in the prototype. **Done** 2026-12-03, with the boxes from the data
+   ([2 and 4 as implemented](#2-and-4-as-implemented)).
 4. Take **3** only after the design question on the water foam is answered ([Open questions](#open-questions)).
    Add **6** with it if the KR-like city's 0.5 ms is worth a second batch mesh.
 5. Leave **5** to the pad that follows the player's z. It saves CPU, uploads and memory, not frame time.
@@ -291,6 +294,17 @@ UOD-Painterly has projected shadows on (`enable_art_projected_shadows = 1`).
   or switches to KR-like or UOD-Painterly. The sync already re-runs on a batch signature; the shadow switch has to
   enter it.
 
+**Implemented (2026-12-03).**
+- `static_shadow_batches_draw` (statics_draw.rs) is the condition. The shadow material draws when `shadow_pass_mode`
+  picks the client's shadows, or when projected shadows are on and stronger than the fragment stage's discard
+  threshold (`ART_PROJECTED_SHADOW_MIN_STRENGTH`).
+- `sys_sync_static_sprite_shadow_entities` reads it every frame. When it is false the sync's batch list is empty, so
+  the signature changes and the shadow entities despawn. When it turns true they spawn again on the next frame. A
+  style switch and a change in the shader window both take effect, either way.
+- A unit test reads the factory presets: false in Classic and Enhanced, true in KR-like and UOD-Painterly. It also
+  turns each setting on and off.
+- Timings: [2 and 4 as implemented](#2-and-4-as-implemented).
+
 ### 3. Art depth from the vertex and a strict transparent test
 
 The art writes its depth in the fragment shader, though in the orthographic view it is constant per card
@@ -397,6 +411,106 @@ The prototype removes `NoFrustumCulling` from the static batch entities and give
 
 **Pipelines:** none. **Size:** small, about 30 lines. The box comes from the collect, which already knows each
 chunk's statics.
+
+**Implemented (2026-12-03).** The implementation is larger than the 30 lines planned: about 250 lines of Rust plus
+tests, in `static_batch_bounds.rs`.
+- **Where the boxes come from.** `finish_rebuilt_static_chunk` builds a `StaticBatchBounds` from the chunk's
+  instances, and each `StaticChunkBatch` carries it. Whatever rebuilds a chunk's statics also rebuilds its box: a
+  z cut, a style switch or new data. The bounds hold:
+  - `quads`: every card's four corners, placed as the shaders place them. `static_quad_corner_offset` is shared with
+    picking, which used to repeat that layout inline. An Enhanced camera-facing quad adds a sphere of its reach at any
+    yaw or pitch.
+  - `client_shadows`: one sphere per KR client shadow caster. Its radius bounds the card as client_shadow.wesl
+    turns and drops it, for any turn of the camera.
+  - The projected shadows' footprint at ground height and their largest lean. A wall's lean is its tiledata height;
+    another caster's is its card's height above its base. The foliage profile is applied to every caster, not only
+    foliage: one rule, a slightly looser box.
+- **The boxes take the real content.** The z range is the instances' own world heights, with 10-bit z included. The
+  height is each card's own top, so the box needs no fixed bound such as `TALLEST_SPRITE_PIXELS`.
+- **Per pass.** The opaque and transparent entities take `quads`. The shadow entities take the client shadows' box,
+  or the projected shadows' box widened by the preset's Length, as `shadow_pass_mode` picks. A batch whose box is
+  empty gets no entity, such as one with no caster in the shadow pass.
+- **Culling.** Each entity has `NoAutoAabb` and that `Aabb`, padded 1/64 world unit, in place of
+  `NoFrustumCulling`. Bevy culls it in every view against that view's frustum, whether orthographic or perspective.
+  The sync signature hashes the boxes. A changed box, from a rebuilt chunk or a new shadow Length, is put on the
+  existing entity.
+- **Tests.** Random cards of every flat-quad mode, in the follow camera (orthographic and perspective) and in
+  free-camera views turned at random. The vertices the shaders compute lie in their batch's box and in their own
+  instance's box. Shrinking the camera quad, the sun lean or the foliage term by 3 % fails the test. The
+  client-shadow sphere is conservative, so a 3 % shrink of its radius still passes.
+- **New fixtures.** `britain-orthographic-zoom-10-batch-edges` and `britain-orthographic-zoom-50-batch-edges` put
+  chunk edges at the borders of a close and a far view.
+- **Not compared:** the free camera, which only the unit tests cover.
+
+### 2 and 4 as implemented
+
+Timed 2026-12-03 on dev 818a5eea, with four dev builds:
+- the baseline;
+- 2 alone;
+- 4 alone, with 2's condition forced true, so every style keeps its shadow entities;
+- both.
+
+The method is the one under [Method](#method), with these changes:
+- **Uncapped present.** `MESA_VK_WSI_PRESENT_MODE=immediate`, set because the preview's XWayland window otherwise
+  presented at 60 Hz with the limiter off.
+- **GPU time.** The total of the dev build's render diagnostics line. `hp_measure.py` reads it when a build has no
+  HPDIAG line.
+- **Interleaved runs.** Other agents' builds and packs loaded the machine, up to a load average of 27. The builds ran
+  back to back within each style: base, 2, 4, both. Each launch first waited for the 1-minute load to fall under 6.
+- **Classic timed twice.** Its first baseline still started under load 8.6, after the wait ran out, and its
+  CPU-bound frames came out 1-4 ms slow. Classic was timed again in the reverse order (both, 4, 2, base), and the
+  tables use that repeat.
+- **Repeat noise.** Between the two Classic runs, the far zoom moved by 1-2 ms (3 %). The repeat's cave-black with
+  both (8.10 ms, GPU 2.01 ms) is a CPU stall: the first run gave 6.03 ms.
+
+Each cell is the baseline, then 2, 4 and both, then the change with both.
+
+| Scene | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| city-britain | 6.37 → 6.34 / 6.27 / 6.23 (-2 %) | 13.21 → 13.01 / 12.89 / 12.75 (-3 %) | 19.05 → 19.07 / 18.58 / 18.62 (-2 %) | 28.06 → 28.14 / 27.72 / 27.79 (-1 %) |
+| yew-forest | 6.18 → 6.20 / 6.14 / 6.24 (+1 %) | 10.75 → 10.64 / 10.60 / 10.50 (-2 %) | 15.02 → 15.04 / 14.84 / 14.83 (-1 %) | 20.68 → 20.78 / 20.51 / 20.60 (-0 %) |
+| deceit-dungeon | 6.05 → 6.04 / 6.09 / 6.03 (-0 %) | 9.11 → 9.01 / 9.00 / 8.99 (-1 %) | 10.24 → 10.21 / 10.14 / 10.14 (-1 %) | 18.26 → 18.29 / 18.18 / 18.21 (-0 %) |
+| britain-house-zcut | 6.31 → 6.28 / 6.24 / 6.37 (+1 %) | 12.71 → 12.67 / 12.50 / 12.48 (-2 %) | 15.80 → 15.65 / 15.26 / 15.31 (-3 %) | 26.11 → 26.31 / 25.92 / 26.00 (-0 %) |
+| land-mountains | 6.30 → 6.21 / 6.13 / 6.24 (-1 %) | 12.12 → 12.01 / 11.89 / 11.87 (-2 %) | 14.58 → 14.40 / 14.03 / 14.01 (-4 %) | 24.14 → 24.29 / 23.90 / 23.80 (-1 %) |
+| trammel-overview | 64.67 → 48.02 / 34.68 / 32.35 (-50 %) | 81.98 → 74.92 / 65.76 / 65.58 (-20 %) | 84.46 → 84.62 / 67.75 / 67.89 (-20 %) | 83.48 → 84.98 / 67.80 / 68.62 (-18 %) |
+| cave-black | 5.98 → 6.01 / 5.98 / 8.10 (stall) | 5.98 → 5.97 / 6.04 / 6.10 (+2 %) | 6.27 → 6.16 / 6.24 / 6.25 (-0 %) | 6.95 → 6.97 / 6.99 / 6.99 (+1 %) |
+| ter-mur-hall | 6.11 → 6.05 / 6.06 / 6.03 (-1 %) | 12.20 → 11.97 / 11.75 / 11.70 (-4 %) | 17.09 → 17.22 / 16.68 / 16.86 (-1 %) | 23.59 → 23.52 / 23.33 / 23.50 (-0 %) |
+
+GPU ms, same layout:
+
+| Scene | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| city-britain | 5.31 → 5.06 / 4.91 / 4.72 (-11 %) | 12.41 → 12.27 / 12.09 / 12.00 (-3 %) | 18.12 → 18.15 / 17.63 / 17.64 (-3 %) | 27.13 → 27.21 / 26.80 / 26.82 (-1 %) |
+| yew-forest | 4.30 → 4.17 / 4.13 / 4.04 (-6 %) | 9.97 → 9.83 / 9.75 / 9.73 (-2 %) | 13.91 → 13.91 / 13.75 / 13.77 (-1 %) | 19.67 → 19.75 / 19.46 / 19.47 (-1 %) |
+| deceit-dungeon | 3.88 → 3.82 / 3.83 / 3.83 (-2 %) | 8.39 → 8.30 / 8.30 / 8.26 (-1 %) | 9.36 → 9.38 / 9.30 / 9.32 (-0 %) | 17.43 → 17.51 / 17.40 / 17.39 (-0 %) |
+| britain-house-zcut | 4.58 → 4.47 / 4.39 / 4.31 (-6 %) | 11.88 → 11.84 / 11.67 / 11.66 (-2 %) | 14.77 → 14.66 / 14.30 / 14.32 (-3 %) | 25.21 → 25.39 / 25.02 / 25.09 (-0 %) |
+| land-mountains | 4.50 → 4.25 / 4.11 / 4.06 (-10 %) | 11.33 → 11.25 / 11.08 / 11.07 (-2 %) | 13.61 → 13.46 / 13.10 / 13.07 (-4 %) | 23.12 → 23.25 / 22.80 / 22.82 (-1 %) |
+| trammel-overview | 55.27 → 38.78 / 25.42 / 24.73 (-55 %) | 81.61 → 69.75 / 56.75 / 56.66 (-31 %) | 83.35 → 83.67 / 60.05 / 59.58 (-29 %) | 84.94 → 86.03 / 60.20 / 61.04 (-28 %) |
+| cave-black | 1.92 → 1.95 / 1.92 / 2.01 (+4 %) | 4.92 → 4.90 / 4.91 / 4.91 (-0 %) | 4.37 → 4.32 / 4.42 / 4.38 (+0 %) | 6.38 → 6.38 / 6.39 / 6.41 (+0 %) |
+| ter-mur-hall | 5.50 → 5.07 / 5.06 / 4.81 (-12 %) | 11.34 → 11.17 / 10.97 / 10.91 (-4 %) | 16.19 → 16.28 / 15.84 / 15.96 (-1 %) | 22.71 → 22.62 / 22.43 / 22.43 (-1 %) |
+
+- **The far zoom.**
+  - 4 alone takes 30 ms (46 %) off Classic's frame, and 16-17 ms (19-20 %) off each of the other styles'. That is
+    more than the prototype's fixed box gave (20.3 ms in Classic, 13.3 ms in KR-like): these boxes are tighter.
+  - 2 alone takes 16.7 ms (26 %) off Classic and 7.1 ms (9 %) off Enhanced. It changes nothing in KR-like and
+    UOD-Painterly, whose shadows draw.
+  - With both, 2 adds 2.3 ms to 4 in Classic (1st run: 0.3 ms) and nothing measurable elsewhere. Once the
+    off-screen batches are culled, only the on-screen shadow batches are left for 2 to remove.
+- **Zoom 1.**
+  - Classic is CPU-bound at 6.0-6.4 ms, so its frame does not move. Its GPU time falls 0.05-0.7 ms.
+  - Enhanced and KR-like gain 0.1-0.5 ms (1-4 %).
+  - UOD-Painterly is within the noise.
+- **Pixel identity.** Compared against a baseline recorded before the work: dev 9e978206, whose dynamapper sources
+  are the same as 818a5eea's.
+  - The quick tier: 24 fixtures, 119 captures in all four styles. 2 alone gave 94 identical, 25 within tolerance and
+    0 changed; both together 93, 26 and 0.
+  - 15 fixtures of the full tier: 117 captures, all four styles. They cover the far zoom (trammel-overview, zoom 50
+    in both cameras), the perspective camera (draw order at zoom 10 and 50, the shop floor, the rotated swamp, the
+    mine mouth), the night lights (lamp post, candelabra, door), KR-like's shadows on the castle wall, trees, roofs
+    and the two new chunk-edge fixtures. 2 alone gave 92, 25 and 0; both together 89, 28 and 0.
+  - Within tolerance means at most 1-2 levels off, or a few pixels off by up to 12 levels. The few-pixel ones were all
+    perspective captures at night. Enhanced's were among them with 2 alone, though the batches 2 removes drew nothing
+    there. Recaptured, that one came out identical, and the others moved between runs. They are launch noise.
 
 ### 5. A smaller streaming pad
 
@@ -597,3 +711,7 @@ if ((tile.terrain_flags & TERRAIN_FLAG_PLAYER_CAVE) == 0u && f32(atlas_read_z(ce
    variant.
 3. **Night and the perspective camera.** Neither was timed or compared here. Should the implementation's validation
    add them to the regression fixtures?
+   - Answered for 2 and 4 (2026-12-03): the fixtures already have both. The light fixtures capture the night, and
+     the perspective draw-order fixtures run at zoom 10, 20 and 50. 2 and 4 were compared on them,
+     together with two new orthographic fixtures with chunk edges at the view's borders. Neither night nor the
+     perspective camera was timed.
