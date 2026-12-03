@@ -1155,6 +1155,110 @@ z = 0
 sources = ["ec/kr"]
 
 # ---------------------------------------------------------------------------------------------------------------
+# The land's depth: night lights, the far zooms' coarse land meshes and the perspective camera over hills and a city
+# (docs/agent_notes/hidden_pixel_work.md, option 1: the land drawn after the opaque statics, its fragments tested
+# early against a bound of their depth). Their final depth must not change: the light scene reads it at night, and
+# the bound must hold over a coarse mesh's whole cells and through the perspective camera's depth.
+# ---------------------------------------------------------------------------------------------------------------
+
+[[fixture]]
+name = "britain-night-lit-streets"
+guards = """Britain's streets at night between lit houses: the light scene reads the depth the land and the statics \
+leave, so the pools of light on the cobbles and the lit walls keep their place when the land draws after the opaque \
+statics with an early depth test (hidden pixel work, option 1)."""
+tier = "full"
+tags = ["lights", "night", "britain", "land-depth"]
+map = 1
+x = 1440
+y = 1660
+z = 0
+times = ["night"]
+
+[[fixture]]
+name = "britain-night-lit-city-zoom-20"
+guards = """All of Britain at night at zoom 20, its lights over the coarse land mesh (eight cells a side per quad): \
+the land's depth bound must cover each quad's cells, or the light scene finds another depth (hidden pixel work, \
+option 1)."""
+tier = "full"
+tags = ["lights", "night", "britain", "zoom", "land-depth"]
+map = 1
+x = 1460
+y = 1660
+z = 0
+times = ["night"]
+zoom = 20.0
+
+[[fixture]]
+name = "minoc-mountains-zoom-50"
+guards = """The Minoc mountains, rivers and the map's edge at the maximum zoom in every style, by day and at night: \
+the coarsest land mesh (32 cells a side per quad) over the steepest land, whose depth bound must cover the quad's \
+whole span (hidden pixel work, option 1)."""
+tier = "full"
+tags = ["terrain", "zoom", "minoc", "land-depth"]
+map = 1
+x = 2542
+y = 488
+z = -5
+times = ["afternoon", "night"]
+zoom = 50.0
+
+[[fixture]]
+name = "minoc-mountains-perspective"
+guards = """The Minoc river between its cliffs in the perspective camera, by day and at night: the land's depth bound \
+through the perspective camera's depth map, on steep land beside the bridge's statics (hidden pixel work, \
+option 1)."""
+tier = "quick"
+tags = ["perspective", "terrain", "minoc", "land-depth"]
+map = 1
+x = 2542
+y = 488
+z = -5
+camera = "perspective"
+times = ["afternoon", "night"]
+
+[[fixture]]
+name = "minoc-mountains-perspective-zoom-20"
+guards = """minoc-mountains-perspective at zoom 20, over the coarse land mesh (eight cells a side per quad) (hidden \
+pixel work, option 1)."""
+tier = "full"
+tags = ["perspective", "terrain", "zoom", "minoc", "land-depth"]
+map = 1
+x = 2542
+y = 488
+z = -5
+camera = "perspective"
+times = ["afternoon", "night"]
+zoom = 20.0
+
+[[fixture]]
+name = "minoc-mountains-perspective-zoom-50"
+guards = """minoc-mountains-perspective at the maximum zoom, over the coarsest land mesh (32 cells a side per quad) \
+(hidden pixel work, option 1)."""
+tier = "full"
+tags = ["perspective", "terrain", "zoom", "minoc", "land-depth"]
+map = 1
+x = 2542
+y = 488
+z = -5
+camera = "perspective"
+times = ["afternoon", "night"]
+zoom = 50.0
+
+[[fixture]]
+name = "britain-city-perspective-night"
+guards = """Britain's houses and walls in the perspective camera, by day and at night: the opaque statics drawn \
+before the land and the light scene over both, through the perspective camera's depth map (hidden pixel work, \
+option 1)."""
+tier = "full"
+tags = ["perspective", "lights", "night", "britain", "land-depth"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+camera = "perspective"
+times = ["afternoon", "night"]
+
+# ---------------------------------------------------------------------------------------------------------------
 # Mobiles: standing test mobiles spawned through the control socket, each held at frame 0 of its standing clip.
 # The art source picks the frames: art "cc" draws the Classic bodies, "ec" the Enhanced ones.
 # Their tolerance is 5 pixels (0.0005 % of 1280x800) past 4 levels: a sliver of land over a hoof or a static's
