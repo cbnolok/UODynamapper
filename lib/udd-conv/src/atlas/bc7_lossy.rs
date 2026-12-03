@@ -20,12 +20,13 @@ use uot_texture_codecs::bc7::condition::{Coder, ConditionError, PageConditioner,
 /// `minimal`: field-split-aware reuse at λ 30 within 3 levels (the study's `fields:30:3`).
 pub const MINIMAL_FIELDS_LAMBDA: f64 = 30.0;
 pub const MINIMAL_FIELDS_RMS: f64 = 3.0;
-/// `slight`: endpoints rounded to multiples of 4 within 2 levels, then Zstd-priced block reuse at λ 30 within 3
-/// (`coarse:2:2+zrdo:30:3`).
+/// `slight`: endpoints rounded to multiples of 4 within 2 levels, then Zstd-priced block reuse at λ 30 within 4.5
+/// (`coarse:2:2+zrdo:30:4.5`; within 3 until 2026-12-03, when the steps took every mode: at the GPU's Fast the
+/// reuse bound of 4.5 saves what 3 saved on the CPU encode).
 pub const SLIGHT_COARSE_BITS: u32 = 2;
 pub const SLIGHT_COARSE_RMS: f64 = 2.0;
 pub const SLIGHT_ZRDO_LAMBDA: f64 = 30.0;
-pub const SLIGHT_ZRDO_RMS: f64 = 3.0;
+pub const SLIGHT_ZRDO_RMS: f64 = 4.5;
 /// `moderate`: endpoints rounded to multiples of 4 within 4 levels, then block reuse at λ 100 within 6
 /// (`coarse:2:4+zrdo:100:6`).
 pub const MODERATE_COARSE_BITS: u32 = 2;
@@ -166,7 +167,7 @@ mod tests {
         assert!(Bc7LossyLevel::Lossless.steps().is_empty());
         assert_eq!(Bc7LossyLevel::Minimal.steps(), [Step::Fields { lambda: 30.0, rms: 3.0, coder: Coder::Zstd }]);
         assert_eq!(Bc7LossyLevel::Slight.steps(), [Step::Coarse { bits: 2, rms: 2.0 },
-            Step::Zrdo { lambda: 30.0, rms: 3.0, coder: Coder::Zstd }]);
+            Step::Zrdo { lambda: 30.0, rms: 4.5, coder: Coder::Zstd }]);
         assert_eq!(Bc7LossyLevel::Moderate.steps(), [Step::Coarse { bits: 2, rms: 4.0 },
             Step::Zrdo { lambda: 100.0, rms: 6.0, coder: Coder::Zstd }]);
     }
