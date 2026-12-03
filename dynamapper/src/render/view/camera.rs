@@ -10,6 +10,7 @@ use crate::prelude::*;
 use crate::util_lib::math::Between;
 use bevy::anti_alias::{fxaa::Fxaa, smaa::Smaa};
 use bevy::camera::{CameraUpdateSystems, ScalingMode};
+use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
 use bevy::prelude::*;
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::Window;
@@ -85,6 +86,7 @@ impl_tracked_plugin!(CameraPlugin);
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         log_plugin_build(self);
+        disable_light_clustering(app);
         app.init_resource::<UiCameraResource>()
             .insert_resource(RenderZoom::default())
             .add_systems(
@@ -124,6 +126,22 @@ impl Plugin for CameraPlugin {
                     .run_if(not(resource_exists::<ExportJob>))
                     .before(CameraUpdateSystems),
             );
+    }
+}
+
+/// Nothing draws with Bevy's clustered lights: there are no point or spot lights, light probes or clustered decals.
+/// Every 3D camera, the ones spawned later included (the light buffer's), gets `ClusterConfig::None`, so Bevy's
+/// clustering skips it each frame. GPU clustering goes off first: its path builds a zero-sized texture for a view
+/// without clusters, which wgpu refuses.
+fn disable_light_clustering(app: &mut App) {
+    app.register_required_components_with::<Camera3d, ClusterConfig>(|| ClusterConfig::None)
+        .add_systems(Startup, sys_disable_gpu_light_clustering);
+}
+
+/// `PbrPlugin` inserts the settings once the renderer exists; the render world copies them when they change.
+fn sys_disable_gpu_light_clustering(settings: Option<ResMut<GlobalClusterSettings>>) {
+    if let Some(mut settings) = settings {
+        settings.gpu_clustering = None;
     }
 }
 
@@ -526,6 +544,28 @@ mod tests {
             scale: zoom,
             ..OrthographicProjection::default_3d()
         })
+    }
+
+    /// A 3D camera spawned after the start has Bevy's light clustering off, and GPU clustering is off.
+    #[test]
+    fn a_later_3d_camera_spawns_without_light_clustering() {
+        const TEST_CAPACITY: usize = 16;
+        let mut app = App::new();
+        app.insert_resource(GlobalClusterSettings {
+            supports_storage_buffers: true,
+            clustered_decals_are_usable: false,
+            gpu_clustering: Some(bevy::light::cluster::GlobalClusterGpuSettings {
+                initial_z_slice_list_capacity: TEST_CAPACITY,
+                initial_index_list_capacity: TEST_CAPACITY,
+            }),
+            max_uniform_buffer_clusterable_objects: TEST_CAPACITY,
+            view_cluster_bindings_max_indices: TEST_CAPACITY,
+        });
+        disable_light_clustering(&mut app);
+        app.update();
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        assert!(matches!(app.world().get::<ClusterConfig>(camera), Some(ClusterConfig::None)));
+        assert!(app.world().resource::<GlobalClusterSettings>().gpu_clustering.is_none());
     }
 
     /// The free camera left at the follow camera's pose streams at least the chunks the follow view does.

@@ -20,6 +20,7 @@
 //!   pipelines draw nothing there (`LightClipMode::Deferred`), and the world view draws them into the light buffer
 //!   once the light scene is done (`render_deferred_light_sprites`), before the client night composite reads it.
 
+use crate::console_logger::{self, LogAbout, LogSev};
 use crate::render::picking::gpu_picking::{DrawPixelQuery, PICK_QUERY_GROUP};
 use crate::render::statics::transparent_order::{drawn_batches, StaticTransparentBatchOrder};
 use crate::render::view::camera::PlayerCamera;
@@ -38,7 +39,7 @@ use bevy::render::render_resource::*;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
+use bevy::render::view::{ExtractedView, NoIndirectDrawing, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::RenderApp;
 use bevy::shader::ShaderDefVal;
 use std::collections::{HashMap, HashSet};
@@ -449,20 +450,35 @@ fn render_light_scene(
 /// the indirect parameters index of an earlier frame, which pointed past the end of this frame's buffer in the first
 /// frames of a start, an indirect draw wgpu refuses and Bevy quits on. The batches' first items are the ones the
 /// light buffer camera's own transparent pass draws (drawing nothing there) from the same buffers, unguarded.
+///
+/// The replay needs indirect drawing on the light buffer camera: it draws the batches as that camera's transparent
+/// pass prepared them, by their batch ranges and indirect parameters indices. With `NoIndirectDrawing` on its view,
+/// from the camera or from a GPU that cannot cull (`extract_cameras` adds it then), the light sprites draw nothing
+/// and the night's light pools vanish without an error, so the replay warns once.
 fn render_deferred_light_sprites(
     world: &World,
     _world_view: ViewQuery<&ExtractedView, Without<LightBufferCamera>>,
     scene: Option<Res<LightScene>>,
-    light_views: Query<(Entity, &ExtractedView, &ViewTarget), With<LightBufferCamera>>,
+    light_views: Query<(Entity, &ExtractedView, &ViewTarget, Has<NoIndirectDrawing>), With<LightBufferCamera>>,
     pipelines: Res<LightScenePipelines>,
     cache: Res<PipelineCache>,
     phases: Res<ViewSortedRenderPhases<Transparent3d>>,
+    mut warned_no_indirect: Local<bool>,
     mut context: RenderContext,
 ) {
     if !scene.is_some_and(|scene| scene.active) {
         return;
     }
-    let Ok((light_view, extracted, light_target)) = light_views.single() else { return };
+    let Ok((light_view, extracted, light_target, no_indirect)) = light_views.single() else { return };
+    if no_indirect && !*warned_no_indirect {
+        *warned_no_indirect = true;
+        console_logger::one(
+            LogSev::Warn,
+            LogAbout::Renderer,
+            "The light buffer camera draws without indirect drawing (NoIndirectDrawing, or a GPU without GPU culling): \
+             the client light sprites draw nothing, and the night's light pools are missing.",
+        );
+    }
     let (Some(phase), Some(output), Some(format)) = (
         phases.get(&extracted.retained_view_entity),
         light_target.out_texture(),

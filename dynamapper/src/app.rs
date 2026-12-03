@@ -148,6 +148,17 @@ fn custom_render_plugin_settings(enable_wireframe: bool) -> bevy::render::Render
     }
 }
 
+/// Nothing renders deferred and no camera has a prepass. Bevy 0.20 reads `prepass_enabled` nowhere (each material
+/// decides its own prepass), so this drops only the deferred lighting plugin and its per-frame systems; the prepass
+/// plugins stay, as `MaterialPlugin` adds them itself.
+fn custom_pbr_plugin_settings() -> bevy::pbr::PbrPlugin {
+    bevy::pbr::PbrPlugin {
+        prepass_enabled: false,
+        add_default_deferred_lighting_plugin: false,
+        ..default()
+    }
+}
+
 fn file_watcher_fix_suggestion() -> &'static str {
     #[cfg(target_os = "linux")]
     {
@@ -295,6 +306,10 @@ pub fn run_bevy_app() -> ExitCode {
             ))
             .set(custom_threadpool_settings())
             .set(custom_render_plugin_settings(wireframe_enabled))
+            .set(custom_pbr_plugin_settings())
+            // Bloom, depth of field, motion blur and the effect stack (chromatic aberration, lens distortion,
+            // vignette): none is used. MSAA's writeback, which this plugin also adds, is added back below.
+            .disable::<bevy::post_process::PostProcessPlugin>()
             .set(ImagePlugin::default_nearest())
             .set(AssetPlugin {
                 watch_for_changes_override: Some(true),
@@ -338,7 +353,13 @@ pub fn run_bevy_app() -> ExitCode {
             registry.record("WireframePlugin", "Core");
         }
         registry.record("EguiPlugin", "Core");
+        registry.record("MsaaWritebackPlugin", "Core");
     }
+
+    // From the disabled PostProcessPlugin: with MSAA on, the UI camera draws into the window after the world
+    // camera, with the same sample count and without clearing, so its multisampled texture must first receive the
+    // world camera's output, the night composite and the fog included, or the UI pass would overwrite them.
+    app.add_plugins(bevy::post_process::msaa_writeback::MsaaWritebackPlugin);
 
     app.insert_resource(custom_wireframe_config(wireframe_enabled));
     if wireframe_enabled {
