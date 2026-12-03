@@ -3,7 +3,10 @@
 times, HPDIAG line of the scratch build) with statics on and off, and optional captures for the marker diffs.
 
   hp_measure.py run OUT.json --label L --binary BIN --tree TREE [--env K=V ...] [--style ...] [--scene ...]
-                [--capture] [--no-off] [--sample S]
+                [--capture] [--no-off] [--sample S] [--bench [--owner NAME]]
+
+A build without the prototype's HPDIAG line gives the GPU time of its render diagnostics' summary line instead
+(`RENDER_SUMMARY`): its total as `render/total/elapsed_gpu`, so hp_summary.py --gpu reads it, the rest under `dev/`.
 """
 import argparse
 import contextlib
@@ -105,7 +108,38 @@ def fixture(scene):
                       quick_sources={}, settings={'world_rendering': dict(world)}, tolerance=None)
 
 
+# A dev build's render diagnostics, once a second: "Render | total gpu 5.45 ms | main3d 4.05 ms | ... | frag main3d
+# 7.51M | ...". Its fields: a name, a number and a unit, ms or M (millions).
+RENDER_SUMMARY = 'Render | total gpu'
+RENDER_FIELD = re.compile(r'^(.*?)\s+(-?[0-9.]+)\s*(ms|M)?$')
+ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;]*m')
+MILLION = 1e6
+
+
+def parse_render_summary(text):
+    """The dev build's render summary lines, each a dump: the total GPU time as `render/total/elapsed_gpu`, every other
+    field as `dev/<name>`."""
+    dumps = []
+    for line in text.splitlines():
+        line = ANSI_ESCAPE.sub('', line)
+        at = line.find(RENDER_SUMMARY)
+        if at < 0:
+            continue
+        values = {}
+        for field in line[at + len('Render |'):].split('|'):
+            match = RENDER_FIELD.match(field.strip())
+            if not match:
+                continue
+            name = match.group(1).replace(' ', '_')
+            value = float(match.group(2)) * (MILLION if match.group(3) == 'M' else 1.0)
+            values['render/total/elapsed_gpu' if name == 'total_gpu' else f'dev/{name}'] = value
+        if values:
+            dumps.append(values)
+    return dumps
+
+
 def parse_hpdiag(text):
+    """The prototype's HPDIAG lines, each a dump; a dev build's render summaries where there are none."""
     dumps = []
     for line in text.splitlines():
         at = line.find('HPDIAG')
@@ -120,7 +154,7 @@ def parse_hpdiag(text):
                 pass
         if values:
             dumps.append(values)
-    return dumps
+    return dumps or parse_render_summary(text)
 
 
 def medians(dumps):
@@ -198,9 +232,8 @@ class HpLaunch(vh.Launch):
 
     def measure(self):
         results = []
-        if self.args.bench:
-            wait_benchmark_free()
-        with self.preview_lock(), benchmark_hold(self.args.bench):
+        # BENCHMARK_RUNNING outside, the preview lock inside (agent-rules.md).
+        with benchmark_hold(self.args.bench), self.preview_lock():
             self.start()
             try:
                 self.wait_ready(self.captures[0])
@@ -238,9 +271,8 @@ WALK_SECONDS = 20.0
 class WalkLaunch(HpLaunch):
     def measure(self):
         results = []
-        if self.args.bench:
-            wait_benchmark_free()
-        with self.preview_lock(), benchmark_hold(self.args.bench):
+        # BENCHMARK_RUNNING outside, the preview lock inside (agent-rules.md).
+        with benchmark_hold(self.args.bench), self.preview_lock():
             self.start()
             try:
                 capture = self.captures[0]
@@ -338,8 +370,12 @@ def main():
     p.add_argument('--sample', type=float, default=DEFAULT_SAMPLE_SECONDS)
     p.add_argument('--walk', action='store_true')
     p.add_argument('--bench', action='store_true', help='hold BENCHMARK_RUNNING for each launch')
+    p.add_argument('--owner', help='who holds BENCHMARK_RUNNING: its first line names the agent and its task')
     p.add_argument('--no-fog', action='store_true', help='fog off in every preset (identity captures)')
     args = parser.parse_args()
+    if args.owner:
+        global BENCHMARK_OWNER
+        BENCHMARK_OWNER = args.owner
     run(args)
 
 
