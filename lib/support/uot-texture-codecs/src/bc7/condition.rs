@@ -5,8 +5,9 @@
 //! `docs/agent_notes/bc7_anim_supercompression.md`, "Lossy conditioning"; the mobile animation packers apply a chain
 //! after the encode, and the study harness (`udd-bc7-supercompress lossy`) runs every step.
 //!
-//! The steps work on the modes 4, 5 and 6 the encoder writes for these pages ([`super::block_fields`]), on one page at
-//! a time and in raster order of its blocks, so the result depends only on the page, its blocks and its placements.
+//! The steps work on every BC7 mode ([`super::block_fields`]): the CPU encoder writes modes 4, 5 and 6 for these pages,
+//! the GPU encoder at Fast modes 1, 3, 4, 5, 6 and 7 (and 0 and 2 at its slower qualities). They take one page at a
+//! time and its blocks in raster order, so the result depends only on the page, its blocks and its placements.
 //! - [`Step::Rdo`]: [`super::rdo`] on one window over the whole page.
 //! - [`Step::Reuse`]: a block takes the block of an adjacent frame of its clip at the same place relative to the frame
 //!   anchor (or up to `radius` blocks beside it), when that block comes earlier on the page and its error over the
@@ -16,9 +17,12 @@
 //!   to the left, above, in adjacent frames (as `Reuse`) and in a hash of earlier blocks of the same mode and mean; the
 //!   cheapest of distortion plus `lambda` times the estimated bits, within `rms`.
 //! - [`Step::Fields`]: the same pricing for the BC7 field split (`udd_container::bc7_fields`): a block takes the endpoint
-//!   fields of an earlier block of its mode (its indices picked again), or its index bits (its endpoints fitted again),
-//!   so one of its two records repeats in its mode's stream.
-//! - [`Step::Coarse`]: colour endpoint values rounded to multiples of `1 << bits`, indices picked again.
+//!   fields of an earlier block (of any mode; its indices picked again, the anchors kept storable), or the index bits
+//!   and partition of an earlier block of its mode (its endpoints fitted to them, the indices then kept or picked
+//!   again), so one of its two records repeats in its mode's stream. Each record is priced as a match when an earlier
+//!   candidate's record of the same mode is the same, the block as it is included.
+//! - [`Step::Coarse`]: colour endpoint values rounded to multiples of `1 << bits` of their stored precision (and the
+//!   p-bits of the modes without alpha, 0 to 3, cleared: they are the endpoints' lowest bit), indices picked again.
 //! - [`Step::Flat`]: an opaque block within `rms` of its mean becomes one solid mode 6 block with zero indices.
 //!
 //! Each step is bounded against the plain encode's error (the blocks the conditioner was made with), so a chain does
@@ -27,7 +31,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use super::block_fields::{Block, MODE_4, MODE_6, Rgba, TEXELS};
+use super::block_fields::{Block, MODE_6, Rgba, TEXELS};
 use super::rdo::{Bc7RdoParams, reduce_entropy_bc7_with_progress};
 use super::{BC7_BLOCK_BYTES, BC7_BLOCK_EDGE, ImageExtent, decode_bc7_to_rgba8888};
 
@@ -35,8 +39,6 @@ const RGBA_BYTES: usize = 4;
 const ALPHA: usize = 3;
 const BLOCK_EDGE: usize = BC7_BLOCK_EDGE as usize;
 const BLOCK_BITS: u32 = 128;
-/// Index bits of modes 4, 5 and 6.
-const INDEX_RECORD_BITS: [u32; 3] = [78, 62, 63];
 /// Levels a step may move a texel's alpha from the plain encode's: none, so silhouettes and coverage stay as they are.
 const ALPHA_TOLERANCE: u8 = 0;
 /// The model of Zstd's costs the coder-aware steps price a block with, in bits: a literal byte of BC7 data (its
@@ -81,7 +83,7 @@ pub enum Step {
     Zrdo { lambda: f64, rms: f64, coder: Coder },
     /// Field-split-priced record reuse within `rms` levels.
     Fields { lambda: f64, rms: f64, coder: Coder },
-    /// Colour endpoints rounded to multiples of `1 << bits`, within `rms` levels.
+    /// Colour endpoints rounded to multiples of `1 << bits` of their stored precision, within `rms` levels.
     Coarse { bits: u32, rms: f64 },
     /// Solid mode 6 blocks within `rms` levels.
     Flat { rms: f64 },
@@ -449,6 +451,8 @@ impl<'a, T: Copy> PageConditioner<'a, T> {
         // The last block of each mode (and mode 4 index selector) in raster order: the previous record of its stream.
         let mut previous: HashMap<(u8, u8), usize> = HashMap::new();
         let mut temporal = Vec::new();
+        let mut candidates: Vec<usize> = Vec::new();
+        let mut others: Vec<(Block, (u128, u128))> = Vec::new();
         for block in 0..blocks.len() {
             let Some(own) = Block::unpack(&blocks[block]) else { continue };
             let stream = (own.mode, own.index_mode);
@@ -456,8 +460,9 @@ impl<'a, T: Copy> PageConditioner<'a, T> {
                 previous.insert(stream, block);
                 continue;
             }
-            let (field_bits, index_bits) = record_bits(&own);
-            let mut candidates: Vec<usize> = previous.get(&stream).copied().into_iter().collect();
+            let (field_bits, _) = record_bits(&own);
+            candidates.clear();
+            candidates.extend(previous.get(&stream).copied());
             if block >= 1 {
                 candidates.push(block - 1);
             }
@@ -469,36 +474,56 @@ impl<'a, T: Copy> PageConditioner<'a, T> {
             // A record's stream holds at most one record a block, so a block's distance bounds the record's.
             candidates.retain(|&candidate| (block - candidate) * (field_bits.div_ceil(BITS_PER_BYTE) as usize)
                 <= model.window);
-            let (own_error, _) = visible_error(&own.decode(), &self.pixels[block]);
+            others.clear();
+            for (at, &candidate) in candidates.iter().enumerate() {
+                if candidates[..at].contains(&candidate) {
+                    continue;
+                }
+                if let Some(other) = Block::unpack(&blocks[candidate]) {
+                    others.push((other, records(&blocks[candidate], &other)));
+                }
+            }
             let literal = |bits: u32| f64::from(bits.div_ceil(BITS_PER_BYTE)) * model.literal_byte;
-            let mut best = (f64::from(own_error) + lambda * (literal(field_bits) + literal(index_bits)), None::<Block>);
-            for &candidate in &candidates {
-                let Some(other) = Block::unpack(&blocks[candidate]) else { continue };
+            // A block's bits: each record a match when a candidate of its mode has the same one, else a literal.
+            let price = |trial: &Block, bytes: &[u8; 16]| -> f64 {
+                let (prefix, index) = records(bytes, trial);
+                let (field_bits, index_bits) = record_bits(trial);
+                let same = |of: fn(&(u128, u128)) -> u128, record: u128| others.iter()
+                    .any(|(other, records)| other.mode == trial.mode && of(records) == record);
+                (if same(|records| records.0, prefix) { model.record_match } else { literal(field_bits) })
+                    + if same(|records| records.1, index) { model.record_match } else { literal(index_bits) }
+            };
+            let (own_error, _) = visible_error(&own.decode(), &self.pixels[block]);
+            let mut best = (f64::from(own_error) + lambda * price(&own, &blocks[block]), None::<[u8; 16]>);
+            let mut consider = |trial: &Block| {
+                let Some(error) = self.accept(block, &trial.decode(), limit) else { return };
+                let bytes = trial.pack();
+                let cost = f64::from(error) + lambda * price(trial, &bytes);
+                if cost < best.0 {
+                    best = (cost, Some(bytes));
+                }
+            };
+            for (other, _) in &others {
+                // Its endpoint fields, the indices picked again: its first record repeats.
+                let mut endpoints = *other;
+                endpoints.pick_indices_keeping_endpoints(&self.pixels[block]);
+                consider(&endpoints);
+                // Its indices and partition, the endpoints fitted to them: its second record repeats; or the indices
+                // picked again for the fitted endpoints. Modes 4 and 5 keep their own rotation and alpha endpoints.
                 if (other.mode, other.index_mode) != stream {
                     continue;
                 }
-                // Its endpoint fields, the indices picked again.
-                let mut endpoints = other;
-                endpoints.pick_indices(&self.pixels[block]);
-                // Its indices, the endpoints fitted again (modes 4 and 5 keep their own rotation and alpha endpoints,
-                // so only a candidate of the same rotation counts).
                 let mut indices = own;
+                indices.partition = other.partition;
                 indices.colour_index = other.colour_index;
                 indices.alpha_index = other.alpha_index;
-                indices.fit_endpoints(&self.pixels[block]);
-                let indices_kept = other.rotation == own.rotation && indices.colour_index == other.colour_index
-                    && indices.alpha_index == other.alpha_index;
-                for (trial, bits) in [(endpoints, model.record_match + literal(index_bits)),
-                    (indices, literal(field_bits) + if indices_kept { model.record_match } else { literal(index_bits) })] {
-                    let Some(error) = self.accept(block, &trial.decode(), limit) else { continue };
-                    let cost = f64::from(error) + lambda * bits;
-                    if cost < best.0 {
-                        best = (cost, Some(trial));
-                    }
-                }
+                indices.fit_endpoints_keeping_indices(&self.pixels[block]);
+                consider(&indices);
+                indices.pick_indices(&self.pixels[block]);
+                consider(&indices);
             }
-            if let Some(trial) = best.1 {
-                blocks[block] = trial.pack();
+            if let Some(bytes) = best.1 {
+                blocks[block] = bytes;
                 taken(block, None);
             }
             let mode = Block::unpack(&blocks[block]).map_or(stream, |fields| (fields.mode, fields.index_mode));
@@ -539,8 +564,15 @@ impl Coder {
 
 /// The bits of a block's two field-split records: the fields between the mode bits and the indices, and the indices.
 fn record_bits(block: &Block) -> (u32, u32) {
-    let index = INDEX_RECORD_BITS[usize::from(block.mode - MODE_4)];
+    let index = block.index_record_bits();
     (BLOCK_BITS - index - u32::from(block.mode) - 1, index)
+}
+
+/// A block's two field-split records as numbers, `bytes` being `block` packed.
+fn records(bytes: &[u8; 16], block: &Block) -> (u128, u128) {
+    let (field_bits, index_bits) = record_bits(block);
+    let bits = u128::from_le_bytes(*bytes);
+    ((bits >> (u32::from(block.mode) + 1)) & ((1u128 << field_bits) - 1), bits >> (BLOCK_BITS - index_bits))
 }
 
 fn bucket_key(pixels: &[Rgba; TEXELS], bytes: &[u8; 16]) -> u32 {
@@ -571,8 +603,10 @@ fn solid_block(pixels: &[Rgba; TEXELS]) -> Option<Block> {
         (error, pbit, values)
     }).min_by(|a, b| a.0.total_cmp(&b.0))?;
     let (_, pbit, values) = best;
-    Some(Block { mode: MODE_6, rotation: 0, index_mode: 0, colour: [[values[0], values[1], values[2]]; 2],
-        alpha: [values[ALPHA]; 2], pbits: [pbit; 2], colour_index: [0; TEXELS], alpha_index: [0; TEXELS] })
+    let mut block = Block::empty(MODE_6);
+    block.endpoints[..2].fill(values);
+    block.pbits[..2].fill(pbit);
+    Some(block)
 }
 
 #[cfg(test)]
@@ -638,6 +672,78 @@ mod tests {
         let conditioner = PageConditioner::new(&cut, width, height, &blocks, &placements(), &adjacent).unwrap();
         let steps = [Step::Coarse { bits: 2, rms: 4.0 }, Step::Zrdo { lambda: 100.0, rms: 6.0, coder: Coder::Zstd }];
         assert_eq!(conditioner.condition(&steps).len(), blocks.len());
+    }
+
+    /// Pages of one mode each: pairs of random blocks of the mode, the second of a pair the first with one colour
+    /// endpoint moved a stored level (its indices picked again), both over the first's decode. Every step keeps each
+    /// block within its bound over the visible texels and every texel's alpha as the plain encode decodes it; the
+    /// blocks stay storable (each anchor index without its top bit, the partition's anchors) and decode as the
+    /// reference decoder does; the same page gives the same blocks; and `Fields` takes blocks of every mode.
+    #[test]
+    fn every_mode_is_conditioned_within_the_bound() {
+        use super::super::block_fields::{MODES, sample_block};
+        const PAIRS: u64 = 64;
+        const WIDE: usize = 16;
+        const SLACK: f64 = 1e-9;
+        let high = 2 * PAIRS as usize / WIDE;
+        let (width, height) = ((WIDE * BLOCK_EDGE) as u32, (high * BLOCK_EDGE) as u32);
+        let extent = ImageExtent::new(width, height).unwrap();
+        let adjacent: Vec<Vec<(usize, ())>> = Vec::new();
+        let fields = Step::Fields { lambda: 30.0, rms: 3.0, coder: Coder::Zstd };
+        let chains: [(&[Step], f64); 5] = [(&[fields], 3.0),
+            (&[Step::Fields { lambda: 30.0, rms: 3.0, coder: Coder::Lz4 }], 3.0),
+            (&[Step::Coarse { bits: 2, rms: 2.0 }, Step::Zrdo { lambda: 30.0, rms: 3.0, coder: Coder::Zstd }], 3.0),
+            (&[Step::Coarse { bits: 2, rms: 4.0 }, Step::Zrdo { lambda: 100.0, rms: 6.0, coder: Coder::Zstd }], 6.0),
+            (&[Step::Flat { rms: 8.0 }, Step::Reuse { rms: 4.0, radius: DEFAULT_REUSE_RADIUS }], 8.0)];
+        for mode in 0..MODES {
+            let mut blocks = Vec::new();
+            let mut sources = Vec::new();
+            for pair in 0..PAIRS {
+                let first = sample_block(mode, pair);
+                let pixels = first.decode();
+                let mut second = first;
+                second.endpoints[0][0] ^= 1;
+                second.pick_indices_keeping_endpoints(&pixels);
+                blocks.extend(first.pack());
+                blocks.extend(second.pack());
+                sources.extend([pixels, pixels]);
+            }
+            let mut rgba = vec![0u8; (width * height) as usize * RGBA_BYTES];
+            for (block, pixels) in sources.iter().enumerate() {
+                for (texel, pixel) in pixels.iter().enumerate() {
+                    let (x, y) = (block % WIDE * BLOCK_EDGE + texel % BLOCK_EDGE, block / WIDE * BLOCK_EDGE + texel / BLOCK_EDGE);
+                    let at = (y * width as usize + x) * RGBA_BYTES;
+                    rgba[at..at + RGBA_BYTES].copy_from_slice(pixel);
+                }
+            }
+            let conditioner = PageConditioner::new(&rgba, width, height, &blocks, &[], &adjacent).unwrap();
+            for (steps, limit) in chains {
+                let conditioned = conditioner.condition(steps);
+                assert_eq!(conditioner.condition(steps), conditioned, "mode {mode} {steps:?}");
+                let reference = decode_bc7_to_rgba8888(&conditioned, extent).unwrap();
+                let mut taken = 0;
+                for (block, bytes) in conditioned.chunks_exact(BC7_BLOCK_BYTES).enumerate() {
+                    let bytes: &[u8; 16] = bytes.try_into().unwrap();
+                    let fields = Block::unpack(bytes).unwrap();
+                    assert_eq!(&fields.pack(), bytes, "mode {mode} block {block} {steps:?}");
+                    let decoded = fields.decode();
+                    let (bx, by) = (block % WIDE * BLOCK_EDGE, block / WIDE * BLOCK_EDGE);
+                    for (texel, pixel) in decoded.iter().enumerate() {
+                        let at = ((by + texel / BLOCK_EDGE) * width as usize + bx + texel % BLOCK_EDGE) * RGBA_BYTES;
+                        assert_eq!(&reference[at..at + RGBA_BYTES], pixel, "mode {mode} block {block} {steps:?}");
+                    }
+                    assert!(same_alpha(&decoded, &conditioner.base_decoded[block]), "mode {mode} block {block} {steps:?}");
+                    let (error, count) = visible_error(&decoded, &sources[block]);
+                    let (base_error, _) = conditioner.base_error[block];
+                    assert!(rms(error, count) <= rms(base_error, count) + limit + SLACK,
+                        "mode {mode} block {block} {steps:?}: {} against {}", rms(error, count), rms(base_error, count));
+                    taken += usize::from(bytes != &conditioner.base[block]);
+                }
+                if steps == [fields] {
+                    assert!(taken > 0, "mode {mode}: no block taken");
+                }
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Lossy conditioning of the BC7 pages, measured against the source frames: the packer's own pages in RGBA8888 (a
 //! `--raw` package packed beside the BC7 one, so both share one layout), encoded here with the converter's BC7
-//! encoder, then changed by a chain of steps that trade error for a smaller coded page (the steps are
+//! encoder (or, with `--plain stored`, as the BC7 package stores them: the GPU encode at the package's quality), then
+//! changed by a chain of steps that trade error for a smaller coded page (the steps are
 //! `uot_texture_codecs::bc7::condition`'s, which the mobile animation packers apply as `--bc7-lossy`). Measurement only: nothing
 //! here writes a package (`--store` writes the pages, which `condition` puts into a copy of the package, and
 //! `--ladder-dir` the visual comparison videos, see `ladder.rs`). The findings are in
@@ -18,8 +19,8 @@
 //!   offset, to the left, above, in adjacent frames (as `reuse`) and in a hash of earlier blocks of the same mode and
 //!   mean over the whole page; the cheapest of distortion plus `lambda` times the estimated bits, within `rms`.
 //! - `fields:<lambda>:<rms>`: the same pricing for the `fields` layout: a block takes the endpoint fields of an
-//!   earlier block of its mode (its indices picked again), or its index bits (its endpoints fitted again), so one of
-//!   its two records repeats in its mode's stream.
+//!   earlier block of any mode (its indices picked again), or the index bits and partition of one of its mode (its
+//!   endpoints fitted again), so one of its two records repeats in its mode's stream.
 //! - `lrdo:<lambda>:<rms>` and `lfields:<lambda>:<rms>`: `zrdo` and `fields` priced by a model of the LZ4 block
 //!   format instead (raw literals, a token and a 2-byte offset per match, 255-byte length extensions, no repeat
 //!   offsets, a 64 KiB window).
@@ -83,6 +84,16 @@ pub enum SlotLayout {
     Aligned,
 }
 
+/// Where the plain encode the steps start from comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PlainSource {
+    /// The converter's CPU encoder, on the built pages.
+    Cpu,
+    /// The BC7 package's own pages, as its packer encoded them (the GPU encode at the package's quality); `--layout
+    /// stored` only.
+    Stored,
+}
+
 #[derive(Args)]
 pub struct LossyArgs {
     /// The RGBA8888 package packed beside `bc7` (`pack-mobile-anims --raw`): the source pixels.
@@ -93,6 +104,8 @@ pub struct LossyArgs {
     kind: Kind,
     #[arg(long, value_enum, default_value = "stored")]
     layout: SlotLayout,
+    #[arg(long, value_enum, default_value = "cpu")]
+    plain: PlainSource,
     /// Every n-th page of the layout.
     #[arg(long, default_value_t = 1)]
     every: usize,
@@ -745,8 +758,12 @@ pub fn lossy(args: &LossyArgs) -> eyre::Result<()> {
             }
             let extent = ImageExtent::new(page.width, page.height).map_err(|error| eyre::eyre!("{error}"))?;
             let encode = Instant::now();
-            let plain = encode_to_bc7(&rgba, extent, RawImageFormat::Rgba8888, Bc7EncoderBackend::AnalyticalWide)
-                .map_err(|error| eyre::eyre!("{error}"))?.into_blocks();
+            let plain = match (args.plain, page.stored) {
+                (PlainSource::Cpu, _) => encode_to_bc7(&rgba, extent, RawImageFormat::Rgba8888,
+                    Bc7EncoderBackend::AnalyticalWide).map_err(|error| eyre::eyre!("{error}"))?.into_blocks(),
+                (PlainSource::Stored, Some(stored)) => package.raw(&package.pages[stored])?,
+                (PlainSource::Stored, None) => eyre::bail!("--plain stored takes the stored layout"),
+            };
             let encoded_in = encode.elapsed().as_secs_f64();
             if args.check && let Some(stored) = page.stored {
                 let reference = package.raw(&package.pages[stored])?;
