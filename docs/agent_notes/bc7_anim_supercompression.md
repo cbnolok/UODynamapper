@@ -787,6 +787,8 @@ packers, `minimal` the default: "decent compression and best quality with minima
 **Default changed to `lossless` (the user, 2026-11-28),** the levels kept as options: `minimal` was found to cause
 about a third of the washed blocks on the Enhanced hooves that SPAN 2x shows (the rest is the encoder's quality),
 see [mobile_animation_motion.md](mobile_animation_motion.md), "Pale patches on the hooves at SPAN 2x".
+The savings below are on the CPU encode: at the GPU's Fast, `minimal` saves 0.53 %
+([Fast with `minimal`](#fast-with-minimal-2026-12-03)).
 
 | Level (`--bc7-lossy`) | Chain | Classic | Enhanced | Pack Classic | Pack Enhanced |
 |---|---|---:|---:|---:|---:|
@@ -861,6 +863,80 @@ one search, about UltraFast's, and ignores the option. In the GUI it is the card
   - loses a third on the ettin.
 
   The tables are in mobile_animation_motion.md.
+
+### Fast with `minimal` (2026-12-03)
+
+Measured for the user's choice of the Enhanced package to install: the GPU's Fast encode with the `minimal` level,
+against the installed package and the Fast `lossless` repack. **At Fast, `minimal` saves 0.53 %**, against 6.7 % on
+the CPU encode, and measures as `lossless` does.
+
+| Enhanced package | Encode | Level | Bytes | MiB | Against installed | Pack |
+|---|---|---|---:|---:|---:|---:|
+| installed test package | GPU UltraFast | `minimal` | 1,838,191,484 | 1753.04 | | 741 s |
+| 2026-11-28 repack | GPU Fast | `lossless` | 2,249,093,772 | 2144.90 | +22.35 % | 451 s |
+| 2026-11-29 pack | GPU Fast | `minimal` | 2,237,171,598 | 2133.53 | +21.71 % | 461 s |
+
+- **Source.** The repack's command with `--bc7-lossy minimal`, a dev build of 2026-11-29 (9e978206), the same
+  Radeon 880M at idle priority. The page encode took 320.3 s of wall time against the repack's 279.0 s, with 585
+  thread-seconds of conditioning (0.24 a page) beside the GPU encode. The page registration took 137.1 s against
+  169.1 s. `udd-cli tool validate` passes.
+- **The installed package's encode.** The package records neither the encoder nor the level. It was written on
+  2026-11-27 at 17:05: after `minimal` became the default (a1c553b9), before Fast (539dbb88), while Auto encoded BC7
+  on the GPU at UltraFast. It is 0.6 % under the CPU `minimal` pack. Its visible blocks are modes 4, 5 and 6 only
+  (45.50 / 7.73 / 46.78 %), as UltraFast writes. So GPU UltraFast with `minimal`, as the table above records.
+- **Why `minimal` saves so little at Fast.** The conditioning steps work only on modes 4, 5 and 6
+  (`bc7::condition`). Fast writes modes 1, 3 and 7 for 55 % of the visible blocks (every 25th page: mode 1 30.36 %,
+  3 4.36 %, 4 27.29 %, 5 6.70 %, 6 10.78 %, 7 20.51 %), so the level reaches 45 % of them.
+
+The quality, measured as in mobile_animation_motion.md ("Pale patches on the hooves at SPAN 2x"): the same frames
+(the daemon's stand and walk at world directions 6 and 7, the dragon, ettin and ogre standing at 6), each package's
+frame through dev's SPAN (with the fringe fix) and the run-time UltraFast, against SPAN of the client's lossless
+frame. Dev's SPAN moves the repack's whole-frame figures there by at most 0.02 and its hoof figures by up to 0.26.
+
+| Patch error (9x9 low-passed) | daemon stand | daemon walk | dragon | ettin | ogre |
+|---|---:|---:|---:|---:|---:|
+| installed (UltraFast, `minimal`) | 1.78 | 1.93 | 3.18 | 1.63 | 1.66 |
+| Fast, `lossless` | 0.78 | 0.92 | 2.58 | 1.08 | 0.68 |
+| Fast, `minimal` | 0.80 | 0.92 | 2.59 | 1.14 | 0.68 |
+| GPU Fast of the client's frame | 0.77 | 0.84 | 1.13 | 0.93 | 0.68 |
+| GPU UltraFast of the client's frame | 1.10 | 1.34 | 2.04 | 1.11 | 0.91 |
+| client (lossless) | 0.37 | 0.43 | 0.64 | 0.33 | 0.28 |
+
+| Hooves (bottom 48 rows) / block-edge excess | daemon stand | daemon walk | dragon | ettin | ogre |
+|---|---:|---:|---:|---:|---:|
+| installed (UltraFast, `minimal`) | 2.29 / +19.7 % | 2.01 / +22.8 % | 1.92 / +17.5 % | 2.22 / +11.3 % | 2.27 / +32.4 % |
+| Fast, `lossless` | 1.05 / +10.6 % | 1.95 / +15.6 % | 2.21 / +6.4 % | 1.42 / +10.1 % | 1.03 / +21.7 % |
+| Fast, `minimal` | 1.02 / +11.3 % | 1.99 / +15.9 % | 2.23 / +6.4 % | 1.41 / +8.5 % | 1.06 / +21.9 % |
+| GPU Fast of the client's frame | 1.06 / +10.3 % | 1.95 / +15.2 % | 2.16 / +5.4 % | 1.40 / +9.3 % | 1.04 / +21.9 % |
+| GPU UltraFast of the client's frame | 2.10 / +14.5 % | 2.15 / +18.2 % | 2.15 / +14.0 % | 1.45 / +7.1 % | 1.43 / +26.4 % |
+| client (lossless) | 0.56 / +4.8 % | 0.52 / +8.0 % | 0.67 / +3.1 % | 0.49 / +3.0 % | 0.34 / +12.6 % |
+
+| Silhouette (`edges.py`): over / err / edge | daemon stand | daemon walk | dragon | ettin | ogre |
+|---|---:|---:|---:|---:|---:|
+| installed (UltraFast, `minimal`) | 107 / 5.67 / 7.02 | 167 / 6.30 / 7.50 | 365 / 11.24 / 10.48 | 36 / 6.51 / 7.57 | 46 / 4.88 / 6.67 |
+| Fast, `lossless` | 122 / 4.80 / 6.97 | 110 / 5.31 / 7.15 | 235 / 10.33 / 10.54 | 28 / 5.87 / 7.20 | 36 / 3.92 / 6.45 |
+| Fast, `minimal` | 115 / 4.79 / 6.93 | 108 / 5.31 / 7.13 | 241 / 10.34 / 10.43 | 28 / 5.96 / 7.20 | 28 / 3.90 / 6.39 |
+| client's frame, UltraFast | 49 / 3.23 / 5.04 | 47 / 3.46 / 5.23 | 110 / 4.61 / 6.86 | 2 / 3.06 / 4.42 | 7 / 2.61 / 4.65 |
+
+- **`minimal` against `lossless` at Fast:** the patch error and err within 0.02, except the ettin's (1.08 → 1.14,
+  5.87 → 5.96). The 1x RMS against the client's frame is the same to 0.01, except the ettin's (3.74 → 3.84). The
+  other figures move both ways: the hooves by up to 0.04, the block-edge excess by up to 0.7 points (the ettin's drops
+  1.6), the silhouette's edge by up to 0.11 and its counts by up to 17 texels.
+- **Fast against the installed package:** the patch error more than halves on the daemon and the ogre, loses a third
+  on the ettin and a fifth on the dragon. The hooves halve on the daemon's stand and the ogre and lose a third on the
+  ettin. The daemon's walk frame stays at about 2.0 with every encode. The dragon's rises from 1.92 to 2.21, near what
+  either GPU encode of the client's frame gives (2.15, 2.16). The block-edge excess drops by a third to two thirds,
+  except the ettin's (−11 %).
+- **Media** (lossless, the daemon on map 1 at 2111,790, standing then walking east), in
+  `uodynamapper-scratch/bc7-pack-quality/media3/`: `daemon-walk-span2x-3way.mp4` and `daemon-walk-1x-3way.mp4`
+  (installed | Fast `lossless` | Fast `minimal`, each panel scaled 2x, x264 yuv444p qp 0), `daemon-hooves-span2x-4x.png`
+  and `daemon-hooves-1x-4x.png` (the standing hooves at 4x).
+
+**Recommendation: install the Fast `lossless` package.** `minimal` on top of Fast buys 11.4 MiB for ten more seconds
+of pack and a slightly worse ettin. Against the installed package it costs 392 MiB (+22.4 %) on disk for half the
+error on the daemon and the ogre, and half the hoof error on the daemon's stand and the ogre. A size between the two
+needs code, not a level: VeryFast for the mobile packers (estimated at 6 % over UltraFast), or conditioning steps for
+modes 1, 3 and 7.
 
 ### The study's recommendation (2026-11-25)
 
