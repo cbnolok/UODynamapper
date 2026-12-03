@@ -36,10 +36,7 @@ pub fn sys_spawn_player_entity(
     let mesh_handle = meshes.add(Mesh::from(Cuboid {
         half_size: Vec3::splat(0.5),
     }));
-    let material_handle = materials.add(StandardMaterial {
-        base_color: Color::Srgba(color::palettes::basic::GREEN),
-        ..default()
-    });
+    let material_handle = materials.add(marker_material());
 
     // Store handles in a resource for dynamic toggling or just let the system handle it
 
@@ -64,6 +61,15 @@ pub fn sys_spawn_player_entity(
         LogAbout::Player,
         format!("Spawned player at pos {player_start_pos}.").as_str(),
     );
+}
+
+/// The marker cube's material: flat green, unlit, as no Bevy light is spawned.
+fn marker_material() -> StandardMaterial {
+    StandardMaterial {
+        base_color: Color::Srgba(color::palettes::basic::GREEN),
+        unlit: true,
+        ..default()
+    }
 }
 
 /// The marker cube shows a player neither hidden nor drawn as a body.
@@ -96,10 +102,7 @@ pub fn sys_update_player_visibility(
         let mesh_handle = meshes.add(Mesh::from(Cuboid {
             half_size: Vec3::splat(0.5),
         }));
-        let material_handle = materials.add(StandardMaterial {
-            base_color: Color::Srgba(color::palettes::basic::GREEN),
-            ..default()
-        });
+        let material_handle = materials.add(marker_material());
         for entity in player_q.iter() {
             commands.entity(entity).insert((
                 Mesh3d(mesh_handle.clone()),

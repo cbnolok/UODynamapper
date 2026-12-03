@@ -73,9 +73,6 @@ impl Plugin for ScenePlugin {
             world::WorldPlugin {
                 registered_by: "ScenePlugin",
             },
-            crate::render::lighting::dynamic_light::PlayerDynamicLightPlugin {
-                registered_by: "ScenePlugin",
-            },
             camera::CameraPlugin {
                 registered_by: "ScenePlugin",
             },
