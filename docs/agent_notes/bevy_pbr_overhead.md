@@ -8,7 +8,8 @@ renderer is GPU-bound in every measured view). On the CPU, the PBR-shaped Bevy s
 system time, 1.6-6 ms per frame over all threads, but they run beside the GPU work and none of the measured frames is
 CPU-bound. The four configuration cuts that keep the pixels (no clusters, no `DirectionalLight`, no prepass plugin, no
 post-process plugin) take about 8 % (4-12 %, 0.5-1.0 ms summed over threads) off the process's CPU time per frame at
-normal zoom and leave the frame time where it was.
+normal zoom and leave the frame time where it was. They are adopted ([Adopted](#adopted-2026-12-03)); measured
+on the adopted code, they take 10-13 % off at zoom 0.5 and 4-12 % at zoom 4.9.
 A replacement of the Material pipeline would be 1.5-3 k lines that track Bevy's render internals, with draw-order risk
 in the statics, for 1-2.5 ms of summed CPU and at most 0.1 ms of GPU per frame.
 Details, method and the replacement estimate follow.
@@ -18,7 +19,8 @@ Details, method and the replacement estimate follow.
 Verified in the sources at a065ee48 (Bevy 0.20):
 
 - Four `MaterialPlugin`s, all `ExtendedMaterial<StandardMaterial, _>`: land (`render/terrain.rs`), art sprites and art
-  ground (`render/statics.rs`), light clips (`render/lighting/light_scene.rs`). Every `StandardMaterial` is `unlit`.
+  ground (`render/statics.rs`), light clips (`render/lighting/light_scene.rs`). Every `StandardMaterial` is `unlit`
+  but the player's marker cube's (`render/scene/player.rs`, hidden by default), which was lit until 2026-12-03.
   The base material contributes the alpha mode (blend state and phase: `Opaque3d`, `AlphaMask3d` for
   `AlphaMode::Mask(0.5)`, `Transparent3d` for `Blend` and `Add`) and, for the light clips, its base color texture
   (`light_clip.wesl` calls `pbr_input_from_standard_material` and `main_pass_post_lighting_processing`).
@@ -27,11 +29,11 @@ Verified in the sources at a065ee48 (Bevy 0.20):
   fullscreen passes (night composite, fog).
 - Core 3D: the opaque, alpha-mask and transparent phases with their sorting, the depth texture, MSAA (setting), the
   per-camera upscaling blit.
-- Not used: lighting (one `DirectionalLight` is spawned in `render/lighting/dynamic_light.rs` with shadows off; no
-  shader reads it), clustered lights, shadows, light probes, the depth/normal prepass (land disables it, no camera has
-  `DepthPrepass`), deferred, OIT, Bevy fog (ours is `postprocess/fog_pass.rs`), frustum culling (every draw entity has
-  `NoFrustumCulling`; we select chunks ourselves), tonemapping on the world camera (non-HDR) and on the light camera
-  (`Tonemapping::None`).
+- Not used: lighting (one `DirectionalLight` is spawned in `render/lighting/dynamic_light.rs` with shadows off; none
+  of our shaders reads it, only Bevy's lit shader for the marker cube above), clustered lights, shadows, light
+  probes, the depth/normal prepass (land disables it, no camera has `DepthPrepass`), deferred, OIT, Bevy fog (ours
+  is `postprocess/fog_pass.rs`), frustum culling (every draw entity has `NoFrustumCulling`; we select chunks
+  ourselves), tonemapping on the world camera (non-HDR) and on the light camera (`Tonemapping::None`).
 
 Mesh3d entities are few, because the statics are batched into our own instanced meshes:
 
@@ -155,8 +157,8 @@ views, partly disturbed by concurrent captures) and dropped at once.
 |---|---|---|---|---|
 | `nocluster` | `GlobalClusterSettings::gpu_clustering = None` and `ClusterConfig::None` on the world camera | -5.5 to +0.4 % | **-3.8 to -6.5 %** (0.3-0.8 ms) at zoom 0.5; -1.7 to +0.1 % at zoom 50 | yes |
 | `nodirlight` | despawn the unused `DirectionalLight` | -1.7 to +2.5 % | -0.7 to +3.3 % | yes |
-| `noprepass` | `PbrPlugin { prepass_enabled: false, add_default_deferred_lighting_plugin: false }` | -2.2 to +2.6 % | -1.2 to +3.7 %, two Enhanced cells +14 and +17 % that the set does not repeat | yes |
-| `nopostfx` | disable `PostProcessPlugin` (bloom, depth of field, motion blur, chromatic aberration: unused) | -1.4 to +1.6 % | -3.4 to +2.5 % | yes |
+| `noprepass` | `PbrPlugin { prepass_enabled: false, add_default_deferred_lighting_plugin: false }`; Bevy 0.20 reads `prepass_enabled` nowhere, so only the deferred lighting plugin goes | -2.2 to +2.6 % | -1.2 to +3.7 %, two Enhanced cells +14 and +17 % that the set does not repeat | yes |
+| `nopostfx` | disable `PostProcessPlugin` (bloom, depth of field, motion blur, chromatic aberration: unused); it also took MSAA's writeback, which the harness's runs (anti-aliasing off) do not use | -1.4 to +1.6 % | -3.4 to +2.5 % | yes |
 | `noindirect` | `NoIndirectDrawing` on the cameras | Classic +6 to +39 % at zoom 0.5 with the GPU only 73-89 % busy; Enhanced -3.7 to +0.3 % | Classic +7 to +48 %; Enhanced -5.3 to +2.7 % | **no**: slower in Classic, and the night light sprites vanish (below) |
 | `nogizmo` | disable `GizmoRenderPlugin` | within noise | 0.02-0.03 ms in spans | **no**: the hovered-static outline is drawn with gizmos |
 | `nogpupre` | `PbrPlugin { use_gpu_instance_buffer_builder: false }` | -20 to -46 %, GPU 26-60 % busy | - | **no**: `Opaque3d` and `AlphaMask3d` draw nothing (opaque pass 0.0003 ms; the land and the masked art are missing), only `Transparent3d` draws; not investigated further |
@@ -185,6 +187,66 @@ Regression harness, quick tier, all four styles, baseline recorded with the prot
 
 Every capture within tolerance differs by at most 1-2 levels and has no pixel more than 4 levels off (0.000 %); all of
 them are light fixtures. No base-against-base run separated that from run-to-run noise.
+
+## Adopted (2026-12-03)
+
+The `set`'s four cuts are in the code; `noindirect`, `nogizmo` and `nogpupre` are not.
+
+- **Clusters**, `render/view/camera.rs` (`disable_light_clustering`): `ClusterConfig::None` is a required component of
+  `Camera3d`, so every 3D camera gets it at spawn, the light buffer camera, spawned after the world camera, included;
+  a Startup system sets `GlobalClusterSettings::gpu_clustering = None` first, against the zero-sized texture above.
+  Test: `a_later_3d_camera_spawns_without_light_clustering`.
+- **`DirectionalLight`**: `render/lighting/dynamic_light.rs` and its plugin are gone (with its empty shadow pass, the
+  auxiliary-views span in [GPU](#gpu)). Its one receiver was the player's marker cube (`render/scene/player.rs`, shown
+  with `hide_player = false` and `player_body = 0`), now `unlit`: a flat green, (13, 122, 7) in the frame, where the
+  light made it a darker green with shaded sides, (16, 62, 16) on top. A commit of its own.
+- **Prepass**, `app.rs` (`custom_pbr_plugin_settings`): as `noprepass`; in Bevy 0.20 only the deferred lighting plugin
+  and its systems go.
+- **Post effects**, `app.rs`: `PostProcessPlugin` disabled, `MsaaWritebackPlugin` added back. With MSAA on, the UI
+  camera (order 10, `ClearColorConfig::None`, the world camera's sample count) draws over the world camera's output; its
+  writeback first copies that output, the night composite and the fog included, into the multisampled texture the UI
+  pass loads. `nopostfx` removed it unnoticed: the harness runs with anti-aliasing off.
+
+The guard: `render_deferred_light_sprites` (`render/lighting/light_scene.rs`) replays the light camera's batched
+`Transparent3d` items and needs indirect drawing for that; its doc says so, and it warns once (`LogAbout::Renderer`)
+when the light camera's view has `NoIndirectDrawing`, set on the camera or added by `extract_cameras` on a GPU that
+cannot cull (`LogGpuPreprocessingModePlugin` logs the mode at startup).
+
+Pixels, the regression harness's quick tier in all four styles against a baseline recorded from dev before the cuts
+(119 captures): 100 identical, 19 within tolerance, none changed. Of the 44 night captures 32 are identical and 12
+within tolerance, 1 level off at most, except a perspective capture the harness marked unstable (3 levels); the day
+captures differ by 2 levels at most, the caves not at all. Three scratch fixtures, the Britain lamp posts with MSAA 4x,
+FXAA and SMAA, by day and at night in the four styles (24 captures), are all identical.
+
+Timing, clean mode on the six views in Classic and Enhanced: dev 9e978206 against the same commit with the cuts, plain
+release builds (no `span_trace`), three launches of each in alternating order (2026-12-03, 23:04-23:55). Conditions:
+on AC with the balanced profile, CPU boost off and 2 GHz at most; `MESA_VK_WSI_PRESENT_MODE=immediate`; frame limiter,
+vsync and `reduce_unfocused_fps` off; the app at normal priority on CPUs 0-3 and 10-13. Without
+`reduce_unfocused_fps = false`, a launch that loses the focus to another preview window on Desktop 4 drops to winit's
+reactive mode, and its frames follow the compositor's 60 Hz: a first run was discarded for that. One sample
+(zoomout-britain, Classic, with the cuts) ran beside another agent's app. Medians, with the range of the three launches:
+
+| Style | View | Frame ms, before / after | CPU ms per frame, before / after | CPU |
+|---|---|---:|---:|---:|
+| Classic | land-mountains | 3.11 (3.07-3.14) / 2.88 (2.83-3.02) | 5.03 (4.97-5.06) / 4.44 (4.41-4.47) | -11.8 % |
+| Classic | city-britain | 5.19 (5.13-5.23) / 5.08 (5.03-5.23) | 5.96 (5.90-6.20) / 5.25 (5.23-5.36) | -12.0 % |
+| Classic | city-britain-night | 6.84 (6.82-6.93) / 6.69 (6.63-6.84) | 9.37 (9.18-9.43) / 8.29 (8.26-8.34) | -11.5 % |
+| Classic | crowd-30 | 4.83 (4.82-4.84) / 4.81 (4.72-4.99) | 6.00 (5.87-6.04) / 5.32 (5.27-5.45) | -11.3 % |
+| Classic | zoomout-britain | 7.18 (7.16-7.24) / 7.25 (7.11-7.63) | 7.13 (6.89-7.18) / 6.26 (6.23-6.28) | -12.2 % |
+| Classic | zoomout-max | 48.89 (48.31-49.31) / 48.98 (48.74-50.70) | 14.69 (14.66-14.80) / 13.84 (13.19-13.93) | -5.8 % |
+| Enhanced | land-mountains | 9.16 (9.13-9.74) / 8.99 (8.98-9.49) | 6.10 (6.06-9.05) / 5.33 (5.25-5.33) | -12.6 % |
+| Enhanced | city-britain | 13.40 (13.29-13.61) / 13.26 (13.26-13.78) | 7.20 (7.13-10.38) / 6.45 (6.44-6.46) | -10.4 % |
+| Enhanced | city-britain-night | 15.25 (15.12-15.55) / 15.05 (15.01-15.06) | 11.54 (11.28-14.65) / 10.25 (10.20-10.31) | -11.2 % |
+| Enhanced | crowd-30 | 12.67 (12.62-12.99) / 12.61 (12.39-12.61) | 7.29 (7.20-10.41) / 6.39 (6.36-6.63) | -12.3 % |
+| Enhanced | zoomout-britain | 38.52 (38.45-40.55) / 38.36 (38.31-38.37) | 15.42 (15.07-15.46) / 14.79 (14.70-14.84) | -4.0 % |
+| Enhanced | zoomout-max | 76.40 (76.23-76.58) / 76.47 (76.00-78.65) | 29.45 (29.37-29.64) / 29.01 (28.11-29.25) | -1.5 % |
+
+The process's CPU time per frame falls 10-13 % (0.6-1.3 ms) at zoom 0.5 in both styles, and the ranges of before and
+after do not overlap in any of those cells; median -11.6 % over the ten cells at zoom 0.5-4.9, more than the
+prototype's -8 %. At zoom 50 it is 1.5-6 %. The frame time moves by -2.2 to +1.0 % with the GPU 99-100 % busy, except
+Classic land-mountains, -7.5 %: the one view where the GPU was not saturated before (93 % busy), so there the saved
+CPU time shows in the frame. The first Enhanced launch without the cuts ran 3 ms per frame higher in four views; the
+medians leave it out.
 
 ## Replacing the Material pipeline (estimate, not built)
 
@@ -236,10 +298,10 @@ Against total frame time none of this is significant:
   in Enhanced); the CPU side about 1-2.5 ms of summed thread time at normal zoom, half of it already within reach of
   the configuration cuts, and none of it shortens a GPU-bound frame. The price is 1.5-3 k lines that track Bevy's
   render internals, and draw-order risk in the statics.
-- **The configuration cuts are cheap hygiene**, a few lines each: the `set` takes about 8 % off the process's CPU per
-  frame (0.5-1.0 ms summed over threads) at normal zoom, two thirds of it from the clusters, keeps the frame time and
-  the pixels (quick tier). Never `noindirect`, `nogpupre` or `nogizmo`. The `DirectionalLight` is dead code either
-  way.
+- **The configuration cuts are cheap hygiene** (adopted, [above](#adopted-2026-12-03)), a few lines each: the `set`
+  takes about 8 % off the process's CPU per frame (0.5-1.0 ms summed over threads) at normal zoom, two thirds of it
+  from the clusters, keeps the frame time and the pixels (quick tier). Never `noindirect`, `nogpupre` or `nogizmo`.
+  The `DirectionalLight` is dead code either way.
 - **Where the load is**: GPU time is our own shading in the opaque and transparent passes (3-53 ms and 0-29 ms), which
   the hidden-pixel study covers; on the CPU, the per-entity cost of the 40 000 glow entities at zoom 50 in Enhanced
   (about 3.8 ms by day, none drawn) is the largest single item, and it is ours under any pipeline.
