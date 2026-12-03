@@ -70,6 +70,21 @@ fn shadow_pass_mode(uniform_state: &UniformState) -> u32 {
     if uniform_state.client_shadows == Some(true) { PASS_MODE_CLIENT_SHADOW } else { PASS_MODE_SHADOW }
 }
 
+/// The projected shadows' strength at and under which the shadow pass discards every fragment (art/main.wesl
+/// `shade_fragment`, `PASS_MODE_SHADOW`). Kept in sync with the shader.
+const ART_PROJECTED_SHADOW_MIN_STRENGTH: f32 = 0.0001;
+
+/// Whether the shadow material can draw anything under `uniform_state`: the KR client's shadows, or projected shadows
+/// on and stronger than `ART_PROJECTED_SHADOW_MIN_STRENGTH`. Otherwise every fragment of its pass is discarded, and
+/// the sprite batches get no shadow entity: a batch shaded the vertices of every static in the view for nothing,
+/// 16.6 ms a frame in Classic at the overview zoom (docs/agent_notes/hidden_pixel_work.md, 2026-11-29). The style,
+/// its shadow settings and its strength all change live, from the shader window too.
+fn static_shadow_batches_draw(uniform_state: &UniformState) -> bool {
+    shadow_pass_mode(uniform_state) == PASS_MODE_CLIENT_SHADOW
+        || (uniform_state.effects.enable_art_projected_shadows != 0
+            && uniform_state.effects.art_projected_shadow_strength > ART_PROJECTED_SHADOW_MIN_STRENGTH)
+}
+
 pub type ArtSpriteMaterial = ExtendedMaterial<StandardMaterial, ArtSpriteMaterialExtension>;
 pub type ArtGroundMaterial = ExtendedMaterial<StandardMaterial, ArtGroundMaterialExtension>;
 
@@ -1360,9 +1375,13 @@ pub fn sys_sync_static_sprite_shadow_entities(
     mut meshes: ResMut<Assets<Mesh>>,
     mut batch_meshes: ResMut<ArtBatchMeshes>,
     mut sync_state: ResMut<StaticBatchEntitySyncState>,
+    uniform_state: Res<UniformState>,
     existing_q: Query<(Entity, &StaticChunkBatchEntity), With<StaticsShadowDrawEntity>>,
 ) {
-    let signature = static_batch_sync_signature(&chunk_batches.sprite);
+    // No shadow entities while the shadow material draws nothing (`static_shadow_batches_draw`).
+    let shadow_batches: &[StaticChunkBatch] =
+        if static_shadow_batches_draw(&uniform_state) { &chunk_batches.sprite } else { &[] };
+    let signature = static_batch_sync_signature(shadow_batches);
     if sync_state.sprite_shadow == Some(signature) {
         return;
     }
@@ -1373,7 +1392,7 @@ pub fn sys_sync_static_sprite_shadow_entities(
         .map(|(entity, batch)| (batch.key, (entity, *batch)))
         .collect();
 
-    for batch in &chunk_batches.sprite {
+    for batch in shadow_batches {
         if let Some((entity, current_batch)) = existing_by_key.get(&batch.key) {
             retarget_batch_entity(&mut commands, *entity, *current_batch, batch, &mut batch_meshes, &mut meshes);
         } else {
@@ -1394,8 +1413,7 @@ pub fn sys_sync_static_sprite_shadow_entities(
     }
 
     for (entity, batch) in existing_q.iter() {
-        if !chunk_batches
-            .sprite
+        if !shadow_batches
             .iter()
             .any(|desired| desired.key == batch.key)
         {
@@ -2186,6 +2204,72 @@ mod tests {
         assert_eq!(shadow_pass_mode(&u), PASS_MODE_SHADOW);
         u.client_shadows = Some(true);
         assert_eq!(shadow_pass_mode(&u), PASS_MODE_CLIENT_SHADOW);
+    }
+
+    /// A uniform state of the defaults, no style's.
+    fn default_uniform_state() -> UniformState {
+        UniformState {
+            effects: terrain::mesh_material::LandEffectsUniform::default(),
+            lighting: terrain::mesh_material::GlobalLightingUniforms::default(),
+            land_lighting: terrain::mesh_material::LandLightingUniforms::default(),
+            global_lighting: 1.0,
+            client_lighting: None,
+            client_shadows: None,
+            local_lights: None,
+            land_texture_variation: None,
+            light_cover: crate::render::lighting::light_cover::LightCover::ClassicUo,
+            player_floor_rule: None,
+            mobile_sharpening: terrain::mesh_material::MOBILE_SHARPENING_OFF,
+            sun: terrain::mesh_material::SunAngles::default(),
+            dirty: false,
+            saved_snapshot: None,
+            active_preset: String::new(),
+        }
+    }
+
+    /// The shadow batches stay where the shadow material draws: KR-like's client shadows and UOD-Painterly's
+    /// projected ones, in every period of the shipped presets, and wherever the shader window turns either on.
+    #[test]
+    fn the_shadow_batches_follow_the_styles_shadows() {
+        const FACTORY_PRESETS: &str = include_str!("../../../assets/defaults/shader_presets.toml");
+        const LAND_SETTINGS: &str = include_str!("../../../assets/settings/shaders/land.toml");
+        const ART_MAIN_WESL: &str = include_str!("../../../assets/shaders/world/art/main.wesl");
+        const STRENGTH: f32 = 0.3;
+
+        // The shader's own test, with this threshold.
+        let discard = format!("art_projected_shadow_strength <= {ART_PROJECTED_SHADOW_MIN_STRENGTH}");
+        assert!(crate::util_lib::wesl_source::wesl_fn_body(ART_MAIN_WESL, "shade_fragment").contains(&discard));
+
+        let base = default_uniform_state();
+        for (name, text) in [("shader_presets.toml", FACTORY_PRESETS), ("land.toml", LAND_SETTINGS)] {
+            let presets: terrain::mesh_material::LandShaderModePresets =
+                uocf::utils::config_toml::parse_strict(name, text).expect("bundled presets");
+            for (style, slots, draws) in [
+                ("classic", &presets.classic, false),
+                ("enhanced", &presets.enhanced, false),
+                ("kr", &presets.kr, true),
+                ("painterly", &presets.painterly, true),
+            ] {
+                for slot in [&slots.morning, &slots.afternoon, &slots.night, &slots.cave] {
+                    let u = UniformState { effects: slot.effects, client_shadows: slot.client_shadows, ..base.clone() };
+                    assert_eq!(static_shadow_batches_draw(&u), draws, "{name} {style}");
+                }
+            }
+        }
+
+        // Projected shadows turned on, then their strength down to nothing; the client shadows on and off.
+        let mut u = base;
+        assert!(!static_shadow_batches_draw(&u));
+        u.effects.art_projected_shadow_strength = STRENGTH;
+        assert!(!static_shadow_batches_draw(&u));
+        u.effects.enable_art_projected_shadows = 1;
+        assert!(static_shadow_batches_draw(&u));
+        u.effects.art_projected_shadow_strength = ART_PROJECTED_SHADOW_MIN_STRENGTH;
+        assert!(!static_shadow_batches_draw(&u));
+        u.client_shadows = Some(true);
+        assert!(static_shadow_batches_draw(&u));
+        u.client_shadows = Some(false);
+        assert!(!static_shadow_batches_draw(&u));
     }
 
     #[test]
