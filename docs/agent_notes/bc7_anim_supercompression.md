@@ -8,7 +8,8 @@ changed: `udd-bc7-supercompress` (`tools/udd-devtools-cli/src/bin/bc7_supercompr
 changing the blocks would buy is the third study, [Lossy conditioning](#lossy-conditioning). Since 2026-11-26 the
 field split is the packers' default, joined per clip behind a 6-page cache: see [Adopted](#adopted-2026-11-26); since
 2026-11-27 the packers also condition the blocks at a lossy level, an option since 2026-11-28 (`lossless` by
-default): see [Adopted: lossy levels](#adopted-lossy-levels-2026-11-27).
+default): see [Adopted: lossy levels](#adopted-lossy-levels-2026-11-27); the levels take every BC7 mode since
+2026-12-03, see [Every BC7 mode](#every-bc7-mode-2026-12-03).
 
 ## LZ4 HC on the animation pages
 
@@ -787,8 +788,10 @@ packers, `minimal` the default: "decent compression and best quality with minima
 **Default changed to `lossless` (the user, 2026-11-28),** the levels kept as options: `minimal` was found to cause
 about a third of the washed blocks on the Enhanced hooves that SPAN 2x shows (the rest is the encoder's quality),
 see [mobile_animation_motion.md](mobile_animation_motion.md), "Pale patches on the hooves at SPAN 2x".
-The savings below are on the CPU encode: at the GPU's Fast, `minimal` saves 0.53 %
-([Fast with `minimal`](#fast-with-minimal-2026-12-03)).
+The savings below are on the CPU encode, before the steps took every mode, with `slight`'s reuse bound at 3. At the
+GPU's Fast the steps reached only modes 4 to 6 and `minimal` saved 0.53 % ([Fast with
+`minimal`](#fast-with-minimal-2026-12-03)); since 2026-12-03 they take every mode and `slight` reuses within 4.5, see
+[Every BC7 mode](#every-bc7-mode-2026-12-03) for the Fast packages.
 
 | Level (`--bc7-lossy`) | Chain | Classic | Enhanced | Pack Classic | Pack Enhanced |
 |---|---|---:|---:|---:|---:|
@@ -885,8 +888,9 @@ the CPU encode, and measures as `lossless` does.
   on the GPU at UltraFast. It is 0.6 % under the CPU `minimal` pack. Its visible blocks are modes 4, 5 and 6 only
   (45.50 / 7.73 / 46.78 %), as UltraFast writes. So GPU UltraFast with `minimal`, as the table above records.
 - **Why `minimal` saves so little at Fast.** The conditioning steps work only on modes 4, 5 and 6
-  (`bc7::condition`). Fast writes modes 1, 3 and 7 for 55 % of the visible blocks (every 25th page: mode 1 30.36 %,
-  3 4.36 %, 4 27.29 %, 5 6.70 %, 6 10.78 %, 7 20.51 %), so the level reaches 45 % of them.
+  (`bc7::condition`; every mode since 2026-12-03, [Every BC7 mode](#every-bc7-mode-2026-12-03)). Fast writes modes
+  1, 3 and 7 for 55 % of the visible blocks (every 25th page: mode 1 30.36 %, 3 4.36 %, 4 27.29 %, 5 6.70 %, 6
+  10.78 %, 7 20.51 %), so the level reaches 45 % of them.
 
 The quality, measured as in mobile_animation_motion.md ("Pale patches on the hooves at SPAN 2x"): the same frames
 (the daemon's stand and walk at world directions 6 and 7, the dragon, ettin and ogre standing at 6), each package's
@@ -936,7 +940,197 @@ frame. Dev's SPAN moves the repack's whole-frame figures there by at most 0.02 a
 of pack and a slightly worse ettin. Against the installed package it costs 392 MiB (+22.4 %) on disk for half the
 error on the daemon and the ogre, and half the hoof error on the daemon's stand and the ogre. A size between the two
 needs code, not a level: VeryFast for the mobile packers (estimated at 6 % over UltraFast), or conditioning steps for
-modes 1, 3 and 7.
+modes 1, 3 and 7 (written the same day: [Every BC7 mode](#every-bc7-mode-2026-12-03)).
+
+### Every BC7 mode (2026-12-03)
+
+The user asked to "fully implement conditioning": the steps on every block mode the encoders write, so that `minimal`,
+`slight` and `moderate` save at the GPU's Fast what they saved on the CPU encode.
+
+| Encoder | Modes it writes |
+|---|---|
+| CPU (`AnalyticalWide`) | 4, 5, 6 |
+| GPU UltraFast | 4, 5, 6 |
+| GPU VeryFast | 4, 5, 6, 7 |
+| GPU Fast (the mobile packers' default) | 1, 3, 4, 5, 6, 7 |
+| GPU Basic | 0, 1, 3, 4, 5, 6, 7 |
+| GPU Slow | 0 to 7 |
+
+Solid blocks are mode 5 on both encoders. The packers offer the GPU's UltraFast, VeryFast and Fast.
+
+- **One path for every mode.** `bc7::block_fields` describes the eight modes by one table of layouts. Each layout
+  holds the subsets and partition bits, the rotation and selector bits, the colour and alpha bits, the p-bits (none,
+  one per endpoint, or one per subset as in mode 1) and the index bits. The same code then does every step's work:
+  - unpacks a block, packs it back bit for bit and decodes it as the reference decoder does;
+  - picks the indices for fixed endpoints, swapping a subset's endpoints and p-bits where its anchor texel would need
+    the top bit;
+  - fits endpoints to fixed indices by least squares per subset, choosing the p-bits per endpoint or per subset;
+  - coarsens the colour endpoints.
+
+  No step has a copy per mode.
+- **How each step takes the modes:**
+
+  | Step | Modes | What changes in a block |
+  |---|---|---|
+  | `rdo` | all | the library RDO, as before |
+  | `reuse`, `zrdo` | all | the whole block, from an earlier one of any mode, within the bound and alpha exact |
+  | `fields` | all | the endpoint record of an earlier block of any mode (the indices picked again, anchors kept), or the index record and partition of an earlier block of the same mode and index selector (the endpoints fitted to them, the indices then kept or picked again) |
+  | `coarse` | all | colour endpoints on multiples of `1 << bits` of their stored precision; the p-bits of modes 0 to 3, which store no alpha, cleared; alpha endpoints, the p-bits of modes 6 and 7, mode 4 and 5's rotation and selector kept |
+  | `flat` | opaque blocks of any mode | one solid mode 6 block |
+
+  `fields` prices each record as a match only when an earlier candidate's record of the same mode is the same, so a
+  trial whose anchors moved its endpoints is priced as the literal it is. The tests run every mode with 500 seeds
+  each. They check the round trip and the decode against `decode_bc7_to_rgba8888`, the anchors and partitions, the
+  coarsening, and the chains on two-frame pages of every mode: within the bound, alpha exact, deterministic.
+
+**On a sample** (every 25th page of the Fast `lossless` package, 99 pages; `udd-bc7-supercompress lossy --plain
+stored`, which takes the package's own blocks as the plain encode; sizes under the field split with Zstd 17; PSNR over
+the visible texels). The plain Fast pages are 84.61 MiB at 33.19 dB, the CPU encode of the same pages 74.22 MiB at
+31.10 dB.
+
+| Fast pages (each row but the first changes one thing in it) | `fields:30:3` | `coarse:2:2+zrdo:30:3` | `coarse:2:4+zrdo:100:6` |
+|---|---:|---:|---:|
+| the steps on every mode, `fields` endpoints from any mode | −7.53 % / −0.27 dB | −9.05 % / −0.98 | −17.21 % / −2.41 |
+| `fields` endpoints from the same mode only | −4.64 % / −0.18 | | |
+| `fields` without the kept-indices trial | −7.28 % / −0.24 | | |
+| `coarse` clears the p-bits of modes 0 to 3 (adopted) | | −9.83 % / −0.97 | −17.90 % / −2.39 |
+| `coarse` on one 8-bit grid for every mode (drop `7 − colour bits` fewer) | | −7.19 % / −0.44 | −12.08 % / −0.98 |
+| `coarse` tries `bits`, then fewer, until the bound holds | | −10.68 % / −1.41 | −18.26 % / −2.63 |
+| CPU pages, for reference | −7.08 % / −0.11 | −11.75 % / −0.62 | −17.86 % / −1.56 |
+
+- **Endpoints from any mode** make most of `minimal`'s saving at Fast (−4.64 % without them). The kept-indices trial
+  adds 0.25 points for 0.03 dB; both stay.
+- **Clearing the p-bits of modes 0 to 3** gains 0.7 points at the same PSNR and does not touch the CPU encode's modes.
+  Adopted.
+- **One 8-bit grid for every mode** (the drop `7 − colour bits` smaller, so modes 4 and 7 keep their 5-bit endpoints
+  at `bits` 2) needs `bits` 3 to save as much. It is then a little ahead at `moderate`'s bounds (Fast
+  `coarse:3:4+zrdo:100:6` −17.98 % / −2.09 dB, CPU −19.07 % / −1.49) and behind at `slight`'s on the CPU encode
+  (`coarse:3:2+zrdo:30:3` −11.69 % / −0.75 against −11.75 % / −0.62). It would change what `bits` means, and both
+  chains, for a mixed gain: not adopted.
+- **Trying `bits`, then fewer, until the bound holds** saves what a looser bound saves, at 0.1 dB more
+  (`coarse:2:2` with the fallback −10.68 % / −1.41, `coarse:2:2.5` without −10.65 % / −1.32). Not adopted.
+
+**`slight` retuned.** With the steps above, `minimal` and `moderate` save at Fast what they save on the CPU encode;
+`slight` falls 1.9 points short. Its reuse bound is the lever: at Fast it adds 1.2 points for 0.09 dB from 3 to 4
+levels, where the coarsening bound costs about three times the PSNR for each point saved (2 to 2.5 levels: 1.65
+points for 0.33 dB).
+
+| `slight` candidate | Fast | CPU |
+|---|---:|---:|
+| `coarse:2:2+zrdo:30:3` (until 2026-12-03) | −9.83 % / −0.97 dB | −11.75 % / −0.62 dB |
+| `coarse:2:2.5+zrdo:30:3` | −11.48 % / −1.30 | −12.31 % / −0.77 |
+| `coarse:2:3+zrdo:30:3` | −12.55 % / −1.59 | −12.73 % / −0.92 |
+| `coarse:2:2+zrdo:30:4` | −11.06 % / −1.06 | −12.99 % / −0.69 |
+| `coarse:2:2+zrdo:60:4` | −11.09 % / −1.06 | −13.13 % / −0.70 |
+| **`coarse:2:2+zrdo:30:4.5` (adopted)** | **−11.75 % / −1.11** | **−13.58 % / −0.73** |
+| `coarse:2:2+zrdo:30:5` | −12.44 % / −1.18 | −14.08 % / −0.77 |
+| `coarse:2:1.5+zrdo:30:5` | −10.43 % / −0.85 | −13.27 % / −0.61 |
+| `coarse:2:1.5+zrdo:100:5` | −10.66 % / −0.89 | −13.86 % / −0.69 |
+
+`slight` is now `coarse:2:2+zrdo:30:4.5` (`SLIGHT_ZRDO_RMS`): at Fast it saves what the old chain saved on the CPU
+encode (−11.75 % on the sample, −11.80 % in the full CPU pack) for 0.14 dB more than the old chain at Fast. Its
+flicker RMS is 5.11 (plain 4.27, `moderate` 6.14). Still between `minimal` and `moderate` on both encodes. On the CPU
+encode it now saves 1.8 points more for 0.11 dB. `minimal` and `moderate` keep their chains.
+
+**Full packages.** The Enhanced package, packed as the 2026-11-29 `minimal` pack was: `pack-ec-mobile-anims --ecdir
+"_Ultima Online Enhanced fp" --strides-from` a copy of the installed package, `--bc7-quality fast`, the level, on the
+Radeon 880M at idle priority (`lowprio.sh`), one pack at a time under the benchmark marker. Every package passes
+`udd-cli tool validate`.
+
+| Enhanced package | Encode | Level | Bytes | MiB | Against Fast `lossless` | Against installed | Pack | Conditioning |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| installed test package | GPU UltraFast | `minimal` (modes 4 to 6) | 1,838,191,484 | 1753.04 | −18.27 % | | 741 s | |
+| Fast `lossless` | GPU Fast | `lossless` | 2,249,093,772 | 2144.90 | | +22.35 % | 345 s | |
+| Fast `minimal` | GPU Fast | `minimal` | 2,072,147,813 | 1976.15 | −7.87 % | +12.73 % | 562 s | 1592 s |
+| Fast `slight` | GPU Fast | `slight` | 1,975,809,677 | 1884.28 | −12.15 % | +7.49 % | 572 s | 1464 s |
+| Fast `moderate` | GPU Fast | `moderate` | 1,840,236,842 | 1754.99 | −18.18 % | +0.11 % | 558 s | 1468 s |
+| CPU `minimal` | CPU | `minimal` | 1,838,743,525 | 1753.56 | | +0.03 % | 578 s | 1769 s |
+
+- **The savings now match the CPU encode's.** Against the CPU packs of 2026-11-27 (`minimal` −6.69 %, `slight`
+  −11.80 %, `moderate` −17.86 %), Fast saves 7.87, 12.15 and 18.18 %. Before, Fast `minimal` saved 0.53 %.
+- **Fast `lossless` is byte for byte** the size of the 2026-11-28 repack (a lossless pack never runs the steps).
+- **CPU `minimal`, the regression check:** 1753.56 MiB against the 2026-11-27 pack's 1763.78 (−0.58 %), so the CPU
+  encode lost nothing; `fields` taking the endpoints of another of modes 4 to 6, and pricing each record by what it
+  matches, likely explain the gain (the CPU `lossless` pack was not repeated). Its 1769 thread-seconds of
+  conditioning are about the 1556 to 1568 of that pack.
+- **Time.** The conditioning column is thread-seconds over the 2473 pages: 0.59 to 0.64 a page at Fast, against 0.24
+  when it took modes 4 to 6 only (585 s), so a lossy level now adds about 215 to 230 s to the Fast pack (the page
+  encode's wall time 228 → 431 to 440 s), as on the CPU encode. The GPU encode itself is the same (609 to 620
+  thread-seconds).
+- **Fast `moderate` is the size of the installed package** (+0.11 %), which was UltraFast with `minimal`.
+
+The Classic package, not timed: `pack-mobile-anims --ccdir "_Ultima Online Classic" --strides-from` a copy of the
+installed package, `--bc7-quality fast`, at each level. Every package passes `udd-cli tool validate`.
+
+| Classic package | Bytes | MiB | Against Fast `lossless` | CPU encode, 2026-11-27 |
+|---|---:|---:|---:|---:|
+| Fast `lossless` | 898,548,628 | 856.92 | | 768.83 MiB |
+| Fast `minimal` | 817,585,192 | 779.71 | −9.01 % | −9.61 % |
+| Fast `slight` | 780,078,156 | 743.94 | −13.18 % | −13.94 % (reuse within 3) |
+| Fast `moderate` | 708,229,073 | 675.42 | −21.18 % | −21.43 % |
+
+On every 20th Classic page (61 pages, `--plain stored` and `--plain cpu`), the plain Fast pages are 45.96 MiB at
+35.86 dB, the CPU encode's 41.21 MiB at 33.69 dB. `fields:30:3` saves 10.47 % for 0.94 dB at Fast (CPU 11.00 % for
+0.59), the old `slight` 11.29 % for 1.50 (CPU 15.28 % for 0.79), the new one 14.96 % for 1.94 (CPU 18.64 % for
+1.17), `moderate` 23.71 % for 3.58 (CPU 24.05 % for 2.24). Each bound is in levels over the encode's own error, so
+the same bound costs more decibels from Fast's better blocks; each level still ends above the CPU encode's: Fast
+`minimal` at 34.92 dB, the new `slight` at 33.92, against CPU `minimal` at 33.11 and the old CPU `slight` at 32.90.
+
+**Quality**, measured as in [Fast with `minimal`](#fast-with-minimal-2026-12-03): the same five frames, each
+package's frame through dev's SPAN and the run-time UltraFast, against SPAN of the client's lossless frame. The Fast
+`lossless` rows repeat that section's to the hundredth; the installed package's row is that section's.
+
+| Patch error (9x9 low-passed) | daemon stand | daemon walk | dragon | ettin | ogre |
+|---|---:|---:|---:|---:|---:|
+| installed (UltraFast, `minimal`) | 1.78 | 1.93 | 3.18 | 1.63 | 1.66 |
+| Fast, `lossless` | 0.78 | 0.92 | 2.58 | 1.08 | 0.68 |
+| Fast, `minimal` | 1.24 | 1.30 | 2.64 | 1.38 | 1.25 |
+| Fast, `slight` | 1.69 | 1.58 | 2.76 | 1.72 | 1.76 |
+| Fast, `moderate` | 2.49 | 2.36 | 3.16 | 2.30 | 2.32 |
+| CPU, `minimal` | 1.68 | 1.84 | 3.36 | 1.62 | 1.48 |
+| GPU Fast of the client's frame | 0.77 | 0.84 | 1.13 | 0.93 | 0.68 |
+
+| Hooves (bottom 48 rows) / block-edge excess | daemon stand | daemon walk | dragon | ettin | ogre |
+|---|---:|---:|---:|---:|---:|
+| installed (UltraFast, `minimal`) | 2.29 / +19.7 % | 2.01 / +22.8 % | 1.92 / +17.5 % | 2.22 / +11.3 % | 2.27 / +32.4 % |
+| Fast, `lossless` | 1.05 / +10.6 % | 1.95 / +15.6 % | 2.21 / +6.4 % | 1.42 / +10.1 % | 1.03 / +21.7 % |
+| Fast, `minimal` | 1.03 / +16.9 % | 1.99 / +21.1 % | 2.23 / +6.9 % | 1.38 / +9.9 % | 1.38 / +35.2 % |
+| Fast, `slight` | 1.85 / +27.4 % | 2.23 / +29.0 % | 2.50 / +9.7 % | 1.93 / +14.3 % | 1.77 / +47.8 % |
+| Fast, `moderate` | 2.43 / +40.5 % | 2.46 / +40.7 % | 4.48 / +15.6 % | 2.36 / +19.6 % | 2.34 / +69.4 % |
+| CPU, `minimal` | 2.21 / +22.3 % | 1.98 / +25.7 % | 2.17 / +16.6 % | 1.52 / +12.1 % | 2.11 / +39.6 % |
+| GPU Fast of the client's frame | 1.06 / +10.3 % | 1.95 / +15.2 % | 2.16 / +5.4 % | 1.40 / +9.3 % | 1.04 / +21.9 % |
+
+| 1x RMS against the client's frame | daemon stand | daemon walk | dragon | ettin | ogre |
+|---|---:|---:|---:|---:|---:|
+| Fast, `lossless` | 3.20 | 3.80 | 9.68 | 3.74 | 2.65 |
+| Fast, `minimal` | 4.05 | 4.49 | 9.77 | 4.29 | 3.80 |
+| Fast, `slight` | 4.87 | 4.90 | 10.03 | 4.79 | 4.75 |
+| Fast, `moderate` | 6.37 | 6.38 | 10.74 | 5.87 | 6.06 |
+| CPU, `minimal` | 4.70 | 5.28 | 11.14 | 4.48 | 3.99 |
+
+- **Fast `minimal` now costs what a level costs.** Its patch error rises from `lossless`'s by 0.06 to 0.57 (the
+  ogre's 0.68 → 1.25), its block-edge excess by up to 13.5 points (the ogre's), its 1x RMS by 0.09 to 1.15. The
+  hooves stay as `lossless` except the ogre's (1.03 → 1.38).
+- **Fast `minimal` against CPU `minimal`:** better on every frame's patch error, block-edge excess and 1x RMS, and
+  on the hooves of the daemon's stand, the ettin and the ogre; the daemon walk's and the dragon's hooves within 0.06.
+- **Fast `slight` measures about as CPU `minimal` does:** less patch error on the daemon's walk and the dragon, more
+  on the ettin and the ogre; more block edge on four frames of five. It is 7.5 % over the installed package.
+- **Fast `minimal` against the installed package** (+12.7 %): less patch error on every frame, better hooves on four
+  (the dragon's 2.23 against 1.92) and less block edge on four (the ogre's +35.2 against +32.4 %).
+- **At the installed package's size, Fast `moderate` is the worse trade:** more patch error than the installed
+  UltraFast `minimal` on four frames (the dragon's the same), worse hooves on all five (the dragon's 4.48 against
+  1.92) and more block edge on four.
+- **Alpha** stays exact at every level, so the silhouettes and the coverage do not move.
+
+**Between Fast `lossless` and the installed package** there are now levels: Fast `minimal` (1976 MiB, 169 MiB under
+`lossless`) keeps from 42 % (the ogre) to 90 % (the dragon) of `lossless`'s patch-error gain over the installed
+package; Fast `slight` (1884 MiB) measures about as CPU
+`minimal`; at the installed package's size, UltraFast with `minimal` beats Fast `moderate`.
+
+**Media** (lossless, the daemon on map 1 at 2111,790, standing then walking east, SPAN 2x), in
+`uodynamapper-scratch/bc7-condition-all/media/`: `daemon-walk-span2x-3way.mp4` (Fast `lossless` | `minimal` |
+`slight`, a 260x260 box on the body and hooves, each panel scaled 2x, x264 yuv444p qp 0) and
+`daemon-hooves-span2x-4x.png` (the standing hooves at 4x).
 
 ### The study's recommendation (2026-11-25)
 
@@ -1035,13 +1229,14 @@ Samples are every 60th page: 21 Classic and 39 Enhanced pages (22 and 40 in the 
   log2 of the offset for a new match, 2 bits for a match that continues the previous one at the same offset.
 - **`fields:<λ>:<rms>`, field-split-aware reuse:** priced for the `fields` layout. A block may take the endpoint
   fields of an earlier block of its mode (its indices picked again), or its index bits (its endpoints fitted again
-  by least squares), so that one of its two records repeats in its mode's stream.
+  by least squares), so that one of its two records repeats in its mode's stream. Since 2026-12-03 the endpoints may
+  come from a block of any mode, and every mode takes part ([Every BC7 mode](#every-bc7-mode-2026-12-03)).
 - **`lrdo` and `lfields`:** the same two steps priced for the LZ4 block format: raw literals (8 bits a byte plus a
   length byte per 255), a token and a 2-byte offset per new match, a length byte per 255 bytes to extend one, no
   repeat offsets, and candidates beyond the 64 KiB window dropped.
 - **`coarse:<bits>:<rms>`, XUBC7-lossy-like endpoint quantisation:** each colour endpoint rounded to a multiple of
   `1 << bits` in its stored precision (alpha endpoints and p-bits kept), the indices picked again; kept per block
-  within `rms`.
+  within `rms`. Since 2026-12-03 it takes every mode, and clears the p-bits of the modes without alpha (0 to 3).
 - **`flat:<rms>`:** an opaque block within `rms` of its mean becomes a solid mode 6 block with zero indices.
 - **`reuse:<rms>[:<radius>]`, temporal reuse:** on the anchor-aligned layout (below), a block takes the block of the
   previous or next frame of its clip at the same place relative to the anchor (or ±`radius` blocks), when that block

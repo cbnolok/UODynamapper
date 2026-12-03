@@ -118,9 +118,9 @@ saved as `page_coding_mobile_anim_cc` and `page_coding_mobile_anim_ec` (`FieldsZ
 Their **BC7 Lossy** is `--bc7-lossy`: how much the BC7 pages are conditioned after the encode,
 before the page coding, so they code smaller, each texel's alpha kept. Lossless (the default
 since 2026-11-28: the blocks as encoded), Minimal (decent compression and the best quality with
-minimal loss, the package about 10 % Classic and 7 % Enhanced smaller; the default until
-2026-11-28), Slight (a slight quality loss, about 14 % and 12 %) or Moderate (a moderate quality
-loss, about 21 % and 18 %). It is saved as `bc7_lossy_mobile_anim_cc` and
+minimal loss, the package about 9 % Classic and 8 % Enhanced smaller at the default BC7 Quality;
+the default until 2026-11-28), Slight (a slight quality loss, about 13 % and 12 %) or Moderate (a
+moderate quality loss, about 21 % and 18 %). It is saved as `bc7_lossy_mobile_anim_cc` and
 `bc7_lossy_mobile_anim_ec` (`Lossless`, `Minimal`, `Slight`, `Moderate`); a card writing raw RGBA8
 pages ignores it, and Quick Convert always packs the default, Lossless.
 

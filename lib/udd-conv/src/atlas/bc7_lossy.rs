@@ -2,11 +2,12 @@
 //! encode (and the RDO, when asked for), before the page coding, a chain of steps changes the blocks so the page codes
 //! smaller, each bounded against the encode's error on the visible texels, alpha kept exact. The pages decode as any
 //! BC7 page; the format and the readers do not change. The levels and their measurements are in
-//! `docs/agent_notes/bc7_anim_supercompression.md`, "Lossy conditioning" (sizes under the field split with Zstd 17,
-//! whole packages, Classic / Enhanced): `minimal` −9.6 / −6.6 %, `slight` −13.9 / −11.7 %, `moderate`
-//! −21.4 / −17.7 %. The user chose `minimal` as the default on 2026-11-27, then `lossless` on 2026-11-28 (its extra
-//! loss is about a third of the washed BC7 blocks on the Enhanced hooves, docs/agent_notes/mobile_animation_motion.md,
-//! "Pale patches on the hooves at SPAN 2x"); the other levels stay options.
+//! `docs/agent_notes/bc7_anim_supercompression.md`, "Lossy conditioning" and "Every BC7 mode" (sizes under the field
+//! split with Zstd 17, whole packages at the GPU's Fast, Classic / Enhanced): `minimal` −9.0 / −7.9 %, `slight`
+//! −13.2 / −12.2 %, `moderate` −21.2 / −18.2 %. The user chose `minimal` as the default on 2026-11-27, then
+//! `lossless` on 2026-11-28 (its extra loss is about a third of the washed BC7 blocks on the Enhanced hooves,
+//! docs/agent_notes/mobile_animation_motion.md, "Pale patches on the hooves at SPAN 2x"); the other levels stay
+//! options.
 //!
 //! The steps take each page alone, so the result depends on the page and not on the thread count; the temporal
 //! candidates come from the frames' clips ([`ClipNeighbours`]), as the study's harness reads them from a package.

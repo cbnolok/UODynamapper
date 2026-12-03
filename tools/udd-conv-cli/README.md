@@ -81,21 +81,22 @@ the same, and keeps a block's colour error over its frame's visible texels withi
 of the encode's; the pages decode as any BC7 page, and the package format and readers are
 unchanged.
 
-- `minimal`, the default and the suggested level: decent compression and the best quality with
-  minimal loss. A block takes the endpoints or the index bits of an earlier block of its mode
-  (one at the same place in an adjacent frame of its clip among them), so that one of its records
-  repeats in the field split, within 3 levels (`fields:30:3`). The packages are about 10 %
-  (Classic) and 7 % (Enhanced) smaller under `fields-zstd`.
+- `lossless`, the default: the blocks as encoded.
+- `minimal`: decent compression and the best quality with minimal loss. A block takes the
+  endpoints of an earlier block, or the index bits of an earlier block of its mode (one at the
+  same place in an adjacent frame of its clip among them), so that one of its records repeats in
+  the field split, within 3 levels (`fields:30:3`). The packages are about 9 % (Classic) and 8 %
+  (Enhanced) smaller under `fields-zstd` at the default `--bc7-quality fast`.
 - `slight`: a slight quality loss. Colour endpoints are rounded to multiples of 4, then whole
-  earlier blocks are reused where a model of Zstd prices them cheaper (`coarse:2:2+zrdo:30:3`):
-  about 14 % and 12 % smaller.
+  earlier blocks are reused where a model of Zstd prices them cheaper (`coarse:2:2+zrdo:30:4.5`):
+  about 13 % and 12 % smaller.
 - `moderate`: a moderate quality loss (`coarse:2:4+zrdo:100:6`): about 21 % and 18 % smaller.
-- `lossless`: the blocks as encoded.
 
-The conditioning runs on each page's own encode task, so the output is the same at any thread
-count. The 2x pages of `--prescale` are not conditioned. RGBA8888 pages (`--raw`) have no BC7
-blocks: they take `lossless` (the default with `--raw`), and a lossy level with `--raw` is
-refused. The chains are those of the study in `docs/agent_notes/bc7_anim_supercompression.md`.
+The steps work on every BC7 block mode, so the CPU encode (`--bc-encode-device cpu`) saves about
+as much. The conditioning runs on each page's own encode task, so the output is the same at any
+thread count. The 2x pages of `--prescale` are not conditioned. RGBA8888 pages (`--raw`) have no
+BC7 blocks: they take only `lossless`, and a lossy level with `--raw` is refused. The chains are
+those of the study in `docs/agent_notes/bc7_anim_supercompression.md`.
 
 ### Mobile animation BC7 encode quality
 
