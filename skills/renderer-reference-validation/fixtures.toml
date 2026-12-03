@@ -487,6 +487,32 @@ sources = ["ec/kr"]
 zoom = 50.0
 
 [[fixture]]
+name = "britain-orthographic-zoom-10-batch-edges"
+guards = """Britain at zoom 10 in the orthographic camera, art drawn: every static batch whose box meets the view \
+draws, so the statics, the KR client shadows and UOD-Painterly's tree shadows at the screen's edges stay (the static \
+batches culled to the box of what they draw, 2026-11-29)."""
+tier = "full"
+tags = ["zoom", "shadows", "britain", "culling"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 10.0
+
+[[fixture]]
+name = "britain-orthographic-zoom-50-batch-edges"
+guards = """britain-orthographic-zoom-10-batch-edges at the maximum zoom, where the statics are radar dots, in all \
+four styles."""
+tier = "full"
+tags = ["zoom", "britain", "culling"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+times = ["afternoon", "night"]
+zoom = 50.0
+
+[[fixture]]
 name = "minoc-river-water-msaa"
 guards = """The Minoc river at twice the scale with MSAA 4x: no lines of the seabed along the water statics' cell \
 edges, nor light dots along the grass bank's edge (the land's world position at the centroid)."""

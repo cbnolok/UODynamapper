@@ -22,6 +22,7 @@ use crate::content::{
 use crate::prelude::*;
 use super::client_grunge::STATIC_FLAG_CLIENT_GRUNGE;
 use super::static_batches::STATIC_FLAG_CC_WATER_FILL;
+use super::static_batch_bounds::StaticBatchBounds;
 use bevy::prelude::*;
 use bevy::platform::collections::HashSet;
 use std::collections::HashMap;
@@ -1675,6 +1676,8 @@ fn finish_rebuilt_static_chunk(
     };
 
     CachedStaticChunk {
+        sprite_bounds: StaticBatchBounds::of_sprites(&build.sprite_instances),
+        ground_bounds: StaticBatchBounds::of_ground(&build.ground_instances),
         sprite_instances: build.sprite_instances,
         ground_instances: build.ground_instances,
         pick_tiles: build.pick_tiles,
@@ -1782,7 +1785,7 @@ fn append_cached_static_chunk_outputs(
             assembled_picks[0].insert(chunk_key, kept);
         }
         if count > 0 {
-            batches.sprite.push(StaticChunkBatch { key: chunk_key, start, count });
+            batches.sprite.push(StaticChunkBatch { key: chunk_key, start, count, bounds: chunk.sprite_bounds });
         }
     }
 
@@ -1800,7 +1803,7 @@ fn append_cached_static_chunk_outputs(
             assembled_picks[1].insert(chunk_key, kept);
         }
         if count > 0 {
-            batches.ground.push(StaticChunkBatch { key: chunk_key, start, count });
+            batches.ground.push(StaticChunkBatch { key: chunk_key, start, count, bounds: chunk.ground_bounds });
         }
     }
 }
@@ -2713,7 +2716,7 @@ mod tests {
         let key = StaticChunkBatchKey { map_id: 0, gx: 1, gy: 2, scale: 1 };
         let mut cache = StaticChunkRenderCache::default();
         cache.chunks.insert(key, chunk);
-        let batch = StaticChunkBatch { key, start: 0, count: 2 };
+        let batch = StaticChunkBatch { key, start: 0, count: 2, bounds: Default::default() };
         let batches = RenderStaticChunkBatches { sprite: vec![batch],
             ground: vec![StaticChunkBatch { count: 1, ..batch }] };
         let targets = cache.gpu_pick_targets(&batches);
@@ -2914,11 +2917,11 @@ mod tests {
                 sprite_pick_indices: vec![0], ..Default::default() });
         }
         let mut batches = RenderStaticChunkBatches { sprite: vec![StaticChunkBatch {
-            key: visible, start: 0, count: 1 }], ..Default::default() };
+            key: visible, start: 0, count: 1, bounds: Default::default() }], ..Default::default() };
         assert_eq!(cache.gpu_pick_targets(&batches), [vec![expanded], Vec::new()]);
         batches.sprite.clear();
         assert_eq!(cache.gpu_pick_targets(&batches), [Vec::new(), Vec::new()]);
-        batches.sprite.push(StaticChunkBatch { key: visible, start: 1, count: 1 });
+        batches.sprite.push(StaticChunkBatch { key: visible, start: 1, count: 1, bounds: Default::default() });
         assert!(cache.gpu_pick_targets(&batches)[0].is_empty(), "invalid GPU indices must not select another object");
     }
 
@@ -2929,7 +2932,7 @@ mod tests {
         let mut settings = crate::settings::load_from_files().expect("settings load");
         settings.world_rendering.enable_statics = false;
         let key = StaticChunkBatchKey { map_id: 0, gx: 1, gy: 2, scale: 1 };
-        let batch = StaticChunkBatch { key, start: 0, count: 1 };
+        let batch = StaticChunkBatch { key, start: 0, count: 1, bounds: Default::default() };
         let mut cache = StaticChunkRenderCache::default();
         cache.last_visible_chunk_keys.push(key);
         cache.chunks.insert(key, CachedStaticChunk::default());
@@ -3570,7 +3573,8 @@ mod tests {
         cache.chunks.insert(key, CachedStaticChunk { pick_tiles: (0..4).map(pick).collect(),
             sprite_pick_indices: vec![3, 2, 1, 0], ..Default::default() });
         cache.assembled_picks[0].insert(key, kept.unwrap());
-        let batches = RenderStaticChunkBatches { sprite: vec![StaticChunkBatch { key, start: 0, count: 3 }],
+        let batches = RenderStaticChunkBatches { sprite: vec![StaticChunkBatch { key, start: 0, count: 3,
+            bounds: Default::default() }],
             ..Default::default() };
         assert_eq!(cache.gpu_pick_targets(&batches)[0], [pick(3), pick(2), pick(0)]);
     }

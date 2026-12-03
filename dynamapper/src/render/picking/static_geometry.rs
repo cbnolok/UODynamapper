@@ -223,22 +223,14 @@ impl StaticArtGeometry {
         [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE].map(|corner| {
             if camera_quad {
                 if let Some(aspect) = pixel_aspect {
-                    let screen = Vec2::new(0.707105 + (corner.x - corner.y) * 0.7671049,
-                        1.4742099 - (corner.x + corner.y) * 0.7671049);
-                    return self.origin + Vec3::new(0.5, 0.0, 1.5)
+                    let screen = static_placement::ec_camera_quad_screen(corner);
+                    return self.origin + static_placement::EC_CAMERA_QUAD_ORIGIN_OFFSET
                         + transform.right().as_vec3() * screen.x
                         + transform.up().as_vec3() * (screen.y * aspect);
                 }
             }
-            let mut uv = corner;
-            if self.flat_quad == 0 { uv.y = 1.0 - uv.y; }
-            let local = self.local_min + (self.local_max - self.local_min) * uv;
-            let d = std::f32::consts::FRAC_1_SQRT_2;
-            self.origin + match self.flat_quad {
-                0 => Vec3::new(local.x * d, local.y, -local.x * d),
-                1 => Vec3::new((local.x + local.y) * d, 0.0, (-local.x + local.y) * d),
-                _ => Vec3::new(local.x, 0.0, local.y),
-            }
+            self.origin + static_placement::static_quad_corner_offset(self.flat_quad, self.local_min, self.local_max,
+                corner)
         })
     }
 }

@@ -220,12 +220,47 @@ const PRIORITY_TIE_LEVELS_PER_Z: f64 = 9.0;
 /// The tie level of the land, the flat quads and the ground art; the upright sprites take the levels above.
 pub(super) const FLAT_TIE_LEVEL: u32 = 0;
 pub(super) const SPRITE_FIRST_TIE_LEVEL: u32 = 1;
+/// `SpriteInstance::flat_quad` of an upright card (main.wesl), the art of most statics.
+pub(super) const FLAT_QUAD_BILLBOARD: u32 = 0;
 /// `SpriteInstance::flat_quad` of the quads that lie flat over their cell (main.wesl): the CC flat art and the EC item
 /// surfaces. Their depth follows the fragment's row at tie level 0 (art/depth.wesl).
 pub(super) const FLAT_QUAD_CC_FLAT: u32 = 1;
 pub(super) const FLAT_QUAD_EC_SURFACE: u32 = 2;
 /// `SpriteInstance::flat_quad` of an authored EC camera quad (main.wesl): a card at the EC art's anchor, constant depth.
 pub(super) const FLAT_QUAD_EC_CAMERA: u32 = 3;
+/// An EC camera quad's screen quad (ec_item_quad.wesl, UOSA 0x45a080's TileArt bit-34 quad): from its origin, the
+/// instance's anchor moved by `EC_CAMERA_QUAD_ORIGIN_OFFSET`, along the camera's right and up axes, in the original
+/// screen units: the corner (0, 0) at `EC_CAMERA_QUAD_SCREEN_ORIGIN`, each step of a corner coordinate
+/// `EC_CAMERA_QUAD_SCREEN_STEP` along the screen's diagonals. Kept in sync with the shader.
+pub(crate) const EC_CAMERA_QUAD_ORIGIN_OFFSET: Vec3 = Vec3::new(0.5, 0.0, 1.5);
+const EC_CAMERA_QUAD_SCREEN_ORIGIN: Vec2 = Vec2::new(0.707105, 1.4742099);
+const EC_CAMERA_QUAD_SCREEN_STEP: f32 = 0.7671049;
+
+/// An EC camera quad's corner (x and z of the unit quad) in screen units, right and up (ec_item_quad.wesl
+/// `ec_item_quad_screen`); its up stretches by the view's pixel aspect in the world.
+pub(crate) fn ec_camera_quad_screen(corner: Vec2) -> Vec2 {
+    EC_CAMERA_QUAD_SCREEN_ORIGIN
+        + Vec2::new(corner.x - corner.y, -(corner.x + corner.y)) * EC_CAMERA_QUAD_SCREEN_STEP
+}
+
+/// A card's or a flat quad's corner (x and z of the unit quad) from its anchor, as main.wesl's vertex lays it out: an
+/// upright card along the billboard's right and up, its corner's y flipped (0 its top); the CC flat art on the
+/// diagonal basis; an EC surface or camera quad on its axis-aligned cell. In the orthographic isometric view an EC
+/// camera quad takes its screen quad instead (`ec_camera_quad_screen`).
+pub(crate) fn static_quad_corner_offset(flat_quad: u32, local_min: Vec2, local_max: Vec2, corner: Vec2) -> Vec3 {
+    let uv = if flat_quad == FLAT_QUAD_BILLBOARD { Vec2::new(corner.x, 1.0 - corner.y) } else { corner };
+    let local = local_min + (local_max - local_min) * uv;
+    match flat_quad {
+        FLAT_QUAD_BILLBOARD => {
+            Vec3::new(local.x * STATIC_BILLBOARD_RIGHT_XZ.x, local.y, local.x * STATIC_BILLBOARD_RIGHT_XZ.y)
+        }
+        FLAT_QUAD_CC_FLAT => {
+            let xz = local.x * STATIC_BILLBOARD_RIGHT_XZ + local.y * CC_FLAT_QUAD_FORWARD_XZ;
+            Vec3::new(xz.x, 0.0, xz.y)
+        }
+        _ => Vec3::new(local.x, 0.0, local.y),
+    }
+}
 /// A cell's draw order anchor from its corner along x and along y (`cell_depth_anchor`; art/depth.wesl
 /// CELL_DEPTH_ANCHOR): the CC art's anchor, (1, 1), row + 2.
 const CELL_DEPTH_ANCHOR_OFFSET: f32 = 1.0;
@@ -399,6 +434,18 @@ pub(super) fn sprite_depth_anchor(flat_quad: u32, world_x: f32, world_z: f32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ec_camera_quad_follows_the_shader() {
+        const EC_ITEM_QUAD_WESL: &str = include_str!("../../../assets/shaders/world/ec_item_quad.wesl");
+        let screen = crate::util_lib::wesl_source::wesl_fn_body(EC_ITEM_QUAD_WESL, "ec_item_quad_screen");
+        for value in [EC_CAMERA_QUAD_SCREEN_ORIGIN.x, EC_CAMERA_QUAD_SCREEN_ORIGIN.y, EC_CAMERA_QUAD_SCREEN_STEP] {
+            assert!(screen.contains(&format!("{value:?}")), "{value} not in `ec_item_quad_screen`");
+        }
+        let offset = EC_CAMERA_QUAD_ORIGIN_OFFSET;
+        assert!(crate::util_lib::wesl_source::wesl_fn_body(EC_ITEM_QUAD_WESL, "ec_item_quad_world")
+            .contains(&format!("vec3<f32>({:?}, {:?}, {:?})", offset.x, offset.y, offset.z)));
+    }
 
     #[test]
     fn classic_flat_quads_start_on_a_whole_pixel() {

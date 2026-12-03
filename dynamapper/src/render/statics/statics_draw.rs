@@ -7,6 +7,7 @@ use crate::render::statics::static_batches::{
     GroundTileInstance, RenderStaticChunkBatches, RenderStaticInstances, RenderStaticLandInstances, SpriteInstance,
     StaticChunkBatch, StaticChunkBatchKey,
 };
+use crate::render::statics::static_batch_bounds::{StaticBatchBounds, WorldBox};
 use crate::render::statics::static_source::{KrStaticPackages, KrStaticSources, StaticLandStyle};
 use crate::app::system_sets::StartupSystems;
 use crate::render::assets::art::{
@@ -18,7 +19,8 @@ use crate::content::{
     TileMetaPackageRes,
 };
 use crate::prelude::*;
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
 use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
@@ -344,15 +346,36 @@ pub struct StaticChunkBatchEntity {
     pub count: u32,
 }
 
-fn static_batch_sync_signature(batches: &[StaticChunkBatch]) -> StaticBatchSyncSignature {
+/// The batches of `batches` that draw something in a pass, each with the box `pass_box` gives it in the world
+/// (`StaticBatchBounds`): its entity's `Aabb`, which Bevy culls it with in each view. A batch with an empty box, of no
+/// shadow caster in a shadow pass, gets no entity.
+fn static_batch_boxes(batches: &[StaticChunkBatch], pass_box: impl Fn(&StaticBatchBounds) -> WorldBox)
+    -> Vec<(&StaticChunkBatch, Aabb)> {
+    batches.iter().filter_map(|batch| pass_box(&batch.bounds).aabb().map(|aabb| (batch, aabb))).collect()
+}
+
+/// The box the shadow material draws a batch in: the KR client's shadows' or the projected shadows' under the
+/// preset's Length, as `shadow_pass_mode` picks them.
+fn static_shadow_batch_box(bounds: &StaticBatchBounds, uniform_state: &UniformState) -> WorldBox {
+    if shadow_pass_mode(uniform_state) == PASS_MODE_CLIENT_SHADOW {
+        bounds.client_shadows
+    } else {
+        bounds.projected_shadows(uniform_state.effects.art_projected_shadow_length)
+    }
+}
+
+fn static_batch_sync_signature(batches: &[(&StaticChunkBatch, Aabb)]) -> StaticBatchSyncSignature {
     let mut hash = 0xcbf29ce484222325u64;
-    for batch in batches {
+    for (batch, aabb) in batches {
         static_batch_sync_hash_u32(&mut hash, batch.key.map_id);
         static_batch_sync_hash_u32(&mut hash, batch.key.gx);
         static_batch_sync_hash_u32(&mut hash, batch.key.gy);
         static_batch_sync_hash_u32(&mut hash, batch.key.scale);
         static_batch_sync_hash_u32(&mut hash, batch.start);
         static_batch_sync_hash_u32(&mut hash, batch.count);
+        for value in aabb.center.to_array().into_iter().chain(aabb.half_extents.to_array()) {
+            static_batch_sync_hash_u32(&mut hash, value.to_bits());
+        }
     }
     StaticBatchSyncSignature {
         len: batches.len(),
@@ -390,20 +413,28 @@ impl ArtBatchMeshes {
     }
 }
 
-/// Points the batch entity `entity`, drawn as `current`, at `batch`: a batch that moved takes its new first instance
-/// in its tag, one that changed size the mesh of its new size.
+/// Points the batch entity `entity`, drawn as `current` in the box `current_aabb`, at `batch` in the box `aabb`: a batch
+/// that moved takes its new first instance in its tag, one that changed size the mesh of its new size, one whose
+/// content or shadows changed its new box.
 fn retarget_batch_entity(
     commands: &mut Commands,
     entity: Entity,
-    current: StaticChunkBatchEntity,
-    batch: &StaticChunkBatch,
+    (current, current_aabb): (StaticChunkBatchEntity, Aabb),
+    (batch, aabb): (&StaticChunkBatch, Aabb),
     batch_meshes: &mut ArtBatchMeshes,
     meshes: &mut Assets<Mesh>,
 ) {
-    if current.start == batch.start && current.count == batch.count {
+    let moved = current.start != batch.start || current.count != batch.count;
+    if !moved && current_aabb == aabb {
         return;
     }
     let mut entity = commands.entity(entity);
+    if current_aabb != aabb {
+        entity.insert(aabb);
+    }
+    if !moved {
+        return;
+    }
     entity.insert((
         MeshTag::new(batch.start),
         StaticChunkBatchEntity { key: batch.key, start: batch.start, count: batch.count },
@@ -1308,31 +1339,34 @@ pub fn sys_sync_static_sprite_entities(
     mut batch_meshes: ResMut<ArtBatchMeshes>,
     mut debug_state: ResMut<StaticArtDrawDebugState>,
     mut sync_state: ResMut<StaticBatchEntitySyncState>,
-    existing_q: Query<(Entity, &StaticChunkBatchEntity), With<StaticsDrawEntity>>,
+    existing_q: Query<(Entity, &StaticChunkBatchEntity, &Aabb), With<StaticsDrawEntity>>,
 ) {
-    let signature = static_batch_sync_signature(&chunk_batches.sprite);
+    let desired = static_batch_boxes(&chunk_batches.sprite, |bounds| bounds.quads);
+    let signature = static_batch_sync_signature(&desired);
     if sync_state.sprite == Some(signature) {
         return;
     }
     batch_meshes.drop_unused();
 
-    let desired_count = chunk_batches.sprite.len();
+    let desired_count = desired.len();
     let existing_count = existing_q.iter().count();
     let existing_by_key: HashMap<_, _> = existing_q
         .iter()
-        .map(|(entity, batch)| (batch.key, (entity, *batch)))
+        .map(|(entity, batch, aabb)| (batch.key, (entity, (*batch, *aabb))))
         .collect();
 
-    for batch in &chunk_batches.sprite {
+    for (batch, aabb) in &desired {
         if let Some((entity, current_batch)) = existing_by_key.get(&batch.key) {
-            retarget_batch_entity(&mut commands, *entity, *current_batch, batch, &mut batch_meshes, &mut meshes);
+            retarget_batch_entity(&mut commands, *entity, *current_batch, (batch, *aabb), &mut batch_meshes,
+                &mut meshes);
         } else {
             commands.spawn((
                 Mesh3d(batch_meshes.get(&mut meshes, batch.count)),
                 MeshTag::new(batch.start),
                 MeshMaterial3d(render_assets.opaque_material.clone()),
                 Transform::IDENTITY,
-                NoFrustumCulling,
+                NoAutoAabb,
+                *aabb,
                 StaticChunkBatchEntity {
                     key: batch.key,
                     start: batch.start,
@@ -1343,11 +1377,8 @@ pub fn sys_sync_static_sprite_entities(
         }
     }
 
-    for (entity, batch) in existing_q.iter() {
-        if !chunk_batches
-            .sprite
-            .iter()
-            .any(|desired| desired.key == batch.key)
+    for (entity, batch, _) in existing_q.iter() {
+        if !desired.iter().any(|(desired, _)| desired.key == batch.key)
         {
             commands.entity(entity).despawn();
         }
@@ -1376,12 +1407,15 @@ pub fn sys_sync_static_sprite_shadow_entities(
     mut batch_meshes: ResMut<ArtBatchMeshes>,
     mut sync_state: ResMut<StaticBatchEntitySyncState>,
     uniform_state: Res<UniformState>,
-    existing_q: Query<(Entity, &StaticChunkBatchEntity), With<StaticsShadowDrawEntity>>,
+    existing_q: Query<(Entity, &StaticChunkBatchEntity, &Aabb), With<StaticsShadowDrawEntity>>,
 ) {
     // No shadow entities while the shadow material draws nothing (`static_shadow_batches_draw`).
-    let shadow_batches: &[StaticChunkBatch] =
-        if static_shadow_batches_draw(&uniform_state) { &chunk_batches.sprite } else { &[] };
-    let signature = static_batch_sync_signature(shadow_batches);
+    let desired = if static_shadow_batches_draw(&uniform_state) {
+        static_batch_boxes(&chunk_batches.sprite, |bounds| static_shadow_batch_box(bounds, &uniform_state))
+    } else {
+        Vec::new()
+    };
+    let signature = static_batch_sync_signature(&desired);
     if sync_state.sprite_shadow == Some(signature) {
         return;
     }
@@ -1389,19 +1423,21 @@ pub fn sys_sync_static_sprite_shadow_entities(
 
     let existing_by_key: HashMap<_, _> = existing_q
         .iter()
-        .map(|(entity, batch)| (batch.key, (entity, *batch)))
+        .map(|(entity, batch, aabb)| (batch.key, (entity, (*batch, *aabb))))
         .collect();
 
-    for batch in shadow_batches {
+    for (batch, aabb) in &desired {
         if let Some((entity, current_batch)) = existing_by_key.get(&batch.key) {
-            retarget_batch_entity(&mut commands, *entity, *current_batch, batch, &mut batch_meshes, &mut meshes);
+            retarget_batch_entity(&mut commands, *entity, *current_batch, (batch, *aabb), &mut batch_meshes,
+                &mut meshes);
         } else {
             commands.spawn((
                 Mesh3d(batch_meshes.get(&mut meshes, batch.count)),
                 MeshTag::new(batch.start),
                 MeshMaterial3d(render_assets.shadow_material.clone()),
                 Transform::IDENTITY,
-                NoFrustumCulling,
+                NoAutoAabb,
+                *aabb,
                 StaticChunkBatchEntity {
                     key: batch.key,
                     start: batch.start,
@@ -1412,10 +1448,8 @@ pub fn sys_sync_static_sprite_shadow_entities(
         }
     }
 
-    for (entity, batch) in existing_q.iter() {
-        if !shadow_batches
-            .iter()
-            .any(|desired| desired.key == batch.key)
+    for (entity, batch, _) in existing_q.iter() {
+        if !desired.iter().any(|(desired, _)| desired.key == batch.key)
         {
             commands.entity(entity).despawn();
         }
@@ -1432,30 +1466,33 @@ pub fn sys_sync_static_sprite_transparent_entities(
     mut batch_meshes: ResMut<ArtBatchMeshes>,
     mut debug_state: ResMut<StaticArtDrawDebugState>,
     mut sync_state: ResMut<StaticBatchEntitySyncState>,
-    existing_q: Query<(Entity, &StaticChunkBatchEntity), With<StaticsTransparentDrawEntity>>,
+    existing_q: Query<(Entity, &StaticChunkBatchEntity, &Aabb), With<StaticsTransparentDrawEntity>>,
 ) {
-    let signature = static_batch_sync_signature(&chunk_batches.sprite);
+    let desired = static_batch_boxes(&chunk_batches.sprite, |bounds| bounds.quads);
+    let signature = static_batch_sync_signature(&desired);
     if sync_state.sprite_transparent == Some(signature) {
         return;
     }
     batch_meshes.drop_unused();
 
-    let desired_count = chunk_batches.sprite.len();
+    let desired_count = desired.len();
     let existing_by_key: HashMap<_, _> = existing_q
         .iter()
-        .map(|(entity, batch)| (batch.key, (entity, *batch)))
+        .map(|(entity, batch, aabb)| (batch.key, (entity, (*batch, *aabb))))
         .collect();
 
-    for batch in &chunk_batches.sprite {
+    for (batch, aabb) in &desired {
         if let Some((entity, current_batch)) = existing_by_key.get(&batch.key) {
-            retarget_batch_entity(&mut commands, *entity, *current_batch, batch, &mut batch_meshes, &mut meshes);
+            retarget_batch_entity(&mut commands, *entity, *current_batch, (batch, *aabb), &mut batch_meshes,
+                &mut meshes);
         } else {
             commands.spawn((
                 Mesh3d(batch_meshes.get(&mut meshes, batch.count)),
                 MeshTag::new(batch.start),
                 MeshMaterial3d(render_assets.transparent_material.clone()),
                 Transform::IDENTITY,
-                NoFrustumCulling,
+                NoAutoAabb,
+                *aabb,
                 super::transparent_order::StaticTransparentBatchOrder { key: batch.key, kind: 1 },
                 StaticChunkBatchEntity {
                     key: batch.key,
@@ -1467,11 +1504,8 @@ pub fn sys_sync_static_sprite_transparent_entities(
         }
     }
 
-    for (entity, batch) in existing_q.iter() {
-        if !chunk_batches
-            .sprite
-            .iter()
-            .any(|desired| desired.key == batch.key)
+    for (entity, batch, _) in existing_q.iter() {
+        if !desired.iter().any(|(desired, _)| desired.key == batch.key)
         {
             commands.entity(entity).despawn();
         }
@@ -1492,31 +1526,34 @@ pub fn sys_sync_static_ground_entities(
     mut batch_meshes: ResMut<ArtBatchMeshes>,
     mut debug_state: ResMut<StaticArtDrawDebugState>,
     mut sync_state: ResMut<StaticBatchEntitySyncState>,
-    existing_q: Query<(Entity, &StaticChunkBatchEntity), With<StaticsGroundDrawEntity>>,
+    existing_q: Query<(Entity, &StaticChunkBatchEntity, &Aabb), With<StaticsGroundDrawEntity>>,
 ) {
-    let signature = static_batch_sync_signature(&chunk_batches.ground);
+    let desired = static_batch_boxes(&chunk_batches.ground, |bounds| bounds.quads);
+    let signature = static_batch_sync_signature(&desired);
     if sync_state.ground == Some(signature) {
         return;
     }
     batch_meshes.drop_unused();
 
-    let desired_count = chunk_batches.ground.len();
+    let desired_count = desired.len();
     let existing_count = existing_q.iter().count();
     let existing_by_key: HashMap<_, _> = existing_q
         .iter()
-        .map(|(entity, batch)| (batch.key, (entity, *batch)))
+        .map(|(entity, batch, aabb)| (batch.key, (entity, (*batch, *aabb))))
         .collect();
 
-    for batch in &chunk_batches.ground {
+    for (batch, aabb) in &desired {
         if let Some((entity, current_batch)) = existing_by_key.get(&batch.key) {
-            retarget_batch_entity(&mut commands, *entity, *current_batch, batch, &mut batch_meshes, &mut meshes);
+            retarget_batch_entity(&mut commands, *entity, *current_batch, (batch, *aabb), &mut batch_meshes,
+                &mut meshes);
         } else {
             commands.spawn((
                 Mesh3d(batch_meshes.get(&mut meshes, batch.count)),
                 MeshTag::new(batch.start),
                 MeshMaterial3d(render_assets.opaque_material.clone()),
                 Transform::IDENTITY,
-                NoFrustumCulling,
+                NoAutoAabb,
+                *aabb,
                 StaticChunkBatchEntity {
                     key: batch.key,
                     start: batch.start,
@@ -1527,11 +1564,8 @@ pub fn sys_sync_static_ground_entities(
         }
     }
 
-    for (entity, batch) in existing_q.iter() {
-        if !chunk_batches
-            .ground
-            .iter()
-            .any(|desired| desired.key == batch.key)
+    for (entity, batch, _) in existing_q.iter() {
+        if !desired.iter().any(|(desired, _)| desired.key == batch.key)
         {
             commands.entity(entity).despawn();
         }
@@ -1560,30 +1594,33 @@ pub fn sys_sync_static_ground_transparent_entities(
     mut batch_meshes: ResMut<ArtBatchMeshes>,
     mut debug_state: ResMut<StaticArtDrawDebugState>,
     mut sync_state: ResMut<StaticBatchEntitySyncState>,
-    existing_q: Query<(Entity, &StaticChunkBatchEntity), With<StaticsGroundTransparentDrawEntity>>,
+    existing_q: Query<(Entity, &StaticChunkBatchEntity, &Aabb), With<StaticsGroundTransparentDrawEntity>>,
 ) {
-    let signature = static_batch_sync_signature(&chunk_batches.ground);
+    let desired = static_batch_boxes(&chunk_batches.ground, |bounds| bounds.quads);
+    let signature = static_batch_sync_signature(&desired);
     if sync_state.ground_transparent == Some(signature) {
         return;
     }
     batch_meshes.drop_unused();
 
-    let desired_count = chunk_batches.ground.len();
+    let desired_count = desired.len();
     let existing_by_key: HashMap<_, _> = existing_q
         .iter()
-        .map(|(entity, batch)| (batch.key, (entity, *batch)))
+        .map(|(entity, batch, aabb)| (batch.key, (entity, (*batch, *aabb))))
         .collect();
 
-    for batch in &chunk_batches.ground {
+    for (batch, aabb) in &desired {
         if let Some((entity, current_batch)) = existing_by_key.get(&batch.key) {
-            retarget_batch_entity(&mut commands, *entity, *current_batch, batch, &mut batch_meshes, &mut meshes);
+            retarget_batch_entity(&mut commands, *entity, *current_batch, (batch, *aabb), &mut batch_meshes,
+                &mut meshes);
         } else {
             commands.spawn((
                 Mesh3d(batch_meshes.get(&mut meshes, batch.count)),
                 MeshTag::new(batch.start),
                 MeshMaterial3d(render_assets.transparent_material.clone()),
                 Transform::IDENTITY,
-                NoFrustumCulling,
+                NoAutoAabb,
+                *aabb,
                 super::transparent_order::StaticTransparentBatchOrder { key: batch.key, kind: 0 },
                 StaticChunkBatchEntity {
                     key: batch.key,
@@ -1595,11 +1632,8 @@ pub fn sys_sync_static_ground_transparent_entities(
         }
     }
 
-    for (entity, batch) in existing_q.iter() {
-        if !chunk_batches
-            .ground
-            .iter()
-            .any(|desired| desired.key == batch.key)
+    for (entity, batch, _) in existing_q.iter() {
+        if !desired.iter().any(|(desired, _)| desired.key == batch.key)
         {
             commands.entity(entity).despawn();
         }
@@ -2316,7 +2350,7 @@ mod tests {
     }
 
     #[test]
-    fn static_batch_sync_signature_tracks_batch_identity_and_range() {
+    fn static_batch_sync_signature_tracks_batch_identity_range_and_box() {
         let batch = StaticChunkBatch {
             key: StaticChunkBatchKey {
                 map_id: 1,
@@ -2326,17 +2360,53 @@ mod tests {
             },
             start: 5,
             count: 6,
+            bounds: Default::default(),
         };
-        let base = static_batch_sync_signature(&[batch]);
+        let aabb = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
+        let base = static_batch_sync_signature(&[(&batch, aabb)]);
 
         let mut moved = batch;
         moved.start += 1;
-        assert_ne!(base, static_batch_sync_signature(&[moved]));
+        assert_ne!(base, static_batch_sync_signature(&[(&moved, aabb)]));
 
         let mut other_chunk = batch;
         other_chunk.key.gx += 1;
-        assert_ne!(base, static_batch_sync_signature(&[other_chunk]));
+        assert_ne!(base, static_batch_sync_signature(&[(&other_chunk, aabb)]));
 
-        assert_eq!(base, static_batch_sync_signature(&[batch]));
+        let grown = Aabb::from_min_max(Vec3::ZERO, Vec3::new(1.0, 2.0, 1.0));
+        assert_ne!(base, static_batch_sync_signature(&[(&batch, grown)]));
+
+        assert_eq!(base, static_batch_sync_signature(&[(&batch, aabb)]));
+    }
+
+    /// The shadow entities take the box of the shadows the material draws, the KR client's or the projected ones under
+    /// the Length, and follow it as it changes; a batch with no caster gets none.
+    #[test]
+    fn the_shadow_batch_boxes_follow_the_shadows_drawn() {
+        use crate::render::statics::static_batch_bounds::WorldBox;
+        let quad = WorldBox { min: Vec3::ZERO, max: Vec3::ONE };
+        let caster = StaticBatchBounds {
+            quads: quad,
+            projected_shadow_ground: quad,
+            projected_shadow_lean: 1.0,
+            client_shadows: WorldBox { min: Vec3::splat(-2.0), max: Vec3::splat(3.0) },
+        };
+        let key = StaticChunkBatchKey { map_id: 0, gx: 0, gy: 0, scale: 1 };
+        let batches = [StaticChunkBatch { key, start: 0, count: 1, bounds: caster },
+            StaticChunkBatch { key: StaticChunkBatchKey { gx: 1, ..key }, start: 1, count: 1,
+                bounds: StaticBatchBounds { quads: quad, ..Default::default() } }];
+        let mut state = default_uniform_state();
+        state.effects.art_projected_shadow_length = 0.5;
+        let projected = static_batch_boxes(&batches, |bounds| static_shadow_batch_box(bounds, &state));
+        assert_eq!(projected.len(), 1, "the batch of no caster has no shadow entity");
+        assert_eq!(projected[0].1, caster.projected_shadows(0.5).aabb().unwrap());
+        state.effects.art_projected_shadow_length = 1.0;
+        let longer = static_batch_boxes(&batches, |bounds| static_shadow_batch_box(bounds, &state));
+        assert!(longer[0].1.half_extents.x > projected[0].1.half_extents.x);
+        state.client_shadows = Some(true);
+        let client = static_batch_boxes(&batches, |bounds| static_shadow_batch_box(bounds, &state));
+        assert_eq!(client.len(), 1);
+        assert_eq!(client[0].1, caster.client_shadows.aabb().unwrap());
+        assert_eq!(static_batch_boxes(&batches, |bounds| bounds.quads).len(), 2);
     }
 }

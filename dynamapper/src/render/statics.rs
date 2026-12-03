@@ -11,6 +11,7 @@ pub mod statics_collect;
 pub mod static_placement;
 pub mod static_source;
 pub mod static_batches;
+pub mod static_batch_bounds;
 pub mod static_chunk_cache;
 mod static_chunk_builder;
 pub mod statics_draw;

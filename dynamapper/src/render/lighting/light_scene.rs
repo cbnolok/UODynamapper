@@ -54,8 +54,8 @@ pub(crate) const STATIC_FLAG_LIGHT_BLOCK: u32 = 1 << 14;
 /// `SpriteInstance::is_wet_flags` bits of a wall or a solid block: its tiledata height, `STATIC_LIGHT_HEIGHT_MASK`
 /// from `STATIC_LIGHT_HEIGHT_SHIFT`, which tells its top (its cap) from its faces in the light scene. Kept in sync
 /// with art/light_scene.wesl.
-const STATIC_LIGHT_HEIGHT_SHIFT: u32 = 16;
-const STATIC_LIGHT_HEIGHT_MASK: u32 = 0xff;
+pub(crate) const STATIC_LIGHT_HEIGHT_SHIFT: u32 = 16;
+pub(crate) const STATIC_LIGHT_HEIGHT_MASK: u32 = 0xff;
 /// The statics that lie flat over the light's floor, or that a light shows through: never walls or blocks.
 const LIGHT_SCENE_NEVER_SOLID_FLAGS: u64 = TaeFlag::Surface.bits() | TaeFlag::Roof.bits() | TaeFlag::Foliage.bits()
     | TaeFlag::Transparent.bits() | TaeFlag::Translucent.bits();

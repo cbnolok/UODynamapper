@@ -199,11 +199,13 @@ pub struct StaticChunkBatchKey {
     pub scale: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StaticChunkBatch {
     pub key: StaticChunkBatchKey,
     pub start: u32,
     pub count: u32,
+    /// Where the chunk's instances draw in each pass (`CachedStaticChunk::sprite_bounds`, `ground_bounds`).
+    pub bounds: super::static_batch_bounds::StaticBatchBounds,
 }
 
 #[derive(Resource, Default)]
