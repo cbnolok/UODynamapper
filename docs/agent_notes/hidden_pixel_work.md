@@ -46,7 +46,7 @@ means no pixel of any capture changed by more than 4 levels.
 |---|---|---|---|---|---|
 | 1 | **Opaque statics before the land, land depth declared conservative**. **Implemented** 2026-12-04 | Enhanced 0.95-3.7 ms (9-27 %), KR-like 0.9-3.2 ms (6-17 %). UOD-Painterly: timed only with 3, where its GPU time falls 2.3-8.5 ms. Classic: 0.2-1.0 ms of GPU, no frame time (CPU-bound). Far zoom: none. As implemented: Enhanced 0.3-3.6 ms (6-26 %), KR-like 0.1-3.6 ms (1-17 %), UOD-Painterly 0.4-7.9 ms (4-25 %); Classic 0-0.8 ms of GPU; far zoom within noise ([timings](#timings-of-the-implementation)) | Yes in all 4 styles (UOD-Painterly checked through 1+3) and every scene, but for the cave mouth's veil, which the prototype broke and an implementation keeps (cause known, [below](#1-opaque-statics-before-the-land)). As implemented: in all four styles, both cameras, zoom 1 to 50 and at night, the veil included | None added. The land moves to the alpha-mask phase and the opaque statics to the opaque phase; the land's fragment entry gets one attribute. Land pixel shader unchanged: 80,776 instructions, 168 VGPRs, 6 waves. As implemented: the pixel shader is dev's; the vertex shader grows from 5,547 to 7,997 instructions | Small: about 40 lines of Rust and WGSL. As implemented: 75 lines of WGSL and 50 of Rust, mostly comments, and a test |
 | 2 | **No shadow batches when nothing casts a shadow** (Classic, Enhanced). **Implemented** 2026-12-03 | Zoom 1: 0-0.3 ms. Far zoom: Classic 16.6 ms (25 %), Enhanced 6.8 ms (8 %). As implemented: far zoom Classic 16.7 ms (26 %), Enhanced 7.1 ms (9 %); with 4, 0-2.3 ms more ([2 and 4](#2-and-4-as-implemented)) | Yes (exact) in Classic and Enhanced. KR-like (client shadows) and UOD-Painterly (projected shadows on) need the batch: it does not apply there | One draw per batch fewer | Tiny: about 10 lines |
-| 3 | **Art depth from the vertex, transparent pass rejects the card's own opaque texels** | KR-like 1.2-3.5 ms (8-19 %); Enhanced 0.05-0.7 ms; Classic none; far zoom within noise | No, as prototyped: blended flat statics lying on the land (water foam) vanish (0.4 % of a shore scene). A fix costs a pipeline or a batch split. As built 2026-12-04: the foam is fixed by a one-step lift, but where two cards tie exactly, the strict test drops the soft texels of EC foliage: up to 893 pixels a capture, which is inherent ([3. Built, held back](#3-built-held-back)) | 1 or 2 variants (see [3](#3-art-depth-from-the-vertex-and-a-strict-transparent-test)). As built: none | Medium. As built: about 60 lines of WGSL and 20 of Rust, mostly comments, and two tests |
+| 3 | **Art depth from the vertex, transparent pass rejects the card's own opaque texels** | KR-like 1.2-3.5 ms (8-19 %); Enhanced 0.05-0.7 ms; Classic none; far zoom within noise. As built, after 1: KR-like 0.5-2.5 ms (3-14 %), Enhanced 0.1-0.4 ms (1-4 %) | No, as prototyped: blended flat statics lying on the land (water foam) vanish (0.4 % of a shore scene). A fix costs a pipeline or a batch split. As built 2026-12-04: the foam is fixed by a one-step lift, but where two cards tie exactly, the strict test drops the soft texels of EC foliage: up to 893 pixels a capture, which is inherent ([3. Built, held back](#3-built-held-back)) | 1 or 2 variants (see [3](#3-art-depth-from-the-vertex-and-a-strict-transparent-test)). As built: none | Medium. As built: about 60 lines of WGSL and 20 of Rust, mostly comments, and two tests |
 | 1+3 | **Both** | Enhanced 1.2-4.3 ms (11-32 %), KR-like 1.7-6.8 ms (13-36 %), UOD-Painterly 2.3-5.2 ms (12-20 %) | As 1 and 3 | As 1 and 3 | |
 | 4 | **Static batches frustum-culled**. **Implemented** 2026-12-03, boxes from the data | Zoom 1: Classic 0.1-0.3 ms, KR-like within noise. Far zoom: Classic 20.3 ms (30 %), KR-like 13.3 ms (16 %). Overlaps 2 there. As implemented: far zoom Classic 30 ms (46 %), Enhanced, KR-like and UOD-Painterly 16-17 ms (19-20 %); zoom 1 up to 0.5 ms ([2 and 4](#2-and-4-as-implemented)) | Yes (exact) in Classic and KR-like. As implemented: in all four styles, both cameras, zoom 1 to 50 and at night | None | Small: about 30 lines. The box must come from the batch's data ([risks](#4-static-batches-frustum-culled)). As implemented: about 250 lines and tests |
 | 5 | Smaller streaming pad (64 to 16 tiles) | No frame time. Walking: 60 µs of collect a frame, 16 MB uploaded instead of 61 per 20 s, 16 chunks resident instead of 56 | Not checked: below 37 tiles an i8 map can show gaps at the edge | None | Belongs to the pad that follows the player's z ([wide_z_range_cost.md](wide_z_range_cost.md#streaming-footprint)) |
@@ -638,8 +638,48 @@ night. So are the other water and liquid fixtures at zoom 1: minoc-river-water-t
 deceit-swamp-surface, acid-pools and swamp-statics. The two at zoom 20 differ by kind 2's pixels, and by 3 of kind
 1 in EC art.
 
-**Not timed.** The run stopped when real changes were found, as the task asked. The prototype's timings above are
-the estimate: in KR-like the transparent pass's fragments fall 60-75 %, and the frame 1.2-3.5 ms.
+##### Timings as built
+
+Timed 2026-12-04, dev fdd00e4e against the held build 5e118298 on top of it (option 1 is in both). The method is
+[the land-first timings'](#timings-of-the-implementation): `hp_measure.py`, uncapped present, the GPU time from the
+render diagnostics line, and the 1-minute load under 6 before each launch (it stayed at 0.8-1.7). There were two
+interleaved rounds: each style ran dev, then the change, and the second round ran the change first. Each cell is the
+mean of the two rounds: dev, then the change (difference, percent).
+
+Frame ms:
+
+| Scene | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| city-britain | 5.53 → 5.48 (-0.05, -1 %) | 10.27 → 9.83 (-0.44, -4 %) | 17.48 → 15.03 (-2.45, -14 %) | 23.37 → 22.65 (-0.72, -3 %) |
+| yew-forest | 5.42 → 5.39 (-0.03, -1 %) | 10.24 → 10.16 (-0.08, -1 %) | 15.50 → 15.01 (-0.49, -3 %) | 21.22 → 20.97 (-0.25, -1 %) |
+| deceit-dungeon | 5.35 → 5.37 (+0.02, +0 %) | 8.51 → 8.36 (-0.15, -2 %) | 10.68 → 10.02 (-0.67, -6 %) | 18.30 → 18.13 (-0.17, -1 %) |
+| britain-house-zcut | 5.51 → 5.56 (+0.05, +1 %) | 10.78 → 10.35 (-0.43, -4 %) | 14.49 → 13.87 (-0.62, -4 %) | 23.62 → 23.31 (-0.31, -1 %) |
+| land-mountains | 5.46 → 5.46 (-0.00, -0 %) | 11.05 → 10.74 (-0.31, -3 %) | 14.03 → 13.26 (-0.78, -6 %) | 23.13 → 22.76 (-0.37, -2 %) |
+| trammel-overview | 30.69 → 33.94 (+3.25, +11 %) | 64.99 → 65.69 (+0.70, +1 %) | 65.56 → 65.49 (-0.08, -0 %) | 68.38 → 68.56 (+0.18, +0 %) |
+| cave-black | 5.38 → 5.33 (-0.05, -1 %) | 5.42 → 5.46 (+0.04, +1 %) | 5.52 → 5.45 (-0.08, -1 %) | 7.83 → 7.77 (-0.06, -1 %) |
+
+GPU ms, same layout:
+
+| Scene | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| city-britain | 3.82 → 3.62 (-0.19, -5 %) | 9.51 → 9.04 (-0.47, -5 %) | 16.52 → 14.11 (-2.41, -15 %) | 22.46 → 21.76 (-0.70, -3 %) |
+| yew-forest | 3.69 → 3.62 (-0.06, -2 %) | 9.48 → 9.32 (-0.17, -2 %) | 14.43 → 14.01 (-0.42, -3 %) | 20.27 → 20.02 (-0.25, -1 %) |
+| deceit-dungeon | 3.49 → 3.46 (-0.03, -1 %) | 7.82 → 7.65 (-0.17, -2 %) | 9.79 → 9.20 (-0.59, -6 %) | 17.49 → 17.26 (-0.23, -1 %) |
+| britain-house-zcut | 3.70 → 3.60 (-0.09, -3 %) | 9.99 → 9.59 (-0.40, -4 %) | 13.52 → 12.92 (-0.60, -4 %) | 22.80 → 22.40 (-0.40, -2 %) |
+| land-mountains | 3.62 → 3.55 (-0.07, -2 %) | 10.29 → 10.02 (-0.27, -3 %) | 13.10 → 12.35 (-0.75, -6 %) | 22.22 → 21.84 (-0.38, -2 %) |
+| trammel-overview | 23.32 → 24.39 (+1.07, +5 %) | 56.26 → 56.20 (-0.06, -0 %) | 58.75 → 59.41 (+0.65, +1 %) | 61.11 → 61.72 (+0.61, +1 %) |
+| cave-black | 1.92 → 1.85 (-0.07, -4 %) | 4.89 → 4.85 (-0.04, -1 %) | 4.71 → 4.44 (-0.26, -6 %) | 7.07 → 7.02 (-0.05, -1 %) |
+
+- **Zoom 1.** KR-like gains 0.5-2.5 ms of frame (3-14 %): 2.45 ms in the city, 0.5-0.8 ms elsewhere, and 0.08 ms in
+  the black cave. Enhanced gains 0.1-0.4 ms (1-4 %), and none in the black cave; UOD-Painterly 0.1-0.7 ms (1-3 %).
+  Classic is CPU-bound and unchanged; its GPU time falls by up to 0.2 ms.
+- **Repeat noise.** At zoom 1 the two rounds' differences agree within 0.2 ms, but for UOD-Painterly's house
+  (-0.07 and -0.54 ms of frame).
+- **The far zoom (trammel-overview, zoom 50)** is within the noise measured for option 1 (2-4 ms between launches of
+  one build). Classic's rounds gave +6.31 and +0.19 ms of frame. Enhanced's +0.77 and +0.64 ms of frame are not in
+  its GPU time (-0.25 and +0.13 ms).
+- **Against the prototype** (1.2-3.5 ms in KR-like, timed before option 1): option 1 now rejects much of the same
+  hidden art, so only the KR-like city keeps a gain of that size.
 
 ### 1+3 together
 
@@ -1016,7 +1056,8 @@ if ((tile.terrain_flags & TERRAIN_FLAG_PLAYER_CAVE) == 0u && f32(atlas_read_z(ce
 4. **Option 3's exact ties.** Where two cards tie exactly, the strict transparent test drops each card's soft texels
    over the other's opaque ones. This affects EC foliage: up to 893 pixels a capture in KR-like
    ([3. Built, held back](#3-built-held-back)). Which way?
-   - Accept it for the KR-like gain, which is not timed yet.
+   - Accept it for the gain: in KR-like 0.5-2.5 ms of frame (3-14 %) at zoom 1, in Enhanced 0.1-0.4 ms (1-4 %)
+     ([Timings as built](#timings-as-built)).
    - Keep dev's `GreaterEqual` in the transparent pass, with the vertex depth and the declaration. Its equivalent
      was identical on every capture it was compared on at zoom 1 to 10. But it gives up rejecting the card's own
      opaque texels, the option's main gain.
