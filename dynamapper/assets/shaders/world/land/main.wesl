@@ -88,6 +88,22 @@ import package::shaders::world::land::transitions::{
 const TERRAIN_FLAG_REVIEWED_LIQUID: u32 = 0x4u;
 // The land of the player's cave's mouth (tile_atlas.rs TERRAIN_SHADER_FLAG_PLAYER_CAVE): drawn whole, not darkened.
 const TERRAIN_FLAG_PLAYER_CAVE: u32 = 0x1u;
+// The quad side, in cells, of the full-detail land mesh, the only one whose depth the vertex stage bounds (`vertex`).
+const LAND_FULL_DETAIL_QUAD_CELLS: i32 = 1;
+// How far, in cells, the full-detail triangles around a land vertex reach each way: the cell on each side of it
+// (`land_depth_bound_view_z`).
+const LAND_TRIANGLES_CELL_REACH: i32 = 1;
+// How much farther a liquid bank may bring their fragments: it moves a vertex on reviewed liquid by at most a quarter
+// cell in x and z (liquid_bank.wesl ec_bank_vertex), into the next cell at most.
+const LAND_BANK_CELL_REACH: i32 = 1;
+// How much nearer, in view z, the land vertex's depth bound lies than the nearest depth it bounds
+// (`land_depth_bound_view_z`). It covers three roundings, each well under 1e-2:
+// - A fragment's world position rounding past its triangle's far edge, into a cell the vertex does not bound. There
+//   the vertex's weight is about 1e-3 (the position's units in the last place near x 7000), on a gap of at most 3 view
+//   z (a row and the 10-bit z's whole span).
+// - The vertex and fragment stages computing the same cell's view z apart.
+// - The depth itself.
+const LAND_DEPTH_BOUND_VIEW_Z_MARGIN: f32 = 1.0 / 32.0;
 // How opaque the black opening of the player's cave's mouth is (`cave_mouth_opening`), drawn by the cave mouth veil
 // (terrain/cave_mouth_veil.rs) over what lies behind it, the cave's floor or the land outside.
 const CAVE_MOUTH_OPENING_OPACITY: f32 = 0.65;
@@ -107,6 +123,8 @@ var<private> land_albedo_luminance: f32 = 0.0;
 const CAVE_MOUTH_BACKDROP_MODE: f32 = 2.0;
 // The far plane's depth (reversed z): the backdrop lies behind all else.
 const CAVE_MOUTH_BACKDROP_DEPTH: f32 = 0.0;
+// The near plane's depth (reversed z): the depth bound of the land meshes coarser than full detail (`vertex`).
+const LAND_NEAREST_DEPTH: f32 = 1.0;
 // How far into the opening, in tiles, its black fades in from nothing at its border with the land around it, so that
 // the opening has no straight edge.
 const CAVE_MOUTH_FEATHER_TILES: f32 = 0.5;
@@ -415,6 +433,18 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
   }
   out.world_position.w = land_view_z_lift;
   out.depth_cell = vec3<i32>(wx, wz, land_cell_average_z(vec2<i32>(wx, wz)));
+  // The clip z carries a bound of that depth instead of the vertex's own: never farther than any fragment of the
+  // triangles around the vertex writes, so the fragment entry may declare its depth no nearer (`fragment`) and the
+  // GPU rejects the land behind the opaque statics, drawn before it, unshaded. The coarser meshes of the far zooms,
+  // whose triangles span too many cells to read, take the near plane: their land is always shaded, as before. A
+  // vertex past the near plane keeps its own clip z and is clipped as before. The mesh's quad side, in cells, rides
+  // in its UV_1's x (setup_base_mesh.rs `grid_mesh`).
+  var bound_depth = LAND_NEAREST_DEPTH;
+  if (i32(round(in.uv_b.x)) == LAND_FULL_DETAIL_QUAD_CELLS) {
+    bound_depth = view_z_depth(land_depth_bound_view_z(vec2<i32>(wx, wz)) + LAND_DEPTH_BOUND_VIEW_Z_MARGIN,
+      scene.perspective_depth);
+  }
+  out.position.z = select(bound_depth * out.position.w, out.position.z, out.position.z > out.position.w);
   // Terrain albedo uses world coordinates; use the otherwise unused UV varying
   // for the original vertex-generated liquid reflection coordinates.
   out.uv = ec_liquid_camera_reflection_uv(final_world_pos.xyz, scene.ec_reflection_camera_distance, scene.render_zoom);
@@ -1005,6 +1035,47 @@ fn land_cell_average_z(cell: vec2<i32>) -> i32 {
   return (z_left + z_right) >> 1u;
 }
 
+// The view z of the land's cell `cell` as its fragments take it (`fragment`), before the cave lift.
+fn land_cell_view_z(cell: vec2<i32>) -> f32 {
+  return cell_priority_view_z(vec2<f32>(cell), f32(land_cell_average_z(cell)) + LAND_PRIORITY_Z_OFFSET);
+}
+
+// The nearest view z of the land's fragments on the full-detail triangles around the vertex `vertex` (`vertex`), each
+// cell at its own anchor and average z:
+// - the four cells around the vertex, which its triangles cover;
+// - the sixteen around those where a vertex of the triangles lies on reviewed liquid, which a bank may move;
+// - lifted with the player's cave where one of the sixteen is the cave's mouth: they hold the corners of every vertex
+//   of the triangles, which say whether it is lifted.
+fn land_depth_bound_view_z(vertex: vec2<i32>) -> f32 {
+  let reach = LAND_TRIANGLES_CELL_REACH + LAND_BANK_CELL_REACH;
+  var triangles_bound = land_cell_view_z(vertex);
+  var banked_bound = triangles_bound;
+  var flags = 0u;
+  var banked = false;
+  for (var dy = -reach; dy < reach; dy++) {
+    for (var dx = -reach; dx < reach; dx++) {
+      let offset = vec2<i32>(dx, dy);
+      let cell = vertex + offset;
+      let view_z = land_cell_view_z(cell);
+      let cell_flags = atlas_read_terrain_flags(cell.x, cell.y);
+      banked_bound = max(banked_bound, view_z);
+      flags |= cell_flags;
+      if (all(offset >= vec2<i32>(-LAND_TRIANGLES_CELL_REACH)) && all(offset < vec2<i32>(LAND_TRIANGLES_CELL_REACH))) {
+        triangles_bound = max(triangles_bound, view_z);
+      }
+      // A vertex of the triangles, whose own cell says whether a bank moves it.
+      if (all(abs(offset) <= vec2<i32>(LAND_TRIANGLES_CELL_REACH))) {
+        banked = banked || (cell_flags & TERRAIN_FLAG_REVIEWED_LIQUID) != 0u;
+      }
+    }
+  }
+  var bound = select(triangles_bound, banked_bound, banked);
+  if ((flags & TERRAIN_FLAG_PLAYER_CAVE) != 0u) {
+    bound += cave_lift(scene.cave_lift_z);
+  }
+  return bound;
+}
+
 // The black opening of the player's cave's mouth: on the mouth's land, the cells that never blend, black land and the
 // cave exit frames (tile_atlas.rs cell_terrain_flags), whatever their source.
 fn cave_mouth_opening(tile: TileUniform) -> bool {
@@ -1067,7 +1138,10 @@ fn cave_mouth_veil_opacity(world: vec3<f32>, cell: vec2<i32>) -> f32 {
 // from the atlas otherwise. The black opening of the player's cave's mouth (`cave_mouth_opening`) is the cave mouth
 // veil's alone, its black drawn see-through at CAVE_MOUTH_OPENING_OPACITY over what lies behind it, its painted rock
 // opaque (`cave_mouth_veil_opacity`); the land leaves it out.
-@fragment
+// The depth is never nearer than the bound the vertex stage leaves in the clip z (`vertex`), nor is the backdrop's,
+// so the GPU tests the bound before shading: the land draws after the opaque statics (render/assets/land.rs), and
+// those cover most of what they hide before it is shaded.
+@fragment @early_depth_test(less_equal)
 fn fragment(in: LandVertexOutput) -> LandFragmentOutput {
   var out: LandFragmentOutput;
   let cell = vec2<i32>(floor(in.world_position.xz));

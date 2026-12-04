@@ -253,6 +253,8 @@ Each cell is the median of three launches; each launch's figure is the median of
 
 An earlier build also declared the land's depth no nearer than a conservative per-vertex bound, so the early depth test could run (`@early_depth_test(less_equal)`). The flat varying alone measured the same (KR-like orthographic, three launches each: land 15.04 ms, city 22.81 ms against that build's 15.11 and 22.79), and so did that build without the cave-lift reads of its bound. It was dropped. The rest of the cost is the land's depth export itself.
 
+The declaration is back since the opaque statics draw before the land ([hidden_pixel_work.md](../../agent_notes/hidden_pixel_work.md), option 1): with nothing drawn in front of the land it rejected nothing, and now the land behind the statics fails the test before it is shaded. The land's vertex stage writes the bound in its clip z (land/main.wesl `land_depth_bound_view_z`), and the land's own pipeline tests `Greater`, so a land fragment at exactly a static's depth leaves the static, as when the land drew first.
+
 ## Open items
 
 Left by the 2026-11-16 rule, for the user's review:

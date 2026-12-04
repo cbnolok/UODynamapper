@@ -5,8 +5,9 @@
 Statics, ground statics and mobiles (`art/main.wesl`, `art/ground.wesl`) draw each sprite twice, with two
 materials built in `render/statics/statics_draw.rs`:
 
-- the opaque pass, `AlphaMode::Mask(0.5)` (`PASS_MODE_OPAQUE`): Bevy's alpha-mask phase, depth written, no blend; the
-  shader keeps the texels whose visible alpha (texel alpha times instance opacity) is at least the cutoff, 0.5;
+- the opaque pass, `AlphaMode::Opaque` (`PASS_MODE_OPAQUE`; `AlphaMode::Mask(0.5)` until option 1 of
+  `hidden_pixel_work.md` moved it): Bevy's opaque phase, drawn before the land, depth written, no blend; the shader
+  keeps the texels whose visible alpha (texel alpha times instance opacity) is at least the cutoff, 0.5;
 - the transparent pass, `AlphaMode::Blend` (`PASS_MODE_TRANSPARENT`): sorted, no depth write, Bevy's
   `BlendState::ALPHA_BLENDING` (`src * a + dst * (1 - a)`, straight colour; bevy_pbr 0.20 `mesh.rs`, `BLEND_ALPHA`);
   the shader keeps the texels from 0.0001 up to the cutoff.

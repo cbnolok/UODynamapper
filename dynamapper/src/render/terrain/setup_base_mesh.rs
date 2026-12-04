@@ -54,7 +54,7 @@ fn build_chunk_mesh(chunk_tiles: usize, step_tiles: usize) -> Mesh {
         }
     }
 
-    grid_mesh(positions, uvs, indices)
+    grid_mesh(positions, uvs, indices, step_tiles)
 }
 
 /// A mesh of the quads of a chunk mesh with `span` tiles a side and `step` tiles a quad, each quad named by its origin
@@ -73,13 +73,15 @@ pub(super) fn build_cell_quads_mesh(span: u32, step: u32, quads: impl ExactSizeI
         }
         indices.extend(QUAD_TRIANGLES.map(|corner| first + corner));
     }
-    grid_mesh(positions, uvs, indices)
+    grid_mesh(positions, uvs, indices, step as usize)
 }
 
-/// The land mesh of a flat grid's `positions`, their `uvs` and the triangles `indices`.
-fn grid_mesh(positions: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, indices: Vec<u32>) -> Mesh {
+/// The land mesh of a flat grid's `positions`, their `uvs` and the triangles `indices`, `step` tiles a quad. The step
+/// rides in every vertex's UV_1 x: the land vertex shader bounds the depth of the full-detail mesh only
+/// (land/main.wesl `vertex`).
+fn grid_mesh(positions: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, indices: Vec<u32>, step: usize) -> Mesh {
     let dummy_normals = vec![[0.0, 1.0, 0.0]; positions.len()];
-    let dummy_uv1s = vec![[0.0, 0.0]; positions.len()];
+    let steps = vec![[step as f32, 0.0]; positions.len()];
 
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -88,7 +90,7 @@ fn grid_mesh(positions: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, indices: Vec<u32>) ->
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, dummy_normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, dummy_uv1s);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, steps);
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -119,4 +121,29 @@ pub fn setup_land_mesh(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>)
     });
     commands.insert_resource(LandMeshLod::default());
     commands.insert_resource(ChunkScale::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    fn uv1_steps(mesh: &Mesh) -> Vec<[f32; 2]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_UV_1) {
+            Some(VertexAttributeValues::Float32x2(values)) => values.clone(),
+            other => panic!("the land mesh's UV_1 is {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_land_vertex_carries_its_meshs_quad_side() {
+        const CHUNK_TILES: usize = 32;
+        const STEP_TILES: usize = 4;
+        const VEIL_STEP_TILES: u32 = 2;
+        let chunk = build_chunk_mesh(CHUNK_TILES, STEP_TILES);
+        assert!(uv1_steps(&chunk).iter().all(|uv| *uv == [STEP_TILES as f32, 0.0]));
+        let quads = [UVec2::ZERO, UVec2::X * VEIL_STEP_TILES];
+        let veil = build_cell_quads_mesh(CHUNK_TILES as u32, VEIL_STEP_TILES, quads.into_iter());
+        assert!(uv1_steps(&veil).iter().all(|uv| *uv == [VEIL_STEP_TILES as f32, 0.0]));
+    }
 }

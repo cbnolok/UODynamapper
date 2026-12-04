@@ -1507,6 +1507,10 @@ pub fn sys_setup_terrain_cache(
         crate::render::terrain::mesh_material::LandCustomMeshMaterial {
             base: StandardMaterial {
                 unlit: true,
+                // The alpha-mask phase, drawn after the opaque statics (statics_draw.rs): the land's depth test then
+                // rejects the land they cover before shading it (land/main.wesl `fragment`). The land discards on its
+                // own; nothing reads the mask.
+                alpha_mode: AlphaMode::Mask(0.5),
                 ..Default::default()
             },
             extension: LandMaterialExtension {

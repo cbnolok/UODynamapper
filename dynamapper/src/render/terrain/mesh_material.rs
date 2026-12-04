@@ -3,7 +3,8 @@ use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
     render::render_resource::{
-        AsBindGroup, DepthBiasState, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+        AsBindGroup, CompareFunction, DepthBiasState, RenderPipelineDescriptor, ShaderType,
+        SpecializedMeshPipelineError,
     },
     shader::ShaderRef,
 };
@@ -118,6 +119,11 @@ impl MaterialExtension for LandMaterialExtension {
 
     /// The land writes its own depth, the draw order's (land/main.wesl `fragment`): no depth bias. The cave mouth
     /// veil's `depth_bias` only sorts it last (terrain/cave_mouth_veil.rs `VEIL_SORT_BIAS`).
+    ///
+    /// The land draws after the opaque statics (render/assets/land.rs), and its own pipeline, the one that writes
+    /// depth, passes only strictly nearer: a land fragment at exactly a static's depth leaves the static, as it did
+    /// when the land drew first. The veil and its backdrop, blended copies of the land's material, keep the default
+    /// test: the veil draws at the land's own depth.
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -126,6 +132,9 @@ impl MaterialExtension for LandMaterialExtension {
     ) -> Result<(), SpecializedMeshPipelineError> {
         if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
             depth_stencil.bias = DepthBiasState::default();
+            if depth_stencil.depth_write_enabled == Some(true) {
+                depth_stencil.depth_compare = Some(CompareFunction::Greater);
+            }
         }
         Ok(())
     }

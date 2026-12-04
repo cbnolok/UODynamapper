@@ -1029,7 +1029,9 @@ pub fn sys_setup_art_page_atlas(
 
     let opaque_material_handle = materials.add(ArtSpriteMaterial {
         base: StandardMaterial {
-            alpha_mode: AlphaMode::Mask(0.5),
+            // The opaque phase, before the land's alpha-mask phase (render/assets/land.rs): the land behind the opaque
+            // statics then fails its depth test unshaded. The art discards its cut-out texels itself.
+            alpha_mode: AlphaMode::Opaque,
             cull_mode: None,
             unlit: true,
             ..default()
@@ -1154,7 +1156,8 @@ pub fn sys_setup_art_page_atlas(
 
     let ground_material_handle = ground_materials.add(ArtGroundMaterial {
         base: StandardMaterial {
-            alpha_mode: AlphaMode::Mask(0.5),
+            // Before the land, as the statics' opaque material.
+            alpha_mode: AlphaMode::Opaque,
             cull_mode: None,
             unlit: true,
             ..default()
