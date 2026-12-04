@@ -407,6 +407,9 @@ def load_fixtures(path=FIXTURES, settings_files=None):
                                      or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
                                                 for v in crop) or crop[2] == 0 or crop[3] == 0):
                 raise reader.error(line, f'{where}: reference crop is [x, y, width, height] in pixels')
+            # A reference kept in the repository is named from its root.
+            if not Path(reference['path']).is_absolute():
+                reference = {**reference, 'path': str(REPO / reference['path'])}
         fixture = Fixture(
             name=name, guards=' '.join(guards.split()), tier=table['tier'], map=position[0], x=position[1],
             y=position[2], z=position[3], tags=tuple(tags),
