@@ -27,6 +27,9 @@ puts every option behind an environment switch; it is not committed, and the par
   shader, so the GPU can reject nothing early. At zoom 1, 28 to 64 % of the land's fragments end up hidden, and 100 %
   in a black cave. That costs 1.7 to 5.8 ms per frame in Enhanced and KR-like, and up to about 11 ms in UOD-Painterly.
   Classic is CPU-bound and loses no frame time to it.
+  - Fixed since 2026-12-04 by option 1: the opaque statics draw first, and the land declares a conservative depth,
+    so the GPU rejects the land behind them before shading it. At zoom 1 the frame is 6-26 % shorter in Enhanced,
+    1-17 % in KR-like and 4-25 % in UOD-Painterly ([timings](#timings-of-the-implementation)).
 - **Each sprite card is shaded twice.** Its opaque pass and its transparent pass both shade all of its texels, and
   each keeps only its own (art_alpha_passes.md). This costs most in KR-like: its transparent pass is 4.3 ms in the
   city.
@@ -41,7 +44,7 @@ means no pixel of any capture changed by more than 4 levels.
 
 | # | Option | Frame time gained | Pixel-identical | Pipelines and variants | Size |
 |---|---|---|---|---|---|
-| 1 | **Opaque statics before the land, land depth declared conservative** | Enhanced 0.95-3.7 ms (9-27 %), KR-like 0.9-3.2 ms (6-17 %). UOD-Painterly: timed only with 3, where its GPU time falls 2.3-8.5 ms. Classic: 0.2-1.0 ms of GPU, no frame time (CPU-bound). Far zoom: none | Yes in all 4 styles (UOD-Painterly checked through 1+3) and every scene, but for the cave mouth's veil, which the prototype broke and an implementation keeps (cause known, [below](#1-opaque-statics-before-the-land)) | None added. The land moves to the alpha-mask phase and the opaque statics to the opaque phase; the land's fragment entry gets one attribute. Land pixel shader unchanged: 80,776 instructions, 168 VGPRs, 6 waves | Small: about 40 lines of Rust and WGSL |
+| 1 | **Opaque statics before the land, land depth declared conservative**. **Implemented** 2026-12-04 | Enhanced 0.95-3.7 ms (9-27 %), KR-like 0.9-3.2 ms (6-17 %). UOD-Painterly: timed only with 3, where its GPU time falls 2.3-8.5 ms. Classic: 0.2-1.0 ms of GPU, no frame time (CPU-bound). Far zoom: none. As implemented: Enhanced 0.3-3.6 ms (6-26 %), KR-like 0.1-3.6 ms (1-17 %), UOD-Painterly 0.4-7.9 ms (4-25 %); Classic 0-0.8 ms of GPU; far zoom within noise ([timings](#timings-of-the-implementation)) | Yes in all 4 styles (UOD-Painterly checked through 1+3) and every scene, but for the cave mouth's veil, which the prototype broke and an implementation keeps (cause known, [below](#1-opaque-statics-before-the-land)). As implemented: in all four styles, both cameras, zoom 1 to 50 and at night, the veil included | None added. The land moves to the alpha-mask phase and the opaque statics to the opaque phase; the land's fragment entry gets one attribute. Land pixel shader unchanged: 80,776 instructions, 168 VGPRs, 6 waves. As implemented: the pixel shader is dev's; the vertex shader grows from 5,547 to 7,997 instructions | Small: about 40 lines of Rust and WGSL. As implemented: 75 lines of WGSL and 50 of Rust, mostly comments, and a test |
 | 2 | **No shadow batches when nothing casts a shadow** (Classic, Enhanced). **Implemented** 2026-12-03 | Zoom 1: 0-0.3 ms. Far zoom: Classic 16.6 ms (25 %), Enhanced 6.8 ms (8 %). As implemented: far zoom Classic 16.7 ms (26 %), Enhanced 7.1 ms (9 %); with 4, 0-2.3 ms more ([2 and 4](#2-and-4-as-implemented)) | Yes (exact) in Classic and Enhanced. KR-like (client shadows) and UOD-Painterly (projected shadows on) need the batch: it does not apply there | One draw per batch fewer | Tiny: about 10 lines |
 | 3 | **Art depth from the vertex, transparent pass rejects the card's own opaque texels** | KR-like 1.2-3.5 ms (8-19 %); Enhanced 0.05-0.7 ms; Classic none; far zoom within noise | No, as prototyped: blended flat statics lying on the land (water foam) vanish (0.4 % of a shore scene). A fix costs a pipeline or a batch split | 1 or 2 variants (see [3](#3-art-depth-from-the-vertex-and-a-strict-transparent-test)) | Medium |
 | 1+3 | **Both** | Enhanced 1.2-4.3 ms (11-32 %), KR-like 1.7-6.8 ms (13-36 %), UOD-Painterly 2.3-5.2 ms (12-20 %) | As 1 and 3 | As 1 and 3 | |
@@ -55,7 +58,7 @@ Rejected without timing: a depth prepass, and a CPU proof of the land cells stat
 
 **Recommendation.**
 1. Implement **1** first. It is pixel-identical and adds no pipeline. It gains the most where the frame is
-   GPU-bound, and the cave veil's fix is known.
+   GPU-bound, and the cave veil's fix is known. **Done** 2026-12-04 ([1. Implemented](#1-implemented)).
 2. Implement **2** with it (the coordinator plans to). It is exact and tiny. **Done** 2026-12-03.
 3. Then **4**. It is exact, adds no pipeline, and gives the far zoom its largest saving. Its box must be derived
    from the data, not fixed as in the prototype. **Done** 2026-12-03, with the boxes from the data
@@ -247,9 +250,11 @@ exception: the black cave's mouth (0.37-0.48 % of cave-black, up to 17 levels).
 - **The bound holds for the full-detail mesh only.** It is exact when each quad is one cell. The coarse meshes of the
   far zooms span several cells per triangle: there the bound must cover the triangle's span (the vertex knows the LOD
   step), or the entry must drop the declaration. The zoom 50 captures were identical, but that view is not a proof.
+  The implementation gives the coarse meshes the near plane as their bound ([1. Implemented](#1-implemented)).
 - **Only part of the space was tested.** The perspective camera, night (the light scene pass reads the depth after
   the opaque pass) and the free camera were not timed or compared. Their final depth buffer is the same by
-  construction: the same ties, the same values.
+  construction: the same ties, the same values. The implementation's harness run compares the perspective camera
+  and night (fixtures of 70a4a2a9); the free camera is still not compared.
 - **Bevy's mask phase** sorts front to back and adds no shader definitions the land reads. The prepass is not used
   for the land.
 
@@ -258,6 +263,152 @@ exception: the black cave's mouth (0.37-0.48 % of cave-black, up to 17 levels).
   function (about 15 lines).
 - WGSL: the vertex bound (9 atlas reads per vertex) and the entry attribute (about 15 lines).
 - It keeps land-regs' rules: nothing in the pass loop changes.
+
+#### 1. Implemented
+
+Built 2026-12-03 on dev 818a5eea. Compared and timed again 2026-12-04 on dev 7f1094f7, with options 2 and 4 and the
+PBR cuts merged. The phases are the prototype's. Three things differ.
+
+**The test.** `Greater` is set only on the land's own pipeline, the one that writes depth
+(`LandMaterialExtension::specialize`). The veil and its backdrop keep `GreaterEqual`, so the cave mouth is identical.
+
+**The bound.** The land's vertex stage writes, in its clip z, a depth no fragment of the triangles around the vertex
+writes nearer (land/main.wesl `vertex`, `land_depth_bound_view_z`). The mesh's quad side, in cells, rides in its UV_1
+x (setup_base_mesh.rs `grid_mesh`). Two other bounds were built and timed against it (below).
+
+- **Full detail (zoom under 4).** The bound is the nearest of the cells around the vertex V, each at its own anchor
+  and average z, as the fragment computes it:
+  - the four cells around V, which the triangles around it cover;
+  - the 16 from V - 2 to V + 1 where one of those triangles' 3x3 vertices lies on reviewed liquid. A liquid bank
+    moves only such a vertex, by at most a quarter cell in x and z (liquid_bank.wesl `ec_bank_vertex`), so their
+    fragments may fall in the next ring;
+  - plus the cave lift if one of the 16 is the cave's mouth. They hold the corners of every vertex of those triangles,
+    which say whether it is lifted, and a fragment's lift is a blend of its triangle's vertices' lifts.
+  - One loop reads the 16 cells' average z and flags and keeps both maxima.
+- **The coarser meshes (zoom 4 and up).** This is open question 2. Their bound is the near plane (depth 1), so their
+  land is shaded as on dev.
+  - A coarse triangle covers up to 66 x 66 cells around a vertex at zoom 50, too many to read.
+  - The first implementation bounded that span: the nearest corner of the span's box, at the 10-bit z's highest or
+    lowest, whichever is nearer. That bound lay about 2 rows per quad side nearer than the land, plus up to four rows
+    for the z, and rejected almost nothing. The prototype's far zoom had gained nothing either.
+  - So the near plane gives up nothing measurable, and drops the box, the z range and the camera's axis from the
+    shader.
+  - One pipeline still covers every zoom, and the entry keeps its one declaration.
+- **The margin.** The bound lies `LAND_DEPTH_BOUND_VIEW_Z_MARGIN` nearer, 1/32 view z (about a twentieth of a row). It
+  covers three roundings, each under 1e-2 view z:
+  - a fragment whose interpolated position rounds past its triangle's far edge, into a cell the vertex does not
+    bound. There the vertex's weight is about 1e-3, on a gap of at most 3 view z;
+  - the two stages computing a cell's view z apart;
+  - the depth itself.
+- **Why it holds under any interpolation.** Each vertex's bound covers every fragment of every triangle around it. So
+  any convex blend of a triangle's three bounds covers its fragments, the rasteriser's screen-linear one included.
+  A vertex-linear bound (each vertex's own anchor) would be tighter. But it holds in the orthographic camera only:
+  the perspective camera interpolates the depth linearly on screen, and the world position perspective-correctly.
+- **The near plane.** A vertex past it (clip z over w) keeps its own clip z, nearer than any bound.
+
+**Two other bounds, timed against it** ([timings](#timings-of-the-implementation)).
+- **The 16 cells everywhere,** without the liquid test: the simplest, and the first built after the user's preference
+  for maintainable code (2026-12-03). It reads the same cells, with 58 fewer vertex instructions (7,939). But at zoom 1
+  it gains a quarter to three quarters as much in Enhanced, KR-like and UOD-Painterly; only in the yew forest are the
+  two within noise. The ring beyond the four cells holds the row nearer the camera, which puts the bound in front of
+  the statics standing on the land it covers, so their land is shaded. The liquid test is the one specialization
+  kept: one flag, read with the cells the loop already reads.
+- **The first implementation** took the four cells, or the 16 where a vertex lay on EC-layout liquid. That needed
+  the cell's source mode from the atlas (a new `atlas_read_source`), a second loop for the lift, and the coarse box
+  above. Its land vertex shader had 11,345 instructions. It gained what the chosen bound gains at zoom 1, and nothing
+  more at zoom 50.
+
+**Cost.**
+- The land pixel shader is unchanged: 80,541 instructions, 168 VGPRs, 108 SGPRs, 0 spilled VGPRs, 124 spilled SGPRs,
+  6 waves, 44,032 bytes of scratch and 417,996 of code. Dev 818a5eea has the same counts (`hp_stats.py`, RADV
+  `shaderstats`, Enhanced city), and dev changed no shader up to 7f1094f7.
+- The land vertex shader grows from 5,547 to 7,997 instructions. It stays at 48 VGPRs, with no spills.
+- At full detail the bound computes 16 average z per vertex (64 reads of 25 z texels) and reads 16 flag texels.
+
+**Pixel identity** (`visual_harness.py`, 1280x800). On dev 7f1094f7, the implementation's captures were compared
+with dev's, both with the fixtures of 70a4a2a9.
+- **Quick tier:** 127 captures, 105 identical and 22 within tolerance, none changed.
+- **Full tier, the caves, player-cave, zoom, perspective, land-depth and msaa fixtures:** every style, afternoon and
+  night, 347 captures. 297 are identical and 50 within tolerance, none changed.
+  - These include the cave mouths' veil, zoom 20 and 50 in every style, the perspective camera at zoom 1 to 50, and
+    night.
+- **The differences:**
+  - Most are 1 or 2 levels on a few pixels.
+  - The lava under local lights at night is 1 level off on up to 0.43 % of its pixels. Two dev launches differ as
+    much (0.32-0.38 %).
+  - The rest, up to 12 levels on 1 to 4 pixels, are night glows: Britain in the perspective camera at zoom 10 to 50,
+    and the lit city at zoom 20. Two dev launches differ in the same pixels by as much: up to 10 levels at zoom 10.
+    Most of those captures' consecutive frames never agree, and the harness marks them unstable.
+  - So all of them are launch noise.
+- **On dev 818a5eea** the same runs, with the 16 cells everywhere, gave 105, 22 and 0 in the quick tier and 279, 50
+  and 0 in 329 captures of the full tier's fixtures above. The first implementation gave the same quick-tier counts.
+
+#### Timings of the implementation
+
+Timed 2026-12-04 on dev 7f1094f7 against dev's build, both with the fixtures of 70a4a2a9. The method is the one
+under [2 and 4 as implemented](#2-and-4-as-implemented): uncapped present, the GPU time from the render diagnostics
+line, and the 1-minute load under 6 before each launch. It stayed at 1.1-2.6, so no launch waited.
+- **Two interleaved rounds.** Each style ran dev, then the change; the second round ran the change first. Each cell
+  is the mean of the two.
+- **Repeat noise.** At zoom 1 the two rounds' changes agree within 0.2 ms (0.3-0.35 ms of GPU in UOD-Painterly's
+  city and mountains). At zoom 50 launches of one build differ by 2-4 ms.
+
+Each cell is dev, then the change (difference, percent). Frame ms:
+
+| Scene | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| city-britain | 5.57 → 5.47 (-0.10, -2 %) | 13.87 → 10.24 (-3.63, -26 %) | 21.11 → 17.52 (-3.59, -17 %) | 31.21 → 23.33 (-7.87, -25 %) |
+| yew-forest | 5.45 → 5.43 (-0.03, -0 %) | 11.19 → 10.32 (-0.87, -8 %) | 16.51 → 15.53 (-0.98, -6 %) | 22.90 → 21.12 (-1.78, -8 %) |
+| deceit-dungeon | 5.37 → 5.28 (-0.09, -2 %) | 9.43 → 8.57 (-0.86, -9 %) | 11.55 → 10.63 (-0.92, -8 %) | 20.45 → 18.33 (-2.12, -10 %) |
+| britain-house-zcut | 5.57 → 5.53 (-0.04, -1 %) | 13.16 → 10.76 (-2.39, -18 %) | 17.39 → 14.56 (-2.83, -16 %) | 29.13 → 23.57 (-5.57, -19 %) |
+| land-mountains | 5.50 → 5.38 (-0.12, -2 %) | 12.78 → 10.97 (-1.81, -14 %) | 15.99 → 14.04 (-1.94, -12 %) | 26.62 → 23.02 (-3.60, -14 %) |
+| trammel-overview | 31.96 → 32.94 (+0.98, +3 %) | 64.76 → 64.87 (+0.11, +0 %) | 65.18 → 65.20 (+0.02, +0 %) | 68.17 → 68.32 (+0.15, +0 %) |
+| cave-black | 5.41 → 5.41 (-0.00, -0 %) | 5.80 → 5.47 (-0.33, -6 %) | 5.64 → 5.58 (-0.06, -1 %) | 8.17 → 7.82 (-0.36, -4 %) |
+
+GPU ms, same layout:
+
+| Scene | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| city-britain | 4.62 → 3.79 (-0.83, -18 %) | 13.08 → 9.46 (-3.62, -28 %) | 20.08 → 16.45 (-3.63, -18 %) | 30.45 → 22.41 (-8.03, -26 %) |
+| yew-forest | 3.73 → 3.68 (-0.04, -1 %) | 10.33 → 9.50 (-0.83, -8 %) | 15.46 → 14.43 (-1.03, -7 %) | 21.98 → 20.23 (-1.75, -8 %) |
+| deceit-dungeon | 3.69 → 3.53 (-0.16, -4 %) | 8.72 → 7.82 (-0.90, -10 %) | 10.69 → 9.74 (-0.94, -9 %) | 19.47 → 17.52 (-1.95, -10 %) |
+| britain-house-zcut | 4.00 → 3.69 (-0.31, -8 %) | 12.33 → 9.89 (-2.44, -20 %) | 16.42 → 13.60 (-2.82, -17 %) | 28.15 → 22.68 (-5.47, -19 %) |
+| land-mountains | 3.77 → 3.62 (-0.15, -4 %) | 11.90 → 10.19 (-1.71, -14 %) | 15.01 → 13.11 (-1.90, -13 %) | 25.73 → 22.12 (-3.61, -14 %) |
+| trammel-overview | 24.25 → 25.05 (+0.81, +3 %) | 55.80 → 55.81 (+0.01, +0 %) | 59.13 → 59.27 (+0.14, +0 %) | 60.67 → 61.21 (+0.54, +1 %) |
+| cave-black | 1.93 → 1.90 (-0.03, -2 %) | 5.27 → 4.91 (-0.36, -7 %) | 4.82 → 4.69 (-0.14, -3 %) | 7.43 → 7.09 (-0.34, -5 %) |
+
+- **Zoom 1.**
+  - Enhanced gains 0.3-3.6 ms (6-26 %), KR-like 0.1-3.6 ms (1-17 %) and UOD-Painterly 0.4-7.9 ms (4-25 %). The city
+    gains most, and the house with its roof cut next.
+  - Classic is CPU-bound at 5.3-5.6 ms, so its frame moves by 0.1 ms at most. Its GPU time falls by up to 0.8 ms
+    (18 %), in the city.
+- **The far zoom (trammel-overview, zoom 50) is unchanged within the noise.**
+  - Classic's two rounds gave +2.7 and -0.8 ms. Six more Classic launches there, interleaved, made five of each
+    build: dev 30.8-34.6 ms, the change 32.1-36.1 ms. The medians are 32.8 and 32.4 ms of frame, and 25.1 and
+    24.7 ms of GPU.
+  - Two more variants ran there, two launches each: without the early-depth declaration (32.4 and 33.2 ms), and
+    also with the vertex's own depth, which is dev's land in the new phase order (32.1 and 34.5 ms). So neither the
+    declaration nor the near-plane bound costs anything measurable at the far zoom.
+  - In the other styles each round's change stays within 0.6 ms of frame and 1 ms of GPU.
+
+**The three bounds,** timed 2026-12-03 on dev 818a5eea, before options 2 and 4. One round, GPU ms. Each cell is
+dev, then the change in ms with the chosen bound / the 16 cells everywhere / the first implementation:
+
+| Scene | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| city-britain | 5.31: -0.78 / -0.52 / -0.82 | 13.66: -3.46 / -2.39 / -3.61 | 20.66: -3.54 / -2.72 / -3.56 | 30.86: -7.83 / -5.40 / -7.90 |
+| yew-forest | 4.27: -0.15 / -0.11 / -0.15 | 10.64: -0.87 / -0.70 / -0.93 | 15.63: -0.89 / -1.00 / -0.89 | 22.27: -1.60 / -1.38 / -1.76 |
+| deceit-dungeon | 3.92: -0.12 / -0.06 / -0.22 | 8.85: -0.99 / -0.28 / -0.98 | 10.79: -0.90 / -0.23 / -0.93 | 19.66: -1.97 / -0.60 / -2.07 |
+| britain-house-zcut | 4.54: -0.32 / -0.08 / -0.31 | 12.78: -2.46 / -1.09 / -2.49 | 16.71: -2.79 / -1.62 / -2.57 | 28.34: -5.31 / -2.17 / -5.19 |
+| land-mountains | 4.45: -0.32 / -0.04 / -0.40 | 12.47: -1.83 / -0.65 / -1.81 | 15.28: -1.76 / -0.55 / -1.78 | 26.09: -3.52 / -1.02 / -3.59 |
+| trammel-overview | 53.40: +1.59 / +0.08 / +1.54 | 80.99: -1.11 / -0.86 / +0.37 | 81.29: +0.48 / -0.38 / +4.50 | 82.90: +2.54 / +2.03 / +2.46 |
+| cave-black | 1.96: -0.06 / -0.04 / -0.06 | 5.35: -0.38 / -0.35 / -0.35 | 4.88: -0.08 / -0.11 / +0.77 | 7.49: -0.36 / -0.34 / -0.33 |
+
+- The chosen bound and the first implementation's gain the same, within noise. The 16 cells everywhere gain a
+  quarter to three quarters as much in Enhanced, KR-like and UOD-Painterly, except in the yew forest.
+- The far zoom's row is one launch each, within the noise measured above.
+- Two of these launches, dev's and the first implementation's in Classic, overlapped another agent's GPU work that
+  had taken no benchmark marker. They were re-run, and the table has the re-runs.
 
 ### 2. No shadow batches when nothing casts a shadow
 
@@ -708,10 +859,13 @@ if ((tile.terrain_flags & TERRAIN_FLAG_PLAYER_CAVE) == 0u && f32(atlas_read_z(ce
    - or keep option 3 out, and take 1 and 2 only.
 2. **The far zooms (option 1).** Should the coarse land meshes compute the bound over their LOD span, or draw without
    the declaration? The first keeps one pipeline; the second needs the entry without the attribute, which is a
-   variant.
+   variant. *Answered 2026-12-03:* neither. The coarse meshes keep the declaration with the near plane as their bound:
+   one pipeline, and their land is shaded as before ([1. Implemented](#1-implemented)).
 3. **Night and the perspective camera.** Neither was timed or compared here. Should the implementation's validation
    add them to the regression fixtures?
    - Answered for 2 and 4 (2026-12-03): the fixtures already have both. The light fixtures capture the night, and
      the perspective draw-order fixtures run at zoom 10, 20 and 50. 2 and 4 were compared on them,
      together with two new orthographic fixtures with chunk edges at the view's borders. Neither night nor the
      perspective camera was timed.
+   - Answered for 1 (2026-12-03): yes, for the land's depth. 70a4a2a9 adds Britain's lit streets at zoom 1 and 20,
+     the Minoc mountains at zoom 50, and the perspective camera over the Minoc cliffs and Britain.
