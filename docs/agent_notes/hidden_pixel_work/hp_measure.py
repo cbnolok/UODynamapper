@@ -33,6 +33,9 @@ ROOT = Path(os.environ.get('HP_SCRATCH', SCRATCH / 'hidden-pixels'))
 # The shared timing lock (agent-rules.md): created for each timed launch only, with the owner, date and PID.
 BENCHMARK_LOCK = SCRATCH / 'BENCHMARK_RUNNING'
 BENCHMARK_POLL_SECONDS = 2
+# How long a launch waits after releasing it (agent-rules.md), so the next launch of a chain, in this process or the
+# next, does not retake it before the agents waiting for it see it free.
+BENCHMARK_RELEASE_PAUSE_SECONDS = 10
 BENCHMARK_OWNER = 'hidden-pixels agent (hidden pixel work: prototype timings)'
 WINDOW = (1900, 1000)
 TIME_OF_DAY = 'afternoon'
@@ -82,9 +85,10 @@ def benchmark_hold(enabled):
     if not enabled:
         yield
         return
-    mine = f'{BENCHMARK_OWNER} {time.strftime("%Y-%m-%d %H:%M:%S")} pid {os.getpid()}\n'
     while True:
         wait_benchmark_free()
+        # Stamped when created, not when the wait began: created exclusively (noclobber), never over another's.
+        mine = f'{BENCHMARK_OWNER} {time.strftime("%Y-%m-%d %H:%M:%S")} pid {os.getpid()}\n'
         try:
             with open(BENCHMARK_LOCK, 'x') as lock:
                 lock.write(mine)
@@ -99,6 +103,7 @@ def benchmark_hold(enabled):
                 BENCHMARK_LOCK.unlink()
         except OSError:
             pass
+        time.sleep(BENCHMARK_RELEASE_PAUSE_SECONDS)
 
 
 def fixture(scene):
