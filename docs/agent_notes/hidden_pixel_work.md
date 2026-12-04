@@ -46,7 +46,7 @@ means no pixel of any capture changed by more than 4 levels.
 |---|---|---|---|---|---|
 | 1 | **Opaque statics before the land, land depth declared conservative**. **Implemented** 2026-12-04 | Enhanced 0.95-3.7 ms (9-27 %), KR-like 0.9-3.2 ms (6-17 %). UOD-Painterly: timed only with 3, where its GPU time falls 2.3-8.5 ms. Classic: 0.2-1.0 ms of GPU, no frame time (CPU-bound). Far zoom: none. As implemented: Enhanced 0.3-3.6 ms (6-26 %), KR-like 0.1-3.6 ms (1-17 %), UOD-Painterly 0.4-7.9 ms (4-25 %); Classic 0-0.8 ms of GPU; far zoom within noise ([timings](#timings-of-the-implementation)) | Yes in all 4 styles (UOD-Painterly checked through 1+3) and every scene, but for the cave mouth's veil, which the prototype broke and an implementation keeps (cause known, [below](#1-opaque-statics-before-the-land)). As implemented: in all four styles, both cameras, zoom 1 to 50 and at night, the veil included | None added. The land moves to the alpha-mask phase and the opaque statics to the opaque phase; the land's fragment entry gets one attribute. Land pixel shader unchanged: 80,776 instructions, 168 VGPRs, 6 waves. As implemented: the pixel shader is dev's; the vertex shader grows from 5,547 to 7,997 instructions | Small: about 40 lines of Rust and WGSL. As implemented: 75 lines of WGSL and 50 of Rust, mostly comments, and a test |
 | 2 | **No shadow batches when nothing casts a shadow** (Classic, Enhanced). **Implemented** 2026-12-03 | Zoom 1: 0-0.3 ms. Far zoom: Classic 16.6 ms (25 %), Enhanced 6.8 ms (8 %). As implemented: far zoom Classic 16.7 ms (26 %), Enhanced 7.1 ms (9 %); with 4, 0-2.3 ms more ([2 and 4](#2-and-4-as-implemented)) | Yes (exact) in Classic and Enhanced. KR-like (client shadows) and UOD-Painterly (projected shadows on) need the batch: it does not apply there | One draw per batch fewer | Tiny: about 10 lines |
-| 3 | **Art depth from the vertex, transparent pass rejects the card's own opaque texels** | KR-like 1.2-3.5 ms (8-19 %); Enhanced 0.05-0.7 ms; Classic none; far zoom within noise | No, as prototyped: blended flat statics lying on the land (water foam) vanish (0.4 % of a shore scene). A fix costs a pipeline or a batch split | 1 or 2 variants (see [3](#3-art-depth-from-the-vertex-and-a-strict-transparent-test)) | Medium |
+| 3 | **Art depth from the vertex, transparent pass rejects the card's own opaque texels** | KR-like 1.2-3.5 ms (8-19 %); Enhanced 0.05-0.7 ms; Classic none; far zoom within noise | No, as prototyped: blended flat statics lying on the land (water foam) vanish (0.4 % of a shore scene). A fix costs a pipeline or a batch split. As built 2026-12-04: the foam is fixed by a one-step lift, but where two cards tie exactly, the strict test drops the soft texels of EC foliage: up to 893 pixels a capture, which is inherent ([3. Built, held back](#3-built-held-back)) | 1 or 2 variants (see [3](#3-art-depth-from-the-vertex-and-a-strict-transparent-test)). As built: none | Medium. As built: about 60 lines of WGSL and 20 of Rust, mostly comments, and two tests |
 | 1+3 | **Both** | Enhanced 1.2-4.3 ms (11-32 %), KR-like 1.7-6.8 ms (13-36 %), UOD-Painterly 2.3-5.2 ms (12-20 %) | As 1 and 3 | As 1 and 3 | |
 | 4 | **Static batches frustum-culled**. **Implemented** 2026-12-03, boxes from the data | Zoom 1: Classic 0.1-0.3 ms, KR-like within noise. Far zoom: Classic 20.3 ms (30 %), KR-like 13.3 ms (16 %). Overlaps 2 there. As implemented: far zoom Classic 30 ms (46 %), Enhanced, KR-like and UOD-Painterly 16-17 ms (19-20 %); zoom 1 up to 0.5 ms ([2 and 4](#2-and-4-as-implemented)) | Yes (exact) in Classic and KR-like. As implemented: in all four styles, both cameras, zoom 1 to 50 and at night | None | Small: about 30 lines. The box must come from the batch's data ([risks](#4-static-batches-frustum-culled)). As implemented: about 250 lines and tests |
 | 5 | Smaller streaming pad (64 to 16 tiles) | No frame time. Walking: 60 µs of collect a frame, 16 MB uploaded instead of 61 per 20 s, 16 chunks resident instead of 56 | Not checked: below 37 tiles an i8 map can show gaps at the edge | None | Belongs to the pad that follows the player's z ([wide_z_range_cost.md](wide_z_range_cost.md#streaming-footprint)) |
@@ -64,7 +64,9 @@ Rejected without timing: a depth prepass, and a CPU proof of the land cells stat
    from the data, not fixed as in the prototype. **Done** 2026-12-03, with the boxes from the data
    ([2 and 4 as implemented](#2-and-4-as-implemented)).
 4. Take **3** only after the design question on the water foam is answered ([Open questions](#open-questions)).
-   Add **6** with it if the KR-like city's 0.5 ms is worth a second batch mesh.
+   Add **6** with it if the KR-like city's 0.5 ms is worth a second batch mesh. *Built 2026-12-04 and held back:* the
+   foam is answered, but the strict test changes the EC foliage where cards tie exactly. This needs the user's
+   decision ([3. Built, held back](#3-built-held-back), open question 4).
 5. Leave **5** to the pad that follows the player's z. It saves CPU, uploads and memory, not frame time.
 6. Do not implement **7**.
 
@@ -503,6 +505,142 @@ The prototype:
 **Pipelines.** A colour-only art entry next to the current one: one variant per art pipeline that takes it. Plus the
 foam pipeline.
 
+#### 3. Built, held back
+
+Built 2026-12-04 on dev 642c8297, with options 1, 2 and 4 merged. No pipeline, variant or batch split is added. It is
+not merged: the strict test changes pixels where two cards tie exactly ([below](#pixels-the-strict-test-changes)).
+
+**The design.**
+- **The depth comes from the vertex.** The art's vertex stage computes the depth of the instance's logical point
+  (`ArtVertexOutput::depth`, flat), and the one fragment entry writes it unchanged. There are two exceptions:
+  - a wall's cap that the perspective camera moves back a row (`perspective_cap_row_shift`) moves only farther;
+  - the mobiles (MOBILE_FRAMES) move both ways, so their entry keeps no declaration.
+  The ground art (ground.wesl) does the same.
+- **The declaration.** The statics' and the ground art's fragment entries declare `@early_depth_test(less_equal)`.
+  The vertex stage puts the bound in the clip z (art/depth.wesl `art_depth_bound`, `clip_with_depth_bound`):
+  - the depth itself in the orthographic camera, whose clip w is 1;
+  - PERSPECTIVE_DEPTH_BOUND_MARGIN (2^-20) nearer in the perspective camera, whose rasteriser interpolates z/w;
+  - the near plane for the projected shadows, whose fragments take their own cell's depth.
+  A vertex past the near plane keeps its own clip z.
+- **The strict test.** The statics' transparent pipeline tests `Greater` (`ArtSpriteMaterialKey::strict_depth`).
+  The mobiles and the ground art keep `GreaterEqual`.
+- **The foam (open question 1).** In the transparent pass, a texel at tie level 0 lies one depth step nearer:
+  `depth_step_nearer`, the next float, the least step the depth format keeps. These are the CC flat art (water,
+  foam, dry ground), the EC item surfaces and the radar dots. Under `Greater` this equals `GreaterEqual` exactly:
+  for floats, next(d) > s exactly when s ≤ d. The recognition is the CPU's tie level (`sort_bias_ordinal ==
+  FLAT_TIE_LEVEL`, kept in sync by a test); no new category is classified.
+  - The light scene and the pick pass keep the depth unlifted.
+  - The EC foam drawn as ground art keeps `GreaterEqual` in its own pipeline.
+  - No other category needed the step: every capture of the water, shore and foam fixtures is identical (below).
+
+**Never nearer, per pass** (the comment on art/main.wesl `fragment`):
+- **Opaque and transparent:** the vertex's depth, which is the bound, or under it by the margin. A lifted texel's
+  step is taken in the vertex, so the bound carries it.
+- **A cap moved back a row:** its anchor's priority z is at least the wall's z (+ 1 with a height, - 1 for a
+  Background). The moved cap's priority z is at most its top's z - 2 (`perspective_cap_priority_z`), at tie level 8,
+  a row back. So it lies at least 264 - max(height - 2, 0) - 8/9 priority z farther: 10 for a height of 255.
+  depth_tests.rs `a_cap_moved_back_a_row_lies_farther_than_its_card` checks every height to 255, every priority-z
+  rule and every tie level.
+- **The KR client shadows:** the vertex's depth, their caster's anchor a level behind.
+- **The projected shadows:** each fragment's cell depth, at most the near plane, their bound.
+- **The caves:** the lift is added in the vertex before the depth, the cap's with it.
+- **The light scene and the pick pass:** entries of their own, without the declaration. The light scene has no depth
+  attachment.
+- **The mobiles:** no declaration.
+
+**Cost** (RADV `shaderstats`, Enhanced and KR-like city, dev's counts first).
+- Art pixel shader: 14,287 → 14,326 instructions. 64 VGPRs, 16 waves per SIMD and no spills are unchanged.
+- KR-like client-shadow pixel shader: 12,084 → 12,155.
+- Ground art pixel shader: 10,890 → 10,838.
+- Vertex shaders: art 832 → 867, KR-like 750 → 786, ground art 355 → 426.
+
+**Checks.** `cargo check --workspace --all-targets` and `just bevy-lint` were clean. The depth tests passed,
+including the two new ones and the GPU tests.
+
+##### Pixels the strict test changes
+
+Compared with `visual_harness.py` against dev 642c8297, with the new fixture `sea-shore-foam-over-land` (the shore
+of [the land-mountains scene](#3-art-depth-from-the-vertex-and-a-strict-transparent-test), by day and at night).
+- **Quick tier:** 127 captures, 87 identical and 40 within tolerance. Pixel by pixel, 106 have no pixel more than 4
+  levels apart. The other 21 are minoc-hall-tables-zview (kind 1) and the zoom-20 fixtures (kind 2, with a few
+  pixels of kind 1 in EC art).
+- **Full tier, the fixtures tagged water, liquids, foam, zoom, perspective, draw-order, depth, land-depth, msaa,
+  caves, player-cave, lights, night, darkness, mobiles, shadows or culling:** 626 captures. Pixel by pixel, 494 have
+  no pixel more than 4 levels apart. 31 differ by kind 1 alone, and 101, from zoom 10 on, by kind 2 with a few
+  pixels of kind 1 in EC art.
+- **Launch noise:** the left edge of a vine in mobiles-ter-mur-dragon-behind-tall-building flickers between launches
+  in Enhanced and UOD-Painterly. Two of the diagnostic builds below differ from dev there by 20-26 pixels, at other
+  rows than the change's.
+
+**Kind 1: cards that tie exactly.**
+- **Where it happens.** Two upright cards tie when they share the row, the priority z, the emission rank and the x
+  parity: cells two apart along a row, 88 px apart, whose wide canopies overlap. No cell nearby held the five statics
+  of one priority z that also tie (the saturated rank).
+- **What changes.** Dev's `GreaterEqual` blends each card's soft texels over the other's opaque ones. `Greater`
+  rejects them, so the opaque texel shows unblended.
+- **The art it touches.** EC art, whose foliage has soft edges. CC art's alpha is hard, so Classic with CC art is
+  identical.
+- **The counts:**
+
+  | Fixture | Pixels changed |
+  |---|---|
+  | slope-fallen-logs | 556 (Classic, EC art), 593 (Enhanced), 893 (KR-like); speckled canopy overlaps, up to 121 levels |
+  | hill-tree-line-rising-ground | 10, 11 and 24 |
+  | minoc-hall-tables-zview | 31 in KR-like (brambles 0xD3F at 2482,385 over willow leaves 0xCE7 at 2480,387, both row 2867, priority z 16, rank 0, level 1) |
+  | britain-orthographic-zoom-10-batch-edges | 3; 18 in KR-like, which has 3 of kind 2 besides |
+  | mobiles-ter-mur-dragon-before-tall-building | 4-6; 13 in KR-like |
+  | mobiles-ter-mur-dragon-behind-tall-building | 6-11 along a vine's left edge over a wall |
+  | mobiles-ter-mur-exodus-beside-building | 1; 5 in KR-like |
+  | mobiles-yew-forest-behind-trunks | 1 |
+  | wrong-hills-cave-mouth-player-cave | 1 in KR-like |
+
+- **The proof.** A build that lifts every transparent texel by the step, which equals dev's `GreaterEqual`, is
+  identical to dev on all of these, but for kind 2's 3 pixels at zoom 10 and the vine's launch noise.
+- **It is inherent.** Depth alone cannot tell a card's own opaque texels from another card's at the same depth, and
+  rejecting its own is the strict test's whole gain. Keeping dev's pixels needs one of these:
+  - dev's test, which gives up that gain;
+  - a depth lattice in which distinct cards never tie. That is a depth change: its own tie-break replaces dev's draw
+    order, which changes these pixels too.
+
+**Kind 2: the far zooms, single pixels of the radar dots.**
+- 1 to 32 pixels per capture from zoom 10 on, in both cameras and every style, CC art too:
+  - britain-wide-shoreline-water and minoc-wide-water-statics (zoom 20): 2 to 6;
+  - britain-night-lit-city-zoom-20: 1 to 8;
+  - britain-perspective-zoom-10-draw-order: 12 to 20; -zoom-20: 7 to 12; -zoom-50: 7 to 9;
+  - minoc-mountains-perspective-zoom-20: 30 to 32; -zoom-50: 9;
+  - minoc-mountains-zoom-50: 9; britain-orthographic-zoom-50-batch-edges: 3; trammel-overview: 7;
+  - britain-orthographic-zoom-10-batch-edges: 3 in KR-like.
+- The lifted build of kind 1 keeps most of them, so they are not ties under the strict test: 2 to 8 a capture at
+  zoom 20, 11 to 19 at perspective zoom 10, and the 3 in KR-like at zoom 10. The rest, up to 10 a capture in EC
+  art, are ties as in kind 1.
+- The radar dots are 1 by 1 cards about 2 pixels wide, which lie at tie level 0. The pixels checked on the wide
+  water fixtures lie on them.
+- A build with dev's depth everywhere, and the bound only in the clip z, keeps them. Removing the declaration keeps
+  them too.
+- Restoring dev's clip z removes them. Moving the bound into one pass only, opaque or transparent, keeps them in
+  both.
+- So the pixel follows the clip z of either pass, not the depth any pass writes. That held for CC art in Classic,
+  on the wide water fixtures and at perspective zoom 10. With EC art at perspective zoom 10 the clip z alone changes
+  2 to 10 pixels, which in Enhanced by day lie elsewhere: the change's appear only with the declaration and the
+  vertex's depth too.
+- These do not explain it, as each leaves the pixel as it was:
+  - dev with a clip change in a branch never taken, so it is not the compiled code;
+  - RADV without NGG culling (`RADV_DEBUG=nonggc`) or without HiZ (`nohiz`), in dev and the change alike;
+  - the land without its declaration.
+- Clipping is ruled out too: at zoom 20 the screen's top lies at view z -372, well inside the camera's ±1000.
+- The mechanism is open (question 5). These are the prototype's 40-70 pixels at zoom 50, without its foam: the 9
+  and 3 above.
+- It repeats exactly between launches: the quick and full tiers launch each build separately, and on the wide water
+  fixtures each build's two launches agree in every style, as do the dev-like diagnostic builds.
+
+**The water foam and the shores are identical.** sea-shore-foam-over-land is identical in every style, by day and at
+night. So are the other water and liquid fixtures at zoom 1: minoc-river-water-terrain, lava-dirt-local-lights,
+deceit-swamp-surface, acid-pools and swamp-statics. The two at zoom 20 differ by kind 2's pixels, and by 3 of kind
+1 in EC art.
+
+**Not timed.** The run stopped when real changes were found, as the task asked. The prototype's timings above are
+the estimate: in KR-like the transparent pass's fragments fall 60-75 %, and the frame 1.2-3.5 ms.
+
 ### 1+3 together
 
 | Scene | Classic | Enhanced | KR-like | UOD-Painterly |
@@ -857,6 +995,12 @@ if ((tile.terrain_flags & TERRAIN_FLAG_PLAYER_CAVE) == 0u && f32(atlas_read_z(ce
    - their own batch and pipeline (one more pipeline, pixel-identical);
    - a one-step depth lift (no pipeline, a depth change to validate);
    - or keep option 3 out, and take 1 and 2 only.
+   *Answered 2026-12-04:* the one-step lift, chosen by the user 2026-12-03 ([3. Built, held back](#3-built-held-back)).
+   - It lifts the transparent pass's texels at tie level 0, the CPU's own recognition, by one float step, which
+     under `Greater` equals `GreaterEqual` exactly.
+   - The foam, shore and other water fixtures at zoom 1 are identical in every style, by day and at night. No other
+     category needed it.
+   - The ground art's foam keeps its pipeline's `GreaterEqual`.
 2. **The far zooms (option 1).** Should the coarse land meshes compute the bound over their LOD span, or draw without
    the declaration? The first keeps one pipeline; the second needs the entry without the attribute, which is a
    variant. *Answered 2026-12-03:* neither. The coarse meshes keep the declaration with the near plane as their bound:
@@ -869,3 +1013,17 @@ if ((tile.terrain_flags & TERRAIN_FLAG_PLAYER_CAVE) == 0u && f32(atlas_read_z(ce
      perspective camera was timed.
    - Answered for 1 (2026-12-03): yes, for the land's depth. 70a4a2a9 adds Britain's lit streets at zoom 1 and 20,
      the Minoc mountains at zoom 50, and the perspective camera over the Minoc cliffs and Britain.
+4. **Option 3's exact ties.** Where two cards tie exactly, the strict transparent test drops each card's soft texels
+   over the other's opaque ones. This affects EC foliage: up to 893 pixels a capture in KR-like
+   ([3. Built, held back](#3-built-held-back)). Which way?
+   - Accept it for the KR-like gain, which is not timed yet.
+   - Keep dev's `GreaterEqual` in the transparent pass, with the vertex depth and the declaration. Its equivalent
+     was identical on every capture it was compared on at zoom 1 to 10. But it gives up rejecting the card's own
+     opaque texels, the option's main gain.
+   - Change the depth lattice so that distinct cards never tie. This is a depth change, and it changes these pixels
+     too.
+5. **Option 3's radar-dot pixels.** From zoom 10 on, putting the depth bound in the art's clip z changes 1 to 32
+   single pixels per capture on the radar dots. It does so in either pass alone, though every
+   fragment writes dev's depth. Neither HiZ, NGG culling, the land's declaration, the compiled code nor clipping
+   explains it ([3. Built, held back](#3-built-held-back)). Is it worth finding before any bound in the art's
+   clip z is merged?
