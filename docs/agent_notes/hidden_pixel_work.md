@@ -66,7 +66,7 @@ Rejected without timing: a depth prepass, and a CPU proof of the land cells stat
 4. Take **3** only after the design question on the water foam is answered ([Open questions](#open-questions)).
    Add **6** with it if the KR-like city's 0.5 ms is worth a second batch mesh. *Built 2026-12-04 and held back:* the
    foam is answered, but the strict test changes the EC foliage where cards tie exactly. This needs the user's
-   decision ([3. Built, held back](#3-built-held-back), open question 4).
+   decision ([3. Built, held back](#3-built-held-back), open question 4). *Parked* by the user on 2026-12-06.
 5. Leave **5** to the pad that follows the player's z. It saves CPU, uploads and memory, not frame time.
 6. Do not implement **7**.
 
@@ -509,6 +509,8 @@ foam pipeline.
 
 Built 2026-12-04 on dev 642c8297, with options 1, 2 and 4 merged. No pipeline, variant or batch split is added. It is
 not merged: the strict test changes pixels where two cards tie exactly ([below](#pixels-the-strict-test-changes)).
+Parked by the user on 2026-12-06, as not worth its pixel changes and its open cause for 1-6 % outside the KR-like
+city. The code is commit 5e118298 on the local branch `parked/hp-art-depth-from-vertex`, on top of fdd00e4e.
 
 **The design.**
 - **The depth comes from the vertex.** The art's vertex stage computes the depth of the instance's logical point
@@ -1063,6 +1065,7 @@ if ((tile.terrain_flags & TERRAIN_FLAG_PLAYER_CAVE) == 0u && f32(atlas_read_z(ce
      opaque texels, the option's main gain.
    - Change the depth lattice so that distinct cards never tie. This is a depth change, and it changes these pixels
      too.
+   - *Answered 2026-12-06:* none of them; the user parked option 3 ([3. Built, held back](#3-built-held-back)).
 5. **Option 3's radar-dot pixels.** From zoom 10 on, putting the depth bound in the art's clip z changes 1 to 32
    single pixels per capture on the radar dots. It does so in either pass alone, though every
    fragment writes dev's depth. Neither HiZ, NGG culling, the land's declaration, the compiled code nor clipping
