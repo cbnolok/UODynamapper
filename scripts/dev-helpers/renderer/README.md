@@ -238,8 +238,11 @@ seconds. Results retain smoothed, rounded pass durations. `reported_gpu_ms` sums
 the renderer's timed spans; it is not complete frame wall time and overlapping
 spans can count the same work. Use the named opaque-pass timing for comparisons.
 When available, `main_opaque_fragments` retains the console's rounded fragment
-invocation count. Compare stable counts within matched fixture windows; a cold
-shader can leave terrain undrawn after metadata submission has completed.
+invocation count, and `passes_gpu_ms` every pass of the `Render passes` line,
+its views summed (the world camera and, at night, the light buffer camera share
+span names; that line lists them per view). Compare stable counts within
+matched fixture windows; a cold shader can leave terrain undrawn after metadata
+submission has completed.
 Metadata readiness alone must not turn such a frame into a benchmark result.
 
 On Mesa RADV, launching the owned preview with `RADV_DEBUG=shaderstats` also

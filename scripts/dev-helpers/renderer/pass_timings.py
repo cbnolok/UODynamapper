@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import statistics
 
+# One pass of the "Render passes" line: its name and GPU time, one figure per view joined by '+'.
+PASS_GPU = re.compile(r'(\S+) ([\d.]+(?:\+[\d.]+)*) ms')
+
 
 def correlate(benchmark, log):
     reference = benchmark['fixtures'][0]['measurement_started_at_unix_seconds']
@@ -30,6 +33,12 @@ def correlate(benchmark, log):
                 scale = {'': 1, 'K': 1000, 'M': 1000000}[fragments[2]]
                 sample['main_opaque_fragments'] = float(fragments[1]) * scale
             samples.append(sample)
+        passes = line.find('Render passes | ')
+        if passes >= 0 and samples and 'passes_gpu_ms' not in samples[-1]:
+            # The pass line follows its dump's "Render |" line: every timed pass, its views' GPU times summed.
+            samples[-1]['passes_gpu_ms'] = {
+                match[1]: sum(float(value) for value in match[2].split('+'))
+                for match in (PASS_GPU.match(field) for field in line[passes:].split(' | ')[1:]) if match}
     result = {'label': benchmark['label'],
               'diagnostics': 'smoothed hardware durations; rounded console values; not raw frame percentiles',
               'window_guard_seconds': 1, 'fixtures': []}
@@ -46,6 +55,11 @@ def correlate(benchmark, log):
         fragments = [sample['main_opaque_fragments'] for sample in selected if 'main_opaque_fragments' in sample]
         if fragments:
             medians['main_opaque_fragments'] = statistics.median(fragments)
+        names = sorted({name for sample in selected for name in sample.get('passes_gpu_ms', {})})
+        if names:
+            medians['passes_gpu_ms'] = {name: statistics.median(sample['passes_gpu_ms'].get(name, 0.0)
+                                                                for sample in selected if 'passes_gpu_ms' in sample)
+                                        for name in names}
         result['fixtures'].append({'name': fixture['name'], 'position': fixture['position'],
             'median_sampled_fps': fixture['median_sampled_fps'], 'samples': selected,
             'medians': medians})
