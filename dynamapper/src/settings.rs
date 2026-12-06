@@ -204,7 +204,8 @@ pub struct SectWorldRenderingDiagnostics {
     pub dump_to_console: bool,
     /// Period between compact diagnostics dumps.
     pub dump_interval_sec: f32,
-    /// Include a compact render-pass GPU breakdown in the dump.
+    /// Include a compact render-pass GPU breakdown in the dump, and a line with every pass the render diagnostics
+    /// time: its GPU time and pipeline statistics per view, averaged over the dump interval.
     pub log_render_breakdown: bool,
     /// Include compact world/chunk state in the dump.
     pub log_world_state: bool,

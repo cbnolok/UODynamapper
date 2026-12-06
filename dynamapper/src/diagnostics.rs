@@ -11,7 +11,7 @@ use std::{
 };
 
 use bevy::{
-    diagnostic::DiagnosticsStore,
+    diagnostic::{Diagnostic, DiagnosticsStore},
     prelude::*,
 };
 use parking_lot::Mutex;
@@ -505,26 +505,125 @@ impl Plugin for LogGpuPreprocessingModePlugin {
     }
 }
 
-fn find_diag_value(diagnostics: &DiagnosticsStore, path: &str) -> Option<f64> {
-    diagnostics
-        .iter()
-        .find(|diag| diag.path().as_str() == path)
-        .and_then(|diag| diag.smoothed().or_else(|| diag.value()))
+/// The prefix of every render diagnostics path: `render/<span>/<statistic>`.
+const RENDER_DIAGNOSTIC_PREFIX: &str = "render/";
+/// The render diagnostics' statistics of a pass span, in the order the pass line prints them, with their labels.
+const RENDER_PASS_STATISTICS: [(&str, &str); 6] = [
+    ("elapsed_gpu", ""),
+    ("vertex_shader_invocations", "vert"),
+    ("clipper_invocations", "clip in"),
+    ("clipper_primitives_out", "clip out"),
+    ("fragment_shader_invocations", "frag"),
+    ("compute_shader_invocations", "compute"),
+];
+/// `RENDER_PASS_STATISTICS`' index of the GPU time.
+const ELAPSED_GPU: usize = 0;
+/// `RENDER_PASS_STATISTICS`' index of the fragment shader invocations.
+const FRAGMENT_INVOCATIONS: usize = 4;
+
+/// One render diagnostics span over the dump interval: each of `RENDER_PASS_STATISTICS`, one mean per frame for each
+/// view that ran the span (`per_view_means`), empty where the span has no such statistic.
+struct RenderPassStats {
+    span: String,
+    statistics: [Vec<f64>; RENDER_PASS_STATISTICS.len()],
 }
 
-fn find_render_stat_total(diagnostics: &DiagnosticsStore, stat_suffix: &str) -> Option<f64> {
-    let mut total = 0.0;
-    let mut found = false;
+/// Every pass the render diagnostics timed over the last `interval`, the costliest first.
+fn render_passes(diagnostics: &DiagnosticsStore, interval: Duration) -> Vec<RenderPassStats> {
+    let since = Instant::now().checked_sub(interval).unwrap_or_else(Instant::now);
+    let mut passes: Vec<RenderPassStats> = Vec::new();
     for diag in diagnostics.iter() {
-        let path = diag.path().as_str();
-        if path.starts_with("render/") && path.ends_with(stat_suffix) {
-            if let Some(value) = diag.smoothed().or_else(|| diag.value()) {
-                total += value;
-                found = true;
+        let Some(rest) = diag.path().as_str().strip_prefix(RENDER_DIAGNOSTIC_PREFIX) else {
+            continue;
+        };
+        let Some((span, statistic)) = rest.rsplit_once('/') else {
+            continue;
+        };
+        let Some(index) = RENDER_PASS_STATISTICS.iter().position(|(name, _)| *name == statistic) else {
+            continue;
+        };
+        let values = per_view_means(diag, since);
+        if values.is_empty() {
+            continue;
+        }
+        let at = match passes.iter().position(|pass| pass.span == span) {
+            Some(at) => at,
+            None => {
+                passes.push(RenderPassStats { span: span.to_string(), statistics: Default::default() });
+                passes.len() - 1
             }
+        };
+        passes[at].statistics[index] = values;
+    }
+    passes.retain(|pass| !pass.statistics[ELAPSED_GPU].is_empty());
+    passes.sort_by(|a, b| {
+        let gpu = |pass: &RenderPassStats| pass.statistics[ELAPSED_GPU].iter().sum::<f64>();
+        gpu(b).total_cmp(&gpu(a))
+    });
+    passes
+}
+
+/// One of `RENDER_PASS_STATISTICS` of `span`, per frame, summed over the views that ran it: `None` when the span did
+/// not run or has no such statistic.
+fn pass_total(passes: &[RenderPassStats], span: &str, statistic: usize) -> Option<f64> {
+    let values = &passes.iter().find(|pass| pass.span == span)?.statistics[statistic];
+    (!values.is_empty()).then(|| values.iter().sum())
+}
+
+/// The mean of each view's value over the frames `diag` measured since `since`. The views that run a pass share its
+/// span name (the world camera, the light buffer camera, the UI camera), so the store holds one measurement per view
+/// under one path, all stamped with the time their frame's diagnostics arrived, in the order the views ran.
+fn per_view_means(diag: &Diagnostic, since: Instant) -> Vec<f64> {
+    let mut sums: Vec<(f64, u32)> = Vec::new();
+    let mut frame = None;
+    let mut view = 0;
+    for measurement in diag.measurements().filter(|measurement| measurement.time >= since) {
+        if frame != Some(measurement.time) {
+            frame = Some(measurement.time);
+            view = 0;
+        }
+        if sums.len() <= view {
+            sums.push((0.0, 0));
+        }
+        sums[view].0 += measurement.value;
+        sums[view].1 += 1;
+        view += 1;
+    }
+    sums.into_iter().map(|(sum, frames)| sum / f64::from(frames)).collect()
+}
+
+/// A span's name for the log: a generic's type path cut to its last segment, so Bevy's fullscreen passes
+/// (`fullscreen_material_pass<path::FogPostProcessUniform>`) read as `fullscreen_material_pass<FogPostProcessUniform>`.
+fn short_span_name(span: &str) -> String {
+    match (span.find('<'), span.rfind("::")) {
+        (Some(open), Some(last)) if last > open => format!("{}{}", &span[..=open], &span[last + 2..]),
+        _ => span.to_string(),
+    }
+}
+
+/// Every pass of `render_passes`: its GPU time and pipeline statistics, each the mean per frame of every view that
+/// ran the pass, joined by `+` in the views' order. For example
+/// `main_transparent_pass_3d 0.21+1.90 ms (vert 0.01M+0.30M, clip in ..., frag 0.20M+3.10M)`.
+fn render_passes_line(passes: &[RenderPassStats]) -> String {
+    let mut line = String::from("Render passes");
+    for RenderPassStats { span, statistics } in passes {
+        let gpu = statistics[ELAPSED_GPU].iter().map(|value| format!("{value:.2}")).collect::<Vec<_>>().join("+");
+        let counts: Vec<String> = RENDER_PASS_STATISTICS
+            .iter()
+            .zip(statistics)
+            .skip(ELAPSED_GPU + 1)
+            .filter(|(_, values)| !values.is_empty())
+            .map(|((_, label), values)| {
+                let views: Vec<String> = values.iter().map(|value| format_count(Some(*value))).collect();
+                format!("{label} {}", views.join("+"))
+            })
+            .collect();
+        line.push_str(&format!(" | {} {gpu} ms", short_span_name(span)));
+        if !counts.is_empty() {
+            line.push_str(&format!(" ({})", counts.join(", ")));
         }
     }
-    found.then_some(total)
+    line
 }
 
 fn format_ms(value: Option<f64>) -> String {
@@ -599,19 +698,19 @@ fn sys_dump_configurable_diagnostics(
     );
 
     if config.log_render_breakdown {
-        let main_opaque_gpu =
-            find_diag_value(&diagnostics, "render/main_opaque_pass_3d/elapsed_gpu");
-        let upscaling_gpu = find_diag_value(&diagnostics, "render/upscaling/elapsed_gpu");
-        let total_gpu = find_render_stat_total(&diagnostics, "elapsed_gpu");
-        let main_frag = find_diag_value(
-            &diagnostics,
-            "render/main_opaque_pass_3d/fragment_shader_invocations",
-        );
-        let upscaling_frag =
-            find_diag_value(&diagnostics, "render/upscaling/fragment_shader_invocations");
+        // Each figure is the pass's mean per frame, summed over the views that ran it: the views share span names, and
+        // the store's smoothed value of a shared path would average the light buffer camera's passes, run at night,
+        // with the world camera's.
+        let passes = render_passes(&diagnostics, Duration::from_secs_f32(interval_sec));
+        let main_opaque_gpu = pass_total(&passes, "main_opaque_pass_3d", ELAPSED_GPU);
+        let upscaling_gpu = pass_total(&passes, "upscaling", ELAPSED_GPU);
+        let total_gpu = (!passes.is_empty())
+            .then(|| passes.iter().map(|pass| pass.statistics[ELAPSED_GPU].iter().sum::<f64>()).sum());
+        let main_frag = pass_total(&passes, "main_opaque_pass_3d", FRAGMENT_INVOCATIONS);
+        let upscaling_frag = pass_total(&passes, "upscaling", FRAGMENT_INVOCATIONS);
         // The "uod" light cover's passes (lighting/light_scene.rs).
-        let light_scene_gpu = find_diag_value(&diagnostics, "render/light_scene/elapsed_gpu");
-        let light_sprites_gpu = find_diag_value(&diagnostics, "render/deferred_light_sprites/elapsed_gpu");
+        let light_scene_gpu = pass_total(&passes, "light_scene", ELAPSED_GPU);
+        let light_sprites_gpu = pass_total(&passes, "deferred_light_sprites", ELAPSED_GPU);
 
         let _ = writeln!(
             &mut output,
@@ -625,6 +724,7 @@ fn sys_dump_configurable_diagnostics(
             format_ms(light_scene_gpu),
             format_ms(light_sprites_gpu),
         );
+        let _ = writeln!(&mut output, "{}", render_passes_line(&passes));
     }
 
     if config.log_world_state {
