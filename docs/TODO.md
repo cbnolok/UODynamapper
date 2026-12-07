@@ -161,6 +161,11 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   colour wash's, mottle's and light decals' per-fragment work made once before the passes, if registers come free.
   Parked: the land tile's fields packed (branch `parked/land-tile-packing`), exact but Enhanced about 1 % slower, for
   1 register after the blur groups.
+- Land pipelines per render style ([shader_compile_progress.md](agent_notes/shader_compile_progress.md#implemented)),
+  left out: the cave mouth veil's blended land pipelines and the debug override's keys still compile when first drawn;
+  only the first view found drawing the land gets the other styles' pipelines ahead; and a pipeline queued while one
+  of them compiles waits for it. Bevy has no call to compile a material key, so the precompile repeats
+  `specialize_material_meshes`'s mesh key (`land_mesh_key`) and stops with a warning if a Bevy update changes it.
 
 ### UDDP, UDDF, Streaming, And Upload Scheduling
 

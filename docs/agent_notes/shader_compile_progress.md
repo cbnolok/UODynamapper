@@ -699,6 +699,130 @@ normal settings × 2^15 toggles and two-value choices × 3 profiles × 4 transit
   first is ready would make a style switch instant. It costs about 6 to 8 s more on the one compile thread, or 0.6 to
   0.8 s with a warm Mesa cache. The shading dialog's toggles in the key would still blank the land once per new value.
 
+### Implemented
+
+Done on 2026-12-07 with the minimal key and the background compile, both as recommended above:
+
+- **The key.** `LandMaterialKey` (`terrain/mesh_material.rs`) holds the 10 groups. The land material derives it from
+  its uniforms (`#[bind_group_data]`, `From<&LandMaterialExtension>`), and its `specialize` adds it to both stages as
+  `ShaderDefVal::UInt`s. `land_bindings.wesl` reads them from Bevy's `constants` module once, each as the test the
+  shaders made of its field: `LAND_SHADING_MODE`, `LAND_BLUR`, `LAND_CC_TRANSITIONS` and `LAND_EC_TRANSITIONS` for
+  the transition flags' two bits, and so on. Sharpening and the cheap path are "on" constants, and the shader still
+  reads their strength. `main.wesl` and `sampling.wesl` read the constants instead of the 28 uniform reads. The
+  uniforms keep every field, for the other shaders. The material changes with every uniform, so Bevy specializes the
+  land again on each change, but `SpecializedMeshPipelines` returns the same pipeline while the key is the same: a
+  strength never compiles anything.
+- **The other styles, ahead** (`terrain/style_pipelines.rs`). The Shading window publishes the key each other style
+  would load at the active time of day (`RenderStyleLandKeys`). It makes them as a switch does, with
+  `apply_render_preset` on a copy of the uniform state, so the graphics settings' transitions are in them. Once the
+  drawn land's pipeline is ready and no pipeline is compiling, the render world requests the first key without a
+  pipeline. It goes through the land material's `base_specialize`, as Bevy's `specialize_material_meshes` would,
+  for the land's mesh key in the view that draws it.
+  - Only one is requested at a time, so a pipeline queued later (the night's, a new art pipeline) waits behind one
+    style's land at most. The first land pipeline waits behind none of them.
+  - Bevy 0.20 has no call to compile a key for a material, and only `specialize_material_meshes` computes the mesh
+    key. `land_mesh_key` repeats its computation for an entity without lightmap, visibility range dither or motion
+    vectors. The precompile runs only while the land's own pipeline is found under that key. If a Bevy update
+    changes the computation, it warns once and stops, and a switch compiles as it would without it.
+  - Not compiled ahead: the cave mouth veil's blended copies of the land material, the debug override's keys, and
+    anything in an export, which draws one style. Every preset slot of a style has the same key, so times of day
+    never compile.
+
+The image is the same. Captures of five views (city-britain, land-mountains, dagger-isle-snow, city-britain-night,
+zoomout-britain) in each style match dev's with no changed pixel (`hp_identity.py`); zoomout-britain moves at most 1
+level in 1 to 6 pixels, as two dev captures of it do. The full harness tier against `lr2-dev-full` changed only what
+dev at 6337a0cb changes against it too: the acid-pools seam, and the Ter Mur dragon's vines, identical between dev
+and the keyed build captured again. After the rebase on dev's far-zoom level of detail (27697f5b), the same holds
+against a dev build at 27697f5b ([below](#after-the-far-zoom-level-of-detail)).
+
+**The land pixel shader** (probe, RADV statistics, no cache, the presets' keys with the default graphics settings):
+
+| land pixel shader | demand | VGPRs | waves | spilled SGPRs | instructions | code | compile |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| dev (one pipeline) | 122 | 128 | 8 | 146 | 71,205 | 369 KB | 5.9 s |
+| Classic | 70 | 72 | 14 | 25 | 24,287 | 125 KB | 1.9 s |
+| Enhanced | 87 | 96 | 10 | 79 | 25,740 | 132 KB | 2.2 s |
+| KR-like | 112 | 128 | 8 | 77 | 35,216 | 182 KB | 2.6 s |
+| UOD-Painterly | 118 | 128 | 8 | 109 | 38,532 | 196 KB | 2.9 s |
+
+The statistics are of dev at 27697f5b and the keyed shaders rebased on it. The compile times are of the run before
+the rebase (dev at 6337a0cb, one compile each in one hold of the marker; its shaders differ from these by 106 to
+233 instructions); the rebased run compiled beside a harness run. Classic and Enhanced match the study's minimal
+key. Dev itself lost 12,800 instructions since the study, to UOD-Painterly's blur groups and its grunge field made
+once, and the keyed KR-like and UOD-Painterly kept that cut.
+
+**Frames** (gp_measure, the optimized `dev` profile, orthographic 1900 x 1000, zoom 1 and zoomout-britain at 4.9,
+the median of 3 launches alternating dev at 6337a0cb and the keyed build, immediate present, warm Mesa cache):
+
+| style, scene | frame ms | opaque pass GPU ms | frame GPU ms |
+|---|---|---|---|
+| Classic, city-britain | 5.58 → 5.71 | 2.54 → 2.06 (-19 %) | 3.45 → 2.97 (-14 %) |
+| Classic, land-mountains | 5.47 → 5.61 | 2.48 → 1.88 (-24 %) | 3.16 → 2.61 (-17 %) |
+| Classic, dagger-isle-snow | 5.11 → 5.27 | 2.46 → 1.60 (-35 %) | 2.79 → 1.98 (-29 %) |
+| Classic, zoomout-britain | 6.29 → 6.43 | 3.62 → 2.76 (-24 %) | 4.70 → 3.85 (-18 %) |
+| Enhanced, city-britain | 7.56 → 6.28 (-17 %) | 5.97 → 4.75 (-21 %) | 7.01 → 5.81 (-17 %) |
+| Enhanced, land-mountains | 8.01 → 7.30 (-9 %) | 6.73 → 5.31 (-21 %) | 7.55 → 6.15 (-18 %) |
+| Enhanced, dagger-isle-snow | 7.47 → 6.42 (-14 %) | 6.64 → 5.12 (-23 %) | 6.94 → 5.44 (-22 %) |
+| Enhanced, zoomout-britain | 13.63 → 11.54 (-15 %) | 11.63 → 9.54 (-18 %) | 13.04 → 10.98 (-16 %) |
+| KR-like, city-britain | 8.96 → 8.69 (-3 %) | 6.18 → 5.98 (-3 %) | 8.33 → 8.20 (-2 %) |
+| KR-like, land-mountains | 8.38 → 7.89 (-6 %) | 6.81 → 6.33 (-7 %) | 7.91 → 7.44 (-6 %) |
+| KR-like, dagger-isle-snow | 6.83 → 6.64 (-3 %) | 5.45 → 5.04 (-8 %) | 5.86 → 5.45 (-7 %) |
+| KR-like, zoomout-britain | 16.02 → 15.42 (-4 %) | 12.72 → 12.02 (-5 %) | 15.38 → 14.71 (-4 %) |
+| UOD-Painterly, city-britain | 17.36 → 16.72 (-4 %) | 13.50 → 12.82 (-5 %) | 16.72 → 16.08 (-4 %) |
+| UOD-Painterly, land-mountains | 17.20 → 16.46 (-4 %) | 14.28 → 13.24 (-7 %) | 16.77 → 15.70 (-6 %) |
+| UOD-Painterly, dagger-isle-snow | 13.67 → 12.97 (-5 %) | 11.26 → 10.43 (-7 %) | 13.12 → 12.27 (-6 %) |
+| UOD-Painterly, zoomout-britain | 31.35 → 29.73 (-5 %) | 26.59 → 24.99 (-6 %) | 30.54 → 28.89 (-5 %) |
+
+Enhanced gains the most, from 8 to 10 waves and a third of the instructions. Classic's GPU time falls by 14 to 29 %,
+but its frame is the CPU's at zoom 1 and 4.9 (GPU 47 to 69 % busy). Its frames measured 0.1 to 0.16 ms longer
+here. Measured again after the rebase, 4 launches each alternating, dev at 27697f5b against the rebased build, they
+were the same: 5.74 → 5.70, 5.58 → 5.55, 5.25 → 5.24 and 6.39 → 6.45 ms, with the GPU 15 to 29 % less as above.
+KR-like and UOD-Painterly keep 8 waves and gain 2 to 8 % from the instructions alone.
+
+**Starts and switches** (a launch per run through gp_measure's launcher, the city in each style, afternoon,
+1900 x 1000, the Mesa cache emptied before each cold run; the switch is the control channel's `preset` command,
+timed until no pipeline waits; "land ready" is the land pipeline's own compile from the log, which counts from when
+it was queued):
+
+| cold Mesa cache | dev | keyed |
+|---|---:|---:|
+| land pipeline ready after | 8.0-8.1 s | Classic 3.2, Enhanced 3.8, KR-like 4.5, UOD-Painterly 4.9 s |
+| app log start to the land drawn | 10-11 s | 6-8 s |
+| start to settled (no pipeline waiting) | 11.3-11.5 s | 15.9-17.9 s |
+| switch to UOD-Painterly once settled | 0.1 s | 0.1 s |
+| switch to UOD-Painterly as the first land is ready | 0.1 s | land again after 6.3-6.9 s |
+| warm Mesa cache | | |
+| land pipeline ready after | under 1 s (not logged) | under 1 s (not logged) |
+| start to settled | 3.4-3.6 s | 4.5-4.8 s |
+| switch to UOD-Painterly once settled | 0.08-0.09 s | 0.07-0.09 s |
+| switch to UOD-Painterly as the land is drawn, until nothing waits | 0.08-0.36 s | 0.08-1.15 s |
+
+- **The start.** The first land compiles in 40 to 60 % of dev's time, so the land draws 3 to 4 s sooner. The other
+  three styles then compile one after another, 2.4 to 4.5 s each: they put off "settled", which the harness and the
+  exports wait for, by 4.5 to 6.5 s (1.1 to 1.2 s with a warm cache), and nothing the user waits for.
+- **A switch once they are compiled** is as fast as dev's: the land pipeline is found, nothing compiles.
+- **A switch while they compile** waits for the one in flight. Switching from Classic to UOD-Painterly as Classic's
+  land got ready (3 runs), the Enhanced precompile had just started, and UOD-Painterly's land was ready 6.3 to 6.9 s
+  later instead of about 3.5. That is the window of the first 10 s after a cold start; ordering the keys would only
+  move it.
+- **The Shading window's controls** (each launch's land.toml edited, UOD-Painterly): its morning slot's blur strength
+  at 0.5 switched in 0.07 s with no pipeline queued, and the night slot's blur off compiled one land pipeline
+  (3.2 s, cold) and drew it; dev's captures of both slots match the keyed build's exactly.
+
+### After the far-zoom level of detail
+
+Rebased on dev 27697f5b (the EC land beyond zoom 20 draws one material a tile, `scene.render_zoom` against
+`EC_STACK_MAX_ZOOM` in `main.wesl`) and 0e95ea5d (the sprites' client mip box), with no conflict: neither reads a
+keyed field. Against a dev build at 27697f5b:
+
+- `hp_identity.py`, the five views above and trammel-overview at zoom 50 in each style: no changed pixel in 24
+  captures (KR-like's zoomout-britain moves 1 level).
+- The harness, against dev baselines recorded for it (`lk-dev27-quick`, `lk-dev27-far`): the quick tier 106 identical, 21 within,
+  0 changed; the full tier's zoom-50 fixtures and trammel-overview 33 identical, 16 within, 0 changed. Past 2 levels
+  only britain-perspective-zoom-20-draw-order at night (5 and 11 levels in a few pixels), unstable within each label.
+- The land pixel shader's statistics above are of these trees; the level of detail costs the keyed shaders 106
+  to 122 instructions and no register, and took 233 off dev's.
+
 ## Packing the land tile's fields
 
 At dev f4e7fbf4 (2026-12-07; the probe and the GPU as above) the land pixel shader asked 121 VGPRs (liveinfo peak
@@ -877,6 +1001,9 @@ their own threads beside them (ready by 3.3 s). The land takes 7.4 to 7.5 s here
 because the harness runs the app at idle priority on the second CPU cluster, beside the warm-up threads; its share of
 the start is the same.
 
+Since 2026-12-07 each style's land has a pipeline of its own ([Implemented](#implemented)): the first land pipeline
+is ready after 3.2 to 4.9 s instead of 8.0 to 8.1, and the other styles' compile after it in the background.
+
 The next levers, measured:
 
 - **Two async compute threads**: pipelines done at 10.5 to 10.9 s against 10.9 to 11.7 s (same runs, `UOD_ASYNC_THREADS`
@@ -886,7 +1013,9 @@ The next levers, measured:
   a runtime value costs frame time (above); one copy for free needs the uncached reconstruction to stop being a second
   shading path. A shader def per shading mode is not a lever: the probe's land pixel shader with `effects.shading_mode`
   a constant has 71,267 (mode 0), 72,749 (1) and 75,688 (2) instructions against 76,314, and compiles in 4.1 to 4.2 s
-  against 4.4 s (one run each), while every style switch would compile a land pipeline of its own.
+  against 4.4 s (one run each), while every style switch would compile a land pipeline of its own. (The ten controls
+  that choose the land's code together were the lever:
+  [Per-style land pipelines](#per-style-land-pipelines-cost-and-gain).)
 - **The BC7 block encoder** was the largest compile left anywhere, though off the world's path and only with a BC7
   animation package (below): block_compression's `compress_bc7` reads its `BC7Settings` from a storage buffer, so the
   one pipeline holds every mode, while the mobiles encode at UltraFast only (`MOBILE_BC7_QUALITY`, bc7_encoding.rs:

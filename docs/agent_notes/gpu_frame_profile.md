@@ -24,6 +24,11 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   the passes after the lead one 38-45 %. The blur kernel's taps in groups of three and the grunge field made once a
   fragment take 12-14 % off that pass, the groups as a loop 3.6-4.7 % more, pixel-identical; KR-like's GPU stays
   within 1 % of before the cuts ([UOD-Painterly's land](#uod-painterlys-land)).
+- **Each render style draws its land with a pipeline of its own**, pixel-identical
+  ([shader_compile_progress.md](shader_compile_progress.md#implemented)): the controls that choose the land's code are
+  constants of its pipeline. Enhanced's land runs at 10 waves instead of 8, and its frame takes 9 to 17 % less at
+  zoom 1 and 4.9. Classic's GPU time falls by 14 to 29 %, but its frame is the CPU's. KR-like and UOD-Painterly stay at
+  8 waves and take 2 to 8 % less GPU.
 - **The EC land's far-zoom cost was its stack cache's misses** ([far zoom](#far-zoom)). The cache held the 4 x 4
   chunks around the view's centre, so 35 % of a zoom 4.9 frame and 89 % of a zoom 50 one rebuilt their stacks in the
   shader. Caching the chunks the view shows takes the zoom 4.9 frame from 24.1 to 13.7 ms in Enhanced and from
