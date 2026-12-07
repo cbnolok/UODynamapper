@@ -155,6 +155,9 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
 - GPU, changes the image: one material a land tile beyond zoom 20 (local branch `proposal/far-zoom-lod`, flips in
   the far-zoom study). 6-8 ms of GPU at zoom 50 and no frame time while that view is CPU-bound; the zoom is to be
   chosen with the user from the flips, and the CPU bakes skipped beyond it.
+- GPU, KR-like at zoom 1: without the client filter's mip box (`nobox`, item 4 of the profile) the art took 4.7 ms
+  less on the old wrap, though dropping the nearly empty boxes saved nothing. Re-probe on the new wrap, and find
+  whether the city's art takes real boxes at zoom 1 or the box's code costs by being there.
 - GPU, parked by the user (2026-12-06): KR-like's transparent pass rejected by depth (hidden-pixel option 4, branch
   `parked/hp-art-depth-from-vertex`), held on its exact ties.
 

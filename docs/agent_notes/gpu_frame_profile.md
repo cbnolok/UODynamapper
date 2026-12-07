@@ -41,7 +41,8 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
     under 1 ms.
   - 58 % of the triangles are off screen. They belong to the 1024-tile super-chunks that straddle the view.
 - **Elsewhere:**
-  - KR-like's art with the client filter costs 4.3 + 3.8 ms at zoom 1, against Enhanced's 1.5 + 0.65.
+  - KR-like's art with the client filter cost 4.3 + 3.8 ms at zoom 1, against Enhanced's 1.5 + 0.65; most of it
+    was the filter's wrap, now cheaper (item 4).
   - UOD-Painterly's fog costs 1.5 ms.
   - Shadow cards cost 0.2-0.5 ms.
   - The night adds 0.6-0.7 ms of GPU.
@@ -220,6 +221,11 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
      - `art/ground.wesl`'s same change (6 slots to 4), two launches against this one's: Classic and Enhanced +0.00 to
        +0.12 ms of GPU at every view, UOD-Painterly -0.14 to +0.11, KR-like -0.13 to -0.86. No consistent gain, so it
        is left out; KR-like's may deserve a re-measure. The KR client shadow is unchanged.
+       - Re-measured (2026-12-07) on top of item 4's filter change, GPU ms against it, medians of 4 alternating
+         launches in KR-like: city-britain +0.23, land-mountains +0.08, the night city +0.12, zoom 4.9 +0.07, zoom
+         50 -0.17. One launch in the others: Classic -0.02 to +0.02, Enhanced -0.05 to +0.04 at zoom 1 and -0.45 at
+         50, UOD-Painterly -0.20 and -0.15 at zoom 1, -0.12 and -0.46 beyond. KR-like is slower at zoom 1, so the
+         change stays out.
      - Frame (GPU) ms, base → implemented, medians of 3 launches at zoom 50 and 4.9, 4 at zoom 1, orthographic
        1900x1000:
        - zoom 50: Classic 14.5 (10.2) → 12.4 (8.2), Enhanced 37.7 (26.5) → 37.5 (25.1), KR-like 39.3 (28.8) → 41.0
@@ -242,6 +248,58 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
      rejects those fragments by depth (0.5-2.5 ms in KR-like). It is built and held back on its exact ties, which are
      the user's decision.
    - The shadow cards are 0.2-0.5 ms (`noshadow`); option 2 already drops empty shadow batches.
+   - **Where the time went** (2026-12-07): probes of the art shader in KR-like, GPU ms against base, medians of 2-3
+     launches (base: 7). Base: city-britain 13.34 (opaque 8.88, transparent 3.97), land-mountains 10.19, zoom 4.9
+     19.75. The opaque pass includes the land.
+
+     | Probe | Removes | city | mountains | zoom 4.9 |
+     |---|---|---:|---:|---:|
+     | `nofilter` | the art's client filter (nearest texel instead) | -6.17 | -1.84 | -5.57 |
+     | `nowrap` | the art's wrap: its taps clamp | -5.03 | -1.64 | -4.39 |
+     | `nobox` | the emulated mip box: one tap at every zoom | -4.66 | -1.61 | -4.59 |
+     | `boxeps` | boxes whose tap offsets are under 0.004 texels | +0.03 | -0.12 | -0.19 |
+     | `noshade` | everything after the alpha test: hue, grunge, shading, grading | -0.48 | -0.15 | -0.90 |
+     | `notrdraw` | the transparent pass's kept fragments (all discarded) | +0.04 | -0.13 | -0.50 |
+
+     - **The wrap was the cost.** `client_rect_texel` wrapped both texels of a tap's axis as `((t % s) + s) % s`, in
+       a `select` with the clamp, so every tap ran eight integer remainders, wrapping or not. A remainder by a
+       non-constant divisor is dozens of instructions on this GPU. The opaque pass's 4.3 ms and the transparent
+       pass's 3.8 were the same filter.
+     - **Not the zoom-1 box.** At zoom 1 the footprint is one texel up to rounding, which can enable a nearly empty
+       box, but dropping such boxes (`boxeps`) gains nothing. `nobox`'s 4.7 ms is either wider boxes the city's art takes
+       at zoom 1 or the cost of the box's code being there (`nobox`: art pixel shader 64 → 56 VGPRs, 16 → 18
+       waves); not separated.
+     - The shading after the filter and the transparent pass's kept fragments cost little.
+   - **Implemented** (2026-12-07, `client_tap_texels` in `client_filter.wesl`, shared by `art/mobile_frames.wesl`):
+     one remainder an axis, the next texel from the first. The same integers, so exact.
+     - RADV pixel shaders, instructions / VGPRs / waves, base → implemented: art 14 124 → 11 744 (64 / 16 both);
+       ground 10 890 / 64 / 16 → 8 469 / 56 / 18; KR client shadow 11 932 → 9 521 (64 / 16 both); land 84 216 →
+       79 477 (128 / 8 both). The land's client-filtered tiles wrap through the same function. Vertex shaders
+       unchanged.
+     - Frame (GPU) ms in KR-like, base → implemented, medians of 4 alternating launches, orthographic 1900x1000:
+       city-britain 14.11 (13.59) → 8.90 (8.36); land-mountains 10.76 (10.12) → 8.29 (7.82); the night city 16.33
+       (14.61) → 12.45 (9.01); zoom 4.9 20.40 (19.62) → 16.02 (15.33); zoom 50 39.1 (27.57) → 39.9 (27.44), a
+       CPU-bound frame whose launches span 38.2-41.8 on both trees. Perspective city, 2 launches: 13.88 (13.27) →
+       10.48 (9.91).
+     - The other styles, one launch each, GPU: Classic -0.10 at zoom 1, -0.16 at 4.9, -0.03 at 50; Enhanced -0.03
+       and +0.03 at zoom 1, +0.02, +0.10; UOD-Painterly +0.10 and -0.07 at zoom 1, -0.43, -0.10. The Enhanced
+       launch of the implemented tree had its frames held at 16.67 ms, a vsync-like cap a few launches of every
+       tree hit that day; its GPU times are unaffected.
+     - Pixels: 0 changed in 20 captures of the four views and the night city in all four styles (`hp_identity.py`);
+       zoomout-britain differs by one level in 10 pixels in KR-like and 3 in UOD-Painterly, as base recaptured
+       against itself. The harness's full tier against dev (`lr2-dev-full`): 658 identical, 106 within noise, 4
+       changed, the known acid-pools seam captures in KR-like and UOD-Painterly.
+     - **Rejected**, each exact and measured the same way:
+       - `gather`: an early alpha test from `textureGather` of the tap's four alphas, before the colour loads:
+         -2.48 / -1.58 / -2.90 on the old wrap, art 14 757 instructions.
+       - `branchwrap`: the old wrap behind a branch: -2.71 at the city. The compiler flattens it into selects.
+       - `pairloop`: the box's four taps as a loop over one copy of the tap code, on top of the implemented wrap.
+         Art 10 053 instructions, ground 7 091, but 0.3-0.5 ms slower than without the loop at every view (city
+         8.99 against 8.51).
+       - Specialising the filter on `wrap` (a dispatcher calling it with a constant `true` or `false`) compiles the
+         filter twice (art 12 530 instructions). `nowrap` bounds its gain over the implemented form at 0.2 ms at the
+         city and none at zoom 4.9: not worth the second copy.
+     - Left: `nofilter` − implemented is 1.3 ms at the city and 1.2 at zoom 4.9, the filter's four loads a tap.
 5. **Smaller instances.**
    - A `SpriteInstance` is 144 B, read once per quad per pass from memory: 236 MB a pass at zoom 50.
    - Packing its small integer fields would be lossless: `layer`, `depth_class`, `flat_quad`, `hue_flags` and the
@@ -645,3 +703,6 @@ In [`gpu_frame_profile/`](gpu_frame_profile/):
   `hp_measure.py` launches, both with the zoom 4.9 scene (`zoomout-britain`) added. The miss share counts the
   pixels where red and blue dominate green in the `missmark` captures, less those of the baseline's. Those scripts
   were not kept in the repository.
+- Item 4's KR-like art probes: patched copies of the assets like `make_trees.py`'s, each table row's change to the
+  filter call in `art/main.wesl` or to `client_filter.wesl`, timed by interleaved `gp_measure.py --bench --style kr`
+  launches. Those scripts were not kept either.
