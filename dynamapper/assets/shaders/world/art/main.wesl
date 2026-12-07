@@ -68,24 +68,24 @@ import package::shaders::world::art::mobile_ground::mobile_ground_hit;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
 
+// What the fragment shader takes from the vertex. The rest of the instance (its colour, page, depth class and wetness)
+// it reads from the instance itself, which it loads anyway: handed on, they cost the vertex stage two more attribute
+// slots, which far zooms pay in full (docs/agent_notes/gpu_frame_profile.md, item 3).
 struct ArtVertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) uv_b: vec2<f32>,
-    @location(2) color: vec4<f32>,
-    // The view z of the fragment's logical point (art/depth.wesl): constant over the instance.
-    @location(3) @interpolate(flat) logical_view_z: f32,
-    @location(4) @interpolate(flat) depth_class: u32,
-    @location(5) @interpolate(flat) is_wet: u32,
-    @location(6) world_pos: vec3<f32>,
-    @location(7) @interpolate(flat) instance_index: u32,
-    @location(8) reflection_uv: vec2<f32>,
+    // The view z of the fragment's logical point (art/depth.wesl): constant over the instance. Handed on, it shares
+    // the instance index's flat slot; computed again in the fragment, it would cost the pixel shader registers.
+    @location(1) @interpolate(flat) logical_view_z: f32,
+    @location(2) world_pos: vec3<f32>,
+    @location(3) @interpolate(flat) instance_index: u32,
+    @location(4) reflection_uv: vec2<f32>,
     // The KR client's grunge UV (client_grunge.wesl); used only while Client Grunge is on and the static is grunged.
-    @location(9) client_grunge_uv: vec2<f32>,
+    @location(5) client_grunge_uv: vec2<f32>,
     // The static local light, interpolated between the quad's corners (`art_local_light_at_corner`).
-    @location(10) local_light_rgba: vec4<f32>,
+    @location(6) local_light_rgba: vec4<f32>,
     // A projected shadow's point on the ground: its cell decides its depth (`shade_fragment`).
-    @location(11) shadow_ground_xz: vec2<f32>,
+    @location(7) shadow_ground_xz: vec2<f32>,
 }
 
 struct ArtFragmentOutput {
@@ -247,8 +247,6 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> ArtVertex
         out.position = SHADOW_CULLED_POSITION;
     }
     out.uv = mix(inst.uv_min, inst.uv_max, corner);
-    out.uv_b = art_page_varying(inst.layer);
-    out.color = inst.color_rgba;
     out.shadow_ground_xz = vec2<f32>(0.0);
     if (sprite_params.pass_mode == PASS_MODE_SHADOW) {
         // The fragment takes the depth of the cell it falls on (`shade_fragment`).
@@ -263,8 +261,6 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> ArtVertex
     }
     // A cave drawn over the map shows in front of the land around it, its shadows with it.
     out.logical_view_z = cave_lifted_view_z(out.logical_view_z, inst.is_wet_flags, scene.cave_lift_z);
-    out.depth_class = inst.depth_class;
-    out.is_wet = inst.is_wet_flags & 1u;
     out.world_pos = world_pos;
     out.instance_index = instance_index;
     out.reflection_uv = vec2<f32>(0.0);
@@ -563,18 +559,19 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     var out: ArtFragmentOutput;
     out.depth = view_z_depth(in.logical_view_z, scene.perspective_depth);
 
-    let page = art_page(in.uv_b);
     @if(!MOBILE_FRAMES)
     let inst = instances[in.instance_index];
     @if(MOBILE_FRAMES)
     let inst = mobile_instances[in.instance_index].sprite;
+    let page = art_page(art_page_varying(inst.layer));
+    let is_wet = (inst.is_wet_flags & 1u) != 0u;
     if (sprite_params.render_mode == 1u && all(inst.uv_max == vec2<f32>(0.0))) {
         // Only the untextured instances are radar dots. Liquid statics keep their atlas rectangles.
         @if(LIGHT_SCENE) {
             discard;
         }
         // The packed radar palette contains display-space bytes; the render target expects linear RGB.
-        out.color = vec4<f32>(decode_srgb(in.color.rgb), in.color.a);
+        out.color = vec4<f32>(decode_srgb(inst.color_rgba.rgb), inst.color_rgba.a);
         return out;
     }
 
@@ -635,7 +632,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         }
         // Foliage and the other standing statics; the rest cast none (projected_shadow_casts, culled in the vertex).
         var depth_profile = 0.85;
-        if (in.depth_class == DEPTH_CLASS_FOLIAGE) {
+        if (inst.depth_class == DEPTH_CLASS_FOLIAGE) {
             depth_profile = 1.0;
         }
         // Onset tuned for classic sprite world-heights (a 44px tile is only ~1
@@ -668,7 +665,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         } else {
             var shadow_center = vec2<f32>(0.5, 0.56);
             var shadow_radius = vec2<f32>(0.54, 0.42);
-            if (in.depth_class == DEPTH_CLASS_FOLIAGE) {
+            if (inst.depth_class == DEPTH_CLASS_FOLIAGE) {
                 shadow_center = vec2<f32>(0.5, 0.58);
                 shadow_radius = vec2<f32>(0.62, 0.48);
             }
@@ -680,14 +677,14 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         }
         let silhouette = smoothstep(0.03, 0.44, coverage);
         var family_breakup = 1.0;
-        if (in.depth_class == DEPTH_CLASS_FOLIAGE) {
+        if (inst.depth_class == DEPTH_CLASS_FOLIAGE) {
             let leaf_noise = noise_2d(in.world_pos.xz * 1.35 + uv_in_tile_for_shading * 15.0);
             family_breakup = mix(0.58, 1.10, smoothstep(0.22, 0.92, leaf_noise));
         }
         // The sun's share of the ground's light: Sun Strength and the sun's height darken the shadows, as a real sun.
         let sun_share = projected_shadow_sun_share(scene.light_direction, global_light.ambient_strength,
             global_light.land_diffuse_strength);
-        let alpha = mask * silhouette * height_profile * depth_profile * family_breakup * clamp(effects.art_projected_shadow_strength, 0.0, 1.0) * sun_share * in.color.a;
+        let alpha = mask * silhouette * height_profile * depth_profile * family_breakup * clamp(effects.art_projected_shadow_strength, 0.0, 1.0) * sun_share * inst.color_rgba.a;
         if (alpha <= 0.001) {
             discard;
         }
@@ -747,9 +744,9 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         }
     }
     let use_ec_item_water = ec_item_is_water(surface_header);
-    let wide_flat_water = sprite_params.render_mode == 1u && inst.flat_quad == 1u && in.is_wet == 1u;
+    let wide_flat_water = sprite_params.render_mode == 1u && inst.flat_quad == 1u && is_wet;
     let filter_wide_water = wide_flat_water && (inst.is_wet_flags & STATIC_FLAG_CC_WATER_FILL) == 0u;
-    if (effects.enable_water_animation == 1u && in.is_wet == 1u && !use_ec_item_water && !wide_flat_water) {
+    if (effects.enable_water_animation == 1u && is_wet && !use_ec_item_water && !wide_flat_water) {
         let uv_in_tile = (uv - inst.uv_min) / atlas_extent;
         uv = inst.uv_min + apply_water_animation(uv_in_tile, vec2<f32>(0.5, 0.5)) * atlas_extent;
     }
@@ -819,9 +816,9 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     }
     // Preserve fractional coverage and explicit material opacity in the blended
     // pass. Testing image alpha alone would make translucent legacy art opaque.
-    let visible_alpha = color.a * in.color.a;
+    let visible_alpha = color.a * inst.color_rgba.a;
     let alpha_cutoff = select(sprite_params.alpha_cutoff, 0.9999,
-        surface_header.x != 0u || blend_surface || filter_wide_water || in.color.a < 0.9999);
+        surface_header.x != 0u || blend_surface || filter_wide_water || inst.color_rgba.a < 0.9999);
     var pass_mode = sprite_params.pass_mode;
     @if(STATIC_PICK)
     pass_mode = pick_pass();
@@ -871,7 +868,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         }
     }
 
-    var shaded = color * in.color;
+    var shaded = color * inst.color_rgba;
     var sprite_hue = vec4<u32>(0u);
     let ec_hue_flags = STATIC_HUE_FLAG_APPLY | STATIC_HUE_FLAG_EC_SPRITE;
     if (sprite_params.hue_enabled != 0u && inst.hue_id != 0u
@@ -908,7 +905,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     // the "boxed shadow" artifact. Skip it for flat water, mirroring the EC ground path which
     // likewise bypasses this shading for its water material (ground.wesl `if (!use_ec_water_material)`).
     // Non-water flat statics and all billboards are unaffected.
-    let is_cc_flat_water = inst.flat_quad == 1u && in.is_wet == 1u;
+    let is_cc_flat_water = inst.flat_quad == 1u && is_wet;
     if (is_cc_flat_water) {
         // Flat CC water is a level liquid surface that must read as the SAME even tone as
         // the terrain water it seams with (the terrain water shows through this quad's
@@ -926,7 +923,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             shaded.rgb,
             uv_in_tile_for_shading,
             in.world_pos,
-            in.depth_class,
+            inst.depth_class,
             scene.light_direction,
             global_light.light_color,
             global_light.atmosphere_tint,
@@ -954,8 +951,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     let color_wash_uv = select(uv_in_tile_for_shading, ART_FLAT_SHADING_UV, flat_art);
     let object_color_wash_shadow = clamp(
         smoothstep(0.42, 1.0, color_wash_uv.y) * 0.40
-        + select(0.0, 0.14, in.depth_class == DEPTH_CLASS_FOLIAGE)
-        + select(0.0, 0.10, in.depth_class == DEPTH_CLASS_ROOF),
+        + select(0.0, 0.14, inst.depth_class == DEPTH_CLASS_FOLIAGE)
+        + select(0.0, 0.10, inst.depth_class == DEPTH_CLASS_ROOF),
         0.0,
         1.0,
     );

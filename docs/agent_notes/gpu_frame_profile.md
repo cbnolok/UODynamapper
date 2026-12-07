@@ -139,6 +139,32 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
    - **Exactness and cost.** The integer fields are exact. `logical_view_z` recomputed per fragment needs a pixel
      comparison. It moves loads into the fragment shader, which runs about 100 times as often at zoom 1. Small code;
      time it before adopting.
+   - **Implemented** (2026-12-07, `art/main.wesl`, which the mobiles share) for `color`, `uv_b`, `depth_class` and
+     `is_wet`: the fragment reads them from its instance, and the vertex shader writes 5 attribute slots instead of 7.
+     RADV: vertex shader 821 instructions / 48 VGPRs / 20 waves, pixel shader 14 124 / 64 / 16 (before: 827 and
+     14 287, same registers).
+     - `logical_view_z` stays a flat output. It shares the instance index's slot; recomputed per fragment it saves no
+       slot and takes the pixel shader to 72 VGPRs and 14 waves, though its captures matched too.
+     - Sharing a location between `reflection_uv` and `shadow_ground_xz` saves no slot: 13 interpolated scalars
+       still take 4.
+     - `art/ground.wesl`'s same change (6 slots to 4), two launches against this one's: Classic and Enhanced +0.00 to
+       +0.12 ms of GPU at every view, UOD-Painterly -0.14 to +0.11, KR-like -0.13 to -0.86. No consistent gain, so it
+       is left out; KR-like's may deserve a re-measure. The KR client shadow is unchanged.
+     - Frame (GPU) ms, base → implemented, medians of 3 launches at zoom 50 and 4.9, 4 at zoom 1, orthographic
+       1900x1000:
+       - zoom 50: Classic 14.5 (10.2) → 12.4 (8.2), Enhanced 37.7 (26.5) → 37.5 (25.1), KR-like 39.3 (28.8) → 41.0
+         (27.3), UOD-Painterly 39.9 (31.5) → 38.3 (29.9). The EC frames are CPU-bound there, and nothing on the CPU
+         changed: KR-like's implemented launches took 38.1, 41.0 and 46.0 ms (38.1 and 38.3 with the ground change),
+         its base launches 39.3-39.4.
+       - zoom 4.9: GPU +0.01 to +0.04 ms, UOD-Painterly +0.13 (48.23 → 48.36); frames -0.05 to +0.11.
+       - zoom 1: GPU +0.02 to +0.03 ms in every style, inside each style's range over launches (Enhanced: base
+         7.00-7.07, implemented 7.05-7.08); frames -0.02 to +0.01, and KR-like +0.16, whose base launches split
+         between 13.98-14.17 and 14.80-14.81 and the implemented took 13.96-14.75.
+     - Smaller than the `artattrs` bound, which also dropped the interpolated outputs the image needs.
+     - Pixels: 0 changed in 14 of 16 captures (`hp_identity.py`: city-britain, zoomout-britain, trammel-overview, all
+       four styles, and the night city); zoomout-britain in KR-like and UOD-Painterly change 8 and 7 pixels by one
+       level, as base recaptured against itself (10 and 7). The harness's quick tier against dev: 108 identical, 19
+       within noise, none changed.
 4. **KR-like's transparent pass** (from earlier notes).
    - It runs the client filter, four texel loads a tap, for every covered fragment, only to discard the opaque
      texels: 3.8 ms at zoom 1 against Enhanced's 0.65.
