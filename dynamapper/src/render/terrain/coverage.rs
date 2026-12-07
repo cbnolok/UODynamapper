@@ -6,7 +6,9 @@ use udd_assets::tex_land_ec::TexLandEcPackage;
 use uocf::enhanced::terrain_definition::TerrainLayerClass;
 use crate::render::assets::tile_atlas::is_black_land;
 mod cache;
-pub(crate) use cache::sys_prepare as sys_prepare_stack_cache;
+pub(crate) use cache::{RenderStackUploads, sys_clear_uploads as sys_clear_stack_cache_uploads,
+    sys_extract_uploads as sys_extract_stack_cache_uploads, sys_prepare as sys_prepare_stack_cache,
+    sys_render_upload as sys_render_upload_stack_cache};
 
 /// GPU role 6: material ID, signed sorting key, cardinal/diagonal bytes,
 /// then class (bits 0..2), positive exponent (3), terrain policy (4..6),

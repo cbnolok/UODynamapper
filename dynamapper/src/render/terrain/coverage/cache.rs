@@ -3,7 +3,8 @@
 use super::EcTerrainParams;
 use bevy::math::UVec2;
 mod runtime;
-pub(crate) use runtime::{StackCache, sys_prepare};
+pub(crate) use runtime::{RenderStackUploads, StackCache, sys_clear_uploads, sys_extract_uploads, sys_prepare,
+    sys_render_upload};
 #[cfg(test)]
 mod gpu_tests;
 
@@ -241,7 +242,7 @@ mod tests {
         // The header texel of the last corner of a chunk (`ec_terrain_cache`'s `header_at`).
         fits((SIDE - 1) * RECORDS_PER_CORNER, "EC_CACHE_AT_X_BITS");
         fits(SIDE - 1, "EC_CACHE_AT_Y_BITS");
-        fits(runtime::SLOTS - 1, "EC_CACHE_SLOT_BITS");
+        fits(runtime::MAX_SLOTS - 1, "EC_CACHE_SLOT_BITS");
         let used = bits("EC_CACHE_AT_X_BITS") + bits("EC_CACHE_AT_Y_BITS") + bits("EC_CACHE_SLOT_BITS");
         assert!((BILINEAR_CORNERS - 1) < 1 << (u32::BITS - used), "the corner overflows the location");
     }

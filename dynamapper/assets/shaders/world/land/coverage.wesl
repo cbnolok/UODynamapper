@@ -151,11 +151,11 @@ fn ec_terrain_stack_uncached(stack: ptr<function, EcTerrainStack>, world: vec2<f
 // The cache's stack location, packed in one value (`location`): kept apart, its parts were live through the land's
 // pass loop, beside the pixel shader's peak of registers (docs/agent_notes/shader_compile_progress.md, "The land
 // pipeline at 8 waves"). From the low bits: the header texel's x (a corner's x times 35, at most 31 * 35), its y (a
-// corner's y), the stack texture's slot (below 16), and the owning cell's corner of the bilinear 2 x 2
-// (delta.y * 2 + delta.x).
+// corner's y), the stack texture's slot (below MAX_SLOTS, 128, in cache/runtime.rs), and the owning cell's corner of
+// the bilinear 2 x 2 (delta.y * 2 + delta.x).
 const EC_CACHE_AT_X_BITS: u32 = 11u;
 const EC_CACHE_AT_Y_BITS: u32 = 5u;
-const EC_CACHE_SLOT_BITS: u32 = 4u;
+const EC_CACHE_SLOT_BITS: u32 = 7u;
 const EC_CACHE_AT_Y_SHIFT: u32 = EC_CACHE_AT_X_BITS;
 const EC_CACHE_SLOT_SHIFT: u32 = EC_CACHE_AT_Y_SHIFT + EC_CACHE_AT_Y_BITS;
 const EC_CACHE_CORNER_SHIFT: u32 = EC_CACHE_SLOT_SHIFT + EC_CACHE_SLOT_BITS;
@@ -191,7 +191,8 @@ fn ec_terrain_cache(world: vec2<f32>) -> EcTerrainCache {
     let dims = vec2<i32>(textureDimensions(ec_terrain_bases));
     if (all(chunk >= vec2<i32>(0)) && all(chunk < dims)) {
         let limits = textureLoad(ec_terrain_bases, chunk, 0);
-        if (limits.z < 16u) {
+        // The cache's slots are its texture's layers, as many as the view shows (cache/runtime.rs).
+        if (limits.z < textureNumLayers(ec_terrain_stacks)) {
             let guard = textureLoad(ec_terrain_stacks, vec2<i32>(0, 32), i32(limits.z), 0);
             if (all(guard.xy == vec2<u32>(chunk)) && guard.z == limits.w && guard.w == 1u) {
                 let local = world - vec2<f32>(chunk * 32);

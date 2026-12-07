@@ -1040,6 +1040,7 @@ impl Plugin for LandTextureCachePlugin {
         // First of the next frame, the previous frame's uploads have already been consumed by Extract.
         // Clearing here ensures Update fills a fresh list for the current frame.
         app.add_systems(First, cache::sys_clear_texture_array_uploads);
+        app.add_systems(First, coverage::sys_clear_stack_cache_uploads);
         app.add_systems(Update, cache::sys_drain_texture_upload_tasks);
         app.add_systems(Update, sys_apply_land_texture_source_changes);
         app.add_systems(Update, sys_show_land_source_notice
@@ -1058,10 +1059,17 @@ impl Plugin for LandTextureCachePlugin {
             bevy::render::ExtractSchedule,
             cache::sys_extract_texture_array_uploads,
         );
+        // The EC terrain stack cache's baked slots, written into their layers alone.
+        render_app.init_resource::<coverage::RenderStackUploads>();
+        render_app.add_systems(bevy::render::ExtractSchedule, coverage::sys_extract_stack_cache_uploads);
 
         render_app.add_systems(
             bevy::render::Render,
             cache::sys_render_upload_texture_array.in_set(bevy::render::RenderSystems::Queue),
+        );
+        render_app.add_systems(
+            bevy::render::Render,
+            coverage::sys_render_upload_stack_cache.in_set(bevy::render::RenderSystems::Queue),
         );
 
         app.add_systems(
