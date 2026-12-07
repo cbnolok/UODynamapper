@@ -446,6 +446,21 @@ z = -5
 zoom = 20.0
 
 [[fixture]]
+name = "britain-bay-static-sea-meets-terrain-sea-zoom-4"
+guards = """The bay south of Britain at 1450,1831, at zoom 4, the first coarser land mesh: the statics' sea over the seabed \
+meets the terrain's sea without a seam. The coarser meshes interpolate the land's heights inside their quads, so where \
+the step down to the seabed ran inside one, the seabed's cell showed through the terrain's sea: chevrons along the \
+shore every quad, dotted lines when zoomed out further, in every style (land/main.wesl land_full_detail_point, \
+2026-12-07)."""
+tier = "quick"
+tags = ["water", "terrain", "britain", "zoom"]
+map = 1
+x = 1450
+y = 1831
+z = -5
+zoom = 4.0
+
+[[fixture]]
 name = "britain-perspective-zoom-20-draw-order"
 guards = """Britain at overview zoom in the perspective camera: the statics of one cell and priority z keep their tie \
 levels (a KR client shadow under its caster, the light scene finding the static drawn), where the camera-relative \
