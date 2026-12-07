@@ -20,6 +20,10 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   ns). Classic's costs 1.1-1.8 ns. The perspective city's opaque pass costs 2.6-7.5 ms more than the orthographic
   one's with 10 % more fragments, probably the distant land (not probed). The land is the land registers work's
   subject, not this note's.
+- **UOD-Painterly's land costs 2.0-2.7 times Enhanced's**, for its effects: the blur is 30-37 % of its opaque pass,
+  the passes after the lead one 38-45 %. The blur kernel's taps in groups of three and the grunge field made once a
+  fragment take 12-14 % off that pass, pixel-identical, and leave KR-like's about 1 % slower
+  ([UOD-Painterly's land](#uod-painterlys-land)).
 - **The EC land's far-zoom cost was its stack cache's misses** ([far zoom](#far-zoom)). The cache held the 4 x 4
   chunks around the view's centre, so 35 % of a zoom 4.9 frame and 89 % of a zoom 50 one rebuilt their stacks in the
   shader. Caching the chunks the view shows takes the zoom 4.9 frame from 24.1 to 13.7 ms in Enhanced and from
@@ -628,6 +632,127 @@ the level of detail below (81 more). Opaque pass ms (frame ms):
 - **To make it real.** Skip the CPU bakes beyond the same zoom, since no fragment reads the slots there; choose the
   zoom with the user from the flips.
 
+## UOD-Painterly's land
+
+2026-12-07, on dev f4e7fbf4, the cuts checked again on 1e950060. The question: UOD-Painterly's land costs 2.0-2.7
+times Enhanced's per fragment; where does that go, and what comes off while keeping every pixel? Timed with
+`gp_measure.py` at 1900 x 1000, orthographic but for one perspective view, on the opaque pass (the land and the opaque
+statics), with one dev binary and each tree's shaders.
+
+**The gap.** Opaque-pass ms on dev, the fastest of 4 launches; the two styles draw the same fragments:
+
+| view | Enhanced | UOD-Painterly | ratio |
+|---|---:|---:|---:|
+| city-britain (zoom 1) | 5.97 | 15.70 | 2.6 |
+| land-mountains (zoom 1) | 6.75 | 16.79 | 2.5 |
+| dagger-isle-snow (zoom 1) | 6.58 | 13.27 | 2.0 |
+| zoomout-britain (zoom 4.9) | 11.57 | 30.82 | 2.7 |
+
+**Attribution.** One launch per probe, at city-britain and zoomout-britain, on the shaders with the land tile's fields
+packed (parked, [shader_compile_progress.md](shader_compile_progress.md#packing-the-land-tiles-fields);
+UOD-Painterly's times are dev's with it): the opaque-pass ms each takes off that tree's launch of the same round
+(15.71 and 31.16 ms), and its share. The preset probes change the afternoon preset; `onepass` is a patch of the land
+shader. All change the image.
+
+| probe | what it turns off | city-britain | zoomout-britain |
+|---|---|---:|---:|
+| `noblur` | the blur (`enable_blur`) | 4.76 (30 %) | 11.53 (37 %) |
+| `nogrunge` | the grunge (`enable_grunge`) | 1.37 (9 %) | 1.86 (6 %) |
+| `nogrime` | the KR transition grime | 0.05 | 0.02 |
+| `nodecals` | the static light decals (`light_decal_intensity` 0) | 0.42 | 0.68 |
+| `allfx` | all the above, the colour wash, the KR material contrast and relief shadow, bicubic normals, bent normals, specular and gloom | 10.50 (67 %) | 21.12 (68 %) |
+| `onepass` | every pass after the lead one: each fragment shades its first stack layer only | 6.00 (38 %) | 13.96 (45 %) |
+| `onepass`, Enhanced | the same, against Enhanced's 6.03 and 11.80 ms | 1.33 (22 %) | 3.43 (29 %) |
+
+- **The gap is UOD-Painterly's effects.** With them off (`allfx`) its opaque pass takes 5.21 and 10.04 ms, less than
+  Enhanced's.
+- **The blur is the largest.** `blurred_albedo` runs once a pass: its 9-tap kernel for each active tap of the texture
+  variation's frame (one to three; 1.76 on average where the variation is on), so up to 27 `sample_tile_albedo_grad`
+  a pass, each its whole chain of source branches. Its mix weight (`blur_strength`, 0.28) is a uniform and the
+  kernel's weights are constants, so no pixel or tap has a zero weight to skip; the variation's inactive taps are
+  skipped already.
+- **The passes after the lead one cost 4-5 times as much as Enhanced's.** All of `shade_land` runs again in each pass,
+  though some of it is the same for every pass of a fragment: the grunge field (two fbm of the world position, about
+  580 instructions), the colour wash's two noise and the mottle's one, the light decals' loop.
+
+**The cuts.** Both exact by construction: the same expressions, in the same order, run fewer times or in another
+place.
+
+- **The blur kernel's taps in groups of three.** Summed as they were sampled, for the 8 waves
+  ([shader_compile_progress.md](shader_compile_progress.md#the-land-pipeline-at-8-waves)), each tap's texture read
+  waited for the one before, and the nine calls' source branches stayed apart. The kernel now takes three groups:
+  their uvs, then their three samples with nothing between them, so the compilers merge their branches and the three
+  reads are in flight together, then their three adds in the old order
+  ([shader_compile_progress.md](shader_compile_progress.md#the-blur-kernel-in-groups-of-three)).
+- **The grunge field once a fragment.** `kr_land_grunge_procedural` (`postprocess/grunge.wesl`) makes the KR
+  profile's two fbm before the passes (`compose_land`), and `shade_land` takes the value. It is the same code with the
+  same literal constants, so it rounds the same; the select-based grunge of the art and the water, whose `mix` NIR
+  lowers differently, is untouched.
+
+**Timed** on dev f4e7fbf4: opaque-pass GPU ms, dev → the cuts, the fastest of 4 launches of dev and of 2 of the cuts,
+alternating. One launch of each tree had some or all of its frames held at 16.67 ms, a vsync-like cap; the cuts' one
+read up to 0.4 ms high in the light styles, and the fastest leaves it out.
+
+| style | city-britain | land-mountains | dagger-isle-snow | zoomout-britain |
+|---|---|---|---|---|
+| Classic | 2.54 → 2.54 (-0.2 %) | 2.46 → 2.44 (-0.8 %) | 2.39 → 2.42 (+1.3 %) | 3.50 → 3.56 (+2.0 %) |
+| Enhanced | 5.97 → 5.98 (+0.2 %) | 6.75 → 6.76 (+0.1 %) | 6.58 → 6.62 (+0.6 %) | 11.57 → 11.62 (+0.4 %) |
+| KR-like | 9.11 → 8.88 (-2.5 %) | 8.08 → 8.12 (+0.5 %) | 5.94 → 6.04 (+1.7 %) | 14.75 → 14.52 (-1.5 %) |
+| UOD-Painterly | 15.70 → 13.59 (-13.4 %) | 16.79 → 14.58 (-13.1 %) | 13.27 → 11.43 (-13.9 %) | 30.82 → 27.09 (-12.1 %) |
+
+- **UOD-Painterly** takes 1.8-3.7 ms less GPU, 12-14 % of its opaque pass, in every view and launch. Its frames:
+  19.43 → 17.33, 20.01 → 17.77, 15.81 → 14.00, 35.55 → 31.82 ms (10.5-11.5 % less). In perspective at
+  city-britain, 2 alternating launches each: opaque 23.46 and 23.53 → 20.06 and 20.20 ms (-14.5 %), frames 27.1 →
+  23.7.
+- **The other styles** skip both cuts on a uniform branch; their -2.5 to +2.0 % are within the spread of dev's own
+  launches on that base (KR-like at dagger-isle-snow: 5.94-6.39 over three uncapped launches). The tighter rounds on
+  1e950060 below find KR-like about 1 % slower.
+
+**Timed again on dev 1e950060** (the client filter's new wrap): medians of 2 launches a tree in two rounds of
+opposite order, one launch of dev in UOD-Painterly against 3 of the cuts (13.59-13.66 ms at city-britain):
+
+| style | city-britain | land-mountains | dagger-isle-snow | zoomout-britain |
+|---|---|---|---|---|
+| Classic | 2.49 → 2.50 (+0.6 %) | 2.41 → 2.42 (+0.7 %) | 2.40 → 2.42 (+1.1 %) | 3.39 → 3.42 (+0.8 %) |
+| Enhanced | 5.95 → 5.94 (-0.2 %) | 6.70 → 6.71 (+0.1 %) | 6.62 → 6.62 (+0.0 %) | 11.59 → 11.62 (+0.3 %) |
+| KR-like | 6.17 → 6.22 (+0.9 %) | 6.74 → 6.80 (+0.9 %) | 5.43 → 5.44 (+0.2 %) | 12.63 → 12.75 (+1.0 %) |
+| UOD-Painterly | 15.70 → 13.66 (-13.0 %) | 16.81 → 14.64 (-12.9 %) | 13.21 → 11.53 (-12.7 %) | 30.80 → 27.22 (-11.6 %) |
+
+- **Classic and Enhanced** are unchanged. In Classic the cuts' first launch, which ran first, read 0.02-0.07 ms
+  higher, and their second, after dev's, 0.01 lower to 0.01 higher.
+- **KR-like is about 1 % slower** at city-britain, land-mountains and zoomout-britain (0.05-0.12 ms in the medians),
+  in each of the cuts' 4 launches against dev's 5 (two more rounds of KR-like alone): 6.21-6.41 against 6.13-6.21 ms
+  at city-britain, 12.73-12.82 against 12.52-12.70 at zoomout-britain; dagger-isle-snow is unchanged. KR-like runs
+  neither cut (its presets have no blur and no grunge), so it is the compiled code around them. Neither cut alone
+  carries it: the groups alone and the grunge field alone, 2 launches each, read between 0.04 ms lower and 0.37
+  higher, not consistently. The grunge field gains 0.10-0.46 ms in UOD-Painterly on top of the groups (13.62 against
+  13.95 ms at city-britain, 27.27 against 27.73 at zoomout-britain, 2 launches each), so both cuts are kept, for the
+  merge to weigh.
+
+**Exact.** Captures of the four orthographic views in all four styles and of city-britain at night (`hp_identity.py`):
+0 pixels changed in 20 of 20. The harness's full tier against dev (`lr2-dev-full`), UOD-Painterly's 140 captures: 84
+identical, 54 within, 2 changed. The changed are the known acid-pools seam captures over Classic land (40 levels on
+0.02 % of the pixels); the within are 1-2 levels, but for the Britain perspective draw-order views at night (11 and 12
+levels), by which dev's own runs differ. The land and terrain unit tests, the terrain stack GPU test and the liquid
+sampling GPU test pass on both bases. On dev 1e950060, UOD-Painterly's five captures (the four views and the night
+city): 0 pixels changed.
+
+**Tried and not kept.**
+- The source branch's per-tile values made once at the top of `sample_tile_albedo_grad` (the tile's dimensions, the
+  atlas's, the gradients' scale and the seam width, with `pixel_art_uv_iq_grad` split in two), on top of the groups:
+  14.06 and 27.21 ms against the groups' 14.23 and 27.45 (one launch each, on the packed shaders), for a helper split
+  in two and 2 registers more.
+- Groups of 2, 2, 2 and 3, or of 4 and 5: probe statistics only (shader_compile_progress.md).
+- The colour wash's noise, the mottle's and the light decals' loop made once before the passes, like the grunge
+  field: each carries its values (the decals' colour and weight, 4 registers) through the pass loop, and the shader
+  is within 2 registers of the 8 waves' limit. Not tried.
+
+**What is left.**
+- The kernel's nine call sites are about 9,900 instructions (12 %) of the land shader: as a loop over the nine taps
+  with one call site, the packed shader of f4e7fbf4 had 74,610 instead of 84,537. A loop may serialize the reads
+  again; not timed.
+- The wash, mottle and decals above, if registers come free.
+
 ## Method
 
 **Per-pass timings.** With `log_render_breakdown`, the diagnostics dump now has a `Render passes` line
@@ -706,3 +831,7 @@ In [`gpu_frame_profile/`](gpu_frame_profile/):
 - Item 4's KR-like art probes: patched copies of the assets like `make_trees.py`'s, each table row's change to the
   filter call in `art/main.wesl` or to `client_filter.wesl`, timed by interleaved `gp_measure.py --bench --style kr`
   launches. Those scripts were not kept either.
+- [UOD-Painterly's land](#uod-painterlys-land): the preset probes set the afternoon preset's keys in the launch's
+  `cache/settings/shaders/land.toml` before it starts; `onepass` and the cuts are
+  patched copies of the assets. Timed by interleaved `gp_measure.py --bench` launches, pixels by `hp_measure.py
+  --capture` launches compared with `hp_identity.py`. Those scripts were not kept either.

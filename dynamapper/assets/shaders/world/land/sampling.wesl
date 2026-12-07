@@ -876,43 +876,44 @@ fn blurred_albedo(uv: vec2<f32>, tile: TileUniform, radius_in_pixels: f32, world
 
 // blurred_albedo's 9-tap kernel of radius r (uv units), turned by rot, around uv.
 fn blurred_albedo_kernel(uv: vec2<f32>, tile: TileUniform, r: f32, rot: mat2x2<f32>, ddx_uv: vec2<f32>, ddy_uv: vec2<f32>) -> vec3<f32> {
-  // Rotated offsets for the 8 surrounding taps
-  let o1 = rot * vec2<f32>( r, 0.0);
-  let o2 = rot * vec2<f32>(-r, 0.0);
-  let o3 = rot * vec2<f32>(0.0,  r);
-  let o4 = rot * vec2<f32>(0.0, -r);
-  let o5 = rot * vec2<f32>( r,  r);
-  let o6 = rot * vec2<f32>(-r,  r);
-  let o7 = rot * vec2<f32>( r, -r);
-  let o8 = rot * vec2<f32>(-r, -r);
-
-  // Clamp taps to [0,1] to avoid bleeding across tile edges if sampler wraps
-  let c  = clamp(uv,       vec2<f32>(0.0), vec2<f32>(1.0));
-  let u1 = clamp(uv + o1,  vec2<f32>(0.0), vec2<f32>(1.0));
-  let u2 = clamp(uv + o2,  vec2<f32>(0.0), vec2<f32>(1.0));
-  let u3 = clamp(uv + o3,  vec2<f32>(0.0), vec2<f32>(1.0));
-  let u4 = clamp(uv + o4,  vec2<f32>(0.0), vec2<f32>(1.0));
-  let u5 = clamp(uv + o5,  vec2<f32>(0.0), vec2<f32>(1.0));
-  let u6 = clamp(uv + o6,  vec2<f32>(0.0), vec2<f32>(1.0));
-  let u7 = clamp(uv + o7,  vec2<f32>(0.0), vec2<f32>(1.0));
-  let u8 = clamp(uv + o8,  vec2<f32>(0.0), vec2<f32>(1.0));
-
   // Slightly stronger normalized kernel to make effect pop
   let wc = 0.20;
   let w1 = 0.12; let w2 = 0.12; let w3 = 0.12; let w4 = 0.12;
   let w5 = 0.08; let w6 = 0.08; let w7 = 0.08; let w8 = 0.08;
 
-  // Each tap is added as it is sampled, in the order of one weighted sum: nine taps' colours live at the sum were the
-  // land pixel shader's peak of registers, and without the sum it does not fit 8 waves
-  // (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves").
-  var sum = sample_tile_albedo_grad(c,  tile, ddx_uv, ddy_uv) * wc;
-  sum += sample_tile_albedo_grad(u1, tile, ddx_uv, ddy_uv) * w1;
-  sum += sample_tile_albedo_grad(u2, tile, ddx_uv, ddy_uv) * w2;
-  sum += sample_tile_albedo_grad(u3, tile, ddx_uv, ddy_uv) * w3;
-  sum += sample_tile_albedo_grad(u4, tile, ddx_uv, ddy_uv) * w4;
-  sum += sample_tile_albedo_grad(u5, tile, ddx_uv, ddy_uv) * w5;
-  sum += sample_tile_albedo_grad(u6, tile, ddx_uv, ddy_uv) * w6;
-  sum += sample_tile_albedo_grad(u7, tile, ddx_uv, ddy_uv) * w7;
-  sum += sample_tile_albedo_grad(u8, tile, ddx_uv, ddy_uv) * w8;
+  // The centre, the 8 rotated offsets around it, each clamped to [0,1] so that no tap bleeds across the tile's edges
+  // if the sampler wraps. The taps go in three groups: a group's uvs, its three samples with nothing between them, so
+  // that their source branches merge and the three texture reads are in flight together, then their colours added in
+  // the order of one weighted sum. The nine colours summed at the end were the land pixel shader's peak of registers,
+  // too many for 8 waves, and summed as each was sampled the taps waited for every read in turn
+  // (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves" and "The blur kernel in groups of
+  // three").
+  let u0 = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+  let u1 = clamp(uv + rot * vec2<f32>( r, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
+  let u2 = clamp(uv + rot * vec2<f32>(-r, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
+  let s0 = sample_tile_albedo_grad(u0, tile, ddx_uv, ddy_uv);
+  let s1 = sample_tile_albedo_grad(u1, tile, ddx_uv, ddy_uv);
+  let s2 = sample_tile_albedo_grad(u2, tile, ddx_uv, ddy_uv);
+  var sum = s0 * wc;
+  sum += s1 * w1;
+  sum += s2 * w2;
+  let u3 = clamp(uv + rot * vec2<f32>(0.0,  r), vec2<f32>(0.0), vec2<f32>(1.0));
+  let u4 = clamp(uv + rot * vec2<f32>(0.0, -r), vec2<f32>(0.0), vec2<f32>(1.0));
+  let u5 = clamp(uv + rot * vec2<f32>( r,  r), vec2<f32>(0.0), vec2<f32>(1.0));
+  let s3 = sample_tile_albedo_grad(u3, tile, ddx_uv, ddy_uv);
+  let s4 = sample_tile_albedo_grad(u4, tile, ddx_uv, ddy_uv);
+  let s5 = sample_tile_albedo_grad(u5, tile, ddx_uv, ddy_uv);
+  sum += s3 * w3;
+  sum += s4 * w4;
+  sum += s5 * w5;
+  let u6 = clamp(uv + rot * vec2<f32>(-r,  r), vec2<f32>(0.0), vec2<f32>(1.0));
+  let u7 = clamp(uv + rot * vec2<f32>( r, -r), vec2<f32>(0.0), vec2<f32>(1.0));
+  let u8 = clamp(uv + rot * vec2<f32>(-r, -r), vec2<f32>(0.0), vec2<f32>(1.0));
+  let s6 = sample_tile_albedo_grad(u6, tile, ddx_uv, ddy_uv);
+  let s7 = sample_tile_albedo_grad(u7, tile, ddx_uv, ddy_uv);
+  let s8 = sample_tile_albedo_grad(u8, tile, ddx_uv, ddy_uv);
+  sum += s6 * w6;
+  sum += s7 * w7;
+  sum += s8 * w8;
   return sum;
 }

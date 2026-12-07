@@ -160,6 +160,12 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   whether the city's art takes real boxes at zoom 1 or the box's code costs by being there.
 - GPU, parked by the user (2026-12-06): KR-like's transparent pass rejected by depth (hidden-pixel option 4, branch
   `parked/hp-art-depth-from-vertex`), held on its exact ties.
+- GPU, UOD-Painterly's land ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#uod-painterlys-land)): the blur
+  kernel's nine call sites as a loop over one (about 9,900 instructions less, untimed; a loop may serialize the
+  reads again), and the colour wash's, mottle's and light decals' per-fragment work made once before the passes, if
+  registers come free. Why KR-like's land is about 1 % slower (0.05-0.12 ms) with the blur groups and the grunge
+  field, neither of which it runs. Parked: the land tile's fields packed (branch `parked/land-tile-packing`), exact
+  but Enhanced about 1 % slower, for 1 register after the blur groups.
 
 ### UDDP, UDDF, Streaming, And Upload Scheduling
 

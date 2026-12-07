@@ -699,6 +699,124 @@ normal settings × 2^15 toggles and two-value choices × 3 profiles × 4 transit
   first is ready would make a style switch instant. It costs about 6 to 8 s more on the one compile thread, or 0.6 to
   0.8 s with a warm Mesa cache. The shading dialog's toggles in the key would still blank the land once per new value.
 
+## Packing the land tile's fields
+
+At dev f4e7fbf4 (2026-12-07; the probe and the GPU as above) the land pixel shader asked 121 VGPRs (liveinfo peak
+122) and got 128, 8 waves, with 145 SGPRs spilled, 84,220 instructions and 437 KB of code. The question was how much
+margin is left under the 8 waves, and whether 10 are in reach, by four levers: small integer fields packed into one
+`u32`, values made again near their use (re-materialization), SGPR pressure and 16-bit values.
+
+| land pixel shader | demand | VGPRs | waves | instructions | code |
+|---|---:|---:|---:|---:|---:|
+| dev f4e7fbf4 | 121 | 128 | 8 | 84,220 | 437 KB |
+| the texture extent packed (x \| y << 16) | 121 | 128 | 8 | 84,247 | 438 KB |
+| the texture origin packed (x \| y << 16) | 118 | 128 | 8 | 84,527 | 439 KB |
+| the extent and the origin | 118 | 128 | 8 | 84,537 | 439 KB |
+| the page layer and the stretch kept as the lookup slot's x | 118 | 128 | 8 | 84,319 | 438 KB |
+| the origin, the layer and the stretch | 115 | 128 | 8 | 84,647 | 439 KB |
+| the three, extent included | 115 | 128 | 8 | 84,648 | 439 KB |
+| f16 colour sums (a probe; it changes the pixels) | 118 | 128 | 8 | 84,216 | 437 KB |
+| parked: the origin, the layer and the stretch | 115 | 128 | 8 | 84,537 | 439 KB |
+| dev 1e950060 (the client filter's new wrap, `client_tap_texels`) | 121 | 128 | 8 | 79,478 | 413 KB |
+| dev 1e950060, parked: the origin, the layer and the stretch | 115 | 128 | 8 | 79,793 | 414 KB |
+
+Every row spills 145 SGPRs and has 22,016 bytes of scratch.
+
+- **Packing.** The pass tile, a neighbour's tile and the EC material's detail slot (`LandLookupSlot`) are live through
+  the peak, and each carried the texture's origin as two `u32` and its page layer and stretch as a `u32` and an `f32`.
+  On the branch, `TileUniform.texture_layer_stretch` keeps the lookup slot's x as `land_page_lookup` holds it (the
+  page index in bits 0-14, the bump layer flag in bit 15, the stretch in q8 in bits 16-31), and `land_page_layer` and
+  `land_page_stretch` unpack it where it is read; `texture_origin_xy` holds the origin as x | y << 16
+  (`land_pack_texture_origin`, `land_texture_origin`). The packages' slot coordinates are `u16`, as the slot's packed
+  width and height are, so nothing is lost. 6 registers less at the peak, for 317 instructions more (0.4 %).
+- **The extent** gains nothing packed: `shade_land` tests it first thing (`cc_transition_dry_material`'s
+  `all(extent > 0)`), NIR's CSE merges every later unpack into that one, and both halves are live from there.
+- **Re-materialization.** The same CSE undoes it: a value read or unpacked again near its use is merged into the
+  identical earlier read that dominates it. Only reading something else frees registers, as the pass tile read from
+  the atlas at its cell did ("The land pipeline at 8 waves").
+- **SGPRs.** The 145 spilled SGPRs go to the lanes 0-55 of one linear VGPR: they cost at most one register at the peak.
+- **16-bit.** The texture variation's colour sums and the EC neighbour blend's accumulators in f16 take 3 registers
+  (118) at no instruction cost, but they change the pixels, need `SHADER_F16` on every adapter (Bevy requests it only
+  where the adapter has it) or a second variant, and WGSL has no 16-bit integers for the packed fields. Not pursued.
+- **10 waves** needs at most 96. The packing and f16 together reach about 112; only the style-specialized shaders of
+  "The land pipeline at 8 waves" get there.
+
+The packed shader's liveinfo peak is 116, in one block: the uncached copy's client-filter tap (four `image_load`) in
+the EC neighbour loop. The cached copy's blur kernel is next, at 115.
+
+**Not committed: parked on the local branch `parked/land-tile-packing`.** It keeps every pixel and the 8 waves, but
+Enhanced is about 1 % slower with it, and the margin it makes does not outlive the next section's blur kernel:
+
+- **Exact.** Captures of the four orthographic views (city-britain, land-mountains and dagger-isle-snow at zoom 1,
+  zoomout-britain at 4.9) in all four styles, and of city-britain at night (`hp_identity.py`): no pixel changed. The
+  harness's full tier against dev's (`lr2-dev-full`): 658 identical, 106 within, 4 changed. The changed are
+  acid-pools in KR-like and UOD-Painterly over Classic land (32 and 40 levels on 0.02-0.03 % of the pixels), the known
+  seam captures. The within are at most 3 levels, but for the Britain perspective draw-order views at night (7 to 12
+  levels, by which dev's own runs differ; "The land pipeline at 8 waves").
+- **The margin moves.** With the blur kernel's taps in groups of three (next section), the shader's peak is the
+  kernel's. On dev 1e950060 the packing alone takes the demand from 121 to 115 (liveinfo peak 122 to 116) for 315
+  instructions more; on top of the groups, from 122 to 121 (peak 123 to 122) for 339 more: 1 register.
+
+Frame times (gp_measure.py at 1900 x 1000, orthographic, one dev binary with the shaders of each tree): the opaque
+pass's GPU ms (it draws the land), the fastest of 3 launches of dev and 2 of the packed shader, since other work on
+the machine slowed some launches by 2.6-5 ms.
+
+| style | city-britain | land-mountains | dagger-isle-snow | zoomout-britain |
+|---|---|---|---|---|
+| Classic | 2.54 → 2.50 (-1.8 %) | 2.47 → 2.37 (-4.0 %) | 2.44 → 2.42 (-1.0 %) | 3.50 → 3.45 (-1.4 %) |
+| Enhanced | 5.97 → 6.03 (+1.0 %) | 6.75 → 6.81 (+0.9 %) | 6.58 → 6.64 (+1.0 %) | 11.57 → 11.72 (+1.3 %) |
+| KR-like | 9.11 → 8.88 (-2.5 %) | 8.29 → 8.21 (-0.9 %) | 5.94 → 5.87 (-1.1 %) | 14.98 → 14.84 (-0.9 %) |
+| UOD-Painterly | 15.70 → 15.73 (+0.2 %) | 16.87 → 16.86 (-0.0 %) | 13.28 → 13.23 (-0.3 %) | 30.82 → 30.93 (+0.4 %) |
+
+Classic and KR-like gain 1-4 %, UOD-Painterly is unchanged, and Enhanced loses about 1 % (0.06-0.15 ms) in every
+view, its frames 0.4-1.7 %: the unpacking runs in every EC material sample.
+
+The land and terrain unit tests, the terrain stack GPU test and the liquid sampling GPU test pass with it.
+
+## The blur kernel in groups of three
+
+2026-12-07, at dev f4e7fbf4 (the probe and the GPU as above). UOD-Painterly's blur is 30-37 % of its land's opaque
+pass ([gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)), and its kernel's sum as sampled costs 4,400
+instructions ("The land pipeline at 8 waves"). The forms below were measured on the packed shader (the section above);
+the committed one also on dev f4e7fbf4 and on dev 1e950060. What decides the code:
+
+- **NIR merges the source branches of calls with nothing between them.** Each `sample_tile_albedo_grad` inlines as a
+  chain of `if`s on the tile's source (missing, nodraw, Classic art, the atlas, `tex_big`, `tex_small`). `nir_opt_if`
+  merges two adjacent `if`s on the same condition only when nothing separates them: an add to the sum, or the next
+  tap's uv, keeps them apart. Merged, the taps' texture reads issue together from one block; apart, each waits for
+  its own before the next starts.
+- **What is made before a group is live through it.** The old kernel made its nine uvs first (18 registers); summed
+  at the end, its nine colours (27) were the peak.
+- **The order of the adds is the image.** Every form keeps the old expression's (`s0 * wc`, then `+ s1 * w1`, ...),
+  so the pixels are the same.
+
+| land pixel shader | demand | VGPRs | waves | spilled SGPRs | instructions | code |
+|---|---:|---:|---:|---:|---:|---:|
+| packed (the section above) | 115 | 128 | 8 | 145 | 84,537 | 439 KB |
+| the nine uvs first, the sum at the end (as before the 8 waves) | 130 | 168 | 6 | 145 | 80,130 | 415 KB |
+| the nine uvs first, an add after each three samples | 125 | 128 | 8 | 145 | 81,329 | 421 KB |
+| each uv made in its call, an add after each three samples | 115 | 128 | 8 | 145 | 84,512 | 438 KB |
+| groups of three: their uvs, their samples, their adds | 120 | 128 | 8 | 145 | 81,359 | 421 KB |
+| groups of 2, 2, 2 and 3 | 119 | 128 | 8 | 145 | 81,884 | 424 KB |
+| groups of 4 and 5 | 122 | 128 | 8 | 145 | 80,743 | 418 KB |
+| sum as sampled, the source branch's per-tile values made once at its top | 115 | 128 | 8 | 152 | 83,640 | 434 KB |
+| groups of three and those values | 122 | 128 | 8 | 152 | 80,974 | 419 KB |
+| groups of three and the grunge field once a fragment | 121 | 128 | 8 | 146 | 81,752 | 424 KB |
+| groups of three, those values and the grunge field | 123 | 128 | 8 | 152 | 81,028 | 419 KB |
+| dev f4e7fbf4 | 121 | 128 | 8 | 145 | 84,220 | 437 KB |
+| dev f4e7fbf4, groups of three and the grunge field | 122 | 128 | 8 | 146 | 81,411 | 423 KB |
+| dev 1e950060 (the client filter's new wrap, `client_tap_texels`) | 121 | 128 | 8 | 145 | 79,478 | 413 KB |
+| committed: dev 1e950060, groups of three and the grunge field | 122 | 128 | 8 | 146 | 76,671 | 398 KB |
+
+Every row has 22,016 bytes of scratch. The grunge field is UOD-Painterly's two fbm, made once before the passes and
+passed to `shade_land` ([gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)); it costs 1 register at
+the peak.
+
+The committed shader takes 2,807 instructions (3.5 %) and 14 KB of code off dev 1e950060's, for 1 register: its demand
+is 122, its liveinfo peak 123 (dev's 122), still 8 waves (ACO fit a demand of 124 in 128 registers, "The land pipeline
+at 8 waves"). On dev f4e7fbf4 it took 2,809. Groups of three left the most registers for the code they took off. The
+per-tile values were 1 % faster in UOD-Painterly's frame for a helper split in two and 2 registers more; not kept.
+
 ## What the cold start compiles now
 
 With the pass loop committed (2026-11-22), a measurement build that logs every pipeline as it becomes ready

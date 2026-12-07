@@ -70,6 +70,14 @@ fn apply_texture_visual_grunge(
   return rgb * mix(vec3<f32>(1.0), tint, s * profile_gain);
 }
 
+// The KR profile's weathering field over the land at world_xz, which apply_texture_shadow_aware_land_grunge mixes with
+// the texture's luma. It is the same for every pass of a land fragment, so the land makes it once, before its passes.
+fn kr_land_grunge_procedural(world_xz: vec2<f32>) -> f32 {
+  let p = world_xz * 0.055 + vec2<f32>(41.0, 23.0);
+  return mix(grunge_fbm(p), grunge_fbm(p * 3.7 + vec2<f32>(9.2, -4.6)), 0.35);
+}
+
+// kr_procedural is kr_land_grunge_procedural(world_xz), read in the KR profile only.
 fn apply_texture_shadow_aware_land_grunge(
   rgb: vec3<f32>,
   world_xz: vec2<f32>,
@@ -77,6 +85,7 @@ fn apply_texture_shadow_aware_land_grunge(
   profile: u32,
   shadow_factor: f32,
   texture_rgb: vec3<f32>,
+  kr_procedural: f32,
 ) -> vec3<f32> {
   if (profile != 2u) {
     return apply_texture_visual_grunge(rgb, world_xz, strength, profile, texture_rgb);
@@ -87,10 +96,8 @@ fn apply_texture_shadow_aware_land_grunge(
     return rgb;
   }
 
-  let p = world_xz * 0.055 + vec2<f32>(41.0, 23.0);
-  let procedural = mix(grunge_fbm(p), grunge_fbm(p * 3.7 + vec2<f32>(9.2, -4.6)), 0.35);
   let texture_luma = dot(texture_rgb, vec3<f32>(0.299, 0.587, 0.114));
-  let n = mix(texture_luma, procedural, 0.22);
+  let n = mix(texture_luma, kr_procedural, 0.22);
   let shadow = clamp(shadow_factor, 0.0, 1.0);
 
   let deposit = smoothstep(0.16, 0.82, n) * (0.45 + shadow * 0.85);

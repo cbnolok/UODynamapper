@@ -37,7 +37,8 @@ import package::shaders::world::land::normals::{get_geometric_normal_local, get_
 import package::shaders::world::land::bump::{land_derived_bump_tilt, land_bump_light_ratio};
 import package::shaders::postprocess::color_grading::{grade_color_vibrant};
 import package::shaders::postprocess::global_lighting::{apply_global_lighting_rgb};
-import package::shaders::postprocess::grunge::{apply_texture_shadow_aware_land_grunge, apply_texture_visual_grunge, visual_grunge_uv};
+import package::shaders::postprocess::grunge::{apply_texture_shadow_aware_land_grunge, apply_texture_visual_grunge,
+  kr_land_grunge_procedural, visual_grunge_uv};
 import package::shaders::postprocess::kr_color_wash::apply_kr_color_wash;
 import package::shaders::postprocess::tonemapping::{tonemap_with_curve};
 import package::shaders::world::land::sampling::{
@@ -582,7 +583,9 @@ fn land_uv_gradients(tile: TileUniform, world_gradients: LandGradients, cc_trans
   return uv_gradients;
 }
 
-fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, grime_mask: u32) -> vec3<f32> {
+// kr_grunge: the fragment's kr_land_grunge_procedural, made by compose_land once for all passes.
+fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, grime_mask: u32,
+    kr_grunge: f32) -> vec3<f32> {
   let shading_mode   = effects.shading_mode;
   let visual_profile = effects.post_process_profile;
 
@@ -783,6 +786,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
         visual_profile,
         grunge_shadow,
         visual_grunge,
+        kr_grunge,
       );
     }
   }
@@ -997,6 +1001,11 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
       second_alpha = bank.weight;
     }
   }
+  // The KR profile's grunge field (UOD-Painterly's presets): two fbm of the world position, the same for every pass.
+  var kr_grunge = 0.0;
+  if (effects.enable_grunge == 1u && effects.post_process_profile == 2u) {
+    kr_grunge = kr_land_grunge_procedural(in.world_position.xz);
+  }
   // The passes: the lead, the second, then the layers first + 1 to count - 1.
   let pass_count = LAND_FIXED_PASS_COUNT + select(0u, count - first - 1u, count > first + 1u);
   var hdr_rgb: vec3<f32>;
@@ -1043,7 +1052,7 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
       pass_tile = atlas_read_meta(source_cell.x, source_cell.y);
     }
     let pass_color = shade_land(in, pass_tile, ordered_coverage, world_gradients, surface_normal, client_shade,
-      use_cheap_path, grime_mask);
+      use_cheap_path, grime_mask, kr_grunge);
     if (pass_index == LAND_LEAD_PASS) {
       hdr_rgb = pass_color;
     } else {
