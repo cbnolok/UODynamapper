@@ -67,7 +67,7 @@ import package::shaders::world::ec_liquid_camera::ec_liquid_camera_reflection_uv
 import package::shaders::world::texture_data::texture_color_rgb;
 import package::shaders::world::srgb::{encode_srgb, decode_srgb};
 import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
-import package::shaders::world::land::coverage::{EcTerrainStack, EcTerrainCache, EcTerrainLayer, ec_coverage_params, ec_terrain_cache, ec_cache_layer, ec_cache_grime_mask, ec_terrain_stack_uncached, ec_layer_tile};
+import package::shaders::world::land::coverage::{EcTerrainStack, EcTerrainCache, EcTerrainLayer, ec_coverage_params, ec_terrain_cache, ec_cache_layer, ec_cache_grime_mask, ec_terrain_stack_uncached, ec_layer_tile, ec_pack_layer, EC_STACK_MAX_ZOOM};
 import package::shaders::world::land::liquid_bank::{ec_liquid_bank, ec_bank_vertex};
 import package::shaders::world::land::cc_transitions::{blend_cc_terrain_transitions, cc_transition_dry_material};
 import package::shaders::world::projection::{camera_relative_world_to_clip, world_view_direction};
@@ -1070,7 +1070,15 @@ fn compose_land_uncached(in: LandVertexOutput, tile: TileUniform, world_gradient
     surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, cache: EcTerrainCache,
     ec_transitions: bool) -> vec4<f32> {
   var stack: EcTerrainStack;
-  ec_terrain_stack_uncached(&stack, in.world_position.xz);
+  if (scene.render_zoom > EC_STACK_MAX_ZOOM) {
+    // Far out a tile spans two pixels or less: its own material alone, a stack of one layer (a level of detail: the
+    // blends between materials go).
+    stack.layers[0] = ec_pack_layer(tile.texture_payload, ec_coverage_params(tile.texture_payload));
+    stack.alpha[0] = 1.0;
+    stack.count = 1u;
+  } else {
+    ec_terrain_stack_uncached(&stack, in.world_position.xz);
+  }
   var color = vec4<f32>(0.0);
   if (stack.count > 0u) {
     color = vec4<f32>(compose_land(in, tile, world_gradients, surface_normal, client_shade, use_cheap_path, cache,
@@ -1263,7 +1271,10 @@ fn land_color(in: LandVertexOutput) -> vec4<f32> {
   // A cell that never blends draws alone, no neighbour's coverage over it (coverage.wesl leaves it out of theirs).
   if (ec_transitions && tile.texture_size == 2u && !terrain_never_blends(tile)
       && ec_coverage_params(tile.texture_payload).w != 0u) {
-    cache = ec_terrain_cache(in.world_position.xz);
+    // Beyond EC_STACK_MAX_ZOOM no fragment reads the cache: the uncached call draws one material a tile.
+    if (scene.render_zoom <= EC_STACK_MAX_ZOOM) {
+      cache = ec_terrain_cache(in.world_position.xz);
+    }
     composed = cache.count > 0u;
     if (!composed) {
       let reconstructed = compose_land_uncached(in, tile, world_gradients, surface_normal, client_shade, use_cheap_path,

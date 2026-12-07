@@ -152,9 +152,6 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   1 ms a pass at zoom 50. The Rust struct and three shaders.
 - GPU: Classic's transparent pass at zoom 50 (item 7) could skip cards with no texel between 0 and the cutoff, but
   BC7 decodes ghost texels with a little alpha, so it needs a per-art flag from the decoded pages.
-- GPU, changes the image: one material a land tile beyond zoom 20 (local branch `proposal/far-zoom-lod`, flips in
-  the far-zoom study). 6-8 ms of GPU at zoom 50 and no frame time while that view is CPU-bound; the zoom is to be
-  chosen with the user from the flips, and the CPU bakes skipped beyond it.
 - GPU, KR-like: the client filter's mip box still costs about 1.1 ms of GPU at zoom 4.9 (item 4 of the profile),
   where the art spans 2.5 texels a pixel and more. No exact form was cheaper, and the separable 3 x 3 window changed
   28 % of that view and was slower.

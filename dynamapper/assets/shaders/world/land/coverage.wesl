@@ -160,6 +160,11 @@ const EC_CACHE_AT_Y_SHIFT: u32 = EC_CACHE_AT_X_BITS;
 const EC_CACHE_SLOT_SHIFT: u32 = EC_CACHE_AT_Y_SHIFT + EC_CACHE_AT_Y_BITS;
 const EC_CACHE_CORNER_SHIFT: u32 = EC_CACHE_SLOT_SHIFT + EC_CACHE_SLOT_BITS;
 
+// Beyond this zoom (scene.render_zoom, larger is farther out), where a tile spans two pixels or less, every EC land
+// fragment draws its own material alone, a stack of one layer: a level of detail that drops the blends between
+// materials. No fragment reads the cache there, and cache/runtime.rs bakes and publishes no slot (EC_STACK_MAX_ZOOM).
+const EC_STACK_MAX_ZOOM: f32 = 20.0;
+
 struct EcTerrainCache {
     count: u32,
     location: u32,

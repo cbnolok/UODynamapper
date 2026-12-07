@@ -246,4 +246,12 @@ mod tests {
         let used = bits("EC_CACHE_AT_X_BITS") + bits("EC_CACHE_AT_Y_BITS") + bits("EC_CACHE_SLOT_BITS");
         assert!((BILINEAR_CORNERS - 1) < 1 << (u32::BITS - used), "the corner overflows the location");
     }
+
+    /// The cache bakes nothing beyond the zoom where the land shader stops reading it.
+    #[test]
+    fn the_cache_and_the_shader_stop_at_one_zoom() {
+        use crate::util_lib::wesl_source::wesl_f32_const;
+        const COVERAGE_WESL: &str = include_str!("../../../../assets/shaders/world/land/coverage.wesl");
+        assert_eq!(wesl_f32_const(COVERAGE_WESL, "EC_STACK_MAX_ZOOM"), runtime::EC_STACK_MAX_ZOOM);
+    }
 }

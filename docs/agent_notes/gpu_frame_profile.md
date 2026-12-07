@@ -28,9 +28,9 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   chunks around the view's centre, so 35 % of a zoom 4.9 frame and 89 % of a zoom 50 one rebuilt their stacks in the
   shader. Caching the chunks the view shows takes the zoom 4.9 frame from 24.1 to 13.7 ms in Enhanced and from
   48.9 to 35.9 in UOD-Painterly (on the land shader at 8 waves; from 36.5 to 16.7 and 59.2 to 36.8 before it),
-  pixel-identical. Zoom 50 shows too many chunks to cache; its misses still cost 15-19 ms of GPU, but its frame is
-  now the CPU's, about 37 ms. A level of detail (one material a tile beyond zoom 20) takes 6-8 ms of GPU
-  off it and none of the frame, and changes the image.
+  pixel-identical. Zoom 50 shows too many chunks to cache, but its frame is now the CPU's, about 37 ms. Beyond zoom
+  20 the EC land draws one material a tile, a level of detail the user approved: it takes 6.8-8.5 ms of GPU off
+  zoom 50 and none of the frame, and changes 3.5-3.9 % of that view.
 - **Bottlenecks at far zoom.**
   - Zoom 4.9: the EC frames are the land's fragment shading. The art is cheap there (0.26 M vertices), and Classic is
     CPU-bound (83 % busy).
@@ -683,25 +683,43 @@ the level of detail below (81 more). Opaque pass ms (frame ms):
   regression harness's quick tier against dev's (`lr2-dev-quick`): 103 captures identical, 24 within tolerance, none
   changed; over 2 levels only the night draw-order view at zoom 20, unstable in this capture.
 
-**A far-zoom level of detail (a proposal: it changes the image).**
-- **The change.** Beyond zoom 20, where a tile spans two pixels or less, every EC land fragment draws its own
-  material alone, as a composed stack of one layer: no slot read, no rebuild. It must not take the uncomposed lead
-  pass instead: that one blends the eight neighbours' materials, and `misscheap` shows it costs nearly as much as a
-  rebuild. On the 8-wave shader it skips the cache lookup in `land_color` and gives `compose_land_uncached` the
-  one-layer stack, so it adds no call of `compose_land`: about ten lines and a constant (`land/main.wesl`), on the
-  local branch `proposal/far-zoom-lod`, on top of the fix, not merged.
-- **Gain at zoom 50, on top of the fix.** On e3c5a188 (medians of two launches) it took the frame from 65.2 to 39.6
-  ms in Enhanced and from 68.1 to 44.9 in UOD-Painterly (the opaque pass from 45.6 to 20.6 and from 49.0 to 22.3 ms).
-  On the 8-wave shader it takes 5.9 ms (Enhanced) and 7.9 ms (UOD-Painterly) off the opaque pass but nothing off
-  the frame, which the CPU holds at about 37 ms; it only lowers the GPU's busy time (65 to 52 %, 76 to 59 %). Zoom
-  4.9 is untouched (the control). It pays only once the CPU's far-zoom frame drops below the GPU's.
-- **The image.** 3.5-3.9 % of the frame changes by more than 2 levels (Enhanced, KR-like, UOD-Painterly), at most 105
-  to 189 levels, along every border between materials. One-tile-wide features lose the blend that spilled over their
-  neighbours and widened them: roads, paths, streams and shores come out thinner and fainter. Its captures on the
-  8-wave shader match those on e3c5a188 exactly. Lossless crops (before, after, |diff| x4, at 2x) and flips are in
-  the far-zoom study's media folder (the report names it).
-- **To make it real.** Skip the CPU bakes beyond the same zoom, since no fragment reads the slots there; choose the
-  zoom with the user from the flips.
+**The far-zoom level of detail** (proposed 2026-12-06, approved by the user and made real 2026-12-07 on dev
+6337a0cb; it changes the image).
+- **The change.** Beyond zoom 20 (`EC_STACK_MAX_ZOOM`, `land/coverage.wesl`), where a tile spans two pixels or less,
+  every EC land fragment draws its own material alone, as a composed stack of one layer: no slot read, no rebuild.
+  It must not take the uncomposed lead pass instead: that one blends the eight neighbours' materials, and
+  `misscheap` shows it costs nearly as much as a rebuild. The shader skips the cache lookup in `land_color` and
+  gives `compose_land_uncached` the one-layer stack, so it adds no call of `compose_land`.
+- **The cache stops at the same zoom.** `coverage/cache/runtime.rs` has the same constant (a unit test reads the
+  shader's) and beyond it bakes, checks and uploads nothing. It keeps its slots but unpublishes them: the scene
+  uniform's zoom follows the camera's only in steps over 0.1, so the shader may still read the cache just past
+  zoom 20, and it must find no slot the cache has stopped checking. Back inside, the atlas's changes meanwhile are
+  checked as every frame's are before a slot is published again, and the chunks without one rebuild in the shader.
+  Zooming out to 30, moving 500 tiles and coming back to 4.9 and 1 gives dev's captures exactly.
+- **Gain at zoom 50.** trammel-overview, GPU ms of all passes (of the opaque pass), frame ms and GPU busy, medians
+  of 3 alternating launches a build, dev → the level of detail:
+
+  | Style | GPU | frame | busy |
+  |---|---:|---:|---:|
+  | Classic | 8.22 (5.42) → 8.20 (5.39) | 13.7 → 12.6 | 63 → 62 % |
+  | Enhanced | 25.46 (22.02) → 18.69 (15.24) | 37.7 → 37.2 | 64 → 48 % |
+  | KR-like | 27.34 (23.89) → 20.21 (16.81) | 39.5 → 37.5 | 68 → 52 % |
+  | UOD-Painterly | 30.05 (25.15) → 21.54 (16.68) | 39.4 → 37.4 | 76 → 55 % |
+
+  The EC styles' GPU loses 6.8-8.5 ms, but the frame stays the CPU's, about 37 ms. Classic, with its own sources,
+  draws no EC land. Zoom 4.9 (the control) is within 0.1 ms in every style.
+- **The image.** At zoom 50 (trammel-overview) 3.8 % of the frame changes by more than 2 levels in Enhanced (at
+  most 168 levels), 3.5 % in KR-like (105) and 3.9 % in UOD-Painterly (189); Classic with its own sources does not
+  change. Nearer, more of the frame is borders: a sweep over Britain changes 9.1 % at zoom 20.25, falling to 8.3 %
+  at 24, and is pixel-identical to dev from 16 to 20. The changes run along every border between materials.
+  One-tile-wide features lose the blend that spilled over their neighbours and widened them: roads, paths, streams
+  and shores come out thinner and fainter. A lossless video of that sweep from zoom 18 to 22 in Enhanced, dev
+  beside the level of detail, is in this work's media folder, the flips of 2026-12-06 in the far-zoom study's
+  (the report names both).
+- **The harness's full tier** against dev (`lr2-dev-full`, run together with item 4's cheaper KR-like box): 41
+  captures beyond zoom 20 change, by more than 4 levels on 2.5-6.7 % of their pixels: the five zoom 50 views in
+  every style that draws the EC land, Classic with EC sources included. No capture at zoom 20 or nearer changes
+  for it.
 
 ## UOD-Painterly's land
 

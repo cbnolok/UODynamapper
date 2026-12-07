@@ -21,6 +21,9 @@ const SLOT_STEP: usize = 16;
 /// zoom 5. A farther view caches the chunks nearest its centre; the others reconstruct their stacks.
 pub(crate) const MAX_SLOTS: usize = 128;
 const BAKES_PER_FRAME: usize = 2;
+/// Beyond this zoom (`RenderZoom`) every EC land fragment draws its own material alone and none reads the cache
+/// (land/coverage.wesl `EC_STACK_MAX_ZOOM`): nothing is baked or checked, and no slot is published.
+pub(crate) const EC_STACK_MAX_ZOOM: f32 = 20.0;
 /// A stack texel's bytes (RGBA32Uint).
 const TEXEL_BYTES: u32 = 16;
 /// The view in normalized device coordinates.
@@ -238,6 +241,7 @@ fn publish(values: &mut [[u16; 4]], dimensions: UVec2, dirty: &mut bool,
 pub(crate) fn sys_prepare(
     land: Res<LandTextureCache>, maps: Res<MapPlanesRes>, player: Query<&Player>,
     camera: Query<(&Camera, &GlobalTransform), With<crate::render::view::camera::PlayerCamera>>,
+    render_zoom: Res<crate::render::view::camera::RenderZoom>,
     atlas: Res<TileAtlas>, telemetry: Res<LandUploadTelemetry>,
     mut bases: ResMut<EcTerrainBases>, mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<crate::render::terrain::mesh_material::LandCustomMeshMaterial>>,
@@ -249,6 +253,16 @@ pub(crate) fn sys_prepare(
     let map = u32::from(position.m);
     if bases.map != Some(map) { return; }
     let Some(plane) = maps.0.get(map as usize).and_then(|p| p.as_ref()) else { return; };
+    let dimensions = bases.dimensions;
+    if render_zoom.0 > EC_STACK_MAX_ZOOM {
+        // The slots stay, unpublished, until the view comes back in. Then the atlas's changes meanwhile are checked
+        // as every frame's are before a slot is published again, and the shader rebuilds the stacks of the chunks
+        // that have none yet.
+        let EcTerrainBases { cache, values, dirty, .. } = &mut *bases;
+        for slot in cache.slots.iter().flatten() { publish(values, dimensions, dirty, slot.chunk, None, map); }
+        bases.flush(&mut images);
+        return;
+    }
     let Ok((camera, transform)) = camera.single() else { return; };
     let Some(viewport) = camera.logical_viewport_rect() else { return; };
     let Ok(ray) = camera.viewport_to_world(transform, viewport.center()) else { return; };
@@ -257,7 +271,6 @@ pub(crate) fn sys_prepare(
     if distance < 0.0 { return; }
     let focus = ray.origin + ray.direction * distance;
     let center = IVec2::new((focus.x / SIDE as f32).floor() as i32, (focus.z / SIDE as f32).floor() as i32);
-    let dimensions = bases.dimensions;
     let z_band = plane.z_band();
     let levels = [z_band.min, z_band.max].map(|z| scale_uo_z_to_bevy_units(f32::from(z)));
     let project = |point| camera.world_to_ndc(transform, point);
