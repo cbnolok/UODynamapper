@@ -20,6 +20,13 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   ns). Classic's costs 1.1-1.8 ns. The perspective city's opaque pass costs 2.6-7.5 ms more than the orthographic
   one's with 10 % more fragments, probably the distant land (not probed). The land is the land registers work's
   subject, not this note's.
+- **The EC land's far-zoom cost was its stack cache's misses** ([far zoom](#far-zoom)). The cache held the 4 x 4
+  chunks around the view's centre, so 35 % of a zoom 4.9 frame and 89 % of a zoom 50 one rebuilt their stacks in the
+  shader. Caching the chunks the view shows takes the zoom 4.9 frame from 24.1 to 13.7 ms in Enhanced and from
+  48.9 to 35.9 in UOD-Painterly (on the land shader at 8 waves; from 36.5 to 16.7 and 59.2 to 36.8 before it),
+  pixel-identical. Zoom 50 shows too many chunks to cache; its misses still cost 15-19 ms of GPU, but its frame is
+  now the CPU's, about 37 ms. A level of detail (one material a tile beyond zoom 20) takes 6-8 ms of GPU
+  off it and none of the frame, and changes the image.
 - **Bottlenecks at far zoom.**
   - Zoom 4.9: the EC frames are the land's fragment shading. The art is cheap there (0.26 M vertices), and Classic is
     CPU-bound (83 % busy).
@@ -327,6 +334,146 @@ The mobiles' art pipeline did not compile in the statistics launch of mobiles-pl
 many times the instruction cache, and 6 waves a SIMD) is the land registers work's subject. The art vertex shader
 reads two of its five vertex attributes (position and uv_b) and writes 12 outputs, packed into 7 attribute slots.
 
+## Far zoom
+
+2026-12-07, on e3c5a188. The question: why does an EC land fragment cost 3-4 times as much zoomed out as at zoom 1
+([bottom line](#bottom-line)), and what comes off while keeping every pixel? Timed as above, in Enhanced and
+UOD-Painterly, on the opaque pass, which draws the land. The baseline is the median of two launches; each probe is one
+launch.
+
+**The cause: the EC terrain stack cache missed.**
+- The land's pixel shader composes an EC fragment from its ownership stack: the materials whose original 32 x 32 masks
+  cover it, in pass order, with their alphas.
+- `coverage/cache/runtime.rs` bakes the stacks of whole 32 x 32-tile chunks on the CPU into a texture array, one layer
+  (a slot) per chunk.
+- A fragment whose chunk has no slot rebuilds its stack in the shader (`ec_terrain_stack_uncached`): 16 cells'
+  metadata and coverage records, the edge membership checks, an insertion sort and two private arrays of 17. Then it
+  composes the stack.
+- The cache held 16 slots, the 4 x 4 chunks around the view's centre. That is all of a zoom 1 view. At zoom 4.9 the
+  view shows about 68 chunks, and at zoom 50 about 4 800.
+- The misses, as the `missmark` probe paints them in captures of Enhanced: none at zoom 1, 34.9 % of the frame at
+  zoom 4.9 and 89.0 % at zoom 50 (nearly all its EC land; the rest is sea and land that never blends).
+
+**Attribution.** Opaque-pass GPU ms saved against the baseline (frame ms saved in brackets); negative is slower. The
+baseline row gives the times themselves. All probes but `nocache` change the image.
+
+| Probe | Enhanced zoom 1 | Enhanced 4.9 | Enhanced 50 | UOD-Painterly 1 | UOD-Painterly 4.9 | UOD-Painterly 50 |
+|---|---:|---:|---:|---:|---:|---:|
+| baseline (ms) | 7.6 (9.1) | 34.5 (36.5) | 46.0 (65.4) | 16.4 (20.2) | 54.5 (59.2) | 49.4 (68.1) |
+| `missmark` | 0.0 (-0.2) | 25.3 (25.4) | 32.0 (27.9) | -0.1 (-0.1) | 38.4 (38.3) | 36.7 (30.7) |
+| `misscheap` | 0.0 (-0.1) | 13.9 (13.9) | 27.0 (27.6) | -0.1 (0.2) | 20.2 (20.2) | 28.9 (22.5) |
+| `nocache` | -13.9 (-14.2) | -9.2 (-9.3) | -0.2 (0.3) | -14.0 (-14.1) | -8.7 (-8.7) | 0.8 (0.6) |
+| `texnear` | -0.2 (-0.3) | 5.8 (5.7) | 3.1 (5.4) | -0.1 (-0.2) | 8.9 (8.8) | 3.6 (2.6) |
+| `blocksnap` | 0.4 (0.4) | 6.3 (6.3) | 6.1 (5.5) | 1.1 (1.3) | 12.5 (12.5) | 8.8 (8.6) |
+
+The probes, each a patch of the land shader:
+
+| Probe | What it changes |
+|---|---|
+| `missmark` | a miss returns magenta at once: everything a miss costs |
+| `misscheap` | a miss draws its own tile in one uncomposed pass, as with the EC transitions off: the lead pass, which blends the eight neighbours' materials (`blend_ec_terrain_transitions`) |
+| `nocache` | the cache never hits: every EC fragment rebuilds its stack (same image) |
+| `texnear` | the land's texture coordinates are pulled toward their slot's origin by the zoom, so neighbouring pixels read neighbouring texels as at zoom 1; every instruction stays |
+| `blocksnap` | every pixel of an 8 x 8 block shades its block's first pixel's world point: no divergence within a wave, and every read shared |
+
+**The five hypotheses.**
+1. **Cache misses: the cause.** The misses take 70-74 % of the opaque pass at zoom 4.9 and 50 in both styles. A
+   rebuilt stack costs about three times a cached one at any zoom: `nocache` adds 14 ms at zoom 1. Zoomed out, most
+   fragments rebuilt.
+2. **Texture footprint: real, second.** The land page atlas has one mip level (`land/texture_array.rs`), so at zoom
+   4.9 neighbouring pixels read texels 4.9 times as far apart as at zoom 1. Pulling them together (`texnear`) saves 5.8-8.9 ms at zoom 4.9
+   and 3.1-3.6 ms at zoom 50. A mip chain would take most of that, but it changes the image (the far land averaged
+   instead of point-sampled) and adds a third to the atlas's VRAM: not exact.
+3. **Divergence: second order.** `blocksnap` removes the divergence within a wave and shares every read. Beyond what
+   `texnear` saves, it saves 0.5 ms (Enhanced) and 3.6 ms (UOD-Painterly) at zoom 4.9, and 3.0 and 5.2 ms at zoom
+   50. That bounds the divergence together with the locality of the other reads: metadata, coverage records, slots.
+4. **Instruction cache: not separable.** The land's pixel shader is 418 kB, many times the instruction cache, at
+   every zoom. A miss runs the reconstruction's code besides the composition's, but no probe removes one without the
+   other's work.
+5. **Neighbour reads: part of a miss.** A rebuild reads 16 cells' metadata and coverage records, and up to three
+   exterior cells more for an edge cell of a positive-exponent mask. The uncomposed path reads eight neighbours'
+   materials instead: `misscheap` still costs 11.4 ms of the 25.3 at zoom 4.9 (Enhanced). A cached fragment reads
+   its slot: two texels a layer.
+
+**The fix: cache the chunks the view shows** (exact; `coverage/cache/runtime.rs`, 6f111f5f).
+- `desired_chunks` projects each chunk's ground (its rectangle at the map's lowest and highest land) into the view.
+  It takes the chunks the view shows, nearest its centre first, then the ring around them, which it shows next when
+  it moves.
+- The slots grow in steps of 16 until they hold every chunk the view shows, up to 128. A near view keeps the 16 it
+  always had (9.5 MB of VRAM); zoom 4.9 holds about 80, and 128 (76 MB) is every chunk a 1920 x 1080 view shows out to
+  zoom 7. A farther view caches the chunks nearest its centre, and the others rebuild as before. The texture does
+  not shrink when the view comes back in.
+- A bake is written into its own layer from the render world (`sys_render_upload`). Before, every bake re-uploaded
+  the whole image, 9.5 MB at 16 slots, and the main world kept a copy of it; now it keeps none. Growing the texture
+  copies the layers baked before (Bevy's `copy_on_resize`).
+- A slot is checked against the land atlas again only when the atlas changed cells of its halo
+  (`TileAtlas::changed_cells_after`, as the statics cache does): a far view holds many slots, and the atlas changes
+  with every page it streams.
+- The shader bounds a slot by the texture's layers (`textureNumLayers`) instead of a constant.
+
+Before and after, ms, medians of two launches each (the two launches of the fix differ by 0.3 ms at most):
+
+| View | Enhanced opaque | Enhanced frame | UOD-Painterly opaque | UOD-Painterly frame |
+|---|---:|---:|---:|---:|
+| city-britain (1) | 7.6 / 7.6 | 9.1 / 9.1 | 16.4 / 16.5 | 20.2 / 20.3 |
+| zoomout-britain (4.9) | 34.5 / 14.6 | 36.5 / 16.7 | 54.5 / 32.1 | 59.2 / 36.8 |
+| trammel-overview (50) | 46.0 / 45.6 | 65.4 / 65.2 | 49.4 / 49.0 | 68.1 / 68.1 |
+
+- **Exact.** Captures of the three views in all four styles (`hp_identity.py`) are pixel-identical to the
+  baseline's, but for 1 level on at most 0.001 % of the pixels (KR-like and UOD-Painterly at zoom 4.9, run-to-run
+  noise). The regression harness's full tier against dev's (`lr2-dev-full`, f249eccb): 671 captures identical, 97
+  within tolerance, none changed. The few rows over 2 levels (up to 11, on at most 0.01 % of their pixels) are the
+  night perspective draw-order views: they differ as much between two captures of dev, or are unstable in dev's own
+  capture.
+- **What is left at zoom 4.9.** No fragment misses there now: `missmark` on the fix paints 0.00 % of the frame. The
+  opaque pass still costs twice as much per shaded fragment as at zoom 1 (3.0 against 1.5 ns in Enhanced, the
+  statics included), and the texture footprint accounts for most of the gap (hypothesis 2).
+- **Zoom 50 is unchanged.** 128 slots cover under 3 % of its chunks: 86.9 % of the frame still misses, against
+  89.0 %. Every slot is 591 kB however few layers its cells hold, so the cache cannot reach that view.
+
+**On the land shader at 8 waves** (dev 535d880d, 5c2bf266's shader; the fix rebased onto it, one launch each). The
+packed cache location (`EcTerrainCache.location`) takes 7 bits for the slot, enough for 128. The land pixel shader's
+register demand does not move: the probe of [shader_compile_progress.md](shader_compile_progress.md#the-land-pipeline-at-8-waves)
+reports 121 VGPRs before scheduling, 128 allocated and 8 waves for dev, for the fix (12 instructions more) and for
+the level of detail below (81 more). Opaque pass ms (frame ms):
+
+| Build | Enhanced zoom 1 | Enhanced 4.9 | Enhanced 50 | UOD-Painterly 1 | UOD-Painterly 4.9 | UOD-Painterly 50 |
+|---|---:|---:|---:|---:|---:|---:|
+| dev | 6.0 (7.6) | 22.1 (24.1) | 22.4 (37.6) | 15.7 (19.4) | 44.5 (48.9) | 25.9 (40.0) |
+| the fix | 6.0 (7.6) | 11.7 (13.7) | 21.8 (37.8) | 15.7 (19.5) | 31.4 (35.9) | 25.1 (38.2) |
+| the fix with `missmark` | 6.0 (7.5) | 11.7 (13.7) | 6.7 (35.9) | 15.6 (19.4) | 31.1 (35.7) | 5.8 (42.3) |
+| the fix with the level of detail | 5.9 (7.6) | 11.6 (13.6) | 15.9 (37.3) | 15.7 (19.4) | 31.2 (35.9) | 17.2 (37.3) |
+
+- The 8 waves cut what the misses cost at zoom 4.9 from 19.9 to 10.4 ms (Enhanced) and from 22.4 to 13.1 ms
+  (UOD-Painterly), but they were still 47 % and 29 % of its opaque pass: the fix takes that much off it, and off
+  the frame.
+- At zoom 50 the misses still cost 15.1 ms of GPU in Enhanced and 19.3 in UOD-Painterly (`missmark`), but the frame
+  is the CPU's now: 36-42 ms however little the GPU does, with the GPU busy 65-77 % of the time on dev and the fix.
+- **Exact here too.** Captures of the three views in all four styles (`hp_identity.py`), the fix against dev: no
+  pixel changed by more than 2 levels, at most 1 level on 0.001 % (KR-like and UOD-Painterly at zoom 4.9). The
+  regression harness's quick tier against dev's (`lr2-dev-quick`): 103 captures identical, 24 within tolerance, none
+  changed; over 2 levels only the night draw-order view at zoom 20, unstable in this capture.
+
+**A far-zoom level of detail (a proposal: it changes the image).**
+- **The change.** Beyond zoom 20, where a tile spans two pixels or less, every EC land fragment draws its own
+  material alone, as a composed stack of one layer: no slot read, no rebuild. It must not take the uncomposed lead
+  pass instead: that one blends the eight neighbours' materials, and `misscheap` shows it costs nearly as much as a
+  rebuild. On the 8-wave shader it skips the cache lookup in `land_color` and gives `compose_land_uncached` the
+  one-layer stack, so it adds no call of `compose_land`: about ten lines and a constant (`land/main.wesl`), on the
+  local branch `proposal/far-zoom-lod`, on top of the fix, not merged.
+- **Gain at zoom 50, on top of the fix.** On e3c5a188 (medians of two launches) it took the frame from 65.2 to 39.6
+  ms in Enhanced and from 68.1 to 44.9 in UOD-Painterly (the opaque pass from 45.6 to 20.6 and from 49.0 to 22.3 ms).
+  On the 8-wave shader it takes 5.9 ms (Enhanced) and 7.9 ms (UOD-Painterly) off the opaque pass but nothing off
+  the frame, which the CPU holds at about 37 ms; it only lowers the GPU's busy time (65 to 52 %, 76 to 59 %). Zoom
+  4.9 is untouched (the control). It pays only once the CPU's far-zoom frame drops below the GPU's.
+- **The image.** 3.5-3.9 % of the frame changes by more than 2 levels (Enhanced, KR-like, UOD-Painterly), at most 105
+  to 189 levels, along every border between materials. One-tile-wide features lose the blend that spilled over their
+  neighbours and widened them: roads, paths, streams and shores come out thinner and fainter. Its captures on the
+  8-wave shader match those on e3c5a188 exactly. Lossless crops (before, after, |diff| x4, at 2x) and flips are in
+  the far-zoom study's media folder (the report names it).
+- **To make it real.** Skip the CPU bakes beyond the same zoom, since no fragment reads the slots there; choose the
+  zoom with the user from the flips.
+
 ## Method
 
 **Per-pass timings.** With `log_render_breakdown`, the diagnostics dump now has a `Render passes` line
@@ -397,3 +544,8 @@ In [`gpu_frame_profile/`](gpu_frame_profile/):
 - The `vertexid` pixel identity: `runs.sh`'s capture launches, then hidden_pixel_work's `hp_identity.py
   runs/identity-base.json runs/identity-vertexid.json`.
 - `stats_table.py RESULT.json`: the compiler statistics of a statistics launch, from its `app.log`.
+- [Far zoom](#far-zoom): its probes are patched copies of the assets, like `make_trees.py`'s, with each probe table
+  row's change to `land_color` (`land/main.wesl`). The timings are `gp_measure.py` launches and the captures
+  `hp_measure.py` launches, both with the zoom 4.9 scene (`zoomout-britain`) added. The miss share counts the
+  pixels where red and blue dominate green in the `missmark` captures, less those of the baseline's. Those scripts
+  were not kept in the repository.
