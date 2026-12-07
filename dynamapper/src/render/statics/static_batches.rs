@@ -33,8 +33,8 @@ pub(crate) fn cave_instance_flags(view: CaveStatic, in_player_cave: bool) -> u32
     }
 }
 /// `SpriteInstance::is_wet_flags` bit: the static is a wall with a floor laid on its top in the farther row, a Surface
-/// or Bridge in the cell west or north of it whose top is the wall's (`wall_cap_meets_floor_flag`): the perspective
-/// camera orders its cap in that row (art/depth.wesl `perspective_cap_row_shift`). Kept in sync with art/depth.wesl.
+/// or Bridge in the cell west or north of it whose top is the wall's (`wall_cap_meets_floor_flag`): its cap's pixels that
+/// show in that row are ordered there (art/depth.wesl `wall_cap_row_shift`). Kept in sync with art/depth.wesl.
 pub(crate) const STATIC_FLAG_CAP_MEETS_FLOOR: u32 = 1 << 24;
 /// `SpriteInstance` and `GroundTileInstance::is_wet_flags` bit: the static continues the land
 /// (`static_continues_land`) or is foliage, so it takes the land's colour grading, KR-like's chroma knee included; the

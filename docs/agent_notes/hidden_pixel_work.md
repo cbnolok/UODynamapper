@@ -498,7 +498,7 @@ The prototype:
 - Or lift them by one depth step: a depth change, which needs the user's confirmation and its own validation.
 
 **Other limits.**
-- **The perspective camera's wall caps** move their depth per fragment (`perspective_cap_row_shift`). They need the
+- **The wall caps** move their depth per fragment (`wall_cap_row_shift`). They need the
   fragment depth: a variant per camera mode, or the conservative declaration of 1 instead of a vertex depth.
 - **The mobiles** keep their per-fragment ground and ceiling depth: no change there.
 
@@ -515,7 +515,7 @@ city. The code is commit 5e118298 on the local branch `parked/hp-art-depth-from-
 **The design.**
 - **The depth comes from the vertex.** The art's vertex stage computes the depth of the instance's logical point
   (`ArtVertexOutput::depth`, flat), and the one fragment entry writes it unchanged. There are two exceptions:
-  - a wall's cap that the perspective camera moves back a row (`perspective_cap_row_shift`) moves only farther;
+  - a wall's cap moved back a row (`wall_cap_row_shift`) moves only farther;
   - the mobiles (MOBILE_FRAMES) move both ways, so their entry keeps no declaration.
   The ground art (ground.wesl) does the same.
 - **The declaration.** The statics' and the ground art's fragment entries declare `@early_depth_test(less_equal)`.
@@ -539,7 +539,7 @@ city. The code is commit 5e118298 on the local branch `parked/hp-art-depth-from-
 - **Opaque and transparent:** the vertex's depth, which is the bound, or under it by the margin. A lifted texel's
   step is taken in the vertex, so the bound carries it.
 - **A cap moved back a row:** its anchor's priority z is at least the wall's z (+ 1 with a height, - 1 for a
-  Background). The moved cap's priority z is at most its top's z - 2 (`perspective_cap_priority_z`), at tie level 8,
+  Background). The moved cap's priority z is at most its top's z - 2 (`wall_cap_priority_z`), at tie level 8,
   a row back. So it lies at least 264 - max(height - 2, 0) - 8/9 priority z farther: 10 for a height of 255.
   depth_tests.rs `a_cap_moved_back_a_row_lies_farther_than_its_card` checks every height to 255, every priority-z
   rule and every tie level.

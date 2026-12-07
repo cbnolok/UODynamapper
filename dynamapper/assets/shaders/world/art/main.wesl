@@ -62,8 +62,8 @@ import package::shaders::world::ec_item_water::{ec_item_is_water, sample_ec_item
 import package::shaders::world::ec_liquid_camera::ec_liquid_camera_reflection_uv;
 import package::shaders::world::ec_item_liquid::SHORELINE_FILTER_TAPS_PER_AXIS;
 import package::shaders::world::art::depth::{sprite_priority_view_z, cell_priority_view_z, view_z_depth,
-    cave_lifted_view_z, cave_outside_rgb, perspective_cap_may_move, perspective_cap_row_shift,
-    perspective_cap_priority_z, PERSPECTIVE_CAP_TIE_LEVEL, mobile_fragment_view_z};
+    cave_lifted_view_z, cave_outside_rgb, wall_cap_may_move, wall_cap_row_shift,
+    wall_cap_priority_z, WALL_CAP_TIE_LEVEL, mobile_fragment_view_z};
 import package::shaders::world::art::mobile_ground::mobile_ground_hit;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
@@ -576,16 +576,16 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     }
 
     let cap_height_z = light_scene_height(inst.is_wet_flags);
-    if (cap_height_z > 0 && perspective_cap_may_move(inst.is_wet_flags) && inst.flat_quad == 0u
+    if (cap_height_z > 0 && wall_cap_may_move(inst.is_wet_flags) && inst.flat_quad == 0u
         && sprite_params.pass_mode != PASS_MODE_SHADOW && sprite_params.pass_mode != PASS_MODE_CLIENT_SHADOW) {
-        // A wall's cap in the row the perspective shows it in (art/depth.wesl).
-        let row_shift = perspective_cap_row_shift(in.world_pos,
+        // A wall's cap in the row it shows in (art/depth.wesl).
+        let row_shift = wall_cap_row_shift(in.world_pos,
             inst.base_world_y + f32(cap_height_z) * HEIGHT_SCALE, round(inst.tile_x + inst.tile_y));
         if (row_shift != 0.0) {
             let top_z = round(inst.base_world_y / HEIGHT_SCALE) + f32(cap_height_z);
             out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(
                 vec2<f32>(inst.tile_x + row_shift, inst.tile_y),
-                perspective_cap_priority_z(inst.priority_z_units, top_z), PERSPECTIVE_CAP_TIE_LEVEL), inst.is_wet_flags,
+                wall_cap_priority_z(inst.priority_z_units, top_z), WALL_CAP_TIE_LEVEL), inst.is_wet_flags,
                 scene.cave_lift_z), scene.perspective_depth);
         }
     }

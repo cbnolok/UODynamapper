@@ -310,6 +310,21 @@ y = 1628
 z = 10
 
 [[fixture]]
+name = "britain-slate-roofs-ec-wall-overhang"
+guards = """Britain's half-timbered upper floors at 1496,1628, zoomed in, Enhanced art: the slate roofs laid on the walls' \
+tops cover the walls' posts and beams. The Enhanced wall tops overhang their cell's far edges, and since ClassicUO's \
+draw order (fc8c31db) the nearer row's wall drew over the roof of the farther row there: brown dashes of timber along \
+the roof tiles' edges, in every camera and zoom (art/depth.wesl wall_cap_row_shift, WALL_CAP_OVERHANG_CELLS, \
+2026-12-07)."""
+tier = "quick"
+tags = ["draw-order", "roofs", "britain"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 0.5
+
+[[fixture]]
 name = "britain-castle-wall-walk-kr-shadows"
 guards = """Lord British's castle (map 1): wall-walks, battlements and towers, and in KR-like the client shadows of \
 the walls on the wall-walks and terraces, which sort at their caster's priority depth (a no-z variant sank them \
@@ -326,7 +341,7 @@ name = "britain-castle-wall-walk-perspective-wall-tops"
 guards = """The castle's wall-walks in the perspective camera, EC art: the floors laid on the walls' tops cover the caps. \
 Under ClassicUO's draw order a wall's cap pixel off the screen's centre, whose line of sight meets the top in the \
 farther row, drew over that row's floor: a 1-px line of every covered wall top along the floor tiles' edges \
-(art/depth.wesl perspective_cap_row_shift, 2026-11-16). The isometric view never showed it."""
+(art/depth.wesl wall_cap_row_shift, 2026-11-16). The isometric view never showed it."""
 tier = "quick"
 tags = ["draw-order", "perspective", "britain"]
 map = 1
