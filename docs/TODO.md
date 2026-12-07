@@ -132,6 +132,32 @@ Older captures apply to their recorded package revisions.
 
 ## Next
 
+### Renderer Performance Follow-Up
+
+The GPU profile and the 2026-12-06 night's work are in [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md); its
+release before/after table says where each view is CPU- or GPU-bound. The CPU items wait for a CPU pass (the user,
+2026-12-07); the GPU items below wait for it too, since their gain is at zoom 50, which is CPU-bound now.
+
+- CPU, zoom 50: a Bevy compute-pool thread spends 24 ms of each Enhanced frame and 7.7 ms of each Classic frame on
+  the statics (release, ec10c900); with the statics off, Enhanced is GPU-bound again. Profile what that thread runs
+  first.
+- CPU, Classic at zoom 1: the frame (3.8-3.9 ms) is CPU-bound against 2.2-3.0 ms of GPU, and the night's changes made
+  it 0.05-0.1 ms longer while the GPU time fell 9-16 %. Unexplained; the row-band entities (8bb49060) and the stack
+  cache's per-frame chunk choice (6f111f5f) are the candidates.
+- CPU: batch the 40,000-50,000 client light sprites at zoom 50, one entity each today (item 6 of the profile, about
+  3.8 ms of CPU a frame in Enhanced by day). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to
+  large code.
+- GPU: smaller `SpriteInstance`s (item 5): 144 B read once per quad per pass, 236 MB a pass at zoom 50. Packing the
+  small integer fields (`layer`, `depth_class`, `flat_quad`, `hue_flags`, the shadow flags) is lossless; perhaps
+  1 ms a pass at zoom 50. The Rust struct and three shaders.
+- GPU: Classic's transparent pass at zoom 50 (item 7) could skip cards with no texel between 0 and the cutoff, but
+  BC7 decodes ghost texels with a little alpha, so it needs a per-art flag from the decoded pages.
+- GPU, changes the image: one material a land tile beyond zoom 20 (local branch `proposal/far-zoom-lod`, flips in
+  the far-zoom study). 6-8 ms of GPU at zoom 50 and no frame time while that view is CPU-bound; the zoom is to be
+  chosen with the user from the flips, and the CPU bakes skipped beyond it.
+- GPU, parked by the user (2026-12-06): KR-like's transparent pass rejected by depth (hidden-pixel option 4, branch
+  `parked/hp-art-depth-from-vertex`), held on its exact ties.
+
 ### UDDP, UDDF, Streaming, And Upload Scheduling
 
 - Keep UDDF as the single-object wrapper for standalone resources and tooling.

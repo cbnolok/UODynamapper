@@ -46,11 +46,12 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   - Shadow cards cost 0.2-0.5 ms.
   - The night adds 0.6-0.7 ms of GPU.
   - Classic's frame at zoom 1 is CPU-bound (5.2-5.7 ms against 2.9-3.7 of GPU).
-- **The best exact win is a two-line shader change:** take the art quad's corner and index from the vertex index
+- **The best exact win was a two-line shader change:** take the art quad's corner and index from the vertex index
   instead of the vertex buffer. It saves 7.3-7.8 ms of GPU at zoom 50 (frame: Classic 8.5 ms, Enhanced 6.3), and
   the captures are pixel-identical. Once the mesh drops its attributes, it also frees about 350 MB of batch meshes.
-- **Next:** draw only the on-screen rows of each far-zoom batch. It is exact, because a batch's instances are sorted
-  by row, and it takes an estimated 6 ms more at zoom 50.
+  Done, as are the far-zoom batches drawn by on-screen row bands: items 1 and 2 of the
+  [ranked optimizations](#ranked-optimizations). The items left are in docs/TODO.md, "Renderer Performance
+  Follow-Up".
 
 ## The night of 2026-12-06: before and after (release)
 
