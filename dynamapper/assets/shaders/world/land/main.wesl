@@ -26,7 +26,9 @@ import package::shaders::world::land::land_bindings::{
   land_page_atlas, land_page_lookup,
   visual_grunge_texture,
   ATLAS, scene, effects, global_light, land_light,
-  TERRAIN_SHADING_CLIENT_PER_VERTEX, TERRAIN_FLAG_BUMP_ENVIRONMENT
+  TERRAIN_SHADING_CLIENT_PER_VERTEX, TERRAIN_FLAG_BUMP_ENVIRONMENT,
+  LAND_SHADING_MODE, LAND_TEXTURE_FILTER, LAND_CC_TRANSITIONS, LAND_EC_TRANSITIONS, LAND_LINEAR_FILTERING, LAND_BLUR,
+  LAND_NORMAL_MAPS, LAND_SHARPENING, LAND_GRUNGE, LAND_CHEAP_PATH
 };
 import package::shaders::world::land::atlas::{atlas_read_meta, atlas_read_height, atlas_read_z, atlas_read_terrain_flags,
   chunk_edge_blend_factor};
@@ -398,7 +400,7 @@ struct LandVertexOutput {
 fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOutput {
   var out: LandVertexOutput;
 
-  let shading_mode: u32 = effects.shading_mode;
+  let shading_mode: u32 = LAND_SHADING_MODE;
   let normal_mode:  u32 = effects.normal_mode;
   let enable_bent:  u32 = land_light.enable_bent;
 
@@ -489,9 +491,9 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
 fn land_surface_normal(in: LandVertexOutput) -> vec3<f32> {
   // Classic lighting uses the vertex Lambert, not a fragment normal. Only
   // KR-profile shadow weathering consumes it when those controls are combined.
-  let shadow_grunge = effects.enable_grunge == 1u && effects.post_process_profile == 2u
+  let shadow_grunge = LAND_GRUNGE && effects.post_process_profile == 2u
     && clamp(effects.grunge_strength, 0.0, 1.0) > 0.0001;
-  if (effects.shading_mode == 0u && !shadow_grunge) {
+  if (LAND_SHADING_MODE == 0u && !shadow_grunge) {
     return in.world_normal;
   }
   var normal_mode = effects.normal_mode;
@@ -515,7 +517,7 @@ fn land_surface_normal(in: LandVertexOutput) -> vec3<f32> {
 // material layer. 1 when the per-pixel model shades the land. Classic's is the vertex Lambert the vertex stage leaves
 // in uv_b.x, taken here rather than in shade_land so that one value is live through the passes instead of two.
 fn land_client_shade(in: LandVertexOutput) -> f32 {
-  if (effects.shading_mode == 0u) {
+  if (LAND_SHADING_MODE == 0u) {
     return in.uv_b.x;
   }
   if (land_light.terrain_shading_model != TERRAIN_SHADING_CLIENT_PER_VERTEX) {
@@ -530,7 +532,7 @@ fn land_client_shade(in: LandVertexOutput) -> f32 {
 fn land_cheap_path(in: LandVertexOutput) -> bool {
   let adaptive = clamp(scene.adaptive_zoom_simplification, 0.0, 1.0);
   var use_cheap_path = false;
-  if (adaptive > 0.001) {
+  if (LAND_CHEAP_PATH && adaptive > 0.001) {
     let px = i32(in.position.x);
     let py = i32(in.position.y);
     var skip_expensive = false;
@@ -577,7 +579,7 @@ fn land_uv_gradients(tile: TileUniform, world_gradients: LandGradients, cc_trans
   if (cc_transitions) { uv_gradients = world_gradients; }
   // The client filter sizes its emulated mips from the footprint of every texture; a per-tile uv is the
   // fractional world position, so its derivatives are the world's.
-  if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR && tile.texture_size != 2u) {
+  if (LAND_TEXTURE_FILTER == TEXTURE_FILTER_CLIENT_BILINEAR && tile.texture_size != 2u) {
     uv_gradients = world_gradients;
   }
   return uv_gradients;
@@ -586,7 +588,7 @@ fn land_uv_gradients(tile: TileUniform, world_gradients: LandGradients, cc_trans
 // kr_grunge: the fragment's kr_land_grunge_procedural, made by compose_land once for all passes.
 fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, grime_mask: u32,
     kr_grunge: f32) -> vec3<f32> {
-  let shading_mode   = effects.shading_mode;
+  let shading_mode   = LAND_SHADING_MODE;
   let visual_profile = effects.post_process_profile;
 
   // ---- Zoom-based shader LOD: disable expensive features when zoomed out ----
@@ -594,11 +596,11 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   // zoom > 20 : disable bent normals (saves ~4 tex reads)
   let zoom = scene.render_zoom;
   var enable_gloom   = global_light.enable_gloom;
-  var enable_blur    = effects.enable_blur;
+  var enable_blur    = LAND_BLUR;
   var disable_sharpen = false;
 
   if (zoom > 10.0) {
-    enable_blur = 0u;      // skip 9-tap blur
+    enable_blur = false;   // skip 9-tap blur
     disable_sharpen = true; // skip sharpening (4 extra taps)
   }
   // Water animation: disable at high zoom where individual tiles are sub-pixel.
@@ -644,7 +646,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   // The tile's sample uv and its gradients (land_sample_uv, land_uv_gradients) are made at each use: kept in
   // variables, they were live through every base colour sample, the land pixel shader's peak of registers
   // (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves").
-  let cc_transitions = cc_transition_dry_material(tile) && (effects.terrain_transition_flags & 1u) != 0u;
+  let cc_transitions = cc_transition_dry_material(tile) && LAND_CC_TRANSITIONS;
 
 
   // ---- Zoom-adaptive cheap path ----
@@ -659,7 +661,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   if (use_ec_liquid) {
     base_albedo = sample_ec_liquid(land_page_atlas, land_page_lookup, tex_small_sampler,
       tile.texture_payload, in.world_position.xz, ec_liquid_world_uv(in.world_position.xz), in.uv, globals.time,
-      enable_water == 1u, effects.enable_linear_filtering == 1u).rgb;
+      enable_water == 1u, LAND_LINEAR_FILTERING).rgb;
     let energy = ambient_strength + diffuse_strength * water_flat_wrapped_lambert(scene.light_direction);
     base_albedo = texture_color_rgb(clamp(base_albedo * energy, vec3<f32>(0.0), vec3<f32>(1.0)));
   } else if (use_cheap_path && !cc_transitions) {
@@ -678,7 +680,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
     if (tile.texture_size == 2u) {
       let world_xz = vec2<f32>(floor(in.world_position.x), floor(in.world_position.z)) + uv_in_tile;
       base_albedo = sample_ec_material_albedo(world_xz, tile, world_gradients, 0.0);
-      if (!ordered_coverage && (effects.terrain_transition_flags & 2u) == 0u) {
+      if (!ordered_coverage && LAND_EC_TRANSITIONS) {
         base_albedo = blend_ec_terrain_transitions(
           base_albedo,
           tile,
@@ -696,12 +698,12 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
       base_albedo = sample_tile_albedo_filtered(land_sample_uv(in, uv_in_tile, tile), tile,
         land_uv_gradients(tile, world_gradients, cc_transitions));
     }
-    if (enable_blur == 1u && blur_strength > 0.001 && blur_radius > 0.0) {
+    if (enable_blur && blur_strength > 0.001 && blur_radius > 0.0) {
       let blurred = blurred_albedo(land_sample_uv(in, uv_in_tile, tile), tile, blur_radius,
         vec2<f32>(in.world_position.x, in.world_position.z), land_uv_gradients(tile, world_gradients, cc_transitions));
       base_albedo = mix(base_albedo, blurred, clamp(blur_strength, 0.0, 1.0));
     }
-    if (!disable_sharpen && effects.sharpening_amount > 0.0) {
+    if (!disable_sharpen && LAND_SHARPENING && effects.sharpening_amount > 0.0) {
       base_albedo = apply_sharpening(base_albedo, land_sample_uv(in, uv_in_tile, tile), tile, effects.sharpening_amount,
         in.world_position.xz, land_uv_gradients(tile, world_gradients, cc_transitions));
     }
@@ -742,7 +744,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   // perturbs its own colour, and a water texture's luminance draws waves, not relief. Classic shading and the
   // clients' per-vertex model scale their vertex light by `bump_light`; the per-pixel models light Nw directly.
   var bump_light = 1.0;
-  if (effects.enable_normal_maps == 1u && !use_ec_liquid && tile.is_wet == 0u && !reviewed_liquid) {
+  if (LAND_NORMAL_MAPS && !use_ec_liquid && tile.is_wet == 0u && !reviewed_liquid) {
     let bump_strength = clamp(effects.land_normal_map_strength, 0.0, 1.0);
     Nw = normalize(Nw + bump_strength * land_derived_bump_tilt(in.world_position.xz, tile, world_gradients));
     if (shading_mode == 0u || land_light.terrain_shading_model == TERRAIN_SHADING_CLIENT_PER_VERTEX) {
@@ -762,7 +764,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
       grime_mask,
     );
   }
-  if (effects.enable_grunge == 1u) {
+  if (LAND_GRUNGE) {
     let raw_ndotl = max(dot(normalize(Nw), normalize(L)), 0.0);
     let slope_shadow = clamp(1.0 - dot(normalize(Nw), vec3<f32>(0.0, 1.0, 0.0)), 0.0, 1.0);
     let grunge_shadow = clamp((1.0 - raw_ndotl) * 0.82 + slope_shadow * 0.28, 0.0, 1.0);
@@ -1003,7 +1005,7 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
   }
   // The KR profile's grunge field (UOD-Painterly's presets): two fbm of the world position, the same for every pass.
   var kr_grunge = 0.0;
-  if (effects.enable_grunge == 1u && effects.post_process_profile == 2u) {
+  if (LAND_GRUNGE && effects.post_process_profile == 2u) {
     kr_grunge = kr_land_grunge_procedural(in.world_position.xz);
   }
   // The passes: the lead, the second, then the layers first + 1 to count - 1.
@@ -1242,7 +1244,7 @@ fn fragment(in: LandVertexOutput) -> LandFragmentOutput {
 
 fn land_color(in: LandVertexOutput) -> vec4<f32> {
   // Debug mode: return a flat color immediately to isolate non-fragment bottlenecks.
-  if (effects.shading_mode == 3u) {
+  if (LAND_SHADING_MODE == 3u) {
     return vec4<f32>(0.5, 0.5, 0.5, 1.0);
   }
   // Capture the continuous world footprint before ownership/bank/LOD branches.
@@ -1267,7 +1269,7 @@ fn land_color(in: LandVertexOutput) -> vec4<f32> {
   var cache = EcTerrainCache();
   var composed = false;
   var uncached = false;
-  let ec_transitions = (effects.terrain_transition_flags & 2u) == 0u;
+  let ec_transitions = LAND_EC_TRANSITIONS;
   // A cell that never blends draws alone, no neighbour's coverage over it (coverage.wesl leaves it out of theirs).
   if (ec_transitions && tile.texture_size == 2u && !terrain_never_blends(tile)
       && ec_coverage_params(tile.texture_payload).w != 0u) {

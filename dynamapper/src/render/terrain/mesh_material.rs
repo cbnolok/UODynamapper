@@ -6,7 +6,7 @@ use bevy::{
         AsBindGroup, CompareFunction, DepthBiasState, RenderPipelineDescriptor, ShaderType,
         SpecializedMeshPipelineError,
     },
-    shader::ShaderRef,
+    shader::{ShaderDefVal, ShaderRef},
 };
 use serde::{self, Deserialize, Serialize};
 
@@ -22,6 +22,7 @@ pub type LandCustomMeshMaterial = ExtendedMaterial<StandardMaterial, LandMateria
 /// This struct defines the BindGroup layout for the land shader, mapping Rust fields
 /// to WGSL @binding indices.
 #[derive(AsBindGroup, Asset, TypePath, Clone)]
+#[bind_group_data(LandMaterialKey)]
 pub struct LandMaterialExtension {
     /// 2D Array containing all 64x64 Classic Client land textures.
     #[texture(101, dimension = "2d_array", visibility(vertex, fragment))]
@@ -102,6 +103,88 @@ pub struct LandMaterialExtension {
     pub ec_terrain_stacks: Handle<Image>,
 }
 
+/// The land controls that choose its shader's code rather than its numbers, compiled into the land pipeline as
+/// constants (land/land_bindings.wesl, "Pipeline key"): a style's pipeline holds only the code that style runs, and
+/// compiles and draws faster for it. Each is the test the shader made of its uniform field, so the image is the same;
+/// the uniforms keep every field, for the other shaders. A change to one of them makes the land draw with another
+/// pipeline, compiled once.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct LandMaterialKey {
+    shading_mode: u32,
+    texture_filter: u32,
+    terrain_transition_flags: u32,
+    linear_filtering: bool,
+    blur: bool,
+    normal_maps: bool,
+    texture_variation: bool,
+    grunge: bool,
+    /// Whether the sharpening's strength is above zero; the shader still reads the strength.
+    sharpening: bool,
+    /// Whether the zoom-adaptive cheap path may be taken (`SceneUniform::adaptive_zoom_simplification` above zero,
+    /// only under the debug override); the shader still reads how far.
+    cheap_path: bool,
+}
+
+// The shader defs of `LandMaterialKey`, the names land/land_bindings.wesl reads from Bevy's `constants` module.
+const LAND_KEY_SHADING_MODE_DEF: &str = "LAND_KEY_SHADING_MODE";
+const LAND_KEY_TEXTURE_FILTER_DEF: &str = "LAND_KEY_TEXTURE_FILTER";
+const LAND_KEY_TERRAIN_TRANSITION_FLAGS_DEF: &str = "LAND_KEY_TERRAIN_TRANSITION_FLAGS";
+const LAND_KEY_LINEAR_FILTERING_DEF: &str = "LAND_KEY_LINEAR_FILTERING";
+const LAND_KEY_BLUR_DEF: &str = "LAND_KEY_BLUR";
+const LAND_KEY_NORMAL_MAPS_DEF: &str = "LAND_KEY_NORMAL_MAPS";
+const LAND_KEY_TEXTURE_VARIATION_DEF: &str = "LAND_KEY_TEXTURE_VARIATION";
+const LAND_KEY_GRUNGE_DEF: &str = "LAND_KEY_GRUNGE";
+const LAND_KEY_SHARPENING_DEF: &str = "LAND_KEY_SHARPENING";
+const LAND_KEY_CHEAP_PATH_DEF: &str = "LAND_KEY_CHEAP_PATH";
+/// How many shader defs `LandMaterialKey` makes.
+const LAND_KEY_SHADER_DEF_COUNT: usize = 10;
+/// A `LandEffectsUniform` toggle's on value, as the land shader tested it.
+const LAND_EFFECT_ON: u32 = 1;
+
+impl LandMaterialKey {
+    /// The key of the land drawn with `effects`, the zoom-adaptive cheap path off: the key of a render style.
+    pub fn from_effects(effects: &LandEffectsUniform) -> Self {
+        Self {
+            shading_mode: effects.shading_mode,
+            texture_filter: effects.texture_filter,
+            terrain_transition_flags: effects.terrain_transition_flags,
+            linear_filtering: effects.enable_linear_filtering == LAND_EFFECT_ON,
+            blur: effects.enable_blur == LAND_EFFECT_ON,
+            normal_maps: effects.enable_normal_maps == LAND_EFFECT_ON,
+            texture_variation: effects.land_texture_variation != 0,
+            grunge: effects.enable_grunge == LAND_EFFECT_ON,
+            sharpening: effects.sharpening_amount > 0.0,
+            cheap_path: false,
+        }
+    }
+
+    /// The key as the shader defs that compile it in.
+    pub fn shader_defs(self) -> [ShaderDefVal; LAND_KEY_SHADER_DEF_COUNT] {
+        let def = |name: &'static str, value: u32| ShaderDefVal::UInt(name.into(), value);
+        [
+            def(LAND_KEY_SHADING_MODE_DEF, self.shading_mode),
+            def(LAND_KEY_TEXTURE_FILTER_DEF, self.texture_filter),
+            def(LAND_KEY_TERRAIN_TRANSITION_FLAGS_DEF, self.terrain_transition_flags),
+            def(LAND_KEY_LINEAR_FILTERING_DEF, self.linear_filtering.into()),
+            def(LAND_KEY_BLUR_DEF, self.blur.into()),
+            def(LAND_KEY_NORMAL_MAPS_DEF, self.normal_maps.into()),
+            def(LAND_KEY_TEXTURE_VARIATION_DEF, self.texture_variation.into()),
+            def(LAND_KEY_GRUNGE_DEF, self.grunge.into()),
+            def(LAND_KEY_SHARPENING_DEF, self.sharpening.into()),
+            def(LAND_KEY_CHEAP_PATH_DEF, self.cheap_path.into()),
+        ]
+    }
+}
+
+impl From<&LandMaterialExtension> for LandMaterialKey {
+    fn from(material: &LandMaterialExtension) -> Self {
+        Self {
+            cheap_path: material.scene_uniform.adaptive_zoom_simplification > 0.0,
+            ..Self::from_effects(&material.effects_uniform)
+        }
+    }
+}
+
 impl MaterialExtension for LandMaterialExtension {
     fn vertex_shader() -> ShaderRef {
         "shaders/world/land/main.wesl".into()
@@ -124,17 +207,24 @@ impl MaterialExtension for LandMaterialExtension {
     /// depth, passes only strictly nearer: a land fragment at exactly a static's depth leaves the static, as it did
     /// when the land drew first. The veil and its backdrop, blended copies of the land's material, keep the default
     /// test: the veil draws at the land's own depth.
+    ///
+    /// Both stages compile in the material's `LandMaterialKey`.
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
             depth_stencil.bias = DepthBiasState::default();
             if depth_stencil.depth_write_enabled == Some(true) {
                 depth_stencil.depth_compare = Some(CompareFunction::Greater);
             }
+        }
+        let defs = key.bind_group_data.shader_defs();
+        descriptor.vertex.shader_defs.extend(defs.iter().cloned());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.extend(defs);
         }
         Ok(())
     }

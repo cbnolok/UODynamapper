@@ -83,6 +83,27 @@ struct LandTextureVariationUniform {
 };
 
 // ============================================================================
+// Pipeline key (LandMaterialKey in mesh_material.rs): the controls that choose the land's code, compiled into its
+// pipeline as Bevy's `constants` module, so a style's pipeline holds only what it runs. Each is the test the land
+// made of its uniform field, made once on the CPU; the uniforms keep the fields, for the other shaders.
+// ============================================================================
+
+const LAND_SHADING_MODE: u32 = constants::LAND_KEY_SHADING_MODE;
+const LAND_TEXTURE_FILTER: u32 = constants::LAND_KEY_TEXTURE_FILTER;
+// effects.terrain_transition_flags: bit 0 enables CC transitions, bit 1 disables EC transitions.
+const LAND_TERRAIN_TRANSITION_FLAGS: u32 = constants::LAND_KEY_TERRAIN_TRANSITION_FLAGS;
+const LAND_CC_TRANSITIONS: bool = (LAND_TERRAIN_TRANSITION_FLAGS & 1u) != 0u;
+const LAND_EC_TRANSITIONS: bool = (LAND_TERRAIN_TRANSITION_FLAGS & 2u) == 0u;
+const LAND_LINEAR_FILTERING: bool = constants::LAND_KEY_LINEAR_FILTERING != 0;
+const LAND_BLUR: bool = constants::LAND_KEY_BLUR != 0;
+const LAND_NORMAL_MAPS: bool = constants::LAND_KEY_NORMAL_MAPS != 0;
+const LAND_TEXTURE_VARIATION: bool = constants::LAND_KEY_TEXTURE_VARIATION != 0;
+const LAND_GRUNGE: bool = constants::LAND_KEY_GRUNGE != 0;
+// The two whose strength stays a uniform: on when it is above zero, and the shader still tests it.
+const LAND_SHARPENING: bool = constants::LAND_KEY_SHARPENING != 0;
+const LAND_CHEAP_PATH: bool = constants::LAND_KEY_CHEAP_PATH != 0;
+
+// ============================================================================
 // GPU resource bindings (group 3, matching Rust #[uniform(10X)] indices)
 // ============================================================================
 

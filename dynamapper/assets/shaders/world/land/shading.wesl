@@ -1,6 +1,6 @@
 // ============================================================================
 // land::shading — The three terrain shading models, selectable at runtime
-//                 via effects.shading_mode.
+//                 by the land key's LAND_SHADING_MODE (land_bindings.wesl).
 //
 //  Mode 0: "2D Classic"   — Gouraud/vertex; faithful brightness model.
 //  Mode 1: "Enhanced 2D"  — per-fragment; subtle diffuse tint, fill, rim.

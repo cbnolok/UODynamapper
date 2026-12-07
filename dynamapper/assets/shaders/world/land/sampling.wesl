@@ -29,7 +29,8 @@
 
 
 import package::shaders::world::common_bindings::{LandEffectsUniform};
-import package::shaders::world::land::land_bindings::{TileUniform, tex_small, tex_big, land_page_atlas, land_page_lookup, LAND_PAGE_LOOKUP_TILE_CAPACITY, LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, tex_small_sampler, effects, scene, classic_land_art_atlas, classic_land_art_lookup, texture_variation, LAND_TEXTURE_VARIATION_MATERIAL_CAPACITY};
+import package::shaders::world::land::land_bindings::{TileUniform, tex_small, tex_big, land_page_atlas, land_page_lookup, LAND_PAGE_LOOKUP_TILE_CAPACITY, LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, tex_small_sampler, scene, classic_land_art_atlas, classic_land_art_lookup, texture_variation, LAND_TEXTURE_VARIATION_MATERIAL_CAPACITY,
+  LAND_LINEAR_FILTERING, LAND_TEXTURE_FILTER, LAND_TEXTURE_VARIATION, LAND_CC_TRANSITIONS};
 import package::shaders::world::pixel_art_filters::{pixel_art_uv_iq, pixel_art_uv_iq_grad};
 import package::shaders::world::client_filter::{client_filtered_rect_sampled, TEXTURE_FILTER_CLIENT_BILINEAR};
 import package::shaders::world::texture_data::texture_color_rgb;
@@ -126,9 +127,9 @@ fn ec_slot_world_uv(world_xz: vec2<f32>, slot: LandLookupSlot) -> vec2<f32> {
 fn sample_ec_lookup_slot_rgba(uv: vec2<f32>, slot: LandLookupSlot, world: LandGradients) -> vec4<f32> {
   let layer: i32 = i32(slot.texture_layer);
   let tile_dims = max(vec2<f32>(slot.texture_extent), vec2<f32>(1.0));
-  let use_linear = effects.enable_linear_filtering == 1u;
+  let use_linear = LAND_LINEAR_FILTERING;
 
-  if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
+  if (LAND_TEXTURE_FILTER == TEXTURE_FILTER_CLIENT_BILINEAR) {
     // The page textures repeat across the world, so the client's taps wrap within the slot.
     let tile_w = max(f32(slot.texture_extent.x), 1.0);
     let stretch = select(tile_w / CC_TILE_PX, slot.texture_stretch, slot.texture_stretch > 0.0);
@@ -278,7 +279,7 @@ fn land_texture_variation_bits(material_id: u32) -> u32 {
 // material the list names. The zoom and the flag come first, so that a plain view reads no lookup.
 fn land_texture_variation(tile: TileUniform) -> LandVariation {
   var variation = LandVariation(0.0, false);
-  if (effects.land_texture_variation == 0u || tile.texture_size != LAND_SOURCE_EC_ATLAS) {
+  if (!LAND_TEXTURE_VARIATION || tile.texture_size != LAND_SOURCE_EC_ATLAS) {
     return variation;
   }
   let fade = 1.0 - smoothstep(LAND_VARIATION_FADE_START_ZOOM, LAND_VARIATION_FADE_END_ZOOM, scene.render_zoom);
@@ -520,7 +521,7 @@ fn sample_ec_bump_environment(payload: u32, world_xz: vec2<f32>, reflection_uv: 
   if (!bump.present) {
     return vec3<f32>(0.0);
   }
-  let linear = effects.enable_linear_filtering == 1u;
+  let linear = LAND_LINEAR_FILTERING;
   let bump_uv = ec_liquid_texture_uv(ec_liquid_world_uv(world_xz), bump.stretch, vec2<f32>(0.0));
   let bump_texel = ec_liquid_sample(land_page_atlas, tex_small_sampler, bump, bump_uv, linear, true);
   let environment_uv = ec_liquid_texture_uv(reflection_uv, environment.stretch, vec2<f32>(0.0))
@@ -569,7 +570,7 @@ fn sample_classic_land_art(world_cell_uv: vec2<f32>, tile_payload: u32) -> vec3<
   let art_uv = classic_flat_art_uv_from_world_cell_uv(world_cell_uv);
   let layer = i32(slot.layer);
 
-  if (effects.enable_linear_filtering == 1u) {
+  if (LAND_LINEAR_FILTERING) {
     let seam_uv = pixel_art_uv_iq(art_uv, tile_dims);
     let local_px = clamp(seam_uv * tile_dims, vec2<f32>(0.5), tile_dims - vec2<f32>(0.5));
     let atlas_uv = local_px / atlas_dims;
@@ -611,7 +612,7 @@ fn missing_texture_pattern(uv: vec2<f32>) -> vec3<f32> {
 // main.wesl).
 fn sample_tile_albedo(uv: vec2<f32>, tile: TileUniform, gradients: LandGradients) -> vec3<f32> {
   let layer: i32 = i32(tile.texture_layer);
-  let use_linear = effects.enable_linear_filtering == 1u;
+  let use_linear = LAND_LINEAR_FILTERING;
 
   var albedo: vec3<f32>;
   if (tile.texture_size == LAND_SOURCE_MISSING) {
@@ -672,14 +673,14 @@ fn sample_tile_albedo(uv: vec2<f32>, tile: TileUniform, gradients: LandGradients
   return albedo;
 }
 
-// A tile's own texture under the selected texture filter (`effects.texture_filter`): the KR client's filter, or
+// A tile's own texture under the selected texture filter (`LAND_TEXTURE_FILTER`): the KR client's filter, or
 // the pixel-art sample_tile_albedo. Only the tile's own texture, the EC material layers and their transition
 // neighbours take the client filter. Blur and sharpening taps, the adaptive cheap path and the CC transitions
 // keep sample_tile_albedo: every land sample inlines its filter, and the client's on all of them made the land
 // shader twice as slow to compile.
 fn sample_tile_albedo_filtered(uv: vec2<f32>, tile: TileUniform, gradients: LandGradients) -> vec3<f32> {
   if (tile.texture_size != LAND_SOURCE_MISSING && tile.texture_size != LAND_SOURCE_CLASSIC_ART
-      && tile.texture_size != LAND_SOURCE_NODRAW && effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
+      && tile.texture_size != LAND_SOURCE_NODRAW && LAND_TEXTURE_FILTER == TEXTURE_FILTER_CLIENT_BILINEAR) {
     return sample_tile_albedo_client(uv, tile, gradients);
   }
   return sample_tile_albedo(uv, tile, gradients);
@@ -688,7 +689,7 @@ fn sample_tile_albedo_filtered(uv: vec2<f32>, tile: TileUniform, gradients: Land
 // As sample_tile_albedo_filtered, for an EC material's base texture, which is always on the EC page atlas:
 // one client branch instead of three.
 fn sample_ec_tile_albedo(uv: vec2<f32>, tile: TileUniform, gradients: LandGradients) -> vec3<f32> {
-  if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
+  if (LAND_TEXTURE_FILTER == TEXTURE_FILTER_CLIENT_BILINEAR) {
     return sample_page_tile_albedo_client(uv, tile, gradients);
   }
   return sample_tile_albedo(uv, tile, gradients);
@@ -728,7 +729,7 @@ fn sample_tile_albedo_client(uv: vec2<f32>, tile: TileUniform, gradients: LandGr
 // NOTE: the WGSL signature is textureSampleGrad(tex, sampler, uv, layer, ddx, ddy).
 fn sample_tile_albedo_grad(uv: vec2<f32>, tile: TileUniform, ddx_uv: vec2<f32>, ddy_uv: vec2<f32>) -> vec3<f32> {
   let layer: i32 = i32(tile.texture_layer);
-  let use_linear = effects.enable_linear_filtering == 1u;
+  let use_linear = LAND_LINEAR_FILTERING;
 
   var albedo: vec3<f32>;
   if (tile.texture_size == LAND_SOURCE_MISSING) {
@@ -743,7 +744,7 @@ fn sample_tile_albedo_grad(uv: vec2<f32>, tile: TileUniform, ddx_uv: vec2<f32>, 
       let atlas_dims = vec2<f32>(textureDimensions(land_page_atlas));
       var seam_uv: vec2<f32>;
       if (tile.texture_size == 2u || (tile.texture_size == 4u && tile.is_wet == 0u
-          && (tile.terrain_flags & 4u) == 0u && (effects.terrain_transition_flags & 1u) != 0u)) {
+          && (tile.terrain_flags & 4u) == 0u && LAND_CC_TRANSITIONS)) {
         seam_uv = pixel_art_uv_iq_grad(uv, tile_dims, ddx_uv, ddy_uv);
       } else {
         seam_uv = pixel_art_uv_iq(uv, tile_dims);

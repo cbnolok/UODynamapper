@@ -2171,6 +2171,8 @@ fn fragment() -> @location(0) vec4<f32> {
                 "shaders/test/land_sampling_root.wesl",
             ),
         );
-        shader_cache.get(0, root_id, &[]).unwrap();
+        // The land modules read the pipeline key, which the land material compiles in (mesh_material.rs).
+        let key = crate::render::terrain::mesh_material::LandMaterialKey::from_effects(&Default::default());
+        shader_cache.get(0, root_id, &key.shader_defs()).unwrap();
     }
 }
