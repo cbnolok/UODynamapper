@@ -315,7 +315,7 @@ guards = """Britain's half-timbered upper floors at 1496,1628, zoomed in, Enhanc
 tops cover the walls' posts and beams. The Enhanced wall tops overhang their cell's far edges, and since ClassicUO's \
 draw order (fc8c31db) the nearer row's wall drew over the roof of the farther row there: brown dashes of timber along \
 the roof tiles' edges, in every camera and zoom (art/depth.wesl wall_cap_row_shift, WALL_CAP_OVERHANG_CELLS, \
-2026-12-07)."""
+6faecabb)."""
 tier = "quick"
 tags = ["draw-order", "roofs", "britain"]
 map = 1
@@ -451,7 +451,7 @@ guards = """The bay south of Britain at 1450,1831, at zoom 4, the first coarser 
 meets the terrain's sea without a seam. The coarser meshes interpolate the land's heights inside their quads, so where \
 the step down to the seabed ran inside one, the seabed's cell showed through the terrain's sea: chevrons along the \
 shore every quad, dotted lines when zoomed out further, in every style (land/main.wesl land_full_detail_point, \
-2026-12-07)."""
+2e02fd30)."""
 tier = "quick"
 tags = ["water", "terrain", "britain", "zoom"]
 map = 1
