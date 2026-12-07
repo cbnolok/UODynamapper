@@ -355,17 +355,132 @@ acid-pools captures in KR-like and UOD-Painterly over Classic land (cc/cc, ec/cc
 layout above: 0.013 to 0.016 % of the pixels, 21 to 29 over the threshold, at most 32 and 11 levels, on the tile seams'
 derivative quads.
 
-**What is left.** 8 waves need a demand of at most 122, and the committed shader without blur, sharpening, the EC
+**What was left then.** 8 waves need a demand of at most 122, and the committed shader without blur, sharpening, the EC
 neighbours, the CC transitions and the texture variation still asks 131 (table above): only taking large features out
 of the one pipeline would reach it. Re-reading the fragment's own tile in the loop as well brings the demand to 144,
 inside the same 168 VGPRs, for an atlas read per pass; it was not taken. The SGPR spills are wave64 lane masks and
-cost no waves.
+cost no waves. (The next section reaches 8 waves with every feature kept: the tile read again, and the other values
+the loop carried taken out of it.)
 
 Keep the functions the pass loop inlines (`shade_land` and everything it calls) returning once, at their end, when the
 return sits inside a nested block with code after it, and keep the pass loop free of per-pass values made before it.
 To check a change: in the fragment shader's final NIR (`RADV_DEBUG=shaders,nocache`), count each loop's header phis
 whose entry value is an `undefined` (dev's pass loops held 107 and 94, now 1 each); ACO's print after it, with
 `ACO_DEBUG=liveinfo`, gives each block's demand and live-in values.
+
+## The land pipeline at 8 waves
+
+Re-measured at dev f249eccb (2026-12-07; the probe and the GPU as above), the land pixel shader had 80,497
+instructions, 168 VGPRs for a demand of 151 (6 waves), 0 VGPRs and 121 SGPRs spilled, 44,032 bytes of scratch and
+418 KB of code. Its peak was the cached copy's pass loop again, but what ACO kept live there was no longer junk: values
+the loop carried through every pass, and through the inlined loops inside it (the EC neighbours, the texture
+variation's taps, the blur kernel), without needing them there. Each change below takes one group of them out. None
+changes the arithmetic, so the image is the same (harness below), and none adds a pipeline, a shader def, a variant or
+a call site.
+
+| land pixel shader (each row adds to the one above) | demand | VGPRs | waves | spilled SGPRs | instructions | code | scratch |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| dev f249eccb | 151 | 168 | 6 | 121 | 80,497 | 418 KB | 44,032 |
+| the blur kernel's taps summed as sampled (1) | 151 | 168 | 6 | 120 | 84,603 | 438 KB | 44,032 |
+| the EC terrain stack passed by pointer | 151 | 168 | 6 | 120 | 84,245 | 437 KB | 22,016 |
+| each pass reads its tile; a neighbour that does not blend black | 138 | 168 | 6 | 120 | 84,154 | 437 KB | 22,016 |
+| the sample uv made at each use; the depth before the colour | 131 | 168 | 6 | 136 | 84,185 | 437 KB | 22,016 |
+| the cheap path a flag, Classic's vertex light the client shade, the cache packed | 124 | 128 | 8 | 145 | 84,202 | 437 KB | 22,016 |
+| the plain tap's uv and the neighbours' world point made in their loops (committed) | 121 | 128 | 8 | 145 | 84,208 | 437 KB | 22,016 |
+| committed, but the blur kernel summed at its end as before | 132 | 168 | 6 | 145 | 79,806 | 414 KB | 22,016 |
+
+(1) Rows 2 to 6 also summed sharpening's four neighbours and the client filter's four box taps as sampled. Taking
+both back out changed the demand by nothing and the instructions by 8, so only the blur kernel's sum is committed.
+
+What each change takes out of the loop:
+
+- **The blur kernel.** With the other values gone, the nine colours of `blurred_albedo_kernel` (27 VGPRs, all live at
+  the old weighted sum) were the peak again: without the sum as sampled the committed shader asks 132 (last row). The
+  sum keeps the old expression's order. It costs 4,400 instructions and 220 branches of code (the nine calls' source
+  branches no longer merge, above), on UOD-Painterly's path alone.
+- **The EC terrain stack.** `compose_land` took the uncached reconstruction's `EcTerrainStack` by value: a second
+  344-byte copy per lane in scratch. `ec_terrain_stack_uncached` fills the caller's stack through a pointer, and
+  `compose_land` reads it through one: 22,016 bytes of scratch instead of 44,032. The registers do not change. The
+  stack belongs to `compose_land_uncached`, the uncached call's own function, because a function's variables are
+  zero-initialized at its entry (naga's SPIR-V, inlined as it is): declared in `land_color`, the stack's zeros were 22
+  scratch stores for every pixel of every style, and frames were up to 90 % slower (Classic the most) at the same
+  waves. Inlined on the uncached path, only the fragments the cache misses write them, as at dev.
+- **The pass tile.** The lead and the second pass took `tile`, the fragment's own `TileUniform`, so its fields were
+  live through the loop. Each such pass reads the atlas at its source cell (the fragment's or the bank's), one atlas
+  read more per pass (the 144 row of the section above). `ec_transition_neighbor_color` returned the tile's own colour
+  with weight 0 for a neighbour that does not blend, which kept that colour live through the neighbour loop; it returns
+  black, and the blend adds colour times weight, so the sums are the same.
+- **The sample uv.** `shade_land` made the tile's sample uv and its gradients before the cheap path's test and kept
+  them through every base-colour sample, blur and sharpening; `land_sample_uv` and `land_uv_gradients` make them at
+  each use. The fragment writes its depth before its colour, so one value is live through `land_color` instead of the
+  cell, the average z and the position it is made of.
+- **Per-fragment values.** The cheap path's choice of pixels (`land_cheap_path`) is made once per fragment from the
+  pixel position and passed to `shade_land` as a flag. Classic's vertex Lambert (`uv_b.x`) comes in as `client_shade`,
+  which was 1 and unread in Classic, so one value is live through the passes instead of two. The EC terrain cache's
+  location (the header texel, the stack texture's slot and the owning cell's corner) is packed into one `u32`
+  (`EcTerrainCache.location`): x is at most 31 * 35, y below 32, the slot below 16 (`ec_terrain_cache` checks it) and
+  the corner below 4.
+- **The tap loops.** The EC material sample took the plain tiling's uv as a parameter, live through its tap loop; the
+  plain tap now makes it from its own point, which is the fragment's, so the value is the same (the adaptive cheap path
+  passes its quantization's cells, and the plain tap quantizes as before). The neighbour loop makes the fragment's
+  world point from its cell and uv instead of carrying it.
+
+ACO gave 128 VGPRs to a liveinfo peak of 125 (the sixth row), so the step to 8 waves lies a little above the 122 of the
+section above; the committed shader's peak is 122 (one block; the next is 119), so a small change can cost the waves
+again. The probe's compile is no slower: 6.5 to 7.2 s in the last runs, against 7.8 s at dev (one run each).
+
+Frame times (frame_benchmark.py at 1900 x 1000, orthographic, zoom 0.5; one dev binary with the shaders of each tree;
+the median of 3 alternating launches, 1 for Classic; ms):
+
+| style | city-britain | dagger-isle-snow | land-mountains |
+|---|---|---|---|
+| Classic | 5.20 → 5.19 (-0.2 %) | 4.89 → 4.85 (-0.7 %) | 4.65 → 4.56 (-1.8 %) |
+| Enhanced | 6.64 → 5.91 (-11.0 %) | 8.72 → 6.83 (-21.7 %) | 9.29 → 7.11 (-23.4 %) |
+| KR-like | 11.03 → 10.23 (-7.2 %) | 8.81 → 7.23 (-18.0 %) | 9.74 → 7.80 (-20.0 %) |
+| UOD-Painterly | 15.46 → 15.19 (-1.7 %) | 14.41 → 14.45 (+0.3 %) | 18.26 → 16.72 (-8.4 %) |
+
+At trammel-overview (map 1 at 2550, 2025, z 0, zoom 50; one launch per style), Classic went from 32.04 to 31.62 ms,
+Enhanced from 65.23 to 47.22, KR-like from 64.68 to 47.86 and UOD-Painterly from 65.40 to 51.47. Those runs are
+rougher: every one had 13 to 16 frames over 100 ms, and the GPU was busy 80 to 91 % of the time.
+
+The harness against dev f249eccb, with the same binary and the shaders from each tree (the committed `--tree`): the
+quick tier, 104 captures identical, 23 within and 0 changed, all within 1 level but for
+britain-perspective-zoom-20-draw-order's UOD-Painterly night (6 levels, a capture the harness marks unstable). The full
+tier ran on the shader before the stack's move into `compose_land_uncached`, which changes no arithmetic: 658
+identical, 105 within, 5 changed. Four of the changed are acid-pools in KR-like and UOD-Painterly over Classic land
+(32 and 40 levels on 0.02 % of the pixels), known from the earlier work: quads across a tile seam, whose derivatives
+the shader's order changes. The fifth, mobiles-ter-mur-dragon-behind-tall-building's UOD-Painterly ec/ec (40 levels
+on 20 pixels along a wall's edge), recaptured within 1 level of the baseline with both dev and the committed shader.
+The within are at most 2 levels, but for the night captures of Britain's perspective draw-order and lit-city
+fixtures, 3 to 12 levels on a few pixels, by which dev's own runs differ: recaptured, zoom 10's night differs from
+the baseline by 10, 7, 7 and 12 levels with dev as with the committed shader.
+
+**What is left.**
+
+- **The margin.** The committed shader's peak is 122 in one block: the client filter's sampled tap in the EC material
+  sample of the neighbour loop, inside the cached copy's pass loop (the next block peaks at 119). Live there are the
+  pass tile's merged fields (13), the neighbour's tile, the tap's and the variation frame's values and the
+  fragment's cell. A value added to what the pass loop or the neighbour loop carries can take the
+  shader back to 6 waves; the probe's `waves` shows it before a frame time does.
+- **The blur sum's code.** It adds 4,400 instructions and 220 branches (5 %), which only UOD-Painterly runs: summing as
+  it samples keeps the nine calls' source branches apart. A form that sums early and still lets them merge is left
+  to try.
+- **SGPR spills** went from 121 to 145. ACO spills them to VGPR lanes, not to memory.
+- **Scratch.** The 22,016 bytes are the uncached stack, which only fragments the cache misses write.
+- **10 waves** needs at most 96 VGPRs, 25 fewer than the demand now. Within one pipeline for the four styles, no
+  further group of carried values that large was found; a shader specialized for Classic or Enhanced reaches it, one for KR-like or UOD-Painterly does
+  not. Measured for
+  comparison and not committed (it would be four variants), in a copy of the shaders whose style toggles were
+  replaced by each style's afternoon preset as constants, so the compilers fold the other styles' code away:
+
+| land pixel shader specialized for | demand | VGPRs | waves | spilled SGPRs | instructions | code |
+|---|---:|---:|---:|---:|---:|---:|
+| Classic | 69 | 72 | 14 | 43 | 27,540 | 141 KB |
+| Enhanced | 87 | 96 | 10 | 77 | 26,944 | 139 KB |
+| KR-like | 111 | 128 | 8 | 74 | 42,343 | 218 KB |
+| UOD-Painterly | 113 | 128 | 8 | 143 | 52,937 | 273 KB |
+
+Their frame times are not measured yet: the shared GPU left no time for it.
 
 ## What the cold start compiles now
 
