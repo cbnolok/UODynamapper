@@ -107,7 +107,7 @@ pub struct LandMaterialExtension {
 /// constants (land/land_bindings.wesl, "Pipeline key"): a style's pipeline holds only the code that style runs, and
 /// compiles and draws faster for it. Each is the test the shader made of its uniform field, so the image is the same;
 /// the uniforms keep every field, for the other shaders. A change to one of them makes the land draw with another
-/// pipeline, compiled once.
+/// pipeline, compiled once (terrain/style_pipelines.rs compiles the other styles' ahead).
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct LandMaterialKey {
     shading_mode: u32,

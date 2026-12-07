@@ -4,6 +4,7 @@ pub mod coverage;
 pub mod draw_mesh;
 pub mod mesh_material;
 pub mod setup_base_mesh;
+pub mod style_pipelines;
 
 use crate::app::system_sets::*;
 use crate::prelude::*;
@@ -467,6 +468,7 @@ use std::time::Duration;
 impl Plugin for DrawLandChunkMeshPlugin {
     fn build(&self, app: &mut App) {
         crate::render::picking::terrain_cursor::install(app);
+        style_pipelines::install(app);
         app.init_resource::<draw_mesh::LandMeshScratch>()
             .init_resource::<LandUploadBudget>()
             .init_resource::<LandUploadTelemetry>()

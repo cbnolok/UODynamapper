@@ -26,6 +26,7 @@ use crate::{
         },
         postprocess::fog_pass::FOG_MIN_SCALE_TILES,
         view::camera::UiCameraResource,
+        terrain::style_pipelines::RenderStyleLandKeys,
     },
     impl_tracked_plugin,
     prelude::*,
@@ -57,7 +58,9 @@ impl Plugin for ShadingUiPlugin {
             .add_observer(sys_shader_ui_toggle)
             .add_systems(EguiPrimaryContextPass, shading_ui_system)
             // Push "dirty" values into GPU materials
-            .add_systems(Update, crate::render::terrain::sys_push_land_uniforms_if_dirty);
+            // The keys after the push, which brings the transition flags in line; an export draws one style.
+            .add_systems(Update, (crate::render::terrain::sys_push_land_uniforms_if_dirty,
+                sys_publish_render_style_land_keys.run_if(not(resource_exists::<crate::export::ExportJob>))).chain());
     }
 }
 
@@ -323,6 +326,26 @@ pub(crate) fn store_active_and_apply_render_preset(
 ) {
     store_active_preset(presets, u);
     apply_render_preset(u, presets, style, period);
+}
+
+/// Publish the land's pipeline key in each render style but the active one, at the active time of day, as a switch
+/// would load it (`apply_render_preset`), for the land to compile those pipelines ahead (terrain/style_pipelines.rs).
+fn sys_publish_render_style_land_keys(
+    u: Res<UniformState>,
+    presets: Res<LandShaderModePresets>,
+    mut keys: ResMut<RenderStyleLandKeys>,
+) {
+    if !u.is_changed() && !presets.is_changed() {
+        return;
+    }
+    let active = active_render_style(&u);
+    let period = ShaderPresetPeriod::from_active_key(&u.active_preset);
+    let others = RENDER_STYLE_PRESETS.into_iter().filter(|&style| style != active).map(|style| {
+        let mut switched = u.clone();
+        apply_render_preset(&mut switched, &presets, style, period);
+        LandMaterialKey::from_effects(&switched.effects)
+    });
+    keys.set_if_neq(RenderStyleLandKeys(others.collect()));
 }
 
 /// Switch to the preset of a style's preset group and a time of day by name, as the Render Style and Time of Day
