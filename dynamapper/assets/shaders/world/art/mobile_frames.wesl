@@ -14,7 +14,7 @@
 
 import package::shaders::world::art::art_bindings::{FrameCrossfade, MobileFrameFilter};
 import package::shaders::world::art::mobile_edges::{mobile_alpha_contrast, mobile_alpha_contrast_alphas};
-import package::shaders::world::client_filter::{client_mip_box, client_premultiplied, client_tap_texels,
+import package::shaders::world::client_filter::{client_sprite_mip_box, client_premultiplied, client_tap_texels,
     client_straight, CLIENT_FILTER_BOX_TAP_WEIGHT};
 import package::shaders::world::srgb::{encode_srgb, decode_srgb};
 
@@ -95,7 +95,7 @@ fn mobile_frame_bilinear(atlas: texture_2d_array<f32>, layer: i32, origin: vec2<
 fn mobile_frame_client_filtered(atlas: texture_2d_array<f32>, layer: i32, origin: vec2<i32>, extent: vec2<i32>,
     frame_min: vec2<i32>, frame_max: vec2<i32>, px: vec2<f32>, dx_texels: vec2<f32>, dy_texels: vec2<f32>,
     client_view_scale: f32) -> vec4<f32> {
-    let box = client_mip_box(dx_texels, dy_texels, client_view_scale);
+    let box = client_sprite_mip_box(dx_texels, dy_texels, client_view_scale);
     if (!box.enabled) {
         return client_straight(mobile_frame_bilinear(atlas, layer, origin, extent, frame_min, frame_max, px));
     }

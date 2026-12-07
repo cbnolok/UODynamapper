@@ -46,7 +46,8 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   - 58 % of the triangles are off screen. They belong to the 1024-tile super-chunks that straddle the view.
 - **Elsewhere:**
   - KR-like's art with the client filter cost 4.3 + 3.8 ms at zoom 1, against Enhanced's 1.5 + 0.65; most of it
-    was the filter's wrap, now cheaper (item 4).
+    was the filter's wrap, now cheaper (item 4). Its mip box is gone where the art spans under two texels a pixel,
+    0.6 ms off the city for 0.04 % of its pixels (item 4).
   - UOD-Painterly's fog costs 1.5 ms.
   - Shadow cards cost 0.2-0.5 ms.
   - The night adds 0.6-0.7 ms of GPU.
@@ -338,7 +339,42 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
        five KR-like captures (`hp_identity.py`). Holding the window takes 32 more registers (16 → 10 waves) and it is
        slower in every view. The taps as a loop (`pairloop`, above) was slower too.
      - Cheaper boxes change the image: a separable weighting of that 3 x 3 window (the same weights, summed in
-       another order), or no box where the art has under two texels a pixel. Both are the user's call; not tried.
+       another order), or no box where the art has under two texels a pixel. The user approved trying both.
+   - **The cheaper box** (2026-12-07, dev 6337a0cb): **a sprite keeps the client's one bilinear tap until a pixel
+     spans two texels** (`client_sprite_mip_box`, `CLIENT_FILTER_MIN_SPRITE_BOX_FOOTPRINT_TEXELS`), for the art, the
+     ground, the KR client shadow and the mobiles' frames. Short of two texels the box spans a quarter to three
+     quarters of a texel; one tap there is the client's own filter. The land keeps its box (its taps go through a
+     bilinear sampler). KR-like, GPU ms of all passes, medians of 3 alternating launches a tree, 1900 x 1000
+     orthographic; RADV pixel shaders as above (a statistics launch of each tree at city-britain); pixels changed
+     by more than 2 levels against dev (max) in captures of each view:
+
+     | tree | art | ground | KR client shadow | city | mountains | zoom 4.9 | night city |
+     |---|---|---|---|---:|---:|---:|---:|
+     | dev | 11,744 / 64 / 16 | 8,469 / 56 / 18 | 9,521 / 64 / 16 | 8.62 | 7.99 | 15.68 | 9.05 |
+     | no box under two texels (implemented) | 11,748 / 64 / 16 | 8,471 / 56 / 18 | 9,530 / 64 / 16 | -0.56 | -0.22 | -0.05 | -0.66 |
+     | pixels changed | | | | 0.039 % (15) | 0.045 % (29) | 0 (1) | 0.026 % (12) |
+     | separable 3 x 3 window (rejected) | 11,176 / 64 / 16 | 8,001 / 56 / 18 | 8,989 / 64 / 16 | -0.56 | -0.09 | +0.86 | -0.42 |
+     | pixels changed | | | | 14.8 % (57) | 0.000 % (2) | 28.0 % (174) | 12.0 % (52) |
+
+     - Frames: the city 8.80 → 8.47 ms, the night city 13.04 → 11.89, zoom 4.9 unchanged (16.10 against 16.16).
+     - **No box under two texels**: its gain is a branch, not fewer instructions. At zoom 1 about half the art's
+       pixels skip the box (`boxviz`'s 53 %), so it takes about 40 % of `nobox`'s gain off the city, changing 0.039 %
+       of its pixels by more than 2 levels where `nobox` changes 14.8 % by more than 4. Zoom 4.9's art spans 2.5
+       texels a pixel and more, so that view keeps every box and every pixel. The pixels over 2 levels are scattered
+       along the art's edges (the walls' crenellations, a door, flowers), where the box reached a transparent texel.
+     - **The separable window, rejected.** Each screen axis's two taps become three texels a texel axis, weighted
+       separably: 9 loads instead of 16, for the same registers. It is exact only where the derivatives follow the
+       texel axes and the taps lie within a texel of each other. The ground's world-space texture coordinates turn
+       its derivatives 45 degrees in texel space, so its four taps form a diamond that no separable window holds:
+       the roofs and the paving change at the city. At zoom 4.9 the taps lie two texels apart and more, the window
+       merges their inner texels into the centre one, and 28 % of the view changes. It saves no more than the branch
+       at the city and is slower at zoom 4.9.
+     - Lossless flips (dev against each option, crops at 2x with |diff| x4 beside) of the city at zoom 1 and of
+       Britain at zoom 4.9 are in the study's media folder (the report names it).
+     - The harness's full tier against dev (`lr2-dev-full`, run together with the far-zoom level of detail): 82 KR-like
+       captures nearer than zoom 20 change by more than 4 levels on 0.002-0.19 % of their pixels, at most 149
+       levels on a shop floor's carpet pattern: the sprites' edges and fine detail where the box went. No capture
+       of another style changes for it.
 5. **Smaller instances.**
    - A `SpriteInstance` is 144 B, read once per quad per pass from memory: 236 MB a pass at zoom 50.
    - Packing its small integer fields would be lossless: `layer`, `depth_class`, `flat_quad`, `hue_flags` and the

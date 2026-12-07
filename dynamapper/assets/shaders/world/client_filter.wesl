@@ -13,7 +13,9 @@
 // view the box is empty and one bilinear tap remains, the client's filter. Zoomed out, the box grows with
 // the footprint as a mip level's texel would; past a box of about four texels its taps stop overlapping
 // and the far zoom-out aliases again. The box stays at four taps because every land material sample
-// carries it, and more taps per sample made the land shader too slow to compile.
+// carries it, and more taps per sample made the land shader too slow to compile. A sprite keeps the
+// client's one tap until a pixel spans two texels (client_sprite_mip_box): short of that its box spans
+// under a texel, and its taps cost far more than they change.
 // ============================================================================
 
 // Matches TEXTURE_FILTER_PIXEL_ART and TEXTURE_FILTER_CLIENT_BILINEAR in mesh_material.rs.
@@ -116,6 +118,21 @@ fn client_mip_box(dx_texels: vec2<f32>, dy_texels: vec2<f32>, client_view_scale:
   );
 }
 
+// Under this footprint, in texels a screen pixel along both screen axes, a sprite takes the client's one bilinear tap
+// instead of the emulated mip box. The KR-like art spans 1.25-1.75 texels a pixel at zoom 1, where the box is a
+// quarter to three quarters of a texel: one tap changes few pixels by a few levels and takes about half the box's
+// cost off that view (docs/agent_notes/gpu_frame_profile.md, item 4).
+const CLIENT_FILTER_MIN_SPRITE_BOX_FOOTPRINT_TEXELS: f32 = 2.0;
+
+// The emulated mip box of a sprite (client_mip_box): none under CLIENT_FILTER_MIN_SPRITE_BOX_FOOTPRINT_TEXELS. The
+// land keeps client_mip_box: its box taps go through a bilinear sampler (client_filtered_rect_sampled).
+fn client_sprite_mip_box(dx_texels: vec2<f32>, dy_texels: vec2<f32>, client_view_scale: f32) -> ClientMipBox {
+  var box = client_mip_box(dx_texels, dy_texels, client_view_scale);
+  box.enabled = box.enabled
+    && max(length(dx_texels), length(dy_texels)) >= CLIENT_FILTER_MIN_SPRITE_BOX_FOOTPRINT_TEXELS;
+  return box;
+}
+
 // The client's filter on a sprite's rectangle: one bilinear tap, or the emulated mip box of four. `dx_texels` and
 // `dy_texels` are the screen derivatives of `px`, taken before any wrap. Every tap loads its own texels, for
 // textures bound without a bilinear sampler (the sprite atlas's samples nearest). The texels are straight alpha
@@ -123,7 +140,7 @@ fn client_mip_box(dx_texels: vec2<f32>, dy_texels: vec2<f32>, client_view_scale:
 // black; the result is straight alpha, its alpha the plain filter's.
 fn client_filtered_rect(tex: texture_2d_array<f32>, layer: i32, origin: vec2<i32>, extent: vec2<i32>,
     px: vec2<f32>, wrap: bool, dx_texels: vec2<f32>, dy_texels: vec2<f32>, client_view_scale: f32) -> vec4<f32> {
-  let box = client_mip_box(dx_texels, dy_texels, client_view_scale);
+  let box = client_sprite_mip_box(dx_texels, dy_texels, client_view_scale);
   if (!box.enabled) {
     return client_straight(client_bilinear_rect(tex, layer, origin, extent, px, wrap, true));
   }

@@ -18,7 +18,7 @@ import package::shaders::postprocess::kr_color_wash::apply_kr_color_wash;
 import package::shaders::postprocess::tonemapping::{tonemap_with_curve};
 import package::shaders::world::land::noise::noise_2d;
 import package::shaders::world::pixel_art_filters::{pixel_art_atlas_nearest_uv, pixel_art_atlas_texel};
-import package::shaders::world::client_filter::{TEXTURE_FILTER_CLIENT_BILINEAR, client_mip_box};
+import package::shaders::world::client_filter::{TEXTURE_FILTER_CLIENT_BILINEAR, client_sprite_mip_box};
 import package::shaders::world::art::atlas_pages::{ArtPage, art_page, art_page_varying, art_page_sample,
     art_page_atlas_size, art_page_client_filtered};
 import package::shaders::world::ec_item_quad::ec_item_quad_world;
@@ -529,7 +529,7 @@ fn mobile_cross_alpha_bilinear(atlas: texture_2d_array<f32>, layer: i32, uv: vec
 fn mobile_outline_cross_alpha(page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, uv_max: vec2<f32>, uv_dx: vec2<f32>,
     uv_dy: vec2<f32>, atlas_size: vec2<f32>, instance_index: u32) -> vec4<f32> {
     if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
-        if (client_mip_box(uv_dx * atlas_size, uv_dy * atlas_size, scene.client_view_scale).enabled) {
+        if (client_sprite_mip_box(uv_dx * atlas_size, uv_dy * atlas_size, scene.client_view_scale).enabled) {
             return mobile_cross_alpha_taps(page, uv, uv_min, uv_max, uv_dx, uv_dy, atlas_size, instance_index);
         }
         if (page.enhanced) {
