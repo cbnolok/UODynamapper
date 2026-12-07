@@ -480,7 +480,224 @@ the baseline by 10, 7, 7 and 12 levels with dev as with the committed shader.
 | KR-like | 111 | 128 | 8 | 74 | 42,343 | 218 KB |
 | UOD-Painterly | 113 | 128 | 8 | 143 | 52,937 | 273 KB |
 
-Their frame times are not measured yet: the shared GPU left no time for it.
+Their frame times were not measured. The next section measures a key that keeps every setting, with the same waves.
+
+## Per-style land pipelines: cost and gain
+
+The question (2026-12-07): if each style had its own land pipeline, how much code would be duplicated, and how much
+longer would the shaders take to compile? The preset-constant table above put every style toggle at the afternoon
+preset's value. A real key must keep every setting the user can change, so this study measured that form. The
+discrete switches become shader defs in the land pipeline's key, read by the shaders as constants. The strengths and
+colours stay uniforms. All of it was measured in copies of the land shaders, not committed, in which each switch read
+is replaced by the style's preset value and the default graphics settings (CC transitions off, EC on, sharpening 0, no
+debug override). Shader defs would make exactly that. The probe, the GPU and the method are as above. The scripts are
+in the scratch folder's `land-spec/`.
+
+**Code.** No code is duplicated: there is one source, and the switch reads become constants. Bevy 0.20 composes a WESL
+shader with a `constants` module that holds every `ShaderDefVal::UInt` and `Int` def as a `const`
+(bevy_shader-0.20.0 `shader_cache.rs`, about line 249). A read such as `effects.texture_filter` becomes
+`constants::LAND_TEXTURE_FILTER` and needs no `@if`. The compilers fold the comparisons and drop the dead branches,
+as they did in the measured copies, which put the literal value in place of the read.
+
+The land shaders read the discrete switches 45 times, all in `main.wesl` and `sampling.wesl`. Some other land modules
+and the compute shaders that import them name the fields only in comments. The reads, by group:
+
+| group | fields | reads |
+|---|---|---:|
+| mode | `effects.shading_mode` (3 is the debug flat mode) | 5 |
+| model | `land_light.terrain_shading_model` | 3 |
+| normals | `effects.normal_mode`, `land_light.enable_bent` | 2 + 2 |
+| linear | `effects.enable_linear_filtering` | 6 |
+| filter | `effects.texture_filter` | 4 |
+| blur | `effects.enable_blur` | 1 |
+| profile | `effects.post_process_profile` | 3 |
+| grunge, grime, wash | `effects.enable_grunge`, `enable_kr_transition_grime`, `enable_kr_color_wash` | 2 + 1 + 1 |
+| water | `effects.enable_water_animation` | 1 |
+| bump | `effects.enable_normal_maps` | 1 |
+| variation | `effects.land_texture_variation` | 1 |
+| transitions | `effects.terrain_transition_flags` (2 bits from the graphics settings) | 4 |
+| post | `global_light.enable_gloom`, `enable_tonemap`, `enable_grading`, `tone_curve` | 4 |
+| cheap | `scene.adaptive_zoom_simplification` (the debug override's cheap path) | 2 |
+| sharpen | `effects.sharpening_amount > 0`, a switch derived from a strength | 2 |
+
+On the Rust side, `LandMaterialExtension` would get `#[bind_group_data(LandMaterialKey)]`, a key struct with a
+`From<&LandMaterialExtension>`, and a `specialize` that pushes the defs into the vertex and fragment stages, as
+`ArtSpriteMaterialKey` does with `MOBILE_FRAMES`. That is about 55 lines with docs for the minimal key below (sketch
+in `land-spec/sketch.rs`), and about 110 for all 21 switches. Nothing else has to change:
+
+- The uniforms keep their fields, which the strengths still need.
+- `sys_push_land_uniforms_if_dirty` already rewrites the materials whose key derives from them.
+- The cave mouth veil and its backdrop are clones of the land material, so they inherit its key.
+- The debug override's mode 3 and cheap path become key values like any other.
+
+**The switches that carry the gain.** The land pixel shader (probe, RADV statistics):
+
+| land pixel shader | demand | VGPRs | waves | spilled SGPRs | instructions | code |
+|---|---:|---:|---:|---:|---:|---:|
+| dev (one pipeline) | 121 | 128 | 8 | 145 | 84,220 | 437 KB |
+| preset constants (the table above, re-measured): Classic | 69 | 72 | 14 | 43 | 27,552 | 141 KB |
+| Enhanced | 87 | 96 | 10 | 77 | 26,956 | 139 KB |
+| KR-like | 111 | 128 | 8 | 74 | 42,355 | 218 KB |
+| UOD-Painterly | 113 | 128 | 8 | 143 | 52,949 | 273 KB |
+| every switch a def, sharpening a uniform: Classic | 80 | 96 | 10 | 19 | 22,420 | 115 KB |
+| Enhanced | 98 | 128 | 8 | 39 | 21,413 | 110 KB |
+| KR-like | 118 | 128 | 8 | 32 | 33,550 | 172 KB |
+| UOD-Painterly | 112 | 128 | 8 | 85 | 46,681 | 239 KB |
+| every switch a def, with sharpening's (full key): Classic | 69 | 72 | 14 | 19 | 20,161 | 103 KB |
+| Enhanced | 87 | 96 | 10 | 39 | 18,367 | 93 KB |
+| KR-like | 111 | 128 | 8 | 32 | 28,830 | 148 KB |
+| UOD-Painterly | 112 | 128 | 8 | 85 | 41,982 | 215 KB |
+| minimal key (10 groups, below): Classic | 70 | 72 | 14 | 24 | 24,172 | 124 KB |
+| Enhanced | 87 | 96 | 10 | 79 | 25,620 | 132 KB |
+| KR-like | 112 | 128 | 8 | 84 | 38,385 | 198 KB |
+| UOD-Painterly | 113 | 128 | 8 | 105 | 44,596 | 228 KB |
+
+The full key reaches the preset-constant table's waves only with a def for sharpening. Its strength is 0 in every
+preset, but as a uniform its four-neighbour path costs Classic 24 VGPRs and Enhanced 32 (10 and 8 waves instead of
+14 and 10). The full key then drops further below that table's instruction counts, because it also folds the
+transitions, the cheap path, water, `enable_bent` and the post toggles.
+
+Leaving one group at a time as a uniform, from the full key, shows which groups matter:
+
+- **Waves, Classic** (14 → 12 or 10): mode (80 VGPRs), linear, filter, blur, bump, variation and sharpen (96 each).
+- **Waves, Enhanced** (10 → 8): linear, filter, blur, bump and sharpen (98 to 112 demand).
+- **Waves, KR-like and UOD-Painterly:** they stay at 8 waves whatever the key, since their demand is 111 and 112 with
+  everything constant (10 waves needs 96).
+- **Instructions only:**
+  - transitions: +6,000 to +8,000 in every style;
+  - cheap: +1,000 to +5,800;
+  - KR-like's blur, which is off: +9,200;
+  - UOD-Painterly's filter: +8,200;
+  - grunge: +100 to +2,700;
+  - model: +0 to +3,000;
+  - KR-like's grime: +3,400.
+- **Next to nothing** (at most +500 instructions): normals (the land relief slider's two thresholds), profile, wash,
+  water and the four post toggles.
+
+Together, the seven groups that cost Classic its waves left it at 80 VGPRs (12 waves). Grunge, or the profile, took
+it to 72: `land_surface_normal`'s `shadow_grunge` (grunge on and profile 2) keeps the surface normal's code alive
+in mode 0. The minimal key is those eight groups plus transitions and cheap, which change only with a graphics setting
+or the debug override. It holds 28 of the 45 reads, with every style at its full key's waves.
+
+**Compile time.** The probe ran cold (no Mesa cache), with the median of three rounds alternating the order, all in
+one hold of the marker per round. The app ran cold at city-britain with a fresh `MESA_SHADER_CACHE_DIR` per launch:
+the land pipeline's "Shader compile: pbr_opaque_mesh_pipeline (main.wesl) ready after" line, timed from its queueing
+on Bevy's one compile thread, with RIFE, SPAN and the BC7 encoder compiling on their own threads beside it. "Warm" is
+the probe's second compile with the first one's Mesa cache.
+
+| land pipeline | Classic | Enhanced | KR-like | UOD-Painterly | all four |
+|---|---:|---:|---:|---:|---:|
+| probe, rounds 1-3: dev (one pipeline) | 5.4 s | = | = | = | 5.4 s |
+| full key | 1.70 s | 1.66 s | 1.93 s | 2.73 s | 8.0 s |
+| full key, sharpening a uniform | 1.78 s | 1.77 s | 2.07 s | 2.94 s | 8.6 s |
+| preset constants (the table above) | 1.99 s | 1.98 s | 2.41 s | 3.49 s | 9.9 s |
+| probe, rounds 4-6: dev | 6.1 s | = | = | = | 6.1 s |
+| minimal key | 2.03 s | 2.15 s | 2.68 s | 3.06 s | 9.9 s |
+| probe, rounds 7-9 (all three together): dev | 7.6 s | = | = | = | 7.6 s |
+| full key | 1.88 s | 1.90 s | 2.26 s | 3.64 s | 9.7 s |
+| minimal key | 2.09 s | 2.48 s | 3.21 s | 4.03 s | 11.8 s |
+| warm (second compile, Mesa cache): dev | 0.27 s | = | = | = | |
+| full key | 0.25 s | 0.24 s | 0.27 s | 0.21 s | |
+| minimal key | 0.19 s | 0.18 s | 0.19 s | 0.18 s | |
+| app cold start, land ready after: dev | 8.4 s | 8.7 s | 9.0 s | 9.6 s | |
+| full key | 2.7 s | 2.9 s | 3.4 s | 5.6 s | |
+| minimal key | 3.1 s | 3.7 s | | | |
+
+The probe's absolute times drift with the machine's load: dev took 5.3 s in a quiet round and 7.6 s in a loaded
+one. Compared with dev in the same round, one style's land compiles in 0.29 to 0.50 of the time with the full key and
+0.31 to 0.53 with the minimal key. Compiling all four presets costs 1.2 to 1.5 times dev's one pipeline with the
+full key and 1.5 to 1.7 times with the minimal key, round by round. The app's
+cold starts are one launch each (the second round did not fit beside the other agents' runs). They follow the probe:
+the land is ready 5.7 (Classic) to 4.0 s (UOD-Painterly) sooner. On the harness's packages, the BC7 encoder's compile
+(7.5 to 8.5 s, on its own thread) now ends after the land with every key, though it does not hold the world back. The
+KR-like and UOD-Painterly art and ground pipelines, queued behind the land, are ready right after it either way.
+
+**Frame times.** `gp_measure.py`, orthographic at 1900x1000, with dev's release binary and the shaders of dev or of
+the full key's copy for the style, each launch in its own hold of the marker. The first attempt found the hidden
+window following the compositor's 60 Hz from 10:29 on: Enhanced's and KR-like's frames sat at 16.67 ms, while their
+GPU timings, from the GPU's timestamps, stayed valid. The runs after it set `MESA_VK_WSI_PRESENT_MODE=immediate`.
+Other agents' benchmarks held the marker most of the time, so each tree ran once per style. The first attempt agrees:
+Classic's frames (it was not capped) within 0.1 ms, and the savings in Enhanced's and KR-like's opaque pass within
+0.5 ms. Frame ms, the opaque pass's GPU ms (`dev/main3d`, the land with the art over it) and the frame's GPU ms,
+dev → full key:
+
+| style, scene | frame ms | opaque pass GPU ms | frame GPU ms |
+|---|---|---|---|
+| Classic, city-britain | 3.87 → 3.87 (0 %) | 2.10 → 1.60 (-24 %) | 3.04 → 2.54 (-16 %) |
+| land-mountains | 3.72 → 3.77 (+1 %) | 2.02 → 1.46 (-28 %) | 2.71 → 2.15 (-21 %) |
+| dagger-isle-snow | 3.41 → 3.39 (-1 %) | 1.82 → 1.27 (-30 %) | 2.15 → 1.60 (-26 %) |
+| zoomout-britain | 4.94 → 4.35 (-12 %) | 3.37 → 2.32 (-31 %) | 4.47 → 3.43 (-23 %) |
+| Enhanced, city-britain | 7.63 → 5.16 (-32 %) | 6.01 → 3.65 (-39 %) | 7.07 → 4.71 (-33 %) |
+| land-mountains | 8.19 → 5.21 (-36 %) | 6.79 → 3.98 (-41 %) | 7.61 → 4.83 (-36 %) |
+| dagger-isle-snow | 7.49 → 4.49 (-40 %) | 6.61 → 3.51 (-47 %) | 6.93 → 3.84 (-45 %) |
+| zoomout-britain | 13.74 → 9.34 (-32 %) | 11.68 → 7.30 (-38 %) | 13.10 → 8.73 (-33 %) |
+| KR-like, city-britain | 13.94 → 13.41 (-4 %) | 8.88 → 8.37 (-6 %) | 13.34 → 12.82 (-4 %) |
+| land-mountains | 10.76 → 10.06 (-6 %) | 8.17 → 7.50 (-8 %) | 10.09 → 9.42 (-7 %) |
+| dagger-isle-snow | 6.83 → 6.27 (-8 %) | 5.88 → 5.35 (-9 %) | 6.28 → 5.75 (-9 %) |
+| zoomout-britain | 20.38 → 19.57 (-4 %) | 14.84 → 14.04 (-5 %) | 19.54 → 18.75 (-4 %) |
+| UOD-Painterly, city-britain | 20.62 → 17.62 (-15 %) | 16.88 → 14.66 (-13 %) | 20.17 → 17.89 (-11 %) |
+| land-mountains | 20.55 → 18.18 (-12 %) | 17.71 → 15.06 (-15 %) | 20.20 → 17.50 (-13 %) |
+| dagger-isle-snow | 16.01 → 14.30 (-11 %) | 13.86 → 11.70 (-16 %) | 15.70 → 13.52 (-14 %) |
+| zoomout-britain | 36.70 → 32.39 (-12 %) | 32.39 → 27.74 (-14 %) | 36.31 → 31.59 (-13 %) |
+
+- **Enhanced** gains the most: at 10 waves its opaque pass is 38 to 47 % shorter, and its frames 32 to 40 %, 2.5 to
+  4.4 ms.
+- **Classic** at 14 waves saves 0.5 to 1.0 ms of GPU time, but at zoom 1 its frames wait on the CPU: the frame time
+  stays, and the GPU is busy 74 % of the time instead of 87. Zoomed out, where the GPU leads, the frame is 12 % shorter.
+- **KR-like and UOD-Painterly** stay at 8 waves, and gain from the code alone: KR-like 4 to 8 %, UOD-Painterly 11 to
+  15 % (2 to 4 ms). The full key cuts their instructions by two thirds (KR-like) and a half (UOD-Painterly), and
+  their spilled SGPRs from 145 to 32 and 85. The frames gain far less than the counts drop, likely because dev
+  already skipped most of the removed branches at run time. Why UOD-Painterly gains twice what KR-like does was not
+  looked into.
+
+**A style switch at runtime.** A different key re-specializes the land, and it goes undrawn until the new pipeline is
+ready:
+
+- The changed material gives a new key, and `specialize_material_meshes` (bevy_pbr-0.20.0 `material.rs`, line 992 on)
+  specializes the land's entities again.
+- `SpecializedMeshPipelines` returns the existing pipeline for a key it has seen this session, so switching back is
+  instant.
+- A new key queues a compile on the one async compute thread. Until it is ready, `SetItemPipeline`
+  (bevy_render-0.20.0 `render_phase/mod.rs`, about line 2270) returns `Skip`: the land is not drawn at all, while the
+  statics and mobiles draw over the clear colour.
+- The old pipeline stays in the cache, unused. Nothing keeps drawing with it.
+
+So each switch to an unseen key, whether a style or any toggle of the shading dialog that is in the key, leaves the
+world without land for the length of the variant's compile. That is the cold start's land time above (2.7 to 5.6 s
+under the harness, 1.7 to 2.7 s in the probe) on a cold Mesa cache. Once Mesa's disk cache holds the variant, from
+any earlier session or launch, the compile is a lookup: 0.18 to 0.27 s in the probe, 11 to 16 frames at 60 Hz, still
+a visible blink of the land. Times of day never change the key, since every preset's switches are the same in the
+morning, afternoon, night and cave periods.
+
+Two mitigations would need code that Bevy does not provide:
+
+- Compile the other presets' variants in the background after the current one: about 6 to 8 s more on the one thread.
+- Keep the old key until the new pipeline is ready, by specializing it first on a hidden entity.
+
+**Variants reachable.** The full key's switches combine to about 9.4 million variants: 4 modes × 2 models × 3
+normal settings × 2^15 toggles and two-value choices × 3 profiles × 4 transition settings. The minimal key gives
+4,096, or 1,536 without the debug values. Each preset is one, and every toggle that is in the key reaches another.
+
+**Recommendation.** Worth doing, with the minimal key:
+
+- **The gain** is mostly the waves: Enhanced's frames are a third shorter, and Classic's GPU time 16 to 26 % shorter,
+  though at zoom 1 Classic waits on the CPU. The code the key removes gives KR-like 4 to 8 % and UOD-Painterly 11 to
+  15 % more.
+- **The cost in code** is small: nothing is duplicated, the key's reads become constants, and the Rust side is about
+  55 lines. Each style's land compiles in 0.3 to 0.5 of dev's time, and the cold start draws the land 4 to 6 s
+  sooner. Compiling all four presets would take 1.2 to 1.7 times dev's one pipeline.
+- **The cost at run time** is the switch. The first change to a key value leaves the world without land for 2 to 6 s
+  on a cold Mesa cache and for about 0.2 s on a warm one. Switching back within the session is instant.
+- **The minimal key** has 10 switches: `shading_mode`, `enable_linear_filtering`, `texture_filter`, `enable_blur`,
+  `enable_normal_maps`, `land_texture_variation`, `sharpening_amount > 0`, `enable_grunge`,
+  `terrain_transition_flags` and the cheap path. That is 4,096 variants with the debug values. It covers 28 of the 45
+  reads and gives every style the full key's waves. The other 17 reads stay uniforms, so their toggles never
+  recompile. Its frame times were not measured. It keeps 2,600 (UOD-Painterly) to 9,600 (KR-like) of the instructions
+  the full key drops, out of the 42,000 to 66,000 that the full key drops from dev. So it should give up a little of
+  KR-like's and UOD-Painterly's gain, and none of the waves.
+- **Open question: the blank land on a switch.** Compiling the other three presets' keys in the background after the
+  first is ready would make a style switch instant. It costs about 6 to 8 s more on the one compile thread, or 0.6 to
+  0.8 s with a warm Mesa cache. The shading dialog's toggles in the key would still blank the land once per new value.
 
 ## What the cold start compiles now
 
