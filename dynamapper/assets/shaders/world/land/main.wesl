@@ -30,8 +30,8 @@ import package::shaders::world::land::land_bindings::{
   LAND_SHADING_MODE, LAND_TEXTURE_FILTER, LAND_CC_TRANSITIONS, LAND_EC_TRANSITIONS, LAND_LINEAR_FILTERING, LAND_BLUR,
   LAND_NORMAL_MAPS, LAND_SHARPENING, LAND_GRUNGE, LAND_CHEAP_PATH
 };
-import package::shaders::world::land::atlas::{atlas_read_meta, atlas_read_height, atlas_read_z, atlas_read_terrain_flags,
-  chunk_edge_blend_factor};
+import package::shaders::world::land::atlas::{atlas_read_meta, atlas_read_height, atlas_read_z, atlas_read_z_near,
+  atlas_read_terrain_flags, chunk_edge_blend_factor};
 import package::shaders::world::art::depth::{cell_priority_view_z, view_z_depth, cave_lift, cave_outside_tone,
   LAND_PRIORITY_Z_OFFSET};
 import package::shaders::world::land::noise::{hash, fbm_billow, domain_warp};
@@ -1235,12 +1235,13 @@ fn land_full_detail_triangle(world_xz: vec2<f32>) -> vec3<i32> {
 fn land_full_detail_plane(world_xz: vec2<f32>) -> vec3<f32> {
   let cell = vec2<i32>(floor(world_xz));
   let f = world_xz - floor(world_xz);
-  let z_top = f32(atlas_read_z(cell.x, cell.y));
-  let z_bottom = f32(atlas_read_z(cell.x + 1, cell.y + 1));
   // The third corner: the one toward +x on the triangle that holds it, else the one toward +z.
   let right = f.x >= f.y;
   let side = select(vec2<i32>(0, 1), vec2<i32>(1, 0), right);
-  let z_side = f32(atlas_read_z(cell.x + side.x, cell.y + side.y));
+  let corners = vec3<f32>(atlas_read_z_near(cell, cell + side, cell + vec2<i32>(1, 1)));
+  let z_top = corners.x;
+  let z_side = corners.y;
+  let z_bottom = corners.z;
   let slope = select(vec2<f32>(z_bottom - z_side, z_side - z_top), vec2<f32>(z_side - z_top, z_bottom - z_side), right);
   return vec3<f32>(z_top + dot(f, slope), slope) * UO_Z_TO_WORLD_SCALE;
 }

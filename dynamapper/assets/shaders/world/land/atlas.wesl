@@ -162,6 +162,27 @@ fn atlas_read_z(world_x: i32, world_z: i32) -> i32 {
   return extractBits(i32(packed.y), 0u, TILE_Z_BITS);
 }
 
+// The signed UO z of the tiles at `a`, `b` and `c`, as atlas_read_z. When `b` and `c` lie in the page of `a`, as a
+// cell's other corners do but at the page's last row or column, they take the texel of `a` moved by their offset: the
+// page table's divisions and lookup run once instead of three times (main.wesl land_full_detail_plane).
+fn atlas_read_z_near(a: vec2<i32>, b: vec2<i32>, c: vec2<i32>) -> vec3<i32> {
+  let texel = atlas_tile_texel(a.x, a.y);
+  let at_a = vec2<i32>(texel.xy);
+  let at_b = at_a + b - a;
+  let at_c = at_a + c - a;
+  var z: vec3<i32>;
+  if (texel.z < ATLAS.max_layers && all(min(at_b, at_c) >= vec2<i32>(0))
+      && all(max(at_b, at_c) < vec2<i32>(ATLAS.page_texels))) {
+    let layer = i32(texel.z);
+    let packed = vec3<i32>(i32(textureLoad(tile_meta_atlas, at_a, layer, 0).y),
+      i32(textureLoad(tile_meta_atlas, at_b, layer, 0).y), i32(textureLoad(tile_meta_atlas, at_c, layer, 0).y));
+    z = extractBits(packed, 0u, TILE_Z_BITS);
+  } else {
+    z = vec3<i32>(atlas_read_z(a.x, a.y), atlas_read_z(b.x, b.y), atlas_read_z(c.x, c.y));
+  }
+  return z;
+}
+
 // The reviewed EC terrain flags of a tile (G bits 13-15), 0 outside the paged region, without the
 // texture lookups atlas_read_meta also does.
 fn atlas_read_terrain_flags(world_x: i32, world_z: i32) -> u32 {
