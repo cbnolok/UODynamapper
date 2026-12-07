@@ -166,6 +166,12 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   only the first view found drawing the land gets the other styles' pipelines ahead; and a pipeline queued while one
   of them compiles waits for it. Bevy has no call to compile a material key, so the precompile repeats
   `specialize_material_meshes`'s mesh key (`land_mesh_key`) and stops with a warning if a Bevy update changes it.
+- GPU, the coarse land meshes' full-detail point (land/main.wesl `land_full_detail_point`, 2e02fd30, the shore seam's
+  fix): every fragment of a mesh coarser than one cell a quad, all of them from zoom 10, finds its point on its line of
+  sight, about 3,300 instructions in each land pipeline. It costs 0.25-0.8 ms of GPU at zoom 4.9 (+2 to +7 %) and
+  perhaps 0.2 ms in Classic at zoom 50. A per-quad flag from the mesh marking the quads whose cells are all flat would
+  let most fragments skip it. A faint outline of one chevron is still left in the zoom-4 bay fixture
+  (`britain-bay-static-sea-meets-terrain-sea-zoom-4`).
 
 ### UDDP, UDDF, Streaming, And Upload Scheduling
 
