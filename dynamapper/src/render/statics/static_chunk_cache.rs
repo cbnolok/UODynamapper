@@ -9,7 +9,7 @@ use crate::render::assets::art::{ArtPageGeometry, ArtPageKey, GroundArtPageAtlas
 use bevy::prelude::*;
 use std::collections::HashMap;
 use super::static_source::StaticLandStyle;
-use super::static_batch_bounds::StaticBatchBounds;
+use super::static_batch_bounds::StaticBandBounds;
 use super::static_batches::{
     GroundTileInstance, RenderStaticChunkBatches, SpriteInstance, StaticChunkBatchKey, StaticPickTile,
 };
@@ -111,9 +111,10 @@ impl StaticCut {
 pub(super) struct CachedStaticChunk {
     pub(super) sprite_instances: Vec<SpriteInstance>,
     pub(super) ground_instances: Vec<GroundTileInstance>,
-    /// Where the `sprite_instances` and the `ground_instances` draw in each pass: their batches' boxes.
-    pub(super) sprite_bounds: StaticBatchBounds,
-    pub(super) ground_bounds: StaticBatchBounds,
+    /// The bands of the `sprite_instances` and the `ground_instances`, with where each draws in each pass: their
+    /// batches' bands' boxes.
+    pub(super) sprite_bands: Vec<StaticBandBounds>,
+    pub(super) ground_bands: Vec<StaticBandBounds>,
     pub(super) pick_tiles: Vec<StaticPickTile>,
     /// What the z-view's cut reads of each of the `pick_tiles`, the statics of the chunk's instances.
     pub(super) cuts: Vec<StaticCut>,

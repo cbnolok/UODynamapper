@@ -22,7 +22,7 @@ use crate::content::{
 use crate::prelude::*;
 use super::client_grunge::STATIC_FLAG_CLIENT_GRUNGE;
 use super::static_batches::STATIC_FLAG_CC_WATER_FILL;
-use super::static_batch_bounds::StaticBatchBounds;
+use super::static_batch_bounds::{StaticBandBounds, StaticBatchBounds};
 use bevy::prelude::*;
 use bevy::platform::collections::HashSet;
 use std::collections::HashMap;
@@ -44,8 +44,8 @@ use super::static_source::{
 use super::static_batches::{
     CLIENT_SHADOW_FLAG_CASTS, CLIENT_SHADOW_FLAG_WALL, GroundTileInstance, RenderStaticChunkBatches,
     RenderStaticInstances, RenderStaticLandInstances, STATIC_FLAG_CAP_MEETS_FLOOR, STATIC_FLAG_FLAT_ART,
-    STATIC_HUE_FLAG_EC_SPRITE, SpriteInstance, StaticChunkBatch, StaticChunkBatchKey, StaticPickTile, StaticRenderTile,
-    cave_instance_flags, static_hue_payload, static_sprite_opacity,
+    STATIC_HUE_FLAG_EC_SPRITE, SpriteInstance, StaticBatchBand, StaticChunkBatch, StaticChunkBatchKey, StaticPickTile,
+    StaticRenderTile, cave_instance_flags, static_hue_payload, static_sprite_opacity,
 };
 use super::static_chunk_cache::{
     CachedStaticChunk, CachedStaticChunkStats, StaticAssembly, StaticCut, StaticAtlasRetrySignature, StaticChunkCacheConfig,
@@ -687,6 +687,8 @@ fn clear_static_collect_outputs(
     ground_output.0.clear();
     batches.sprite.clear();
     batches.ground.clear();
+    batches.sprite_bands.clear();
+    batches.ground_bands.clear();
 }
 
 fn reuse_cached_static_chunk(
@@ -1676,8 +1678,8 @@ fn finish_rebuilt_static_chunk(
     };
 
     CachedStaticChunk {
-        sprite_bounds: StaticBatchBounds::of_sprites(&build.sprite_instances),
-        ground_bounds: StaticBatchBounds::of_ground(&build.ground_instances),
+        sprite_bands: StaticBatchBounds::sprite_bands(&build.sprite_instances),
+        ground_bands: StaticBatchBounds::ground_bands(&build.ground_instances),
         sprite_instances: build.sprite_instances,
         ground_instances: build.ground_instances,
         pick_tiles: build.pick_tiles,
@@ -1758,6 +1760,25 @@ fn append_drawn_instances<T: Copy>(
     (kept, unbound)
 }
 
+/// Appends the bands of the chunk `key` whose instances were appended from `start` (`append_drawn_instances`): its
+/// bands `cached`, of the chunk's instances, cut to the instances `kept` when not all were.
+fn append_static_batch_bands(key: StaticChunkBatchKey, start: u32, cached: &[StaticBandBounds], kept: Option<&[u32]>,
+    bands: &mut Vec<StaticBatchBand>) {
+    let (mut band_start, mut band_first) = (start, 0);
+    for (band, cached) in (0..).zip(cached) {
+        let count = match kept {
+            None => cached.end - band_first,
+            Some(kept) => (kept.partition_point(|&index| index < cached.end)
+                - kept.partition_point(|&index| index < band_first)) as u32,
+        };
+        if count > 0 {
+            bands.push(StaticBatchBand { key, band, start: band_start, count, bounds: cached.bounds });
+        }
+        band_start += count;
+        band_first = cached.end;
+    }
+}
+
 /// Appends the chunk's instances to the outputs, on the atlas layers of their pages, but those `z_view` cuts: an
 /// instance whose page is not resident yet is left out, its page requested, until an assembly after the page arrives.
 fn append_cached_static_chunk_outputs(
@@ -1781,11 +1802,13 @@ fn append_cached_static_chunk_outputs(
         slow_stats.copied_sprite_instances += count as usize;
         slow_stats.atlas_hits += count as usize;
         slow_stats.atlas_misses += unbound;
+        if count > 0 {
+            batches.sprite.push(StaticChunkBatch { key: chunk_key, start, count });
+            append_static_batch_bands(chunk_key, start, &chunk.sprite_bands, kept.as_deref(),
+                &mut batches.sprite_bands);
+        }
         if let Some(kept) = kept {
             assembled_picks[0].insert(chunk_key, kept);
-        }
-        if count > 0 {
-            batches.sprite.push(StaticChunkBatch { key: chunk_key, start, count, bounds: chunk.sprite_bounds });
         }
     }
 
@@ -1799,11 +1822,13 @@ fn append_cached_static_chunk_outputs(
         slow_stats.copied_ground_instances += count as usize;
         slow_stats.atlas_hits += count as usize;
         slow_stats.atlas_misses += unbound;
+        if count > 0 {
+            batches.ground.push(StaticChunkBatch { key: chunk_key, start, count });
+            append_static_batch_bands(chunk_key, start, &chunk.ground_bands, kept.as_deref(),
+                &mut batches.ground_bands);
+        }
         if let Some(kept) = kept {
             assembled_picks[1].insert(chunk_key, kept);
-        }
-        if count > 0 {
-            batches.ground.push(StaticChunkBatch { key: chunk_key, start, count, bounds: chunk.ground_bounds });
         }
     }
 }
@@ -2716,9 +2741,9 @@ mod tests {
         let key = StaticChunkBatchKey { map_id: 0, gx: 1, gy: 2, scale: 1 };
         let mut cache = StaticChunkRenderCache::default();
         cache.chunks.insert(key, chunk);
-        let batch = StaticChunkBatch { key, start: 0, count: 2, bounds: Default::default() };
+        let batch = StaticChunkBatch { key, start: 0, count: 2 };
         let batches = RenderStaticChunkBatches { sprite: vec![batch],
-            ground: vec![StaticChunkBatch { count: 1, ..batch }] };
+            ground: vec![StaticChunkBatch { count: 1, ..batch }], ..Default::default() };
         let targets = cache.gpu_pick_targets(&batches);
         assert_eq!(targets, [vec![owner(2901, 0), owner(18910, -5)], vec![owner(6044, -5)]]);
         assert_eq!(cache.chunks[&key].sprite_instances[0].tile_x, 1.0);
@@ -2917,11 +2942,11 @@ mod tests {
                 sprite_pick_indices: vec![0], ..Default::default() });
         }
         let mut batches = RenderStaticChunkBatches { sprite: vec![StaticChunkBatch {
-            key: visible, start: 0, count: 1, bounds: Default::default() }], ..Default::default() };
+            key: visible, start: 0, count: 1 }], ..Default::default() };
         assert_eq!(cache.gpu_pick_targets(&batches), [vec![expanded], Vec::new()]);
         batches.sprite.clear();
         assert_eq!(cache.gpu_pick_targets(&batches), [Vec::new(), Vec::new()]);
-        batches.sprite.push(StaticChunkBatch { key: visible, start: 1, count: 1, bounds: Default::default() });
+        batches.sprite.push(StaticChunkBatch { key: visible, start: 1, count: 1 });
         assert!(cache.gpu_pick_targets(&batches)[0].is_empty(), "invalid GPU indices must not select another object");
     }
 
@@ -2932,7 +2957,8 @@ mod tests {
         let mut settings = crate::settings::load_from_files().expect("settings load");
         settings.world_rendering.enable_statics = false;
         let key = StaticChunkBatchKey { map_id: 0, gx: 1, gy: 2, scale: 1 };
-        let batch = StaticChunkBatch { key, start: 0, count: 1, bounds: Default::default() };
+        let batch = StaticChunkBatch { key, start: 0, count: 1 };
+        let band = StaticBatchBand { key, band: 0, start: 0, count: 1, bounds: Default::default() };
         let mut cache = StaticChunkRenderCache::default();
         cache.last_visible_chunk_keys.push(key);
         cache.chunks.insert(key, CachedStaticChunk::default());
@@ -2948,7 +2974,8 @@ mod tests {
         world.insert_resource(GroundArtPageAtlas(ArtPageAtlasSet::blank_for_tests()));
         world.insert_resource(RenderStaticInstances(vec![SpriteInstance::zeroed()]));
         world.insert_resource(RenderStaticLandInstances(vec![GroundTileInstance::zeroed()]));
-        world.insert_resource(RenderStaticChunkBatches { sprite: vec![batch], ground: vec![batch] });
+        world.insert_resource(RenderStaticChunkBatches { sprite: vec![batch], ground: vec![batch],
+            sprite_bands: vec![band], ground_bands: vec![band] });
         world.insert_resource(cache);
         world.insert_resource(super::super::static_chunk_builder::StaticChunkBuilder::inline());
         world.init_resource::<StaticArtCollectDebugState>();
@@ -2959,6 +2986,7 @@ mod tests {
         assert!(world.resource::<RenderStaticLandInstances>().0.is_empty());
         let batches = world.resource::<RenderStaticChunkBatches>();
         assert!(batches.sprite.is_empty() && batches.ground.is_empty());
+        assert!(batches.sprite_bands.is_empty() && batches.ground_bands.is_empty());
         let cache = world.resource::<StaticChunkRenderCache>();
         assert!(cache.last_visible_chunk_keys.is_empty());
         assert!(cache.chunks.contains_key(&key), "decoded chunks remain reusable after enabling");
@@ -3573,8 +3601,7 @@ mod tests {
         cache.chunks.insert(key, CachedStaticChunk { pick_tiles: (0..4).map(pick).collect(),
             sprite_pick_indices: vec![3, 2, 1, 0], ..Default::default() });
         cache.assembled_picks[0].insert(key, kept.unwrap());
-        let batches = RenderStaticChunkBatches { sprite: vec![StaticChunkBatch { key, start: 0, count: 3,
-            bounds: Default::default() }],
+        let batches = RenderStaticChunkBatches { sprite: vec![StaticChunkBatch { key, start: 0, count: 3 }],
             ..Default::default() };
         assert_eq!(cache.gpu_pick_targets(&batches)[0], [pick(3), pick(2), pick(0)]);
     }

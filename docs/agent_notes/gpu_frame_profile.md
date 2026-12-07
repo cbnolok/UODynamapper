@@ -101,6 +101,23 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
      y give the rows; where a ray misses, draw the whole batch.
    - Cites [hidden_pixel_work.md, option 4](hidden_pixel_work.md#4-static-batches-frustum-culled) and
      `static_placement.rs`.
+   - **Implemented** (2026-12-07) as row bands: a band holds at most `STATIC_BATCH_BAND_ROWS` = 64 rows, so a 32-tile
+     chunk (63 rows) stays one band and a 1024-tile super-chunk makes 32. Each band is an entity whose box lies in
+     the batch frame, turned 45° about Y (`static_batch_transform`), and Bevy's frustum culling tests it in every
+     view. The transparent tie key gains the band; picking keeps whole chunks; the shadow pass keeps one entity a
+     chunk, since nothing orders the shadow entities among themselves.
+     - Frame (GPU) ms, item 1 → bands, one launch, orthographic 1900x1000, zoom 50: Classic 20.7 (15.2) → 15.2
+       (10.8), Enhanced 59.3 (48.7) → 55.7 (43.7), KR-like 59.9 (49.7) → 54.5 (46.1), UOD-Painterly 60.5 (53.4) →
+       55.3 (47.1). Zoom 4.9 and 1 move by 0.1 ms or less, as does the perspective camera at city-britain in KR-like
+       (16.2 → 16.3).
+     - Rows a band, zoom 50, frame (GPU): 32 rows Classic 15.1 (10.7), KR-like 55.4 (47.1); 64 rows 15.2 (10.8),
+       54.5 (46.1); 128 rows 16.1 (11.2), 54.3 (45.8). Zoom 1 and 4.9 do not move. 32 rows gain nothing beyond the
+       noise and split every zoom-1 chunk in two; 128 rows lose 0.4 ms of GPU in Classic.
+     - 0 pixels changed in city-britain and trammel-overview, all four styles (`hp_identity.py`); the harness's full
+       tier against dev: 662 captures identical, 105 within noise, 1 changed,
+       mobiles-ter-mur-dragon-behind-tall-building in UOD-Painterly, which a run of another dev-based change shows too
+       and a recapture matches exactly; the deltas over 2 levels are a few pixels of night flames, as in dev's own
+       recaptures. The quick tier of the final build: 106 identical, 21 within noise, none changed.
 3. **Instance-constant outputs read in the fragment shader** (bounded by `artattrs`, not measured exactly).
    - **Upper bound.** Setting nine of the art vertex shader's twelve outputs to constants saves:
      - zoom 50: 4.2 + 4.1 ms in Classic, 2.4 + 2.8 in Enhanced;

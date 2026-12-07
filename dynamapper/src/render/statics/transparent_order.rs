@@ -19,6 +19,8 @@ pub(crate) struct StaticTransparentBatchOrder {
     pub key: StaticChunkBatchKey,
     // Ground before upright art when their stock transparent distances tie.
     pub kind: u8,
+    // A chunk's bands in their order, which is its instances' (`StaticBatchBand`).
+    pub band: u32,
 }
 
 /// A client light sprite's place in its scan (`client_light_sprites`): its map block, (gy, gx), then its place among
@@ -39,7 +41,7 @@ pub(super) fn stabilize_equal_depth_batches(
     light_sprites: Query<&ClientLightSpriteOrder>,
 ) {
     let orders: HashMap<_, _> = batches.iter().map(|(entity, order)| (*entity,
-        (order.kind, order.key.map_id, order.key.gy, order.key.gx, order.key.scale))).collect();
+        (order.kind, order.key.map_id, order.key.gy, order.key.gx, order.key.scale, order.band))).collect();
     for phase in phases.values_mut() {
         let key = |item: &Transparent3d| (FloatOrd(item.distance), orders.get(&item.entity.1).copied(),
             light_sprites.get(item.entity.0).ok().copied());

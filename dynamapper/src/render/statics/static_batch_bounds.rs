@@ -1,8 +1,14 @@
-//! The world boxes a static chunk's batches draw in (`StaticBatchBounds`), from their instances. Each batch entity
+//! The boxes a static chunk's batches draw in (`StaticBatchBounds`), from their instances. Each batch entity
 //! carries its box as its `Aabb` (statics_draw.rs), and Bevy culls it against each view's frustum: a chunk off screen
 //! costs no vertex work. Before, the batches drew with `NoFrustumCulling`, and the renderer vertex-shaded the statics
 //! of 25 times the tiles shown; at the overview zoom that was 16-30 % of the frame
 //! (docs/agent_notes/hidden_pixel_work.md, 2026-11-29).
+//!
+//! A batch is drawn in bands of its rows (`StaticBandBounds`), each an entity with its box, so a chunk partly on
+//! screen draws the bands on screen: the overview's super-chunks span more rows than the view. The boxes lie in the
+//! batch frame (`static_batch_transform`), turned an eighth of a turn about the vertical: a box's x runs across the
+//! map's diagonal rows (x + y), down the screen of the isometric views, and its z along them, so it hugs a band of
+//! rows, which an axis-aligned world box spans from corner to corner.
 //!
 //! A box holds every vertex the art shaders (art/main.wesl, art/client_shadow.wesl, art/ground.wesl) put out for the
 //! batch's instances in any camera: the orthographic and perspective follow cameras, the free camera turned any way,
@@ -16,9 +22,12 @@
 //!   around the caster's anchor that it reaches in any camera.
 
 use bevy::camera::primitives::Aabb;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
+use std::ops::Range;
 
 use super::static_batches::{CLIENT_SHADOW_FLAG_CASTS, CLIENT_SHADOW_FLAG_WALL, GroundTileInstance, SpriteInstance};
+use super::statics_draw::ART_BATCH_MESH_CENTRE;
 use super::static_placement::{
     EC_CAMERA_QUAD_ORIGIN_OFFSET, FLAT_QUAD_BILLBOARD, FLAT_QUAD_EC_CAMERA, FLAT_QUAD_EC_SURFACE, StaticDepthClass,
     ec_camera_quad_screen, static_quad_corner_offset,
@@ -28,9 +37,15 @@ use crate::render::view::camera::ORTHO_WIDTH_SCALE_FACTOR;
 use crate::world::coords::UO_Z_TO_WORLD_SCALE;
 
 /// Every box grows by this much on each side: the GPU computes the vertices in another order than the CPU, with
-/// another rounding, far into the map where an f32 world coordinate keeps about 1/2000 of a tile. A sixty-fourth of a
-/// tile is half a pixel at zoom 1.
+/// another rounding, far into the map where an f32 world coordinate keeps about 1/2000 of a tile, and the batch
+/// frame's turn rounds its points as much again. A sixty-fourth of a tile is half a pixel at zoom 1.
 const STATIC_BATCH_BOUNDS_MARGIN: f32 = 1.0 / 64.0;
+/// The batch frame's turn about the vertical (`static_batch_transform`): its x along the world's x + z, the rows'
+/// diagonal.
+const STATIC_BATCH_FRAME_TURN: f32 = -std::f32::consts::FRAC_PI_4;
+/// The most diagonal rows (x + y) of cells a band holds (`StaticBandBounds`): a chunk of 32 cells a side spans 63
+/// rows, one band; the overview's super-chunks of 1024, 2047 rows, 32 bands.
+pub(crate) const STATIC_BATCH_BAND_ROWS: f32 = 64.0;
 /// The view's y units per screen-square unit (art/client_shadow.wesl's and main.wesl's `pixel_aspect`): both lenses,
 /// and the export's camera, stretch the view's y by `ORTHO_WIDTH_SCALE_FACTOR`.
 const VIEW_PIXEL_ASPECT: f32 = 1.0 / ORTHO_WIDTH_SCALE_FACTOR;
@@ -58,20 +73,20 @@ const CLIENT_SHADOW_WALL_DROP: f32 = 1.05;
 const CLIENT_SHADOW_WALL_SHIFT: Vec3 = Vec3::new(-1.0, 0.0, -1.0);
 const CLIENT_Z_UNIT: f32 = 0.12856454;
 
-/// An axis-aligned world box; `WorldBox::EMPTY` holds nothing.
+/// A box of the batch frame (`static_batch_transform`); `BatchBox::EMPTY` holds nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WorldBox {
+pub struct BatchBox {
     pub min: Vec3,
     pub max: Vec3,
 }
 
-impl Default for WorldBox {
+impl Default for BatchBox {
     fn default() -> Self {
         Self::EMPTY
     }
 }
 
-impl WorldBox {
+impl BatchBox {
     pub const EMPTY: Self = Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
 
     pub fn is_empty(&self) -> bool {
@@ -88,13 +103,19 @@ impl WorldBox {
         self.max = self.max.max(centre + Vec3::splat(radius));
     }
 
-    /// The box grown by `by` along x and z.
+    /// The box grown by `by` along x and z: it holds every point within `by` across the vertical of a point it held,
+    /// in any frame turned about the vertical.
     fn widened_xz(self, by: f32) -> Self {
         if self.is_empty() {
             return self;
         }
         let by = Vec3::new(by, 0.0, by);
         Self { min: self.min - by, max: self.max + by }
+    }
+
+    /// The box holding both.
+    fn union(self, other: Self) -> Self {
+        Self { min: self.min.min(other.min), max: self.max.max(other.max) }
     }
 
     /// The batch entity's `Aabb`: the box with its margin. None for an empty box, which draws nothing.
@@ -104,79 +125,148 @@ impl WorldBox {
     }
 }
 
-/// The boxes of a chunk's sprite or ground batch, built with the chunk: what each of its passes draws. A batch draws
-/// the chunk's instances but those the z-view's cut hides or whose page is not resident yet, so the chunk's boxes
-/// hold the batch's.
+/// The batch entities' `Transform` (statics_draw.rs): the batch frame, turned about the art batch mesh's centre
+/// (`ART_BATCH_MESH_CENTRE`), which the transparent passes sort a batch by. Turned, the centre stays where it was to
+/// the bit, so they sort the batches as before, among them and against the mobiles' (`build_art_batch_mesh`). The art
+/// shaders place their cards from the instances alone.
+pub(crate) fn static_batch_transform() -> Transform {
+    let rotation = Quat::from_rotation_y(STATIC_BATCH_FRAME_TURN);
+    // The centre turned as Bevy's sort turns it, by the transform's matrix.
+    let turned_centre = Mat3::from_quat(rotation) * ART_BATCH_MESH_CENTRE;
+    Transform::from_rotation(rotation).with_translation(ART_BATCH_MESH_CENTRE - turned_centre)
+}
+
+/// From the world into the batch frame.
+fn batch_frame() -> Affine3A {
+    static_batch_transform().compute_affine().inverse()
+}
+
+/// A band of a chunk's instances, which one entity draws in each pass: the instances from the band before's `end` to
+/// its own, and their boxes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StaticBandBounds {
+    pub end: u32,
+    pub bounds: StaticBatchBounds,
+}
+
+/// The ranges of the bands of a chunk's `instances`, in their draw order (`static_depth_key`): runs of instances
+/// whose `row` lies less than `STATIC_BATCH_BAND_ROWS` past the run's first. The draw order goes by rows: a band takes
+/// whole rows, and a chunk of the follow camera's at zoom 1 stays one band.
+fn band_ranges<T>(instances: &[T], row: impl Fn(&T) -> f32) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let Some(first) = instances.first() else { return ranges; };
+    let (mut start, mut start_row) = (0, row(first));
+    for (index, instance) in instances.iter().enumerate() {
+        let row = row(instance);
+        if row - start_row >= STATIC_BATCH_BAND_ROWS {
+            ranges.push(start..index);
+            (start, start_row) = (index, row);
+        }
+    }
+    ranges.push(start..instances.len());
+    ranges
+}
+
+/// The boxes of a band of a chunk's sprite or ground batch, built with the chunk: what each of its passes draws, in the
+/// batch frame. A band draws its instances but those the z-view's cut hides or whose page is not resident yet, so the
+/// chunk's boxes hold the band's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StaticBatchBounds {
     /// The opaque and transparent passes: the cards and quads.
-    pub quads: WorldBox,
+    pub quads: BatchBox,
     /// The projected shadows' casters laid on the ground, before they lean.
-    pub projected_shadow_ground: WorldBox,
+    pub projected_shadow_ground: BatchBox,
     /// The most a projected shadow leans, per unit of step (`projected_shadow_step`): its caster's height above its
     /// base, a foliage caster's lengthened, a wall's height.
     pub projected_shadow_lean: f32,
     /// The KR client's shadows.
-    pub client_shadows: WorldBox,
+    pub client_shadows: BatchBox,
 }
 
 impl StaticBatchBounds {
+    /// The bands of a chunk's sorted `instances` (`band_ranges`).
+    pub fn sprite_bands(instances: &[SpriteInstance]) -> Vec<StaticBandBounds> {
+        band_ranges(instances, |instance| instance.tile_x + instance.tile_y).into_iter()
+            .map(|range| StaticBandBounds { end: range.end as u32, bounds: Self::of_sprites(&instances[range]) })
+            .collect()
+    }
+
+    pub fn ground_bands(instances: &[GroundTileInstance]) -> Vec<StaticBandBounds> {
+        band_ranges(instances, |instance| instance.tile_x + instance.tile_y).into_iter()
+            .map(|range| StaticBandBounds { end: range.end as u32, bounds: Self::of_ground(&instances[range]) })
+            .collect()
+    }
+
     pub fn of_sprites(instances: &[SpriteInstance]) -> Self {
+        let frame = batch_frame();
         let mut bounds = Self::default();
         for instance in instances {
-            bounds.add_sprite(instance);
+            bounds.add_sprite(instance, &frame);
         }
         bounds
     }
 
     /// The ground quads (art/ground.wesl): their cell, flat at the instance's height. They cast no shadow.
     pub fn of_ground(instances: &[GroundTileInstance]) -> Self {
+        let frame = batch_frame();
         let mut bounds = Self::default();
         for instance in instances {
             let anchor = Vec3::new(instance.world_x, instance.world_y, instance.world_z);
             for corner in QUAD_CORNERS {
                 let local = quad_point(Vec2::from(instance.local_min), Vec2::from(instance.local_max), corner);
-                bounds.quads.add_point(anchor + Vec3::new(local.x, 0.0, local.y));
+                bounds.quads.add_point(frame.transform_point3(anchor + Vec3::new(local.x, 0.0, local.y)));
             }
         }
         bounds
     }
 
+    /// The boxes holding both's.
+    pub fn union(&self, other: &Self) -> Self {
+        Self {
+            quads: self.quads.union(other.quads),
+            projected_shadow_ground: self.projected_shadow_ground.union(other.projected_shadow_ground),
+            projected_shadow_lean: self.projected_shadow_lean.max(other.projected_shadow_lean),
+            client_shadows: self.client_shadows.union(other.client_shadows),
+        }
+    }
+
     /// Where the projected shadows draw under the Length `shadow_length`, whatever the sun: each leans at most
     /// `PROJECTED_SHADOW_MAX_SUN_RUN_RATIO` Lengths per unit of height (`projected_shadow_step`).
-    pub fn projected_shadows(&self, shadow_length: f32) -> WorldBox {
+    pub fn projected_shadows(&self, shadow_length: f32) -> BatchBox {
         self.projected_shadow_ground
             .widened_xz(shadow_length.abs() * PROJECTED_SHADOW_MAX_SUN_RUN_RATIO * self.projected_shadow_lean)
     }
 
-    fn add_sprite(&mut self, instance: &SpriteInstance) {
+    /// Adds `instance`, its points taken into the batch frame by `frame` (`batch_frame`).
+    fn add_sprite(&mut self, instance: &SpriteInstance, frame: &Affine3A) {
         let anchor = Vec3::new(instance.world_x, instance.world_y, instance.world_z);
         let local_min = Vec2::from(instance.local_min);
         let local_max = Vec2::from(instance.local_max);
         let corners = QUAD_CORNERS.map(|corner| anchor + static_quad_corner_offset(instance.flat_quad, local_min,
             local_max, corner));
         for corner in corners {
-            self.quads.add_point(corner);
+            self.quads.add_point(frame.transform_point3(corner));
         }
         // An EC camera quad takes its screen quad in the orthographic isometric view, its horizontal cell in the
         // others: both.
         if instance.flat_quad == FLAT_QUAD_EC_CAMERA {
-            self.quads.add_sphere(anchor + EC_CAMERA_QUAD_ORIGIN_OFFSET, ec_camera_quad_reach());
+            self.quads.add_sphere(frame.transform_point3(anchor + EC_CAMERA_QUAD_ORIGIN_OFFSET),
+                ec_camera_quad_reach());
         }
         if projected_shadow_casts(instance) {
-            self.add_projected_shadow(instance, &corners);
+            self.add_projected_shadow(instance, &corners, frame);
         }
         if instance.client_shadow_flags & CLIENT_SHADOW_FLAG_CASTS != 0 && instance.flat_quad == FLAT_QUAD_BILLBOARD {
             let wall = instance.client_shadow_flags & CLIENT_SHADOW_FLAG_WALL != 0;
             let centre = if wall { anchor + CLIENT_SHADOW_WALL_SHIFT } else { anchor };
-            self.client_shadows.add_sphere(centre, client_shadow_reach(local_min, local_max,
+            self.client_shadows.add_sphere(frame.transform_point3(centre), client_shadow_reach(local_min, local_max,
                 instance.client_shadow_height, wall));
         }
     }
 
     /// main.wesl's `PASS_MODE_SHADOW` vertex: a wall's shadow from its cell's square, another caster's from its card,
     /// each point at the base's height and leaning by its height above it, as far as a foliage caster's.
-    fn add_projected_shadow(&mut self, instance: &SpriteInstance, corners: &[Vec3; 4]) {
+    fn add_projected_shadow(&mut self, instance: &SpriteInstance, corners: &[Vec3; 4], frame: &Affine3A) {
         let ground_y = instance.base_world_y + PROJECTED_SHADOW_GROUND_LIFT;
         if instance.flat_quad == FLAT_QUAD_BILLBOARD && instance.is_wet_flags & STATIC_FLAG_LIGHT_WALL != 0 {
             // `round` in the shader: the cells either way of a half.
@@ -187,14 +277,17 @@ impl StaticBatchBounds {
             } else {
                 (instance.world_y + instance.local_max[1] - instance.base_world_y).max(0.0)
             };
-            self.projected_shadow_ground.add_point(Vec3::new(cell.x.floor(), ground_y, cell.y.floor()));
-            self.projected_shadow_ground.add_point(Vec3::new(cell.x.ceil() + WALL_SHADOW_CELL_SIZE, ground_y,
-                cell.y.ceil() + WALL_SHADOW_CELL_SIZE));
+            let square_min = cell.floor();
+            let square_max = cell.ceil() + Vec2::splat(WALL_SHADOW_CELL_SIZE);
+            for corner in QUAD_CORNERS {
+                let point = quad_point(square_min, square_max, corner);
+                self.projected_shadow_ground.add_point(frame.transform_point3(Vec3::new(point.x, ground_y, point.y)));
+            }
             self.projected_shadow_lean = self.projected_shadow_lean.max(height);
             return;
         }
         for corner in corners {
-            self.projected_shadow_ground.add_point(Vec3::new(corner.x, ground_y, corner.z));
+            self.projected_shadow_ground.add_point(frame.transform_point3(Vec3::new(corner.x, ground_y, corner.z)));
             self.projected_shadow_lean = self.projected_shadow_lean
                 .max((corner.y - instance.base_world_y).max(0.0) * PROJECTED_SHADOW_FOLIAGE_PROFILE);
         }
@@ -250,7 +343,7 @@ mod tests {
     use super::super::static_placement::{FLAT_QUAD_CC_FLAT, STATIC_BILLBOARD_RIGHT_XZ};
     use crate::render::view::camera::PlayerCamera;
     use crate::util_lib::wesl_source::{wesl_const, wesl_f32_const, wesl_fn_body};
-    use std::f32::consts::{FRAC_PI_2, PI};
+    use std::f32::consts::{FRAC_PI_2, PI, SQRT_2};
     use uocf::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
 
     const ART_MAIN_WESL: &str = include_str!("../../../assets/shaders/world/art/main.wesl");
@@ -542,8 +635,10 @@ mod tests {
         views
     }
 
-    fn assert_inside(vertices: [Vec3; 4], bounds: WorldBox, what: &str) {
-        for vertex in vertices {
+    /// The world `vertices` lie in the batch frame's box `bounds`.
+    fn assert_inside(vertices: [Vec3; 4], bounds: BatchBox, what: &str) {
+        let frame = batch_frame();
+        for vertex in vertices.map(|vertex| frame.transform_point3(vertex)) {
             assert!(vertex.cmpge(bounds.min - TOLERANCE).all() && vertex.cmple(bounds.max + TOLERANCE).all(),
                 "{what}: {vertex} outside {bounds:?}");
         }
@@ -593,13 +688,68 @@ mod tests {
         assert!(StaticBatchBounds::of_sprites(&[]).quads.aabb().is_none());
     }
 
-    /// The ground quads lie flat over their cell at their height.
+    /// The ground quads lie flat over their cell at their height: in the batch frame, the cell's diamond.
     #[test]
     fn a_ground_batch_box_holds_its_cells() {
         let ground = GroundTileInstance { world_x: 100.0, world_z: 200.0, world_y: -3.0, local_min: [0.0, 0.0],
             local_max: [1.0, 1.0], ..bytemuck::Zeroable::zeroed() };
         let bounds = StaticBatchBounds::of_ground(&[ground, GroundTileInstance { world_y: 2.0, ..ground }]);
-        assert_eq!(bounds.quads, WorldBox { min: Vec3::new(100.0, -3.0, 200.0), max: Vec3::new(101.0, 2.0, 201.0) });
+        let frame = batch_frame();
+        let (near, far) = (frame.transform_point3(Vec3::new(100.0, -3.0, 200.0)),
+            frame.transform_point3(Vec3::new(101.0, 2.0, 201.0)));
+        let (left, right) = (frame.transform_point3(Vec3::new(100.0, 0.0, 201.0)),
+            frame.transform_point3(Vec3::new(101.0, 0.0, 200.0)));
+        assert_eq!(bounds.quads.min, Vec3::new(near.x, near.y, left.z.min(right.z)));
+        assert_eq!(bounds.quads.max, Vec3::new(far.x, far.y, left.z.max(right.z)));
+        assert!((bounds.quads.max - bounds.quads.min - Vec3::new(SQRT_2, 5.0, SQRT_2)).abs().max_element() < TOLERANCE);
         assert!(bounds.client_shadows.is_empty() && bounds.projected_shadow_ground.is_empty());
+    }
+
+    /// The batch frame runs its x across the rows, its z along them.
+    #[test]
+    fn the_batch_frame_runs_across_the_rows() {
+        let frame = batch_frame();
+        let along = frame.transform_vector3(Vec3::new(1.0, 0.0, -1.0));
+        let across = frame.transform_vector3(Vec3::new(1.0, 0.0, 1.0));
+        assert!(along.x.abs() < TOLERANCE && (along.z.abs() - SQRT_2).abs() < TOLERANCE, "{along}");
+        assert!(across.z.abs() < TOLERANCE && (across.x - SQRT_2).abs() < TOLERANCE, "{across}");
+    }
+
+    /// The turned batches' mesh centre stays where the unturned ones' was, to the bit, on both of Bevy's paths to the
+    /// transparent sort (`get_mesh_instance_world_from_local`): the CPU's mesh transforms and the GPU's input uniform.
+    #[test]
+    fn the_batch_transform_keeps_the_batch_mesh_centre() {
+        use bevy::math::{Affine3, Affine3Ext};
+        let world_from_local = Affine3::from(GlobalTransform::from(static_batch_transform()).affine());
+        assert_eq!(world_from_local.transform_point3(ART_BATCH_MESH_CENTRE), ART_BATCH_MESH_CENTRE);
+        let input = Affine3::from_transpose(world_from_local.to_transpose());
+        assert_eq!(input.transform_point3(ART_BATCH_MESH_CENTRE), ART_BATCH_MESH_CENTRE);
+    }
+
+    /// A chunk's bands take whole rows, at most `STATIC_BATCH_BAND_ROWS` of them, in the instances' order; a chunk of
+    /// 32 cells a side is one band.
+    #[test]
+    fn the_bands_take_runs_of_rows() {
+        const CHUNK_CELLS: u32 = 32;
+        const SUPER_CHUNK_CELLS: u32 = 1024;
+        let rows_of = |cells: u32| -> Vec<f32> {
+            let mut rows: Vec<f32> = (0..cells).flat_map(|x| (0..cells).map(move |y| (x + y) as f32)).collect();
+            rows.sort_by(f32::total_cmp);
+            rows
+        };
+        let chunk = rows_of(CHUNK_CELLS);
+        assert_eq!(band_ranges(&chunk, |row| *row), [0..chunk.len()]);
+        let super_chunk = rows_of(SUPER_CHUNK_CELLS);
+        let ranges = band_ranges(&super_chunk, |row| *row);
+        assert_eq!(ranges.len(), (2 * SUPER_CHUNK_CELLS - 1).div_ceil(STATIC_BATCH_BAND_ROWS as u32) as usize);
+        assert_eq!(ranges.first().unwrap().start, 0);
+        assert_eq!(ranges.last().unwrap().end, super_chunk.len());
+        for (range, next) in ranges.iter().zip(&ranges[1..]) {
+            assert_eq!(range.end, next.start);
+            let rows = &super_chunk[range.clone()];
+            assert!(rows.last().unwrap() - rows.first().unwrap() < STATIC_BATCH_BAND_ROWS);
+            assert!(super_chunk[next.start] > *rows.last().unwrap(), "a row split between bands");
+        }
+        assert!(band_ranges::<f32>(&[], |row| *row).is_empty());
     }
 }

@@ -204,7 +204,18 @@ pub struct StaticChunkBatch {
     pub key: StaticChunkBatchKey,
     pub start: u32,
     pub count: u32,
-    /// Where the chunk's instances draw in each pass (`CachedStaticChunk::sprite_bounds`, `ground_bounds`).
+}
+
+/// A band of a chunk batch: the instances of a run of its rows (`StaticBandBounds`), which one entity draws in each
+/// pass, culled by its own box. A chunk's bands follow one another in its batch, from `start` on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StaticBatchBand {
+    pub key: StaticChunkBatchKey,
+    /// The band's place among its chunk's, which orders their transparent draws where the passes tie them.
+    pub band: u32,
+    pub start: u32,
+    pub count: u32,
+    /// Where its instances draw in each pass, in the batch frame (`static_batch_transform`).
     pub bounds: super::static_batch_bounds::StaticBatchBounds,
 }
 
@@ -212,4 +223,7 @@ pub struct StaticChunkBatch {
 pub struct RenderStaticChunkBatches {
     pub sprite: Vec<StaticChunkBatch>,
     pub ground: Vec<StaticChunkBatch>,
+    /// The `sprite` and `ground` batches' bands, which the draw entities take.
+    pub sprite_bands: Vec<StaticBatchBand>,
+    pub ground_bands: Vec<StaticBatchBand>,
 }
