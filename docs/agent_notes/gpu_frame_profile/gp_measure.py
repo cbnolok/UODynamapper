@@ -27,6 +27,9 @@ import visual_harness as vh  # noqa: E402
 import frame_benchmark as fb  # noqa: E402
 
 hp.BENCHMARK_OWNER = 'gpu-profile agent (GPU frame profile: per-pass timings)'
+# Every launch's environment unless --env overrides it. Without immediate presents the hidden window can follow the
+# compositor's refresh, which pinned frame times at 16.67 ms on 2026-12-07 while the GPU timings stayed valid.
+DEFAULT_ENV = {'MESA_VK_WSI_PRESENT_MODE': 'immediate'}
 # (name, map, x, y, z, zoom, time, world settings)
 SCENES = (
     ('city-britain', 1, 1496, 1628, 10, 1.0, 'afternoon', {}),
@@ -182,7 +185,7 @@ def run(args):
         captures = [vh.Capture(fixture(scene, args.camera), style, scene[6], art, land) for scene in scenes]
         launch_id = f'{args.label}-{style}-{args.camera[:5]}'
         vh.log(launch_id)
-        env = dict(item.split('=', 1) for item in args.env)
+        env = DEFAULT_ENV | dict(item.split('=', 1) for item in args.env)
         try:
             for row in GpLaunch(ctx, launch_id, captures, env, args).measure():
                 row.update({'label': args.label, 'env': env, 'tree': str(args.tree)})
