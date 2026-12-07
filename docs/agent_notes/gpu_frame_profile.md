@@ -304,6 +304,41 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
          filter twice (art 12 530 instructions). `nowrap` bounds its gain over the implemented form at 0.2 ms at the
          city and none at zoom 4.9: not worth the second copy.
      - Left: `nofilter` − implemented is 1.3 ms at the city and 1.2 at zoom 4.9, the filter's four loads a tap.
+   - **The box on the new wrap** (2026-12-07, dev 19e32132): KR-like, GPU ms of all passes, medians of 3 alternating
+     launches a tree, 1900 x 1000 orthographic. `nobox` still takes 1.38 ms off the city (8.49 → 7.12, frames 8.96 →
+     7.66), 0.28 off the mountains and 1.15 off zoom 4.9 (15.47 → 14.32, frames 16.17 → 15.02), about half in each
+     pass. It is the box's own work, not its code being there, and no exact form of it was cheaper.
+     - **The art takes real boxes at zoom 1.** A probe colouring the art by its box (`boxviz`) finds no art pixel
+       without one and none whose taps are under 0.004 texels apart. KR-like draws the EC art at 1.25-1.75 texels a
+       screen pixel (53 % of the city's art pixels) or 2.5 and more (46 %; all of them at zoom 4.9), and at zoom 1
+       `client_view_scale` is about 2.35, so under 2.35 texels a pixel the box is the footprint less one texel and
+       0.25-0.75 texels at the city's 1.25-1.75. `nobox` changes 14.8 % of the
+       city's pixels by more than 4 levels (up to 92), 28.7 % at zoom 4.9 (up to 198) and 0.015 % in the mountains.
+     - **The cost is the taps' arithmetic.** RADV pixel shaders, instructions / VGPRs / waves (a statistics launch
+       of each tree at city-britain), and GPU ms against base:
+
+       | probe | what it does | art | ground | KR client shadow | city | mountains | zoom 4.9 |
+       |---|---|---|---|---|---:|---:|---:|
+       | base | the box as on dev | 11,744 / 64 / 16 | 8,469 / 56 / 18 | 9,521 / 64 / 16 | 8.49 | 7.89 | 15.47 |
+       | `nobox` | one tap at every zoom (changes the image) | 9,820 / 56 / 18 | 6,921 / 56 / 18 | 7,575 / 56 / 18 | -1.38 | -0.28 | -1.15 |
+       | `boxload1` | the taps weighted as before, all loading the centre tap's four texels (changes the image) | 11,484 / 64 / 16 | 8,392 / 56 / 18 | 9,250 / 64 / 16 | -0.16 | -0.07 | -0.27 |
+       | `boxcost` | the box computed but one tap shown: `nobox`'s image, the box's work kept | 11,673 / 72 / 14 | 8,463 / 56 / 18 | 9,509 / 64 / 16 | +0.75 | +0.09 | +0.26 |
+       | `boxwin` | exact: one 3 x 3 window of 9 loads where the taps allow it (below) | 12,831 / 96 / 10 | 9,388 / 80 / 12 | 10,627 / 96 / 10 | +1.12 | +0.28 | +0.76 |
+
+       `boxload1` was timed in a round of its own against base (8.86, 8.01 and 15.64 ms there).
+
+       The land's pixel shader (76,682 / 128 / 8) is the same in every tree: its client filter samples through a
+       bilinear sampler (`client_filtered_rect_sampled`).
+     - `boxload1` bounds what sharing the box's loads could gain: 0.07-0.27 ms. `boxcost` shows that the box's image
+       costs nothing after the filter: with `nobox`'s image and the box still computed, it is slower than base (one tap
+       more, 8 registers more). So `nobox`'s gain is the four taps' floors, weights, clamps, premultiplications and
+       mixes, and the 8 registers they hold, in every art, ground and shadow fragment of both passes.
+     - **Rejected, exact:** `boxwin` loads 9 texels instead of 16 where the taps' first texels lie within one texel
+       of each other and share their rows and columns: the same integers and the same mixes, 0 pixels changed in the
+       five KR-like captures (`hp_identity.py`). Holding the window takes 32 more registers (16 → 10 waves) and it is
+       slower in every view. The taps as a loop (`pairloop`, above) was slower too.
+     - Cheaper boxes change the image: a separable weighting of that 3 x 3 window (the same weights, summed in
+       another order), or no box where the art has under two texels a pixel. Both are the user's call; not tried.
 5. **Smaller instances.**
    - A `SpriteInstance` is 144 B, read once per quad per pass from memory: 236 MB a pass at zoom 50.
    - Packing its small integer fields would be lossless: `layer`, `depth_class`, `flat_quad`, `hue_flags` and the

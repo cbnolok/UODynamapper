@@ -155,9 +155,9 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
 - GPU, changes the image: one material a land tile beyond zoom 20 (local branch `proposal/far-zoom-lod`, flips in
   the far-zoom study). 6-8 ms of GPU at zoom 50 and no frame time while that view is CPU-bound; the zoom is to be
   chosen with the user from the flips, and the CPU bakes skipped beyond it.
-- GPU, KR-like at zoom 1: without the client filter's mip box (`nobox`, item 4 of the profile) the art took 4.7 ms
-  less on the old wrap, though dropping the nearly empty boxes saved nothing. Re-probe on the new wrap, and find
-  whether the city's art takes real boxes at zoom 1 or the box's code costs by being there.
+- GPU, KR-like, changes the image: the client filter's mip box is 1.2-1.4 ms of KR-like's GPU at zoom 1 and 4.9
+  (item 4 of the profile). The EC art takes real boxes at zoom 1 and the cost is the taps' own arithmetic; no exact
+  form was cheaper. A cheaper box (a separable 3 x 3 weighting, or none under two texels a pixel) is the user's call.
 - GPU, parked by the user (2026-12-06): KR-like's transparent pass rejected by depth (hidden-pixel option 4, branch
   `parked/hp-art-depth-from-vertex`), held on its exact ties.
 - GPU, UOD-Painterly's land ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#uod-painterlys-land)): the blur
