@@ -22,8 +22,8 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   subject, not this note's.
 - **UOD-Painterly's land costs 2.0-2.7 times Enhanced's**, for its effects: the blur is 30-37 % of its opaque pass,
   the passes after the lead one 38-45 %. The blur kernel's taps in groups of three and the grunge field made once a
-  fragment take 12-14 % off that pass, pixel-identical, and leave KR-like's about 1 % slower
-  ([UOD-Painterly's land](#uod-painterlys-land)).
+  fragment take 12-14 % off that pass, the groups as a loop 3.6-4.7 % more, pixel-identical; KR-like's GPU stays
+  within 1 % of before the cuts ([UOD-Painterly's land](#uod-painterlys-land)).
 - **The EC land's far-zoom cost was its stack cache's misses** ([far zoom](#far-zoom)). The cache held the 4 x 4
   chunks around the view's centre, so 35 % of a zoom 4.9 frame and 89 % of a zoom 50 one rebuilt their stacks in the
   shader. Caching the chunks the view shows takes the zoom 4.9 frame from 24.1 to 13.7 ms in Enhanced and from
@@ -723,6 +723,10 @@ place.
   profile's two fbm before the passes (`compose_land`), and `shade_land` takes the value. It is the same code with the
   same literal constants, so it rounds the same; the select-based grunge of the art and the water, whose `mix` NIR
   lowers differently, is untouched.
+- **The groups as a loop** (2026-12-07, on dev 19e32132). `blurred_albedo_kernel` loops over one copy of a group's
+  three samples and adds; `blurred_albedo_kernel_group` gives each group's uvs, the old expressions, and weights. The
+  shader takes 5,233 instructions (6.8 %) less for no register, and UOD-Painterly 0.47-1.08 ms (2.7-4.1 %) less GPU
+  ([shader_compile_progress.md](shader_compile_progress.md#the-blur-kernel-in-groups-of-three)).
 
 **Timed** on dev f4e7fbf4: opaque-pass GPU ms, dev → the cuts, the fastest of 4 launches of dev and of 2 of the cuts,
 alternating. One launch of each tree had some or all of its frames held at 16.67 ms, a vsync-like cap; the cuts' one
@@ -764,6 +768,21 @@ opposite order, one launch of dev in UOD-Painterly against 3 of the cuts (13.59-
   13.95 ms at city-britain, 27.27 against 27.73 at zoomout-britain, 2 launches each), so both cuts are kept, for the
   merge to weigh.
 
+**KR-like on dev 19e32132**, medians of 3 alternating launches: before the two cuts (d0adc183^'s `grunge.wesl` and
+land shaders), dev, and the groups as a loop. GPU ms, and the opaque pass's in brackets:
+
+| tree | land shader | city-britain | land-mountains | dagger-isle-snow | zoomout-britain |
+|---|---|---:|---:|---:|---:|
+| before the cuts | 79,478 instructions, demand 121 | 8.71 (6.46) | 7.92 (6.82) | 5.85 (5.44) | 15.37 (12.69) |
+| dev | 76,671, demand 122 | 8.65 (6.45) | 7.97 (6.88) | 5.85 (5.44) | 15.44 (12.79) |
+| the loop | 71,438, demand 122 | 8.83 (6.57) | 7.92 (6.83) | 5.88 (5.47) | 15.47 (12.82) |
+
+The cuts' cost to KR-like is 0.05-0.07 ms here (0.6 %; 0.06-0.10 ms of the opaque pass) at land-mountains and
+zoomout-britain, none at dagger-isle-snow; city-britain's launches spread 0.5 ms (8.30-8.80 before the cuts). All
+three shaders are at 128 registers and 8 waves. The loop takes the mountains' back in both of its sets of rounds and
+zoomout-britain's in one of the two, though it takes off more code than the cuts did. What is left of it is the
+compiled code's layout around branches KR-like does not take; not chased further.
+
 **Exact.** Captures of the four orthographic views in all four styles and of city-britain at night (`hp_identity.py`):
 0 pixels changed in 20 of 20. The harness's full tier against dev (`lr2-dev-full`), UOD-Painterly's 140 captures: 84
 identical, 54 within, 2 changed. The changed are the known acid-pools seam captures over Classic land (40 levels on
@@ -778,14 +797,13 @@ city): 0 pixels changed.
   14.06 and 27.21 ms against the groups' 14.23 and 27.45 (one launch each, on the packed shaders), for a helper split
   in two and 2 registers more.
 - Groups of 2, 2, 2 and 3, or of 4 and 5: probe statistics only (shader_compile_progress.md).
+- The nine taps as a loop over one call site: 1,356 instructions fewer than the groups' loop, but each tap's read waits
+  for the one before, and UOD-Painterly is 0.45-0.80 ms (2.6-3.6 %) slower than dev in every view.
 - The colour wash's noise, the mottle's and the light decals' loop made once before the passes, like the grunge
   field: each carries its values (the decals' colour and weight, 4 registers) through the pass loop, and the shader
   is within 2 registers of the 8 waves' limit. Not tried.
 
 **What is left.**
-- The kernel's nine call sites are about 9,900 instructions (12 %) of the land shader: as a loop over the nine taps
-  with one call site, the packed shader of f4e7fbf4 had 74,610 instead of 84,537. A loop may serialize the reads
-  again; not timed.
 - The wash, mottle and decals above, if registers come free.
 
 ## Method

@@ -874,46 +874,64 @@ fn blurred_albedo(uv: vec2<f32>, tile: TileUniform, radius_in_pixels: f32, world
   return land_variation_resolve_color(sum, frame);
 }
 
+// blurred_albedo_kernel's weights, normalized (slightly stronger than a plain kernel, to make the effect pop): the
+// centre, each of the four taps on the turned axes, each of the four on the diagonals.
+const BLUR_KERNEL_WEIGHT_CENTRE: f32 = 0.20;
+const BLUR_KERNEL_WEIGHT_AXIS: f32 = 0.12;
+const BLUR_KERNEL_WEIGHT_DIAGONAL: f32 = 0.08;
+// blurred_albedo_kernel's nine taps go in this many groups of three.
+const BLUR_KERNEL_GROUPS: u32 = 3u;
+
+// Three taps of blurred_albedo_kernel: their uvs and their weights.
+struct BlurKernelGroup {
+  u0: vec2<f32>,
+  u1: vec2<f32>,
+  u2: vec2<f32>,
+  weights: vec3<f32>,
+}
+
+// Group `group` of blurred_albedo_kernel's taps around uv: the centre and the taps on the turned axes, then the
+// diagonals, each clamped to [0,1] so that no tap bleeds across the tile's edges if the sampler wraps.
+fn blurred_albedo_kernel_group(uv: vec2<f32>, r: f32, rot: mat2x2<f32>, group: u32) -> BlurKernelGroup {
+  if (group == 0u) {
+    return BlurKernelGroup(
+      clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)),
+      clamp(uv + rot * vec2<f32>( r, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)),
+      clamp(uv + rot * vec2<f32>(-r, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)),
+      vec3<f32>(BLUR_KERNEL_WEIGHT_CENTRE, BLUR_KERNEL_WEIGHT_AXIS, BLUR_KERNEL_WEIGHT_AXIS));
+  }
+  if (group == 1u) {
+    return BlurKernelGroup(
+      clamp(uv + rot * vec2<f32>(0.0,  r), vec2<f32>(0.0), vec2<f32>(1.0)),
+      clamp(uv + rot * vec2<f32>(0.0, -r), vec2<f32>(0.0), vec2<f32>(1.0)),
+      clamp(uv + rot * vec2<f32>( r,  r), vec2<f32>(0.0), vec2<f32>(1.0)),
+      vec3<f32>(BLUR_KERNEL_WEIGHT_AXIS, BLUR_KERNEL_WEIGHT_AXIS, BLUR_KERNEL_WEIGHT_DIAGONAL));
+  }
+  return BlurKernelGroup(
+    clamp(uv + rot * vec2<f32>(-r,  r), vec2<f32>(0.0), vec2<f32>(1.0)),
+    clamp(uv + rot * vec2<f32>( r, -r), vec2<f32>(0.0), vec2<f32>(1.0)),
+    clamp(uv + rot * vec2<f32>(-r, -r), vec2<f32>(0.0), vec2<f32>(1.0)),
+    vec3<f32>(BLUR_KERNEL_WEIGHT_DIAGONAL, BLUR_KERNEL_WEIGHT_DIAGONAL, BLUR_KERNEL_WEIGHT_DIAGONAL));
+}
+
 // blurred_albedo's 9-tap kernel of radius r (uv units), turned by rot, around uv.
 fn blurred_albedo_kernel(uv: vec2<f32>, tile: TileUniform, r: f32, rot: mat2x2<f32>, ddx_uv: vec2<f32>, ddy_uv: vec2<f32>) -> vec3<f32> {
-  // Slightly stronger normalized kernel to make effect pop
-  let wc = 0.20;
-  let w1 = 0.12; let w2 = 0.12; let w3 = 0.12; let w4 = 0.12;
-  let w5 = 0.08; let w6 = 0.08; let w7 = 0.08; let w8 = 0.08;
-
-  // The centre, the 8 rotated offsets around it, each clamped to [0,1] so that no tap bleeds across the tile's edges
-  // if the sampler wraps. The taps go in three groups: a group's uvs, its three samples with nothing between them, so
-  // that their source branches merge and the three texture reads are in flight together, then their colours added in
-  // the order of one weighted sum. The nine colours summed at the end were the land pixel shader's peak of registers,
-  // too many for 8 waves, and summed as each was sampled the taps waited for every read in turn
-  // (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves" and "The blur kernel in groups of
-  // three").
-  let u0 = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
-  let u1 = clamp(uv + rot * vec2<f32>( r, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
-  let u2 = clamp(uv + rot * vec2<f32>(-r, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
-  let s0 = sample_tile_albedo_grad(u0, tile, ddx_uv, ddy_uv);
-  let s1 = sample_tile_albedo_grad(u1, tile, ddx_uv, ddy_uv);
-  let s2 = sample_tile_albedo_grad(u2, tile, ddx_uv, ddy_uv);
-  var sum = s0 * wc;
-  sum += s1 * w1;
-  sum += s2 * w2;
-  let u3 = clamp(uv + rot * vec2<f32>(0.0,  r), vec2<f32>(0.0), vec2<f32>(1.0));
-  let u4 = clamp(uv + rot * vec2<f32>(0.0, -r), vec2<f32>(0.0), vec2<f32>(1.0));
-  let u5 = clamp(uv + rot * vec2<f32>( r,  r), vec2<f32>(0.0), vec2<f32>(1.0));
-  let s3 = sample_tile_albedo_grad(u3, tile, ddx_uv, ddy_uv);
-  let s4 = sample_tile_albedo_grad(u4, tile, ddx_uv, ddy_uv);
-  let s5 = sample_tile_albedo_grad(u5, tile, ddx_uv, ddy_uv);
-  sum += s3 * w3;
-  sum += s4 * w4;
-  sum += s5 * w5;
-  let u6 = clamp(uv + rot * vec2<f32>(-r,  r), vec2<f32>(0.0), vec2<f32>(1.0));
-  let u7 = clamp(uv + rot * vec2<f32>( r, -r), vec2<f32>(0.0), vec2<f32>(1.0));
-  let u8 = clamp(uv + rot * vec2<f32>(-r, -r), vec2<f32>(0.0), vec2<f32>(1.0));
-  let s6 = sample_tile_albedo_grad(u6, tile, ddx_uv, ddy_uv);
-  let s7 = sample_tile_albedo_grad(u7, tile, ddx_uv, ddy_uv);
-  let s8 = sample_tile_albedo_grad(u8, tile, ddx_uv, ddy_uv);
-  sum += s6 * w6;
-  sum += s7 * w7;
-  sum += s8 * w8;
+  // The taps go in groups of three: a group's uvs, its three samples with nothing between them, so that their source
+  // branches merge and the three texture reads are in flight together, then their colours added in the order of one
+  // weighted sum (from zero, which adds nothing to the first product). The nine colours summed at the end were the
+  // land pixel shader's peak of registers, too many for 8 waves, and summed as each was sampled the taps waited for
+  // every read in turn. The groups are a loop over one copy of the three samples: written out, each group inlined
+  // its own (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves" and "The blur kernel in
+  // groups of three").
+  var sum = vec3<f32>(0.0);
+  for (var group = 0u; group < BLUR_KERNEL_GROUPS; group++) {
+    let taps = blurred_albedo_kernel_group(uv, r, rot, group);
+    let s0 = sample_tile_albedo_grad(taps.u0, tile, ddx_uv, ddy_uv);
+    let s1 = sample_tile_albedo_grad(taps.u1, tile, ddx_uv, ddy_uv);
+    let s2 = sample_tile_albedo_grad(taps.u2, tile, ddx_uv, ddy_uv);
+    sum += s0 * taps.weights.x;
+    sum += s1 * taps.weights.y;
+    sum += s2 * taps.weights.z;
+  }
   return sum;
 }

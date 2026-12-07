@@ -817,6 +817,47 @@ is 122, its liveinfo peak 123 (dev's 122), still 8 waves (ACO fit a demand of 12
 at 8 waves"). On dev f4e7fbf4 it took 2,809. Groups of three left the most registers for the code they took off. The
 per-tile values were 1 % faster in UOD-Painterly's frame for a helper split in two and 2 registers more; not kept.
 
+**The groups as a loop** (2026-12-07, dev 19e32132). Written out, the three groups inlined `sample_tile_albedo_grad`
+nine times. `blurred_albedo_kernel_group` now gives a group's three uvs (the old expressions, each group's in a branch
+of its own) and weights, and the kernel loops over one copy of the three samples and their adds. The loop stays a
+loop (NIR does not unroll a body this large), so the samples inline three times. The sum starts at zero, which adds
+nothing to the first product: the same order of adds, the same pixels.
+
+| land pixel shader | demand | liveinfo peak | VGPRs | waves | spilled SGPRs | instructions | code | branches | VMEM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| dev 19e32132, the groups written out | 122 | 123 | 128 | 8 | 146 | 76,671 | 398 KB | 1,882 | 1,128 |
+| committed: the groups as a loop | 122 | 123 | 128 | 8 | 146 | 71,438 | 371 KB | 1,786 | 1,028 |
+| the nine taps as a loop over one (a `switch` gives each tap's uv) | 122 | 123 | 128 | 8 | 146 | 70,082 | 364 KB | 1,760 | 996 |
+
+The loop takes 5,233 instructions (6.8 %) and 27 KB of code off the shader for no register. The nine-tap loop takes
+1,356 more but reads one tap an iteration, each waiting for its read, as the sum as sampled did: it is slower in
+every view (below). GPU ms (all passes), medians of 3 alternating launches of each tree, 1900 x 1000 orthographic:
+
+| style | city-britain | land-mountains | dagger-isle-snow | zoomout-britain |
+|---|---|---|---|---|
+| UOD-Painterly | 17.52 → 17.05 (-2.7 %) | 17.04 → 16.50 (-3.2 %) | 13.41 → 12.86 (-4.1 %) | 31.34 → 30.26 (-3.4 %) |
+| UOD-Painterly, opaque pass | 14.29 → 13.78 (-3.6 %) | 14.61 → 14.04 (-3.9 %) | 11.59 → 11.04 (-4.7 %) | 27.48 → 26.37 (-4.0 %) |
+| UOD-Painterly, frames | 18.21 → 17.72 | 17.86 → 17.30 | 14.07 → 13.61 | 32.04 → 31.00 |
+| UOD-Painterly, the nine-tap loop | 17.52 → 17.96 (+2.6 %) | 17.04 → 17.66 (+3.6 %) | 13.41 → 13.87 (+3.4 %) | 31.34 → 32.14 (+2.6 %) |
+| Classic | 3.47 → 3.45 (-0.6 %) | 3.12 → 3.12 (0.0 %) | 2.77 → 2.73 (-1.4 %) | 4.66 → 4.56 (-2.1 %) |
+| Enhanced | 7.03 → 7.02 (-0.1 %) | 7.55 → 7.54 (-0.1 %) | 6.92 → 6.97 (+0.7 %) | 13.14 → 13.13 (-0.1 %) |
+| KR-like | 8.86 → 8.68 (-2.0 %) | 7.96 → 7.87 (-1.1 %) | 5.85 → 5.89 (+0.7 %) | 15.48 → 15.39 (-0.6 %) |
+| KR-like, 3 more rounds | 8.65 → 8.83 (+2.1 %) | 7.97 → 7.92 (-0.6 %) | 5.85 → 5.88 (+0.5 %) | 15.44 → 15.47 (+0.2 %) |
+
+- **UOD-Painterly** takes 0.47-1.08 ms less, nearly all of it in the opaque pass. Every launch of the loop is faster
+  than every launch of dev but one of dev's at city-britain (16.68 ms; its others 17.52 and 17.61, the loop's
+  17.02-17.11).
+- **The other styles** run no blur. Classic is 0.0-0.10 ms faster; Enhanced within 0.01 ms but at dagger-isle-snow,
+  0.05 slower (6.91-6.93 against 6.96-6.98); KR-like's two sets agree only at land-mountains (0.05-0.09 faster) and
+  dagger-isle-snow (0.03-0.04 slower), and city-britain's launches spread 0.5 ms.
+- **Exact.** `hp_identity.py`, the four orthographic views and city-britain at night in all four styles: 0 pixels
+  changed in 20 of 20 (at most 1 level, as between two launches of dev). The harness's full tier against
+  `lr2-dev-full`, UOD-Painterly's 140 captures: 86 identical, 51 within (1-2 levels, but the Britain perspective
+  draw-order views at night, 8-12), 3 changed: the two known acid-pools seam captures and
+  `mobiles-ter-mur-dragon-behind-tall-building/painterly.afternoon.ec-ec` (20 pixels of a wall's edge, a 2-pixel
+  column, up to 40 levels). Captured again twice with dev's shaders and twice with the loop, that view was identical
+  to `lr2-dev-full` all four times: a launch's noise.
+
 ## What the cold start compiles now
 
 With the pass loop committed (2026-11-22), a measurement build that logs every pipeline as it becomes ready
