@@ -52,6 +52,75 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
 - **Next:** draw only the on-screen rows of each far-zoom batch. It is exact, because a batch's instances are sorted
   by row, and it takes an estimated 6 ms more at zoom 50.
 
+## The night of 2026-12-06: before and after (release)
+
+Measured 2026-12-07 on release builds of dev at f249eccb (the night's start) and ec10c900 (its end: the art quads
+from the vertex index, the static batches in row bands, the land pixel shader at 8 waves, the stack cache holding
+every chunk on screen, and the art fragments reading the instance's attributes).
+
+- **Builds:** `cargo build --release -p dynamapper --no-default-features --features linux_wayland,linux_x11` with
+  the workspace's `.cargo/config.toml` (opt-level 3, thin LTO, one codegen unit, Bevy's debug features off). Each
+  binary ran with its own commit's asset tree. ec10c900 changed only shaders, so its binary is byte-identical to
+  56e637d7's.
+- **Runs:** `gp_measure.py --bench`, 1900x1000, afternoon, orthographic unless noted. Two launches per build and
+  style, alternating before and after. A cell is the two launches' median, with their difference in brackets.
+- **GPU ms** is the sum of every pass over all views. The before build logs only the old summary line, which times
+  one view's upscale, keeps the last value of a pass that stopped and leaves out KR-like's night composite. Its
+  column adds the second upscale and the after build's composite time; dagger-isle-snow's is rebuilt from the main
+  3D span.
+- **Desktop load:** a first perspective set ran while the compositor took 40 % of the GPU and was discarded. During
+  the perspective launches and the probes below, no other client used more than 2 % (logged from the DRM fdinfo
+  every 5 s). The orthographic launches came before that logging; their pairs agree within 0.3 ms except at zoom 50.
+
+| View | Style | Frame ms | Change | GPU ms | Change | GPU busy |
+|---|---|---:|---:|---:|---:|---:|
+| city-britain | Classic | 3.8 (0.0) → 3.9 (0.0) | +2 % | 3.3 (0.1) → 3.0 (0.0) | -9 % | 96 → 87 % |
+| city-britain | Enhanced | 9.2 (0.1) → 7.6 (0.1) | -17 % | 8.6 (0.1) → 7.1 (0.0) | -18 % | 97 → 96 % |
+| city-britain | KR-like | 15.4 (0.1) → 13.9 (0.0) | -9 % | 14.8 (0.0) → 13.3 (0.0) | -10 % | 98 → 98 % |
+| city-britain | UOD-Painterly | 20.2 (0.1) → 19.5 (0.1) | -4 % | 19.6 (0.1) → 18.8 (0.1) | -4 % | 98 → 98 % |
+| land-mountains | Classic | 3.7 (0.0) → 3.8 (0.0) | +2 % | 3.1 (0.1) → 2.7 (0.0) | -14 % | 93 → 82 % |
+| land-mountains | Enhanced | 10.1 (0.0) → 8.2 (0.0) | -19 % | 9.5 (0.0) → 7.6 (0.0) | -20 % | 98 → 97 % |
+| land-mountains | KR-like | 12.3 (0.0) → 10.8 (0.0) | -13 % | 11.7 (0.0) → 10.1 (0.1) | -14 % | 98 → 98 % |
+| land-mountains | UOD-Painterly | 20.4 (0.2) → 20.0 (0.0) | -2 % | 19.6 (0.1) → 19.2 (0.1) | -2 % | 99 → 98 % |
+| dagger-isle-snow | Classic | 3.4 (0.0) → 3.5 (0.0) | +3 % | 2.6 (0.1) → 2.2 (0.0) | -16 % | 85 → 71 % |
+| dagger-isle-snow | Enhanced | 9.5 (0.2) → 7.5 (0.0) | -21 % | 9.0 (0.1) → 6.9 (0.0) | -23 % | 97 → 96 % |
+| dagger-isle-snow | KR-like | 8.4 (0.1) → 6.9 (0.0) | -18 % | 7.9 (0.0) → 6.3 (0.0) | -21 % | 98 → 96 % |
+| dagger-isle-snow | UOD-Painterly | 15.9 (0.1) → 15.7 (0.0) | -1 % | 15.2 (0.1) → 15.0 (0.0) | -2 % | 98 → 98 % |
+| zoomout-britain (4.9) | Classic | 5.7 (0.2) → 5.0 (0.1) | -13 % | 5.2 (0.2) → 4.5 (0.1) | -13 % | 96 → 98 % |
+| zoomout-britain (4.9) | Enhanced | 36.4 (0.1) → 13.7 (0.1) | -62 % | 35.8 (0.1) → 13.1 (0.0) | -63 % | 99 → 98 % |
+| zoomout-britain (4.9) | KR-like | 43.7 (0.2) → 20.3 (0.2) | -53 % | 42.9 (0.1) → 19.5 (0.1) | -55 % | 99 → 98 % |
+| zoomout-britain (4.9) | UOD-Painterly | 58.8 (0.2) → 35.6 (0.3) | -39 % | 58.1 (0.3) → 34.8 (0.4) | -40 % | 100 → 99 % |
+| trammel-overview (50) | Classic | 32.6 (1.2) → 11.2 (0.0) | -66 % | 25.8 (0.2) → 8.2 (0.1) | -68 % | 78 → 71 % |
+| trammel-overview (50) | Enhanced | 58.6 (1.8) → 29.4 (0.0) | -50 % | 56.9 (0.4) → 23.9 (0.0) | -58 % | 98 → 80 % |
+| trammel-overview (50) | KR-like | 61.2 (0.1) → 33.3 (2.8) | -46 % | 59.5 (0.5) → 26.8 (1.0) | -55 % | 98 → 82 % |
+| trammel-overview (50) | UOD-Painterly | 62.2 (0.6) → 34.2 (2.5) | -45 % | 61.1 (0.5) → 29.3 (0.9) | -52 % | 98 → 82 % |
+| city-britain, perspective | Enhanced | 12.9 (0.1) → 10.4 (0.0) | -20 % | 12.4 (0.1) → 9.9 (0.0) | -20 % | 98 → 98 % |
+| city-britain, perspective | KR-like | 16.4 (0.0) → 13.8 (0.0) | -16 % | 15.7 (0.1) → 13.2 (0.0) | -15 % | 98 → 98 % |
+| city-britain, perspective | UOD-Painterly | 28.2 (0.0) → 27.0 (0.0) | -4 % | 27.5 (0.1) → 26.4 (0.0) | -4 % | 99 → 99 % |
+
+- **Zoom 50 is no longer GPU-bound in any style.** The GPU is busy 71 % in Classic and 80-82 % in the EC styles, and
+  the frame runs past the GPU sum by 3.0 ms in Classic and 4.9-6.5 ms in the EC styles. Before the night the EC
+  styles were GPU-bound there (98 %). The excess is the statics' CPU work:
+  - One Bevy compute-pool thread spends 7.7 ms of each Classic frame and 24 ms of each Enhanced frame. The render
+    thread spends 2.0 and 4.6 ms. What that thread does was not profiled.
+  - With the statics off, Enhanced is GPU-bound again (frame 19.4 ms, GPU 18.8, 98 % busy), and the thread spends
+    4.9 ms. Classic's frame falls to 5.1 ms (GPU 3.6), with 4.4 ms on the thread. The static lights alone change
+    nothing (30.6 ms against 30.4).
+  - The frame varies by launch. Two more quiet-desktop launches gave 34.6 ms in KR-like (GPU 27.3) and 35.4-36.3 ms
+    in UOD-Painterly (GPU 29.8).
+- **Classic at zoom 1 is CPU-bound.** The night took 9-16 % off its GPU time, to 2.2-3.0 ms, and the frame didn't
+  follow: 3.8-3.9 ms (3.5 at dagger-isle-snow), 0.05-0.1 ms longer than before, with the GPU busy 71-87 %.
+  - A compute-pool thread is busy 81 % of the frame (3.1 ms), and the render thread 43 % (1.7 ms).
+  - With the statics off the frame is still 3.4 ms against 2.5 ms of GPU, so the floor is the frame's general CPU
+    work, not the statics.
+- **Everything else is GPU-bound (96-100 % busy):** the EC styles at zoom 1 and 4.9, the perspective city, and
+  Classic at zoom 4.9, which was CPU-bound in the dev build (83 % busy).
+- **ec10c900 alone,** against 56e637d7 (one or two launches a style): at zoom 50 it takes 2.1 ms of GPU off Classic
+  (frame 13.9-15.1 to 11.2 ms) and 0.7-1.2 ms off the EC styles.
+- **Release against the dev build:** the GPU times match. At zoom 50 before the night they are 25.8 against 25.9 ms
+  in Classic and 56.9 against 56.8 in Enhanced. The CPU side is shorter: Classic's zoom-1 frame is 3.8 ms against
+  5.2-5.7 ms in the dev build, and Enhanced's zoom-50 frame before the night was 58.6 ms against 65.5.
+
 ## Ranked optimizations
 
 All keep every pixel unless stated, and none adds a pipeline or a shader variant. The milliseconds are GPU time from
