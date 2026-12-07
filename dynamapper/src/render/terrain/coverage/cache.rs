@@ -224,4 +224,25 @@ mod tests {
             assert!(!has_frame_layer(&alone, x, y), "({x}, {y})");
         }
     }
+
+    /// land/coverage.wesl packs a cache hit's header texel, slot and corner into one u32 (`EcTerrainCache.location`):
+    /// each field's bits must hold the largest value this cache lays out.
+    #[test]
+    fn the_shader_packs_every_cache_location() {
+        use crate::util_lib::wesl_source::wesl_const;
+        const COVERAGE_WESL: &str = include_str!("../../../../assets/shaders/world/land/coverage.wesl");
+        // A bilinear 2 x 2's corners of the owning cell: the corner field holds delta.y * 2 + delta.x.
+        const BILINEAR_CORNERS: usize = 4;
+        let bits = |name: &str| -> u32 {
+            let value = wesl_const(COVERAGE_WESL, name);
+            value.trim_end_matches('u').parse().unwrap_or_else(|_| panic!("`const {name}` is `{value}`"))
+        };
+        let fits = |largest: usize, name: &str| assert!(largest < 1 << bits(name), "{largest} overflows {name}");
+        // The header texel of the last corner of a chunk (`ec_terrain_cache`'s `header_at`).
+        fits((SIDE - 1) * RECORDS_PER_CORNER, "EC_CACHE_AT_X_BITS");
+        fits(SIDE - 1, "EC_CACHE_AT_Y_BITS");
+        fits(runtime::SLOTS - 1, "EC_CACHE_SLOT_BITS");
+        let used = bits("EC_CACHE_AT_X_BITS") + bits("EC_CACHE_AT_Y_BITS") + bits("EC_CACHE_SLOT_BITS");
+        assert!((BILINEAR_CORNERS - 1) < 1 << (u32::BITS - used), "the corner overflows the location");
+    }
 }
