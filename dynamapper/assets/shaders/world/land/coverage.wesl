@@ -69,19 +69,19 @@ fn ec_mask_byte(owners: array<u32, 16>, material: u32, point: vec2<i32>, corner:
     return 0.0;
 }
 
-fn ec_terrain_stack_uncached(world: vec2<f32>) -> EcTerrainStack {
-    var stack: EcTerrainStack;
+fn ec_terrain_stack_uncached(stack: ptr<function, EcTerrainStack>, world: vec2<f32>) {
+    *stack = EcTerrainStack();
     let chunk = vec2<i32>(floor(world / 32.0));
     let base_dims = vec2<i32>(textureDimensions(ec_terrain_bases));
-    if (any(chunk < vec2<i32>(0)) || any(chunk >= base_dims)) { return stack; }
+    if (any(chunk < vec2<i32>(0)) || any(chunk >= base_dims)) { return; }
     let limits = textureLoad(ec_terrain_bases, chunk, 0).xy;
     let payload = limits.x;
-    if (payload == 65535u) { return stack; }
+    if (payload == 65535u) { return; }
     let params = ec_coverage_params(payload);
-    if (params.w == 0u) { return stack; }
+    if (params.w == 0u) { return; }
     let last_key = i32(ec_coverage_params(limits.y).y);
-    stack.layers[0] = ec_pack_layer(payload, params);
-    stack.count = 1u;
+    (*stack).layers[0] = ec_pack_layer(payload, params);
+    (*stack).count = 1u;
     let origin = chunk * 32;
     let local = world - vec2<f32>(origin);
     let sample_position = clamp(local - vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(31.0));
@@ -109,52 +109,74 @@ fn ec_terrain_stack_uncached(world: vec2<f32>) -> EcTerrainStack {
         if (!owned) { continue; }
         owners[index] = record.x;
         var found = false;
-        for (var layer = 0u; layer < stack.count; layer++) {
-            found = found || stack.layers[layer].x == record.x;
+        for (var layer = 0u; layer < (*stack).count; layer++) {
+            found = found || (*stack).layers[layer].x == record.x;
         }
         if (!found) {
-            stack.layers[stack.count] = ec_pack_layer(tile.texture_payload, record);
-            stack.count++;
+            (*stack).layers[(*stack).count] = ec_pack_layer(tile.texture_payload, record);
+            (*stack).count++;
         }
     }
     // Source keys sort water after solids; aliases of one material are one pass.
-    for (var index = 1u; index < stack.count; index++) {
-        let value = stack.layers[index];
+    for (var index = 1u; index < (*stack).count; index++) {
+        let value = (*stack).layers[index];
         var previous = index;
-        while (previous > 0u && i32(stack.layers[previous - 1u].y) > i32(value.y)) {
-            stack.layers[previous] = stack.layers[previous - 1u];
+        while (previous > 0u && i32((*stack).layers[previous - 1u].y) > i32(value.y)) {
+            (*stack).layers[previous] = (*stack).layers[previous - 1u];
             previous--;
         }
-        stack.layers[previous] = value;
+        (*stack).layers[previous] = value;
     }
-    stack.alpha[0] = 1.0;
+    (*stack).alpha[0] = 1.0;
     let fraction = fract(sample_position);
-    for (var index = 1u; index < stack.count; index++) {
-        let layer = stack.layers[index];
+    for (var index = 1u; index < (*stack).count; index++) {
+        let layer = (*stack).layers[index];
         let flags = layer.w >> 16u;
         let weights = vec2<f32>(f32(layer.w & 255u), f32((layer.w >> 8u) & 255u)) / 255.0;
         if ((flags & 128u) == 0u) {
             // The zero-exponent mask has point min/mag filtering.
             let nearest = clamp(vec2<i32>(floor(local)), vec2<i32>(0), vec2<i32>(31));
-            stack.alpha[index] = ec_mask_byte(owners, layer.x, nearest, corner, weights);
+            (*stack).alpha[index] = ec_mask_byte(owners, layer.x, nearest, corner, weights);
         } else {
             let next = min(corner + vec2<i32>(1), vec2<i32>(31));
             let north = mix(ec_mask_byte(owners, layer.x, corner, corner, weights),
                 ec_mask_byte(owners, layer.x, vec2<i32>(next.x, corner.y), corner, weights), fraction.x);
             let south = mix(ec_mask_byte(owners, layer.x, vec2<i32>(corner.x, next.y), corner, weights),
                 ec_mask_byte(owners, layer.x, next, corner, weights), fraction.x);
-            stack.alpha[index] = mix(north, south, fraction.y);
+            (*stack).alpha[index] = mix(north, south, fraction.y);
         }
     }
-    return stack;
 }
+
+// The cache's stack location, packed in one value (`location`): kept apart, its parts were live through the land's
+// pass loop, beside the pixel shader's peak of registers (docs/agent_notes/shader_compile_progress.md, "The land
+// pipeline at 8 waves"). From the low bits: the header texel's x (a corner's x times 35, at most 31 * 35), its y (a
+// corner's y), the stack texture's slot (below 16), and the owning cell's corner of the bilinear 2 x 2
+// (delta.y * 2 + delta.x).
+const EC_CACHE_AT_X_BITS: u32 = 11u;
+const EC_CACHE_AT_Y_BITS: u32 = 5u;
+const EC_CACHE_SLOT_BITS: u32 = 4u;
+const EC_CACHE_AT_Y_SHIFT: u32 = EC_CACHE_AT_X_BITS;
+const EC_CACHE_SLOT_SHIFT: u32 = EC_CACHE_AT_Y_SHIFT + EC_CACHE_AT_Y_BITS;
+const EC_CACHE_CORNER_SHIFT: u32 = EC_CACHE_SLOT_SHIFT + EC_CACHE_SLOT_BITS;
 
 struct EcTerrainCache {
     count: u32,
-    slot: u32,
-    at: vec2<i32>,
+    location: u32,
     fraction: vec2<f32>,
-    delta: vec2<i32>,
+}
+
+fn ec_cache_at(cache: EcTerrainCache) -> vec2<i32> {
+    return vec2<i32>(i32(extractBits(cache.location, 0u, EC_CACHE_AT_X_BITS)),
+        i32(extractBits(cache.location, EC_CACHE_AT_Y_SHIFT, EC_CACHE_AT_Y_BITS)));
+}
+
+fn ec_cache_slot(cache: EcTerrainCache) -> i32 {
+    return i32(extractBits(cache.location, EC_CACHE_SLOT_SHIFT, EC_CACHE_SLOT_BITS));
+}
+
+fn ec_cache_corner(cache: EcTerrainCache) -> u32 {
+    return cache.location >> EC_CACHE_CORNER_SHIFT;
 }
 
 struct EcTerrainLayer {
@@ -185,10 +207,9 @@ fn ec_terrain_cache(world: vec2<f32>) -> EcTerrainCache {
                 let current = atlas_read_meta(cell.x, cell.y);
                 if (header.x > 0u && header.x <= 17u && current.texture_size == 2u && current.texture_payload == expected) {
                     cache.count = header.x;
-                    cache.slot = limits.z;
-                    cache.at = header_at;
+                    cache.location = u32(header_at.x) | (u32(header_at.y) << EC_CACHE_AT_Y_SHIFT)
+                        | (limits.z << EC_CACHE_SLOT_SHIFT) | (u32(delta.y * 2 + delta.x) << EC_CACHE_CORNER_SHIFT);
                     cache.fraction = fract(sample_position);
-                    cache.delta = delta;
                     return cache;
                 }
             }
@@ -198,12 +219,12 @@ fn ec_terrain_cache(world: vec2<f32>) -> EcTerrainCache {
 }
 
 fn ec_cache_layer(cache: EcTerrainCache, index: u32) -> EcTerrainLayer {
-    let at = cache.at + vec2<i32>(1 + i32(index) * 2, 0);
-    let layer = textureLoad(ec_terrain_stacks, at, i32(cache.slot), 0);
-    let values = bitcast<vec4<f32>>(textureLoad(ec_terrain_stacks, at + vec2<i32>(1, 0), i32(cache.slot), 0));
+    let at = ec_cache_at(cache) + vec2<i32>(1 + i32(index) * 2, 0);
+    let layer = textureLoad(ec_terrain_stacks, at, ec_cache_slot(cache), 0);
+    let values = bitcast<vec4<f32>>(textureLoad(ec_terrain_stacks, at + vec2<i32>(1, 0), ec_cache_slot(cache), 0));
     var alpha: f32;
     if (((layer.w >> 16u) & 128u) == 0u) {
-        alpha = values[u32(cache.delta.y * 2 + cache.delta.x)];
+        alpha = values[ec_cache_corner(cache)];
     } else {
         let fraction = cache.fraction;
         alpha = mix(mix(values.x, values.y, fraction.x), mix(values.z, values.w, fraction.x), fraction.y);
@@ -214,6 +235,6 @@ fn ec_cache_layer(cache: EcTerrainCache, index: u32) -> EcTerrainLayer {
 // Cached layers are already sorted. Their former key word stores four exact
 // grime-neighbor masks, selected with the same owning-cell delta as raw guards.
 fn ec_cache_grime_mask(cache: EcTerrainCache, material: vec4<u32>) -> u32 {
-    let shift = u32(cache.delta.y * 2 + cache.delta.x) * 8u;
+    let shift = ec_cache_corner(cache) * 8u;
     return (material.y >> shift) & 255u;
 }

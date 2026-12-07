@@ -48,7 +48,6 @@ import package::shaders::world::land::sampling::{
   sample_tile_albedo_filtered,
   sample_tile_albedo_grad,
   sample_ec_material_albedo,
-  sample_ec_material_albedo_at_world,
   apply_sharpening, blurred_albedo,
   classic_land_art_is_present,
   sample_classic_land_art,
@@ -212,28 +211,29 @@ fn ec_transition_neighbor_color(
   current_tile: TileUniform,
   neighbor_tile: TileUniform,
   world_xz: vec2<f32>,
-  base_color: vec3<f32>,
   weight: f32,
   world_gradients: LandGradients,
 ) -> vec4<f32> {
+  // A neighbour that does not blend weighs 0 and adds nothing (black, rather than the tile's own colour, which would
+  // then stay live through the neighbour loop).
   // Black land's texture blends into no neighbour.
   if (weight <= 0.0 || neighbor_tile.texture_size != 2u || terrain_never_blends(neighbor_tile)) {
-    return vec4<f32>(base_color, 0.0);
+    return vec4<f32>(0.0);
   }
 
   if (!ec_transition_materials_compatible(current_tile, neighbor_tile)) {
-    return vec4<f32>(base_color, 0.0);
+    return vec4<f32>(0.0);
   }
 
   if (neighbor_tile.texture_payload == current_tile.texture_payload) {
-    return vec4<f32>(base_color, 0.0);
+    return vec4<f32>(0.0);
   }
 
   if (neighbor_tile.texture_extent.x == 0u || neighbor_tile.texture_extent.y == 0u) {
-    return vec4<f32>(base_color, 0.0);
+    return vec4<f32>(0.0);
   }
 
-  return vec4<f32>(sample_ec_material_albedo_at_world(world_xz, neighbor_tile, world_gradients), weight);
+  return vec4<f32>(sample_ec_material_albedo(world_xz, neighbor_tile, world_gradients, 0.0), weight);
 }
 
 fn apply_kr_transition_grime(
@@ -333,7 +333,6 @@ fn blend_ec_terrain_transitions(
   base_color: vec3<f32>,
   current_tile: TileUniform,
   world_tile: vec2<i32>,
-  world_xz: vec2<f32>,
   uv_in_tile: vec2<f32>,
   world_gradients: LandGradients,
 ) -> vec3<f32> {
@@ -357,11 +356,13 @@ fn blend_ec_terrain_transitions(
     } else {
       weight = ec_transition_diagonal_weight(offset, uv_in_tile);
     }
+    // The fragment's world point, made here from its cell rather than passed in, so that it is not live through the
+    // loop: the same value as shade_land's world_xz.
+    let world_xz = vec2<f32>(world_tile) + uv_in_tile;
     let neighbor = ec_transition_neighbor_color(
       current_tile,
       atlas_read_meta(world_tile.x + offset.x, world_tile.y + offset.y),
       world_xz,
-      base_color,
       weight,
       world_gradients,
     );
@@ -510,15 +511,78 @@ fn land_surface_normal(in: LandVertexOutput) -> vec3<f32> {
 }
 
 // The clients' per-vertex terrain grey, computed once per fragment for every
-// material layer. 1 when the per-pixel model or Classic shades the land.
+// material layer. 1 when the per-pixel model shades the land. Classic's is the vertex Lambert the vertex stage leaves
+// in uv_b.x, taken here rather than in shade_land so that one value is live through the passes instead of two.
 fn land_client_shade(in: LandVertexOutput) -> f32 {
-  if (effects.shading_mode == 0u || land_light.terrain_shading_model != TERRAIN_SHADING_CLIENT_PER_VERTEX) {
+  if (effects.shading_mode == 0u) {
+    return in.uv_b.x;
+  }
+  if (land_light.terrain_shading_model != TERRAIN_SHADING_CLIENT_PER_VERTEX) {
     return 1.0;
   }
   return client_vertex_terrain_shade(in.world_position.xyz, scene.light_direction);
 }
 
-fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32, grime_mask: u32) -> vec3<f32> {
+// Whether the zoom-adaptive cheap path skips this pixel's expensive shading (shade_land): a checkerboard of pixels, or
+// all but one pixel of every 2x2 quad. Decided once per fragment, so that the pixel position is not live through the
+// passes.
+fn land_cheap_path(in: LandVertexOutput) -> bool {
+  let adaptive = clamp(scene.adaptive_zoom_simplification, 0.0, 1.0);
+  var use_cheap_path = false;
+  if (adaptive > 0.001) {
+    let px = i32(in.position.x);
+    let py = i32(in.position.y);
+    var skip_expensive = false;
+
+    if (adaptive < 0.5) {
+      // 50% checkerboard keep-rate.
+      skip_expensive = ((px + py) & 1) != 0;
+    } else {
+      // ~25% keep-rate: only one pixel every 2×2 quad keeps full shading.
+      skip_expensive = ((px & 1) != 0) || ((py & 1) != 0);
+    }
+
+    if (skip_expensive) {
+      use_cheap_path = true;
+    }
+  }
+  return use_cheap_path;
+}
+
+// The uv a tile's texture is sampled at, from the fragment's uv in its tile (`uv_in_tile`, water-distorted on wet
+// tiles).
+// For Enhanced Client (EC) land textures (texture_size == 2), the texture is
+// NOT mapped one-to-one per tile.  EC textures tile across multiple world tiles
+// using world-space coordinates divided by a stretch factor derived from the
+// texture's pixel width (stretch = texture_extent.x / CC_TILE_PX = 44 px).
+// Classic Client textures (size 0/1) still use the per-tile uv_in_tile.
+// Water-distorted uv_in_tile is intentionally preserved for CC/wet tiles;
+// EC wet tiles use distorted world UVs so the wave effect is consistent.
+fn land_sample_uv(in: LandVertexOutput, uv_in_tile: vec2<f32>, tile: TileUniform) -> vec2<f32> {
+  var sample_uv = uv_in_tile;
+  if (tile.texture_size == 2u) {
+    // Compute world-space tiling UV.  We use the (possibly water-distorted)
+    // uv_in_tile offset so water animation stays coherent with EC textures too.
+    let world_xz = vec2<f32>(floor(in.world_position.x), floor(in.world_position.z)) + uv_in_tile;
+    sample_uv = ec_world_uv(world_xz, tile);
+  }
+  return sample_uv;
+}
+
+// The screen gradients of land_sample_uv: the continuous world footprint, divided by an EC material's stretch.
+fn land_uv_gradients(tile: TileUniform, world_gradients: LandGradients, cc_transitions: bool) -> LandGradients {
+  var uv_gradients: LandGradients;
+  if (tile.texture_size == 2u) { uv_gradients = ec_tile_gradients(world_gradients, tile); }
+  if (cc_transitions) { uv_gradients = world_gradients; }
+  // The client filter sizes its emulated mips from the footprint of every texture; a per-tile uv is the
+  // fractional world position, so its derivatives are the world's.
+  if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR && tile.texture_size != 2u) {
+    uv_gradients = world_gradients;
+  }
+  return uv_gradients;
+}
+
+fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, grime_mask: u32) -> vec3<f32> {
   let shading_mode   = effects.shading_mode;
   let visual_profile = effects.post_process_profile;
 
@@ -574,55 +638,18 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   }
 
   // ---- EC world-space UV ----
-  // For Enhanced Client (EC) land textures (texture_size == 2), the texture is
-  // NOT mapped one-to-one per tile.  EC textures tile across multiple world tiles
-  // using world-space coordinates divided by a stretch factor derived from the
-  // texture's pixel width (stretch = texture_extent.x / CC_TILE_PX = 44 px).
-  // Classic Client textures (size 0/1) still use the per-tile uv_in_tile.
-  // Water-distorted uv_in_tile is intentionally preserved for CC/wet tiles;
-  // EC wet tiles use distorted world UVs so the wave effect is consistent.
-  var sample_uv = uv_in_tile;
-  var uv_gradients: LandGradients;
-  if (tile.texture_size == 2u) { uv_gradients = ec_tile_gradients(world_gradients, tile); }
+  // The tile's sample uv and its gradients (land_sample_uv, land_uv_gradients) are made at each use: kept in
+  // variables, they were live through every base colour sample, the land pixel shader's peak of registers
+  // (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves").
   let cc_transitions = cc_transition_dry_material(tile) && (effects.terrain_transition_flags & 1u) != 0u;
-  if (cc_transitions) { uv_gradients = world_gradients; }
-  // The client filter sizes its emulated mips from the footprint of every texture; a per-tile uv is the
-  // fractional world position, so its derivatives are the world's.
-  if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR && tile.texture_size != 2u) {
-    uv_gradients = world_gradients;
-  }
-  if (tile.texture_size == 2u) {
-    // Compute world-space tiling UV.  We use the (possibly water-distorted)
-    // uv_in_tile offset so water animation stays coherent with EC textures too.
-    let world_xz = vec2<f32>(floor(in.world_position.x), floor(in.world_position.z)) + uv_in_tile;
-    sample_uv = ec_world_uv(world_xz, tile);
-  }
 
 
   // ---- Zoom-adaptive cheap path ----
   // Skips expensive reconstruction/blur/sharpen/lighting for a fraction of
   // pixels at high zoom-out, saving GPU time.
   // IMPORTANT: this branch happens BEFORE expensive ops, so skipped pixels
-  // are truly cheaper to compute.
+  // are truly cheaper to compute. Which pixels skip is `use_cheap_path` (land_cheap_path).
   let adaptive = clamp(scene.adaptive_zoom_simplification, 0.0, 1.0);
-  var use_cheap_path = false;
-  if (adaptive > 0.001) {
-    let px = i32(in.position.x);
-    let py = i32(in.position.y);
-    var skip_expensive = false;
-
-    if (adaptive < 0.5) {
-      // 50% checkerboard keep-rate.
-      skip_expensive = ((px + py) & 1) != 0;
-    } else {
-      // ~25% keep-rate: only one pixel every 2×2 quad keeps full shading.
-      skip_expensive = ((px & 1) != 0) || ((py & 1) != 0);
-    }
-
-    if (skip_expensive) {
-      use_cheap_path = true;
-    }
-  }
 
   // ---- Base albedo ----
   var base_albedo = vec3<f32>(0.0);
@@ -637,39 +664,43 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
     // For EC tiles sample_uv is already world-space; we quantize in the same space.
     // We still run full lighting/fog/shadows below to keep visual consistency.
     let cells = mix(2.0, 4.0, smoothstep(0.0, 1.0, adaptive));
-    let uv_q = (floor(sample_uv * cells) + vec2<f32>(0.5)) / cells;
     if (tile.texture_size == 2u) {
       let world_xz = vec2<f32>(floor(in.world_position.x), floor(in.world_position.z)) + uv_in_tile;
-      base_albedo = sample_ec_material_albedo(world_xz, uv_q, tile, world_gradients);
+      base_albedo = sample_ec_material_albedo(world_xz, tile, world_gradients, cells);
     } else {
-      base_albedo = sample_tile_albedo(uv_q, tile, uv_gradients);
+      let uv_q = (floor(land_sample_uv(in, uv_in_tile, tile) * cells) + vec2<f32>(0.5)) / cells;
+      base_albedo = sample_tile_albedo(uv_q, tile, land_uv_gradients(tile, world_gradients, cc_transitions));
     }
   } else {
     if (tile.texture_size == 2u) {
       let world_xz = vec2<f32>(floor(in.world_position.x), floor(in.world_position.z)) + uv_in_tile;
-      base_albedo = sample_ec_material_albedo(world_xz, sample_uv, tile, world_gradients);
+      base_albedo = sample_ec_material_albedo(world_xz, tile, world_gradients, 0.0);
       if (!ordered_coverage && (effects.terrain_transition_flags & 2u) == 0u) {
         base_albedo = blend_ec_terrain_transitions(
           base_albedo,
           tile,
           world_tile,
-          world_xz,
           uv_in_tile,
           world_gradients,
         );
       }
     } else if (cc_transitions) {
-      base_albedo = sample_tile_albedo_grad(sample_uv, tile, uv_gradients.dx, uv_gradients.dy);
+      let uv_gradients = land_uv_gradients(tile, world_gradients, cc_transitions);
+      base_albedo = sample_tile_albedo_grad(land_sample_uv(in, uv_in_tile, tile), tile, uv_gradients.dx,
+        uv_gradients.dy);
       base_albedo = blend_cc_terrain_transitions(base_albedo, tile, world_tile, uv_in_tile, uv_gradients);
     } else {
-      base_albedo = sample_tile_albedo_filtered(sample_uv, tile, uv_gradients);
+      base_albedo = sample_tile_albedo_filtered(land_sample_uv(in, uv_in_tile, tile), tile,
+        land_uv_gradients(tile, world_gradients, cc_transitions));
     }
     if (enable_blur == 1u && blur_strength > 0.001 && blur_radius > 0.0) {
-      let blurred = blurred_albedo(sample_uv, tile, blur_radius, vec2<f32>(in.world_position.x, in.world_position.z), uv_gradients);
+      let blurred = blurred_albedo(land_sample_uv(in, uv_in_tile, tile), tile, blur_radius,
+        vec2<f32>(in.world_position.x, in.world_position.z), land_uv_gradients(tile, world_gradients, cc_transitions));
       base_albedo = mix(base_albedo, blurred, clamp(blur_strength, 0.0, 1.0));
     }
     if (!disable_sharpen && effects.sharpening_amount > 0.0) {
-      base_albedo = apply_sharpening(base_albedo, sample_uv, tile, effects.sharpening_amount, in.world_position.xz, uv_gradients);
+      base_albedo = apply_sharpening(base_albedo, land_sample_uv(in, uv_in_tile, tile), tile, effects.sharpening_amount,
+        in.world_position.xz, land_uv_gradients(tile, world_gradients, cc_transitions));
     }
   }
 
@@ -782,7 +813,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
     // level-water Lambert from the owning fragment tile so it exactly matches canonical
     // water-fill statics without interpolating wet/dry lighting across the cell diagonal.
     let classic_lambert = select(
-      in.uv_b.x,
+      client_shade,
       water_flat_wrapped_lambert(scene.light_direction),
       tile.is_wet == 1u || reviewed_liquid,
     );
@@ -900,7 +931,7 @@ fn ec_composition_grime_mask(cache: EcTerrainCache, material: vec4<u32>, cached:
 
 // The land's colour at the fragment: the passes of `shade_land` over it, in order, each laid over the ones before it.
 // The lead pass is taken whole; a second one, when its alpha is above 0, mixes over it; then the EC coverage layers
-// above the lead's, each by its coverage. `composed` says whether the EC coverage stack (`cache`, or `fallback` when
+// above the lead's, each by its coverage. `composed` says whether the EC coverage stack (`cache`, or `stack` when
 // not `cached`) covers the fragment. Without it the lead is the fragment's own tile and the second its liquid's dry
 // bank, while neighbour smoothing is off.
 // shade_land has this one call site, in a loop over the passes, and compose_land its two calls (cached and
@@ -910,25 +941,26 @@ fn ec_composition_grime_mask(cache: EcTerrainCache, material: vec4<u32>, cached:
 // frames 1 to 21 % slower, so it was rejected. Don't add call sites of shade_land or compose_land
 // (docs/agent_notes/shader_compile_progress.md, "The land pipeline: shade_land inlined ten times").
 fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32,
-    cache: EcTerrainCache, fallback: EcTerrainStack, cached: bool, composed: bool, ec_transitions: bool) -> vec3<f32> {
-  var stack = fallback;
-  let count = select(0u, select(stack.count, cache.count, cached), composed);
+    use_cheap_path: bool,
+    cache: EcTerrainCache, stack: ptr<function, EcTerrainStack>, cached: bool, composed: bool, ec_transitions: bool) -> vec3<f32> {
+  let count = select(0u, select((*stack).count, cache.count, cached), composed);
   var second_alpha = 0.0;
   var first = 0u;
   var liquid_material = 0xffffffffu;
   var bank_weight = 0.0;
-  var bank_cell = vec2<i32>(floor(in.world_position.xz));
+  let fragment_cell = vec2<i32>(floor(in.world_position.xz));
+  var bank_cell = fragment_cell;
   // Whether the lead pass draws the bank's neighbouring tile at bank_cell, under the second pass's layer 0.
   var lead_from_bank = false;
   if (composed) {
     // Opaque later passes cover all earlier shading. This keeps homogeneous
     // terrain at one material sample while retaining the complete layer order.
     for (var index = 1u; index < count; index++) {
-      if (ec_composition_layer(cache, &stack, cached, index).alpha == 1.0) { first = index; }
+      if (ec_composition_layer(cache, stack, cached, index).alpha == 1.0) { first = index; }
     }
     var liquid_coverage = 1.0;
     for (var index = first; index < count; index++) {
-      let layer = ec_composition_layer(cache, &stack, cached, index);
+      let layer = ec_composition_layer(cache, stack, cached, index);
       if ((index == first || layer.alpha > 0.0) && ((layer.material.w >> 16u) & 7u) == 2u) {
         liquid_material = layer.material.x;
         liquid_coverage = layer.alpha;
@@ -944,12 +976,12 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
       // A single neighboring texture would introduce hard material patches.
       first = 0u;
       for (var index = 1u; index < count; index++) {
-        let layer = ec_composition_layer(cache, &stack, cached, index);
+        let layer = ec_composition_layer(cache, stack, cached, index);
         let alpha = layer.alpha * select(1.0, 1.0 - bank_weight, layer.material.x == liquid_material);
         if (alpha == 1.0) { first = index; }
       }
     }
-    if (first == 0u && bank_weight > 0.0 && ec_composition_layer(cache, &stack, cached, 0u).material.x == liquid_material) {
+    if (first == 0u && bank_weight > 0.0 && ec_composition_layer(cache, stack, cached, 0u).material.x == liquid_material) {
       // An all-liquid chunk can meet a bank across its edge without having
       // a local solid base pass. Only that case needs the neighboring material.
       lead_from_bank = true;
@@ -974,8 +1006,9 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
   // bank's cell (the composed lead, the uncomposed second) or the fragment's own tile (the uncomposed lead). A tile
   // made before the loop stays live through the whole inlined shade_land: the lead's and the second's, with the stale
   // results of the early returns in the functions the loop inlines (which therefore return once: atlas_read_meta,
-  // sample_tile_albedo), held the land pixel shader at 256 VGPRs and 4 waves; it now fits 168 and 6
-  // (docs/agent_notes/shader_compile_progress.md, "The land pipeline's registers").
+  // sample_tile_albedo), held the land pixel shader at 256 VGPRs and 4 waves; it fitted 168 and 6, and with the
+  // fragment's own tile read in the loop too and the other per-fragment values kept out of it, it fits 128 and 8
+  // (docs/agent_notes/shader_compile_progress.md, "The land pipeline's registers" and "The land pipeline at 8 waves").
   for (var pass_index = LAND_LEAD_PASS; pass_index < pass_count; pass_index++) {
     var from_layer = composed;
     var from_bank = false;
@@ -993,20 +1026,24 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
       layer_index = 0u;
       alpha = second_alpha;
     }
-    var pass_tile = tile;
+    var pass_tile: TileUniform;
     var grime_mask = 256u;
-    if (from_bank) {
-      pass_tile = atlas_read_meta(bank_cell.x, bank_cell.y);
-    } else if (from_layer) {
-      let layer = ec_composition_layer(cache, &stack, cached, layer_index);
+    if (from_layer) {
+      let layer = ec_composition_layer(cache, stack, cached, layer_index);
       if (pass_index > LAND_SECOND_PASS) {
         alpha = layer.alpha * select(1.0, 1.0 - bank_weight, layer.material.x == liquid_material);
         if (!(alpha > 0.0)) { continue; }
       }
       pass_tile = ec_layer_tile(layer.material, tile.tile_height);
       grime_mask = ec_composition_grime_mask(cache, layer.material, cached);
+    } else {
+      // The fragment's own tile is read again here rather than taken from `tile`, whose fields would then all be live
+      // through the loop.
+      let source_cell = select(fragment_cell, bank_cell, from_bank);
+      pass_tile = atlas_read_meta(source_cell.x, source_cell.y);
     }
-    let pass_color = shade_land(in, pass_tile, ordered_coverage, world_gradients, surface_normal, client_shade, grime_mask);
+    let pass_color = shade_land(in, pass_tile, ordered_coverage, world_gradients, surface_normal, client_shade,
+      use_cheap_path, grime_mask);
     if (pass_index == LAND_LEAD_PASS) {
       hdr_rgb = pass_color;
     } else {
@@ -1014,6 +1051,23 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
     }
   }
   return hdr_rgb;
+}
+
+// The uncached call of compose_land, over the reconstruction's stack: its colour, with w 1, or 0 when no stack covers
+// the fragment. The stack is this function's own because a function's variables are zero-initialized at its entry:
+// declared in land_color, its zeros were written to scratch for every pixel, and frames were up to 90 % slower;
+// here only the fragments the cache misses pay for it.
+fn compose_land_uncached(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGradients,
+    surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, cache: EcTerrainCache,
+    ec_transitions: bool) -> vec4<f32> {
+  var stack: EcTerrainStack;
+  ec_terrain_stack_uncached(&stack, in.world_position.xz);
+  var color = vec4<f32>(0.0);
+  if (stack.count > 0u) {
+    color = vec4<f32>(compose_land(in, tile, world_gradients, surface_normal, client_shade, use_cheap_path, cache,
+      &stack, false, true, ec_transitions), 1.0);
+  }
+  return color;
 }
 
 struct LandFragmentOutput {
@@ -1154,16 +1208,18 @@ fn fragment(in: LandVertexOutput) -> LandFragmentOutput {
     out.depth = CAVE_MOUTH_BACKDROP_DEPTH;
     return out;
   }
-  out.color = land_color(in);
-  if (veil) {
-    out.color.a = cave_mouth_veil_opacity(in.world_position.xyz, cell);
-  }
+  // The depth comes before the colour, so that one value is live through land_color rather than the inputs it is made
+  // of.
   var average_z = in.depth_cell.z;
   if (any(cell != in.depth_cell.xy)) {
     average_z = land_cell_average_z(cell);
   }
   out.depth = view_z_depth(cell_priority_view_z(in.world_position.xz, f32(average_z) + LAND_PRIORITY_Z_OFFSET)
     + in.world_position.w, scene.perspective_depth);
+  out.color = land_color(in);
+  if (veil) {
+    out.color.a = cave_mouth_veil_opacity(in.world_position.xyz, cell);
+  }
   return out;
 }
 
@@ -1177,6 +1233,7 @@ fn land_color(in: LandVertexOutput) -> vec4<f32> {
   let world_gradients = LandGradients(dpdx(in.world_position.xz), dpdy(in.world_position.xz));
   let surface_normal = land_surface_normal(in);
   let client_shade = land_client_shade(in);
+  let use_cheap_path = land_cheap_path(in);
   let cell = vec2<i32>(floor(in.world_position.xz));
   let tile = atlas_read_meta(cell.x, cell.y);
   // Land the Classic client does not draw shows what is behind it.
@@ -1200,16 +1257,17 @@ fn land_color(in: LandVertexOutput) -> vec4<f32> {
     cache = ec_terrain_cache(in.world_position.xz);
     composed = cache.count > 0u;
     if (!composed) {
-      let stack = ec_terrain_stack_uncached(in.world_position.xz);
-      if (stack.count > 0u) {
-        hdr_rgb = compose_land(in, tile, world_gradients, surface_normal, client_shade, cache, stack, false, true, ec_transitions);
-        uncached = true;
-      }
+      let reconstructed = compose_land_uncached(in, tile, world_gradients, surface_normal, client_shade, use_cheap_path,
+        cache, ec_transitions);
+      hdr_rgb = reconstructed.rgb;
+      uncached = reconstructed.w > 0.0;
     }
   }
   if (!uncached) {
-    hdr_rgb = compose_land(in, tile, world_gradients, surface_normal, client_shade, cache, EcTerrainStack(), true, composed,
-      ec_transitions);
+    // The cached copy reads no stack: this one is never written or read, and the compilers drop it.
+    var no_stack: EcTerrainStack;
+    hdr_rgb = compose_land(in, tile, world_gradients, surface_normal, client_shade, use_cheap_path, cache, &no_stack,
+      true, composed, ec_transitions);
   }
   // Outside the player's cave, which all land is but its mouth's, darkened and partly desaturated as the statics
   // outside it are (caves.rs CaveSurroundings::Dimmed, art/depth.wesl cave_outside_tone).

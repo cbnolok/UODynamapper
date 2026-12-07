@@ -457,9 +457,12 @@ fn ec_material_mask_value_varied(world_xz: vec2<f32>, mask: LandLookupSlot, worl
   return value;
 }
 
-// An EC material's colour: item 0 (base) and item 1 (detail) blended by the alpha of item 2 (mask). `base_uv` is the
-// plain tiling's base uv (the adaptive cheap path passes it quantized); the varied taps take theirs from their point.
-fn sample_ec_material_albedo(world_xz: vec2<f32>, base_uv: vec2<f32>, tile: TileUniform, world: LandGradients) -> vec3<f32> {
+// An EC material's colour: item 0 (base) and item 1 (detail) blended by the alpha of item 2 (mask). Every tap takes
+// its base uv from its point, the plain tiling's quantized to `quantize_cells` cells when that is above 0 (the
+// adaptive cheap path). The plain uv is made in the loop rather than passed in, so that it is not live through the
+// taps (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves").
+fn sample_ec_material_albedo(world_xz: vec2<f32>, tile: TileUniform, world: LandGradients,
+    quantize_cells: f32) -> vec3<f32> {
   let detail = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_DETAIL);
   let mask = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_MASK);
   let layered = detail.present && mask.present;
@@ -476,7 +479,10 @@ fn sample_ec_material_albedo(world_xz: vec2<f32>, base_uv: vec2<f32>, tile: Tile
       let tap = land_variation_tap(frame, i);
       let p = land_variation_tap_point(tap, world_xz);
       let gradients = land_variation_tap_gradients(tap, world);
-      let uv = select(ec_world_uv(p, tile), base_uv, i == LAND_VARIATION_PLAIN_TAP);
+      var uv = ec_world_uv(p, tile);
+      if (i == LAND_VARIATION_PLAIN_TAP && quantize_cells > 0.0) {
+        uv = (floor(uv * quantize_cells) + vec2<f32>(0.5)) / quantize_cells;
+      }
       var color = sample_ec_tile_albedo(uv, tile, ec_tile_gradients(gradients, tile));
       if (layered) {
         let detail_color = sample_ec_lookup_slot(ec_slot_world_uv(p, detail), detail, gradients);
@@ -488,10 +494,6 @@ fn sample_ec_material_albedo(world_xz: vec2<f32>, base_uv: vec2<f32>, tile: Tile
     }
   }
   return land_variation_resolve_color(sum, frame);
-}
-
-fn sample_ec_material_albedo_at_world(world_xz: vec2<f32>, tile: TileUniform, world: LandGradients) -> vec3<f32> {
-  return sample_ec_material_albedo(world_xz, ec_world_uv(world_xz, tile), tile, world);
 }
 
 fn ec_material_has_liquid_normal(tile: TileUniform) -> bool {
@@ -900,15 +902,17 @@ fn blurred_albedo_kernel(uv: vec2<f32>, tile: TileUniform, r: f32, rot: mat2x2<f
   let w1 = 0.12; let w2 = 0.12; let w3 = 0.12; let w4 = 0.12;
   let w5 = 0.08; let w6 = 0.08; let w7 = 0.08; let w8 = 0.08;
 
-  let s0 = sample_tile_albedo_grad(c,  tile, ddx_uv, ddy_uv);
-  let s1 = sample_tile_albedo_grad(u1, tile, ddx_uv, ddy_uv);
-  let s2 = sample_tile_albedo_grad(u2, tile, ddx_uv, ddy_uv);
-  let s3 = sample_tile_albedo_grad(u3, tile, ddx_uv, ddy_uv);
-  let s4 = sample_tile_albedo_grad(u4, tile, ddx_uv, ddy_uv);
-  let s5 = sample_tile_albedo_grad(u5, tile, ddx_uv, ddy_uv);
-  let s6 = sample_tile_albedo_grad(u6, tile, ddx_uv, ddy_uv);
-  let s7 = sample_tile_albedo_grad(u7, tile, ddx_uv, ddy_uv);
-  let s8 = sample_tile_albedo_grad(u8, tile, ddx_uv, ddy_uv);
-
-  return s0*wc + s1*w1 + s2*w2 + s3*w3 + s4*w4 + s5*w5 + s6*w6 + s7*w7 + s8*w8;
+  // Each tap is added as it is sampled, in the order of one weighted sum: nine taps' colours live at the sum were the
+  // land pixel shader's peak of registers, and without the sum it does not fit 8 waves
+  // (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves").
+  var sum = sample_tile_albedo_grad(c,  tile, ddx_uv, ddy_uv) * wc;
+  sum += sample_tile_albedo_grad(u1, tile, ddx_uv, ddy_uv) * w1;
+  sum += sample_tile_albedo_grad(u2, tile, ddx_uv, ddy_uv) * w2;
+  sum += sample_tile_albedo_grad(u3, tile, ddx_uv, ddy_uv) * w3;
+  sum += sample_tile_albedo_grad(u4, tile, ddx_uv, ddy_uv) * w4;
+  sum += sample_tile_albedo_grad(u5, tile, ddx_uv, ddy_uv) * w5;
+  sum += sample_tile_albedo_grad(u6, tile, ddx_uv, ddy_uv) * w6;
+  sum += sample_tile_albedo_grad(u7, tile, ddx_uv, ddy_uv) * w7;
+  sum += sample_tile_albedo_grad(u8, tile, ddx_uv, ddy_uv) * w8;
+  return sum;
 }
