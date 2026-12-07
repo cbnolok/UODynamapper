@@ -1,11 +1,11 @@
 import package::shaders::world::art::picking::{pick_clip, pick_pass, pick_color};
+import package::shaders::world::art::batch_mesh::art_batch_vertex;
 import package::shaders::world::art::light_scene::{light_scene_drawn, light_scene_texel, light_scene_class,
     light_scene_height, light_scene_cell_rise, light_scene_cap_probe_v, light_scene_may_be_cap, light_scene_cap_texel,
     LIGHT_SCENE_MIN_ALPHA, LIGHT_SCENE_CAP_MIN_ALPHA, LIGHT_SCENE_CLASS_HEIGHT, LIGHT_SCENE_CLASS_WALL,
     LIGHT_SCENE_ANCHOR_OFFSET};
 import bevy_pbr::render::{
     forward_io::Vertex,
-    mesh_functions::get_tag,
     view_transformations,
     mesh_view_bindings::view,
     mesh_view_bindings::globals,
@@ -150,16 +150,15 @@ fn ec_camera_quad_geometry(flat_quad: u32) -> bool {
 }
 
 @vertex
-fn vertex(vertex: Vertex) -> ArtVertexOutput {
-    // The batch's first instance rides in its tag, the quad's index within the batch in uv_b.x
-    // (`ArtBatchMeshes`, statics_draw.rs).
-    let instance_index = get_tag(vertex.instance_index) + u32(vertex.uv_b.x + 0.5);
+fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> ArtVertexOutput {
+    let batch_vertex = art_batch_vertex(vertex.instance_index, vertex_index);
+    let instance_index = batch_vertex.instance_index;
     @if(!MOBILE_FRAMES)
     let inst = instances[instance_index];
     @if(MOBILE_FRAMES)
     let inst = mobile_instances[instance_index].sprite;
 
-    let corner = vec2<f32>(vertex.position.x, vertex.position.z);
+    let corner = batch_vertex.corner;
     var world_pos: vec3<f32>;
     var local_world_pos: vec3<f32>;
     if (inst.flat_quad >= 2u) {

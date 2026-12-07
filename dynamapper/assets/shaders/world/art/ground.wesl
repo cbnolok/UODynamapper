@@ -1,9 +1,9 @@
 import package::shaders::world::art::picking::{pick_clip, pick_pass, pick_color};
+import package::shaders::world::art::batch_mesh::art_batch_vertex;
 import package::shaders::world::art::light_scene::{light_scene_drawn, light_scene_texel, LIGHT_SCENE_CLASS_HEIGHT};
 import package::shaders::world::art::depth::{sprite_priority_view_z, view_z_depth, cave_lifted_view_z, cave_outside_rgb};
 import bevy_pbr::render::{
     forward_io::Vertex,
-    mesh_functions::get_tag,
     view_transformations,
     mesh_view_bindings::globals,
 };
@@ -57,13 +57,12 @@ struct GroundFragmentOutput {
 }
 
 @vertex
-fn vertex(vertex: Vertex) -> GroundVertexOutput {
-    // The batch's first instance rides in its tag, the quad's index within the batch in uv_b.x
-    // (`ArtBatchMeshes`, statics_draw.rs).
-    let instance_index = get_tag(vertex.instance_index) + u32(vertex.uv_b.x + 0.5);
+fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> GroundVertexOutput {
+    let batch_vertex = art_batch_vertex(vertex.instance_index, vertex_index);
+    let instance_index = batch_vertex.instance_index;
     let inst = instances[instance_index];
 
-    let corner = vec2<f32>(vertex.position.x, vertex.position.z);
+    let corner = batch_vertex.corner;
     let local = mix(inst.local_min, inst.local_max, corner);
     let world_pos = vec3<f32>(
         inst.world_x + local.x,

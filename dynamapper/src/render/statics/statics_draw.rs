@@ -21,7 +21,7 @@ use crate::content::{
 use crate::prelude::*;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
-use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef};
+use bevy::mesh::{MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
@@ -388,9 +388,10 @@ fn static_batch_sync_hash_u32(hash: &mut u64, value: u32) {
     *hash = hash.wrapping_mul(0x100000001b3);
 }
 
-/// The batch meshes, one per instance count, which the batches of that many instances share: each quad carries its
-/// index within the batch (`uv_b.x`), and the batch entity's `MeshTag` its first instance, the art shaders reading
-/// instance tag + index. A batch whose first instance moves, as the chunks before it come and go, keeps its mesh.
+/// The batch meshes, one per instance count, which the batches of that many instances share: a quad's index within the
+/// batch is its vertices' index over four, and the batch entity's `MeshTag` its first instance, the art shaders reading
+/// instance tag + index (art/batch_mesh.wesl). A batch whose first instance moves, as the chunks before it come and go,
+/// keeps its mesh.
 /// Before, the mesh carried the absolute index: every such move rebuilt and re-uploaded the meshes of all the batches
 /// after it, twice for the sprites with their shadows, 10-18 ms a frame in the Britain walk (2026-11-19).
 #[derive(Resource, Default)]
@@ -444,50 +445,35 @@ fn retarget_batch_entity(
     }
 }
 
+/// The vertices of a quad of the art batch mesh, corner (x, z) its vertex x + 2 z (`ART_QUAD_CORNERS`), as the art
+/// shaders read them (art/batch_mesh.wesl `ART_BATCH_QUAD_VERTICES`).
+const ART_BATCH_QUAD_VERTICES: u32 = 4;
+/// A quad's two triangles, as its vertices.
+const ART_BATCH_QUAD_TRIANGLES: [u32; 6] = [0, 2, 1, 1, 2, 3];
+/// The art batch mesh's one vertex attribute, which no pipeline reads: the shaders take a vertex's quad and corner from
+/// its index (art/batch_mesh.wesl), but Bevy's mesh allocator draws no mesh without a vertex buffer, and wgpu's vertex
+/// strides come in 4 bytes. Its id is random, as Bevy asks of a custom attribute.
+const ATTRIBUTE_ART_BATCH_VERTEX: MeshVertexAttribute =
+    MeshVertexAttribute::new("Art_Batch_Vertex", 0x5d7a_41b3_9e06_c2f8, VertexFormat::Uint32);
+
+/// The mesh of `count` art cards, which the shaders place from their instances (`ArtBatchMeshes`): four vertices and
+/// two triangles a quad. Its box is the unit quad the shaders place each card from, as when the vertices held the
+/// corners: the transparent passes order a batch by its centre.
 pub(crate) fn build_art_batch_mesh(count: u32) -> Mesh {
+    use bevy::shape::Aabb3d;
     use bevy::mesh::Indices;
 
-    let quad_count = count as usize;
-    let vertex_count = quad_count * 4;
-    let mut positions = Vec::with_capacity(vertex_count);
-    let mut normals = Vec::with_capacity(vertex_count);
-    let mut uv0 = Vec::with_capacity(vertex_count);
-    let mut uv1 = Vec::with_capacity(vertex_count);
-    let mut colors = Vec::with_capacity(vertex_count);
-    let mut indices = Vec::with_capacity(quad_count * 6);
-
-    for local_index in 0..count {
-        let vertex_base = local_index * 4;
-        positions.extend_from_slice(&[
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 1.0],
-        ]);
-        normals.extend_from_slice(&[[0.0, 1.0, 0.0]; 4]);
-        uv0.extend_from_slice(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]);
-        uv1.extend_from_slice(&[[local_index as f32, 0.0]; 4]);
-        colors.extend_from_slice(&[[1.0, 1.0, 1.0, 1.0]; 4]);
-        indices.extend_from_slice(&[
-            vertex_base,
-            vertex_base + 2,
-            vertex_base + 1,
-            vertex_base + 1,
-            vertex_base + 2,
-            vertex_base + 3,
-        ]);
-    }
-
+    let vertex_count = (count * ART_BATCH_QUAD_VERTICES) as usize;
+    let indices = (0..count)
+        .flat_map(|quad| ART_BATCH_QUAD_TRIANGLES.map(|vertex| quad * ART_BATCH_QUAD_VERTICES + vertex))
+        .collect();
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv0);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv1);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_attribute(ATTRIBUTE_ART_BATCH_VERTEX, vec![0u32; vertex_count]);
     mesh.insert_indices(Indices::U32(indices));
+    mesh.final_aabb = Some(Aabb3d::from_min_max(Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0)));
     mesh
 }
 

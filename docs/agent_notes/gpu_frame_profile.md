@@ -71,6 +71,13 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
        drawn batches' meshes alone take 350 MB of VRAM at zoom 50, on a card whose desktop already takes about 2.3
        of its 4 GB.
      - The time is saved by the shader alone: unused inputs are not fetched.
+   - **Implemented** (2026-12-07, `art/batch_mesh.wesl`); the batch mesh keeps one 4-byte attribute that no pipeline
+     reads, in place of 56 B a vertex. Frame (GPU) ms, base → implemented, one launch, orthographic 1900x1000:
+     - zoom 50: Classic 33.9 (25.4) → 20.7 (15.2), Enhanced 65.0 (55.8) → 59.3 (48.7), KR-like 65.6 (60.0) → 59.9
+       (49.7), UOD-Painterly 68.2 (61.5) → 60.5 (53.4);
+     - zoom 4.9: 0.1-0.3 ms less in every style; zoom 1: 0.1 ms or less, no style slower.
+     - 0 pixels changed in city-britain and trammel-overview, all four styles (`hp_identity.py`); the harness's quick
+       tier against dev: 104 captures identical, 23 within 2 levels of noise, none changed.
 2. **Draw only a far-zoom batch's on-screen rows** (estimated, not prototyped).
    - **Why it is exact.** `sort_static_chunk_instances` orders a batch by `static_depth_key`: row (`tile_x +
      tile_y`), then priority z. In the follow camera, row is screen y, so the instances whose cards can reach the view
