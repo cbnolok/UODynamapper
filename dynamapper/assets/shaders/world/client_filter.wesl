@@ -28,13 +28,26 @@ const CLIENT_FILTER_BOX_TAP_WEIGHT: f32 = 0.25;
 // Shortest screen footprint, in texels, treated as a direction.
 const CLIENT_FILTER_MIN_FOOTPRINT_TEXELS: f32 = 0.000001;
 
-// A texel of a rectangle `extent` texels wide: repeated as a sampler's wrap address mode would, or clamped to
-// the rectangle's edge texels.
-fn client_rect_texel(texel: vec2<i32>, extent: vec2<i32>, wrap: bool) -> vec2<i32> {
+// The texels a bilinear tap reads along each axis of a rectangle `extent` texels wide, `first` and the one after it:
+// repeated as a sampler's wrap address mode would, or clamped to the rectangle's edge texels.
+struct ClientTapTexels {
+  first: vec2<i32>,
+  next: vec2<i32>,
+}
+
+fn client_tap_texels(first: vec2<i32>, extent: vec2<i32>, wrap: bool) -> ClientTapTexels {
   let size = max(extent, vec2<i32>(1));
-  // WGSL `%` keeps the dividend's sign; adding the size once more brings negative texels into range.
-  let wrapped = ((texel % size) + size) % size;
-  return select(clamp(texel, vec2<i32>(0), size - vec2<i32>(1)), wrapped, wrap);
+  if (wrap) {
+    // One integer remainder an axis, the next texel from the first: a remainder costs dozens of instructions on
+    // GPUs without an integer divider, and the compiler may flatten this branch, computing it for the clamped taps
+    // too. WGSL `%` keeps the dividend's sign; adding the size once brings a negative remainder into range.
+    let remainder = first % size;
+    let wrapped = select(remainder, remainder + size, remainder < vec2<i32>(0));
+    let next = wrapped + vec2<i32>(1);
+    return ClientTapTexels(wrapped, select(next, vec2<i32>(0), next == size));
+  }
+  return ClientTapTexels(clamp(first, vec2<i32>(0), size - vec2<i32>(1)),
+    clamp(first + vec2<i32>(1), vec2<i32>(0), size - vec2<i32>(1)));
 }
 
 // A straight-alpha texel premultiplied: its colour weighs by its alpha in a filter's sum, so a transparent texel
@@ -61,8 +74,9 @@ fn client_bilinear_rect(tex: texture_2d_array<f32>, layer: i32, origin: vec2<i32
   let corner = px - vec2<f32>(0.5);
   let first = vec2<i32>(floor(corner));
   let weight = corner - floor(corner);
-  let t0 = client_rect_texel(first, extent, wrap);
-  let t1 = client_rect_texel(first + vec2<i32>(1), extent, wrap);
+  let texels = client_tap_texels(first, extent, wrap);
+  let t0 = texels.first;
+  let t1 = texels.next;
   var c00 = textureLoad(tex, origin + t0, layer, 0);
   var c10 = textureLoad(tex, origin + vec2<i32>(t1.x, t0.y), layer, 0);
   var c01 = textureLoad(tex, origin + vec2<i32>(t0.x, t1.y), layer, 0);

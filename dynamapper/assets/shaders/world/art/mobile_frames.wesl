@@ -14,7 +14,7 @@
 
 import package::shaders::world::art::art_bindings::{FrameCrossfade, MobileFrameFilter};
 import package::shaders::world::art::mobile_edges::{mobile_alpha_contrast, mobile_alpha_contrast_alphas};
-import package::shaders::world::client_filter::{client_mip_box, client_premultiplied, client_rect_texel,
+import package::shaders::world::client_filter::{client_mip_box, client_premultiplied, client_tap_texels,
     client_straight, CLIENT_FILTER_BOX_TAP_WEIGHT};
 import package::shaders::world::srgb::{encode_srgb, decode_srgb};
 
@@ -80,8 +80,9 @@ fn mobile_frame_bilinear(atlas: texture_2d_array<f32>, layer: i32, origin: vec2<
     let corner = px - vec2<f32>(0.5);
     let first = vec2<i32>(floor(corner));
     let weight = corner - floor(corner);
-    let t0 = origin + client_rect_texel(first, extent, false);
-    let t1 = origin + client_rect_texel(first + vec2<i32>(1), extent, false);
+    let texels = client_tap_texels(first, extent, false);
+    let t0 = origin + texels.first;
+    let t1 = origin + texels.next;
     let c00 = client_premultiplied(mobile_frame_texel(atlas, layer, t0, frame_min, frame_max));
     let c10 = client_premultiplied(mobile_frame_texel(atlas, layer, vec2<i32>(t1.x, t0.y), frame_min, frame_max));
     let c01 = client_premultiplied(mobile_frame_texel(atlas, layer, vec2<i32>(t0.x, t1.y), frame_min, frame_max));
