@@ -65,6 +65,13 @@ const CLIENT_SHADOW_GROUND_REACH_Z: i32 = 4;
 const LOCAL_LIGHT_CHANNEL_MAX: f32 = u8::MAX as f32;
 /// Bits per packed local light channel.
 const LOCAL_LIGHT_CHANNEL_BITS: u32 = u8::BITS;
+/// The side of a radar dot's card, in world units: one cell.
+const RADAR_DOT_SIZE: f32 = 1.0;
+/// How far an upright radar dot reaches above its one-unit card, in z: the rise of a roof from one cell to the next.
+/// The dot of the cell in front of another stands one card lower on screen, and a roof falling toward the camera
+/// takes it this much lower again, so without the reach the rows of a roof's dots left slits that showed the floors,
+/// walls and land under the roof as stripes from zoom 20 out (Minoc, 2542,488).
+const RADAR_DOT_ROOF_STEP_Z: f32 = 3.0;
 /// The parts `parts` of the multi `multi` as the renderer draws them, around its anchor, with its hue.
 fn collect_multi_render_tiles(multi: &PlacedMulti, parts: &[MultiPart], output: &mut Vec<StaticRenderTile>) {
     output.clear();
@@ -1212,6 +1219,12 @@ fn emit_dot_static_tile(
     // Liquid statics cover the cell itself, like the terrain underneath them.
     let (tile_x, tile_y) = cell_depth_anchor(info.world_x, info.world_z);
     let flat_quad = if info.is_wet_flags & 1 != 0 { FLAT_QUAD_EC_SURFACE } else { 0 };
+    // An upright dot reaches a roof step higher, so the dots of a sloping roof close up; a liquid dot keeps its cell.
+    let dot_height = if flat_quad == 0 {
+        RADAR_DOT_SIZE + RADAR_DOT_ROOF_STEP_Z * UO_Z_TO_WORLD_SCALE
+    } else {
+        RADAR_DOT_SIZE
+    };
 
     build.sprite_instances.push(SpriteInstance {
         world_x: info.world_x,
@@ -1223,7 +1236,7 @@ fn emit_dot_static_tile(
         uv_min: [0.0, 0.0],
         uv_max: [0.0, 0.0],
         local_min: [0.0, 0.0],
-        local_max: [1.0, 1.0],
+        local_max: [RADAR_DOT_SIZE, dot_height],
         tile_x,
         tile_y,
         priority_z_units,
