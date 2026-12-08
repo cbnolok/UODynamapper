@@ -180,6 +180,11 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   seabed's sand shows in a line a pixel wide along it, in the open sea at every zoom (1670,2047 at
   zoom 4.5; the zoom-4 bay fixture's line at about (827,160), the zoom-18 one's speck at about (540,740)). Projected at `base_world_y` the line goes, but other
   lines come at zoom 3.9 (1572,1867): the two pipelines' rounded corners seem to differ there by a subpixel.
+- GPU, the EC water's calm colour (ec_liquid.wesl `ec_liquid_bump_mean`): every water pixel that spans over a texel
+  of the bump takes the mean of 16 of its texels, the same for every pixel. The calm fade costs 0.48 ms of GPU in
+  Enhanced at zoom 4.9 (`gp_measure.py` zoomout-britain, +4 %), at least 0.22 ms of it the mean: 4 texels instead
+  took that off but moved the calm colour by (+5, +2, -2) of 255. The mean made once a bump slot when the atlas is
+  packed, read beside the slot, would take the loads off with the same image.
 
 ### UDDP, UDDF, Streaming, And Upload Scheduling
 

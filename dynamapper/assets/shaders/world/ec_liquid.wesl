@@ -15,6 +15,19 @@ const LIQUID_LOOKUP_PAGE_INDEX_MASK: u32 = 0x7fffu;
 // t is UOApplication +0x58, advanced each frame by the frame time in seconds
 // (0x00482530: QPC milliseconds / 1000). Bevy's globals.time is also seconds.
 const EC_WATER_CLIENT_TIME_PER_SECOND: f32 = 1.0;
+// The water's detail (`ec_liquid_detail`): whole while a screen pixel spans at most EC_LIQUID_DETAIL_FULL_TEXELS of the
+// bump's texels, gone from EC_LIQUID_DETAIL_NONE_TEXELS. The bump has one level: past a texel a pixel it aliases, and
+// the environment it displaces scatters into bright specks, the more the farther the zoom. The water fades with its
+// detail to its calm colour: the environment at the bump's mean (`ec_liquid_bump_mean`) and at the reflection's
+// centre, the coordinate the far zooms take (ec_liquid_camera.wesl), one colour a material. At zoom 1 a pixel spans
+// under a texel of the original water's bump; from about zoom 5.5 the water is calm.
+const EC_LIQUID_DETAIL_FULL_TEXELS: f32 = 1.0;
+const EC_LIQUID_DETAIL_NONE_TEXELS: f32 = 4.0;
+// The bump's mean: the average of this many of its texels a side, spread evenly over it, the same for every pixel.
+const EC_LIQUID_BUMP_MEAN_TAPS_PER_AXIS: u32 = 4u;
+// The least rise toward the camera per unit of sight a level gradient divides by (`ec_liquid_level_gradient`), for a
+// line of sight near the horizon.
+const EC_LIQUID_LEVEL_MIN_SIGHT_RISE: f32 = 0.05;
 
 struct EcLiquidSlot {
     present: bool,
@@ -68,6 +81,41 @@ fn ec_liquid_sample(atlas: texture_2d_array<f32>, linear_sampler: sampler, slot:
     return mix(mix(upper_left, upper_right, weight.x), mix(lower_left, lower_right, weight.x), weight.y);
 }
 
+// The world units a screen pixel spans on the level water, from its world xz's screen derivatives `world_dx` and
+// `world_dy`, for the water's detail (`ec_liquid_detail`): the wider axis of their fwidth.
+fn ec_liquid_footprint(world_dx: vec2<f32>, world_dy: vec2<f32>) -> f32 {
+    let width = abs(world_dx) + abs(world_dy);
+    return max(width.x, width.y);
+}
+
+// The world xz's screen derivative on the level water through a point, from the point's own world derivative
+// `world_d` and its line of sight `toward_camera`: the point moved along its line of sight onto the level. A point
+// that already moves along it between pixels, as a coarser land mesh's (land/main.wesl `land_full_detail_point`),
+// keeps the level's footprint.
+fn ec_liquid_level_gradient(world_d: vec3<f32>, toward_camera: vec3<f32>) -> vec2<f32> {
+    return world_d.xz - toward_camera.xz * (world_d.y / max(toward_camera.y, EC_LIQUID_LEVEL_MIN_SIGHT_RISE));
+}
+
+// The water's detail at a pixel that spans `footprint` world units, of a bump `slot` repeated every `stretch` world units:
+// 1 kept whole, 0 none (EC_LIQUID_DETAIL_FULL_TEXELS).
+fn ec_liquid_detail(slot: EcLiquidSlot, footprint: f32, stretch: f32) -> f32 {
+    let texels = footprint * f32(max(slot.extent.x, slot.extent.y)) / stretch;
+    return 1.0 - smoothstep(EC_LIQUID_DETAIL_FULL_TEXELS, EC_LIQUID_DETAIL_NONE_TEXELS, texels);
+}
+
+// The mean of the bump `slot`'s texels (EC_LIQUID_BUMP_MEAN_TAPS_PER_AXIS).
+fn ec_liquid_bump_mean(atlas: texture_2d_array<f32>, slot: EcLiquidSlot) -> vec4<f32> {
+    let taps = EC_LIQUID_BUMP_MEAN_TAPS_PER_AXIS;
+    var sum = vec4<f32>(0.0);
+    for (var y = 0u; y < taps; y++) {
+        for (var x = 0u; x < taps; x++) {
+            let texel = (vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5)) * vec2<f32>(slot.extent) / f32(taps);
+            sum += ec_liquid_load(atlas, slot, vec2<i32>(texel), true);
+        }
+    }
+    return sum / f32(taps * taps);
+}
+
 fn ec_liquid_reflection_uv(view_position: vec3<f32>) -> vec2<f32> {
     // Both original liquid geometry owners omit the normal stream. Fixed-function
     // reflection with that zero normal reduces to the normalized view position.
@@ -100,9 +148,10 @@ fn ec_liquid_texture_uv(uv: vec2<f32>, stretch: f32, scroll: vec2<f32>) -> vec2<
     return vec2<f32>(transformed.x, 1.0 - transformed.y);
 }
 
+// `footprint`: the world units a screen pixel spans, for the water's detail (`ec_liquid_detail`).
 fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linear_sampler: sampler,
                     payload: u32, world_xz: vec2<f32>, uv_zero: vec2<f32>, reflection_uv: vec2<f32>,
-                    time: f32, animate: bool, linear: bool) -> vec4<f32> {
+                    time: f32, animate: bool, linear: bool, footprint: f32) -> vec4<f32> {
     let fallback = ec_liquid_slot(lookup, payload, 0u);
     let normal = ec_liquid_slot(lookup, payload, 3u);
     let animated = ec_liquid_slot(lookup, payload, 4u);
@@ -111,22 +160,39 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
     let params = textureLoad(lookup, vec2<i32>(i32(params_index % lookup_dims.x), i32(params_index / lookup_dims.x)), 0);
     var surface = fallback;
     var uv = world_xz / fallback.stretch;
+    // The calm water's (EC_LIQUID_DETAIL_FULL_TEXELS): the camera reflection's at its centre.
+    var calm_uv = uv;
     if (animated.present) {
         surface = animated;
         var coordinates = reflection_uv;
+        var calm_coordinates = vec2<f32>(0.0);
         // Technique 1 retains the source's world UV set. Technique 2 forces
         // set 0: world UVs on terrain, local art UVs on items. The caller
         // supplies that stream in the original coordinate convention.
         // Original water's Technique 0 generates a camera reflection vector.
         if (params.x == 1u) {
             coordinates = ec_liquid_world_uv(world_xz);
+            calm_coordinates = coordinates;
         } else if (params.x == 2u) {
             coordinates = uv_zero;
+            calm_coordinates = coordinates;
         }
         uv = ec_liquid_texture_uv(coordinates, animated.stretch, vec2<f32>(0.0));
+        calm_uv = ec_liquid_texture_uv(calm_coordinates, animated.stretch, vec2<f32>(0.0));
     }
     if (!surface.present) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
-    if (normal.present) {
+    if (!normal.present) {
+        return ec_liquid_sample(atlas, linear_sampler, surface, uv, linear, true);
+    }
+    // The original source is an unsigned DXT1 image. BUMPENVMAP consumes
+    // its sampled RG directly; expanding it as a signed normal doubles the
+    // displacement range instead of preserving the authored offsets.
+    // The original bump-environment matrix is identity. Keep the existing
+    // smaller perturbation only when no original animated surface is packed.
+    let bump_strength = select(0.30, 1.0, animated.present);
+    let detail = ec_liquid_detail(normal, footprint, normal.stretch);
+    var color = vec4<f32>(0.0);
+    if (detail > 0.0) {
         var velocity = vec2<f32>(0.0, -1.0 / normal.stretch);
         if (params.w != 0u) {
             velocity = bitcast<vec2<f32>>(params.yz);
@@ -140,12 +206,15 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
         if (params.w == 0u) {
             bump = bump * 2.0 - vec2<f32>(1.0);
         }
-        // The original source is an unsigned DXT1 image. BUMPENVMAP consumes
-        // its sampled RG directly; expanding it as a signed normal doubles the
-        // displacement range instead of preserving the authored offsets.
-        // The original bump-environment matrix is identity. Keep the existing
-        // smaller perturbation only when no original animated surface is packed.
-        uv += bump * select(0.30, 1.0, animated.present);
+        color = ec_liquid_sample(atlas, linear_sampler, surface, uv + bump * bump_strength, linear, true);
     }
-    return ec_liquid_sample(atlas, linear_sampler, surface, uv, linear, true);
+    if (detail < 1.0) {
+        var bump = ec_liquid_bump_mean(atlas, normal).rg;
+        if (params.w == 0u) {
+            bump = bump * 2.0 - vec2<f32>(1.0);
+        }
+        let calm = ec_liquid_sample(atlas, linear_sampler, surface, calm_uv + bump * bump_strength, linear, true);
+        color = mix(calm, color, detail);
+    }
+    return color;
 }

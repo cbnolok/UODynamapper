@@ -64,7 +64,8 @@ import package::shaders::world::land::shading::{
   apply_static_light_decals,
 };
 import package::shaders::world::effects::surface_effects::{apply_water_animation, water_flat_wrapped_lambert};
-import package::shaders::world::ec_liquid::{sample_ec_liquid, ec_liquid_world_uv};
+import package::shaders::world::ec_liquid::{sample_ec_liquid, ec_liquid_world_uv, ec_liquid_footprint,
+  ec_liquid_level_gradient};
 import package::shaders::world::ec_liquid_camera::ec_liquid_camera_reflection_uv;
 import package::shaders::world::texture_data::texture_color_rgb;
 import package::shaders::world::srgb::{encode_srgb, decode_srgb};
@@ -145,6 +146,9 @@ const CAVE_MOUTH_KEY_LUMA_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722)
 // The linear luminance of the land's texture at the fragment, as `shade_land` last sampled it, before any lighting:
 // the cave mouth veil's darkness key.
 var<private> land_albedo_luminance: f32 = 0.0;
+// The world units a screen pixel spans on the level water the fragment shows (ec_liquid.wesl ec_liquid_footprint), as
+// `land_color` measured it before any branch, for the water's detail.
+var<private> land_liquid_footprint: f32 = 0.0;
 // SceneUniform::cave_mouth_veil of the veil's backdrop (terrain/cave_mouth_veil.rs BACKDROP_SHADER_MODE), which draws
 // the opening black behind all else, so that where nothing lies behind the opening it shows black, not the clear colour.
 const CAVE_MOUTH_BACKDROP_MODE: f32 = 2.0;
@@ -687,7 +691,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   if (use_ec_liquid) {
     base_albedo = sample_ec_liquid(land_page_atlas, land_page_lookup, tex_small_sampler,
       tile.texture_payload, in.world_position.xz, ec_liquid_world_uv(in.world_position.xz), in.uv, globals.time,
-      enable_water == 1u, LAND_LINEAR_FILTERING).rgb;
+      enable_water == 1u, LAND_LINEAR_FILTERING, land_liquid_footprint).rgb;
     let energy = ambient_strength + diffuse_strength * water_flat_wrapped_lambert(scene.light_direction);
     base_albedo = texture_color_rgb(clamp(base_albedo * energy, vec3<f32>(0.0), vec3<f32>(1.0)));
   } else if (use_cheap_path && !cc_transitions) {
@@ -1477,7 +1481,14 @@ fn land_color(in: LandVertexOutput) -> vec4<f32> {
   }
   // Capture the continuous world footprint before ownership/bank/LOD branches.
   // Material-specific repetition scales it without differentiating another pass's UVs.
-  let world_gradients = LandGradients(dpdx(in.world_position.xz), dpdy(in.world_position.xz));
+  let world_dx = dpdx(in.world_position.xyz);
+  let world_dy = dpdy(in.world_position.xyz);
+  let world_gradients = LandGradients(world_dx.xz, world_dy.xz);
+  // On the level water: a coarser mesh's fragment moves along its line of sight (`land_full_detail_point`), by steps
+  // where the surface does.
+  let toward_camera = world_view_direction(in.world_position.xyz);
+  land_liquid_footprint = ec_liquid_footprint(ec_liquid_level_gradient(world_dx, toward_camera),
+    ec_liquid_level_gradient(world_dy, toward_camera));
   let surface_normal = land_surface_normal(in);
   let client_shade = land_client_shade(in);
   let use_cheap_path = land_cheap_path(in);

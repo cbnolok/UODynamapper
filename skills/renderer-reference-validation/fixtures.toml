@@ -511,6 +511,20 @@ z = -5
 zoom = 18.0
 
 [[fixture]]
+name = "britain-bay-water-calm-zoom-7"
+guards = """The bay south of Britain at zoom 7: the EC water is calm, its bump and the reflection it displaces faded to \
+the water's calm colour where a pixel spans several of the bump's texels, with no bright specks; the terrain's sea \
+and the statics' sea fade alike and meet without a seam (ec_liquid.wesl ec_liquid_detail, 2026-12-08). Zoom 1 is \
+unchanged."""
+tier = "full"
+tags = ["water", "terrain", "britain", "zoom"]
+map = 1
+x = 1450
+y = 1831
+z = -5
+zoom = 7.0
+
+[[fixture]]
 name = "britain-perspective-zoom-20-draw-order"
 guards = """Britain at overview zoom in the perspective camera: the statics of one cell and priority z keep their tie \
 levels (a KR client shadow under its caster, the light scene finding the static drawn), where the camera-relative \

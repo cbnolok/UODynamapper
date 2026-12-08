@@ -327,7 +327,7 @@ fn main() {
         let graph = select(min(index, 8u), 9u, index == 10u);
         samples[100u + index] = sample_ec_item_water(atlas, surface_lookup, linear_sampler,
             vec4<u32>(7u + graph * 7u, 16u, 0u, 0u), vec2<f32>(0.75, 0.25),
-            vec2<f32>(0.25, 0.75), vec2<f32>(0.0, 1.0), 0.25, index == 9u, false, 0.5);
+            vec2<f32>(0.25, 0.75), vec2<f32>(0.0, 1.0), 0.25, index == 9u, false, 0.5, 0.0);
     }
     for (var index = 0u; index < 6u; index++) {
         let input = projection_inputs[index];

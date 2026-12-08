@@ -8,7 +8,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::globals,
 };
 import package::shaders::world::effects::surface_effects::{apply_water_animation, water_flat_wrapped_lambert};
-import package::shaders::world::ec_liquid::sample_ec_liquid;
+import package::shaders::world::ec_liquid::{sample_ec_liquid, ec_liquid_footprint};
 import package::shaders::world::ec_liquid_camera::ec_liquid_camera_reflection_uv;
 import package::shaders::world::ec_item_liquid::{apply_ec_item_liquid, SHORELINE_FILTER_ZOOM};
 import package::shaders::world::texture_data::texture_color_rgb;
@@ -116,15 +116,17 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
     // The client filter's footprint: the quad's atlas uv per screen pixel, taken before any branch.
     let ground_uv_dx = dpdx(in.uv);
     let ground_uv_dy = dpdy(in.uv);
+    let world_dx = dpdx(in.world_pos.xz);
+    let world_dy = dpdy(in.world_pos.xz);
     let wide_view = scene.render_zoom >= SHORELINE_FILTER_ZOOM;
-    let liquid_footprint = select(vec2<f32>(0.0), fwidth(in.world_pos.xz), wide_view);
+    let liquid_footprint = select(vec2<f32>(0.0), abs(world_dx) + abs(world_dy), wide_view);
     let animate_liquid = effects.enable_water_animation == 1u && !wide_view;
     let use_ec_water_material = (inst.material_flags & GROUND_FLAG_EC_WATER_MATERIAL) != 0u;
     var color: vec4<f32>;
     if (use_ec_water_material) {
         color = sample_ec_liquid(land_page_atlas, land_page_lookup, liquid_sampler,
             inst.material_payload, in.world_pos.xz, vec2<f32>(uv_in_tile.x, 1.0 - uv_in_tile.y), in.reflection_uv, globals.time,
-            animate_liquid, effects.enable_linear_filtering == 1u);
+            animate_liquid, effects.enable_linear_filtering == 1u, ec_liquid_footprint(world_dx, world_dy));
         let energy = global_light.ambient_strength
             + global_light.land_diffuse_strength * water_flat_wrapped_lambert(scene.light_direction);
         color = apply_ec_item_liquid(vec4<f32>(clamp(color.rgb * energy, vec3<f32>(0.0), vec3<f32>(1.0)), color.a),

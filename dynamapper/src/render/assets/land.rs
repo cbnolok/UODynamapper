@@ -2160,7 +2160,7 @@ fn fragment() -> @location(0) vec4<f32> {
     let reflection_uv = ec_liquid_reflection_uv(vec3<f32>(0.0, 0.0, -1.0));
     color += sample_ec_bump_environment(tile.texture_payload, uv, reflection_uv);
     color += sample_ec_liquid(land_page_atlas, land_page_lookup, tex_small_sampler,
-        0u, uv, ec_liquid_world_uv(uv), reflection_uv, 0.0, true, true).rgb;
+        0u, uv, ec_liquid_world_uv(uv), reflection_uv, 0.0, true, true, 0.0).rgb;
     let liquid = apply_ec_item_liquid(vec4<f32>(color, normal.w),
         land_page_atlas, land_page_lookup, tex_small_sampler, 6038u,
         uv, uv, 0.0, true, true, vec2<f32>(0.0));
