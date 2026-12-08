@@ -171,10 +171,19 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   sight, about 3,300 instructions in each land pipeline, then the full-detail triangle its pixel lies on
   (`land_full_detail_pixel_point`). It costs 0.25-0.8 ms of GPU at zoom 4.9 (+2 to +7 %) and perhaps 0.2 ms in Classic
   at zoom 50; the walk down the line of sight and the pixel's triangle (2026-12-08) another 0.15 ms in Classic and
-  Enhanced at zoom 4.9 (`gp_measure.py` zoomout-britain; KR-like's and UOD-Painterly's runs vary by 0.3-0.5 ms). A flag
-  for the quads whose cells are all flat would let most fragments skip both. The coarse meshes are one grid every
-  chunk shares (terrain/setup_base_mesh.rs), so the flag cannot come from the mesh: it needs a bit a coarse quad made
-  with the heights, read in the vertex stage and passed on flat.
+  Enhanced at zoom 4.9 (`gp_measure.py` zoomout-britain; KR-like's and UOD-Painterly's runs vary by 0.3-0.5 ms). Each
+  taken out in turn (2026-12-08, one run each, inexact), in Classic and Enhanced the search cost 0.1-0.75 ms of GPU
+  at zooms 4.9, 12 and 25 and the pixel's triangle another 0.15-0.9 ms. Level ground is not where the search costs:
+  there its first plane read lands on the surface and returns. Parked (branch `parked/land-level-quad-skip`): the
+  coarse quads up to 4 cells a side whose heights are all one skip the search, their vertices reading the
+  (side + 1)² heights and passing the level on flat. Exact (the regression harness, 4 styles), but it saved nothing
+  measurable at zoom 4.9 or 12, cost 0.03 ms at zoom 4.9 and 0.7 ms in KR-like at zoom 12, and with the 8-cell quads
+  (zoom 20-35, 81 reads a vertex) another 0.18 ms in Classic at zoom 25. What costs is the search on slopes and
+  steps, and the pixel's triangle, which every coarse fragment finds. Should zoom 50 become GPU-bound and a level quad
+  come to skip more than that first read, its 16- and 32-cell quads could take their level from a flag texture: an
+  R8Uint per atlas page, a texel per 2 x 2 cells, the AND of each cell's "four corners at one height" bit, mipped for
+  4- to 32-cell blocks and made on the CPU from the atlas's mirror when a page is written (`enqueue_rg16u_block`); one
+  read a vertex at any quad size.
 - The ground statics' sea (art/ground.wesl) projects GROUND_ART_Y_BIAS above its height (static_placement.rs, a
   comment from rasterized depth; its depth is now its cell's): where its edge lies on the land's, over a seabed, the
   seabed's sand shows in a line a pixel wide along it, in the open sea at every zoom (1670,2047 at
