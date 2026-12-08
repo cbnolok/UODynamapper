@@ -72,7 +72,8 @@ import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
 import package::shaders::world::land::coverage::{EcTerrainStack, EcTerrainCache, EcTerrainLayer, ec_coverage_params, ec_terrain_cache, ec_cache_layer, ec_cache_grime_mask, ec_terrain_stack_uncached, ec_layer_tile, ec_pack_layer, EC_STACK_MAX_ZOOM};
 import package::shaders::world::land::liquid_bank::{ec_liquid_bank, ec_bank_vertex};
 import package::shaders::world::land::cc_transitions::{blend_cc_terrain_transitions, cc_transition_dry_material};
-import package::shaders::world::projection::{camera_relative_world_to_clip, world_view_direction};
+import package::shaders::world::projection::{camera_relative_world_to_clip, world_view_direction,
+  SCREEN_SNAP_SUBPIXELS};
 
 import package::shaders::world::land::transitions::{
   ec_transition_neighbor_weight, ec_transition_diagonal_weight,
@@ -97,16 +98,25 @@ const LAND_FULL_DETAIL_QUAD_CELLS: i32 = 1;
 // plane of the full-detail triangle under it, up to this many times, while its line of sight closes on that plane by at
 // least this fraction of its rise; a step that lands on that triangle lands on the surface. Failing that, it reaches
 // for the surface's other side up to this many times, first by its miss and at least the first reach, in z, each reach
-// that many times farther, then cuts the stretch between this many times. A slope rising toward the camera nearly as
-// fast as the line of sight, the seabed's under the statics' sea, 10 z a cell against 11, closes too slowly for the
-// steps and needs ten times its miss.
+// that many times farther, then walks the stretch between down from its top over up to this many edges of the
+// full-detail triangles, stepping over an edge it lies on by this many cells. A slope rising toward the camera nearly
+// as fast as the line of sight, the seabed's under the statics' sea, 10 z a cell against 11, closes too slowly for the
+// steps and needs ten times its miss. The line of sight crosses at most 3 edges a cell, a column, a row and a
+// diagonal; a reach of 16 z, 1.5 cells, fewer than 6.
 const LAND_FULL_DETAIL_POINT_TOLERANCE_Z: f32 = 0.125;
 const LAND_FULL_DETAIL_POINT_PLANE_STEPS: u32 = 2u;
 const LAND_FULL_DETAIL_POINT_MIN_CLOSING: f32 = 0.25;
 const LAND_FULL_DETAIL_POINT_FIRST_REACH_Z: f32 = 1.0;
 const LAND_FULL_DETAIL_POINT_REACH_GROWTH: f32 = 4.0;
 const LAND_FULL_DETAIL_POINT_REACHES: u32 = 3u;
-const LAND_FULL_DETAIL_POINT_CUTS: u32 = 3u;
+const LAND_FULL_DETAIL_POINT_WALK_EDGES: u32 = 12u;
+const LAND_FULL_DETAIL_POINT_WALK_EDGE_CELLS: f32 = 1.0 / 1024.0;
+// How near the edge of its full-detail triangle on the screen, in pixels, a coarser mesh's fragment checks the edge
+// as the full-detail mesh draws it, its corners rounded to the subpixels of projection.wesl SCREEN_SNAP_SUBPIXELS, half
+// a subpixel each way at most, as the statics' are (`land_full_detail_pixel_point`); and how far past the edge, in
+// cells, it then moves into the triangle across.
+const LAND_FULL_DETAIL_SNAP_TIE_PIXELS: f32 = 1.0 / 32.0;
+const LAND_FULL_DETAIL_SNAP_TIE_CROSS_CELLS: f32 = 1.0 / 256.0;
 // How far, in cells, the full-detail triangles around a land vertex reach each way: the cell on each side of it
 // (`land_depth_bound_view_z`).
 const LAND_TRIANGLES_CELL_REACH: i32 = 1;
@@ -1262,9 +1272,11 @@ fn land_full_detail_miss(point: vec3<f32>, toward_camera: vec3<f32>, rise: f32) 
 // triangle under it (LAND_FULL_DETAIL_POINT_PLANE_STEPS): on most of the land the first step lands on that triangle,
 // and on the surface, for the reads of one triangle's corners. Where the steps fall short, it reaches toward the side
 // the surface lies on until it crosses it (LAND_FULL_DETAIL_POINT_FIRST_REACH_Z, LAND_FULL_DETAIL_POINT_REACH_GROWTH,
-// LAND_FULL_DETAIL_POINT_REACHES), then cuts the stretch between at the surface's
-// crossing as the two ends' misses place it (regula falsi, LAND_FULL_DETAIL_POINT_CUTS). The surface is planar within
-// a triangle, so the cuts land on it once both ends lie over one. A point whose reaches never cross stays.
+// LAND_FULL_DETAIL_POINT_REACHES), then walks the stretch between down from its top, from edge to edge of the
+// triangles it runs over (LAND_FULL_DETAIL_POINT_WALK_EDGES): over one triangle the miss is linear, so the first
+// stretch between edges whose bottom lies under the surface holds the surface's first crossing seen from the camera.
+// Cutting the stretch at its ends' misses instead found any crossing in it, on a shore the step's seabed behind the
+// terrain's sea, a chevron in the sea at zoom 4 (2026-12-08). A point whose reaches never cross stays.
 fn land_full_detail_point(point: vec3<f32>) -> vec3<f32> {
   let toward_camera = world_view_direction(point);
   if (toward_camera.y <= 0.0) {
@@ -1309,19 +1321,102 @@ fn land_full_detail_point(point: vec3<f32>) -> vec3<f32> {
   if (other_miss * miss > 0.0) {
     return point;
   }
-  for (var cut = 0u; cut < LAND_FULL_DETAIL_POINT_CUTS; cut++) {
-    let rise = mix(same_rise, other_rise, same_miss / (same_miss - other_miss));
-    let rise_miss = land_full_detail_miss(point, toward_camera, rise);
-    if (rise_miss * miss > 0.0) {
-      same_rise = rise;
-      same_miss = rise_miss;
-    } else {
-      other_rise = rise;
-      other_miss = rise_miss;
+  // The walk, down the line of sight from the stretch's top, the end above the surface, to its bottom.
+  let above = same_miss < 0.0;
+  var top_rise = select(other_rise, same_rise, above);
+  var top_miss = select(other_miss, same_miss, above);
+  let bottom_rise = select(same_rise, other_rise, above);
+  let bottom_miss = select(same_miss, other_miss, above);
+  // How fast a column's, a row's and a diagonal's line of the triangles' edges come by per unit of rise.
+  let edge_rates = vec3<f32>(run.x, run.y, run.x - run.y);
+  for (var edge = 0u; edge < LAND_FULL_DETAIL_POINT_WALK_EDGES; edge++) {
+    let at = point.xz + run * top_rise;
+    let edge_values = vec3<f32>(at.x, at.y, at.x - at.y);
+    // The next edge down, or the bottom: the line of sight lies over one triangle down to there, the miss linear.
+    var next = bottom_rise;
+    for (var edge_line = 0u; edge_line < 3u; edge_line++) {
+      let rate = edge_rates[edge_line];
+      if (rate != 0.0) {
+        let value = edge_values[edge_line];
+        let next_value = select(ceil(value - LAND_FULL_DETAIL_POINT_WALK_EDGE_CELLS) - 1.0,
+          floor(value + LAND_FULL_DETAIL_POINT_WALK_EDGE_CELLS) + 1.0, rate < 0.0);
+        next = max(next, top_rise + (next_value - value) / rate);
+      }
+    }
+    let next_miss = land_full_detail_miss(point, toward_camera, next);
+    if (next_miss >= 0.0) {
+      let rise = mix(top_rise, next, top_miss / (top_miss - next_miss));
+      return point + toward_camera * (rise / toward_camera.y);
+    }
+    top_rise = next;
+    top_miss = next_miss;
+  }
+  let rise = mix(top_rise, bottom_rise, top_miss / (top_miss - bottom_miss));
+  return point + toward_camera * (rise / toward_camera.y);
+}
+
+// The point of the land's full-detail surface the coarser mesh's fragment at the framebuffer's `pixel` shows, where
+// its line of sight meets the surface at `point` (`land_full_detail_point`), which moves by `point_dx` and `point_dy`
+// in x and z a pixel along the screen. The full-detail land and the statics round their corners to the subpixels of
+// projection.wesl SCREEN_SNAP_SUBPIXELS, the line of sight meets the exact surface: on a shore where a static's edge
+// lies on a land triangle's, the step's under the statics' sea against the terrain's sea, a pixel the static's rounded
+// edge left out showed the step's sand in the sea, specks along the shore at zoom 18 (2026-12-08). A point nearer an
+// edge of its triangle on the screen than LAND_FULL_DETAIL_SNAP_TIE_PIXELS checks that edge's rounded corners, and
+// where the pixel lies past them it moves LAND_FULL_DETAIL_SNAP_TIE_CROSS_CELLS past the edge onto the triangle
+// across, at that one's height.
+fn land_full_detail_pixel_point(point: vec3<f32>, point_dx: vec2<f32>, point_dy: vec2<f32>, pixel: vec2<f32>)
+    -> vec3<f32> {
+  let cell = vec2<i32>(floor(point.xz));
+  let f = point.xz - floor(point.xz);
+  let right = f.x >= f.y;
+  // The triangle's corners (land_full_detail_plane): the cell's, the side one, the one across. Its edges run from each
+  // corner to the next: their outward normals in x and z, and how far inside each the point lies, in cells.
+  let side = select(vec2<i32>(0, 1), vec2<i32>(1, 0), right);
+  var corner_cells = array<vec2<i32>, 3>(cell, cell + side, cell + vec2<i32>(1, 1));
+  var normals = array<vec2<f32>, 3>(select(vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, -1.0), right),
+    select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), right),
+    select(vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0), right) * inverseSqrt(2.0));
+  let insides = vec3<f32>(min(f.x, f.y), 1.0 - max(f.x, f.y), abs(f.x - f.y) * inverseSqrt(2.0));
+  // The edge nearest on the screen, within the tie's pixels: the cells a pixel spans across it.
+  var nearest = 3u;
+  var nearest_pixels = LAND_FULL_DETAIL_SNAP_TIE_PIXELS;
+  for (var edge = 0u; edge < 3u; edge++) {
+    let spread = length(vec2<f32>(dot(normals[edge], point_dx), dot(normals[edge], point_dy)));
+    if (insides[edge] < nearest_pixels * spread) {
+      nearest = edge;
+      nearest_pixels = insides[edge] / spread;
     }
   }
-  let rise = mix(same_rise, other_rise, same_miss / (same_miss - other_miss));
-  return point + toward_camera * (rise / toward_camera.y);
+  if (nearest == 3u) {
+    return point;
+  }
+  // The corners, the edge's two then the one across, as the full-detail mesh draws them, in pixels from the
+  // viewport's centre, y up.
+  let corner_z = vec3<f32>(atlas_read_z_near(corner_cells[0], corner_cells[1], corner_cells[2])) * UO_Z_TO_WORLD_SCALE;
+  let half_size = view.viewport.zw * 0.5;
+  var corners: array<vec2<f32>, 3>;
+  for (var corner = 0u; corner < 3u; corner++) {
+    let order = (nearest + corner) % 3u;
+    let at = vec3<f32>(f32(corner_cells[order].x), corner_z[order], f32(corner_cells[order].y));
+    // Rounded again: the clip position carries the rounded one divided by the half size, which a float leaves inexact.
+    let clip = camera_relative_world_to_clip(at, vec3<f32>(0.0));
+    corners[corner] = round(clip.xy / clip.w * half_size * SCREEN_SNAP_SUBPIXELS) / SCREEN_SNAP_SUBPIXELS;
+  }
+  let screen = vec2<f32>(pixel.x - view.viewport.x - half_size.x, half_size.y - (pixel.y - view.viewport.y));
+  // Which side of the edge the corner across and the pixel lie on. The rounded corners and the pixel's centre lie on
+  // a grid of a 64th of a pixel, the products well within a float's 24 bits: a pixel on the edge is on it exactly,
+  // and the triangle holds it where the edge is a top or a left one (the rasteriser's top-left rule).
+  let edge_line = corners[1] - corners[0];
+  let toward_across = edge_line.x * (corners[2] - corners[0]).y - edge_line.y * (corners[2] - corners[0]).x;
+  let toward_pixel = (edge_line.x * (screen - corners[0]).y - edge_line.y * (screen - corners[0]).x)
+    * sign(toward_across);
+  let inward = vec2<f32>(-edge_line.y, edge_line.x) * sign(toward_across);
+  let top_left = inward.x > 0.0 || (inward.x == 0.0 && inward.y < 0.0);
+  if (toward_across == 0.0 || toward_pixel > 0.0 || (toward_pixel == 0.0 && top_left)) {
+    return point;
+  }
+  let crossed = point.xz + normals[nearest] * (insides[nearest] + LAND_FULL_DETAIL_SNAP_TIE_CROSS_CELLS);
+  return vec3<f32>(crossed.x, land_full_detail_plane(crossed).x, crossed.y);
 }
 
 // The land's colour, and its depth: its cell's at ClassicUO's land priority, the average z - 2 (art/depth.wesl), moved
@@ -1336,11 +1431,19 @@ fn land_full_detail_point(point: vec3<f32>) -> vec3<f32> {
 @fragment @early_depth_test(less_equal)
 fn fragment(mesh_in: LandVertexOutput) -> LandFragmentOutput {
   var out: LandFragmentOutput;
-  // A coarser mesh's fragment shows the full-detail surface's point (`land_full_detail_point`). Its depth bound is the
-  // near plane (`vertex`), whatever cell it shows.
+  // A coarser mesh's fragment shows the full-detail surface's point (`land_full_detail_point`), on the triangle the
+  // full-detail mesh draws at its pixel (`land_full_detail_pixel_point`). Its depth bound is the near plane (`vertex`),
+  // whatever cell it shows.
   var in = mesh_in;
-  if (i32(round(in.uv_b.y)) != LAND_FULL_DETAIL_QUAD_CELLS) {
+  let coarse = i32(round(in.uv_b.y)) != LAND_FULL_DETAIL_QUAD_CELLS;
+  if (coarse) {
     in.world_position = vec4<f32>(land_full_detail_point(in.world_position.xyz), in.world_position.w);
+  }
+  let point_dx = dpdx(in.world_position.xz);
+  let point_dy = dpdy(in.world_position.xz);
+  if (coarse) {
+    in.world_position = vec4<f32>(land_full_detail_pixel_point(in.world_position.xyz, point_dx, point_dy,
+      in.position.xy), in.world_position.w);
   }
   let cell = vec2<i32>(floor(in.world_position.xz));
   let veil = scene.cave_mouth_veil != 0.0;

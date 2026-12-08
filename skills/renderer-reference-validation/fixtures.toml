@@ -482,7 +482,10 @@ guards = """The bay south of Britain at 1450,1831, at zoom 4, the first coarser 
 meets the terrain's sea without a seam. The coarser meshes interpolate the land's heights inside their quads, so where \
 the step down to the seabed ran inside one, the seabed's cell showed through the terrain's sea: chevrons along the \
 shore every quad, dotted lines when zoomed out further, in every style (land/main.wesl land_full_detail_point, \
-2e02fd30)."""
+2e02fd30). The point is the first crossing of the surface down the line of sight, walked from edge to edge of the \
+triangles: one found anywhere in the stretch took the step's seabed behind the terrain's sea, a chevron at the top \
+right in Enhanced and KR-like (2026-12-08). A line of five pixels is still left of it, its right half at about \
+(827,160): the ground statics' y bias's, in docs/TODO.md."""
 tier = "quick"
 tags = ["water", "terrain", "britain", "zoom"]
 map = 1
@@ -490,6 +493,22 @@ x = 1450
 y = 1831
 z = -5
 zoom = 4.0
+
+[[fixture]]
+name = "britain-bay-static-sea-meets-terrain-sea-zoom-18"
+guards = """The bay south of Britain at 1572,1867, at zoom 18: no specks of the step's sand along the shore where the \
+statics' sea over the step meets the terrain's sea. The full-detail land and the statics round their corners to a \
+64th of a pixel; a coarser mesh's fragment near an edge of its full-detail triangle takes the triangle the rounded \
+edge gives its pixel, by the rasteriser's top-left rule (land/main.wesl land_full_detail_pixel_point, 2026-12-08). \
+One sand speck is still left in the open sea at the bottom left, at about (540,740): the ground statics' y bias's, \
+in docs/TODO.md."""
+tier = "full"
+tags = ["water", "terrain", "britain", "zoom"]
+map = 1
+x = 1572
+y = 1867
+z = -5
+zoom = 18.0
 
 [[fixture]]
 name = "britain-perspective-zoom-20-draw-order"

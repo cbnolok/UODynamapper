@@ -168,10 +168,18 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   `specialize_material_meshes`'s mesh key (`land_mesh_key`) and stops with a warning if a Bevy update changes it.
 - GPU, the coarse land meshes' full-detail point (land/main.wesl `land_full_detail_point`, 2e02fd30, the shore seam's
   fix): every fragment of a mesh coarser than one cell a quad, all of them from zoom 10, finds its point on its line of
-  sight, about 3,300 instructions in each land pipeline. It costs 0.25-0.8 ms of GPU at zoom 4.9 (+2 to +7 %) and
-  perhaps 0.2 ms in Classic at zoom 50. A per-quad flag from the mesh marking the quads whose cells are all flat would
-  let most fragments skip it. A faint outline of one chevron is still left in the zoom-4 bay fixture
-  (`britain-bay-static-sea-meets-terrain-sea-zoom-4`).
+  sight, about 3,300 instructions in each land pipeline, then the full-detail triangle its pixel lies on
+  (`land_full_detail_pixel_point`). It costs 0.25-0.8 ms of GPU at zoom 4.9 (+2 to +7 %) and perhaps 0.2 ms in Classic
+  at zoom 50; the walk down the line of sight and the pixel's triangle (2026-12-08) another 0.15 ms in Classic and
+  Enhanced at zoom 4.9 (`gp_measure.py` zoomout-britain; KR-like's and UOD-Painterly's runs vary by 0.3-0.5 ms). A flag
+  for the quads whose cells are all flat would let most fragments skip both. The coarse meshes are one grid every
+  chunk shares (terrain/setup_base_mesh.rs), so the flag cannot come from the mesh: it needs a bit a coarse quad made
+  with the heights, read in the vertex stage and passed on flat.
+- The ground statics' sea (art/ground.wesl) projects GROUND_ART_Y_BIAS above its height (static_placement.rs, a
+  comment from rasterized depth; its depth is now its cell's): where its edge lies on the land's, over a seabed, the
+  seabed's sand shows in a line a pixel wide along it, in the open sea at every zoom (1670,2047 at
+  zoom 4.5; the zoom-4 bay fixture's line at about (827,160), the zoom-18 one's speck at about (540,740)). Projected at `base_world_y` the line goes, but other
+  lines come at zoom 3.9 (1572,1867): the two pipelines' rounded corners seem to differ there by a subpixel.
 
 ### UDDP, UDDF, Streaming, And Upload Scheduling
 
