@@ -202,7 +202,7 @@ note = "KR client, night: grey marble, cobbles, a plaster house and a slate roof
 [[fixture]]
 name = "britain-shop-floor-ec-perspective"
 guards = """A shop's Enhanced-art stone floor in the perspective camera: its tiles meet edge to edge, with no crosses of \
-the land and art under the floor along the cell edges (the 1.5-pixel surface fade only on the orthographic camera \
+the land and art under the floor along the cell edges (the surface fade at the boundary only on the orthographic camera \
 quads, which overlap)."""
 tier = "full"
 tags = ["surfaces", "perspective", "britain"]
@@ -325,6 +325,22 @@ z = 10
 zoom = 0.5
 
 [[fixture]]
+name = "britain-walkway-tops-ec-surface-fade-zoom-4"
+guards = """Britain's flat walkway and roof tops around 1493,1639 at zoom 4, Enhanced art: the floors laid on the walls' \
+tops cover them whole. An Enhanced surface fades its coverage at its camera quad's boundary, which reaches past its \
+cell by a margin of fixed world size; the fade was 1.5 screen pixels at every zoom (ad645439), wider than the margin \
+from about zoom 0.6 out, so a band at every cell edge showed the walls under the floor: a grid of dark stripes over \
+the interior walls from zoom 4 out, and whole floors half see-through by zoom 10 (art/main.wesl \
+EC_SURFACE_EDGE_FADE_PIXELS, EC_ITEM_QUAD_MARGIN_UV, 66bdd40b)."""
+tier = "quick"
+tags = ["roofs", "surfaces", "zoom", "britain"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 4.0
+
+[[fixture]]
 name = "britain-castle-wall-walk-kr-shadows"
 guards = """Lord British's castle (map 1): wall-walks, battlements and towers, and in KR-like the client shadows of \
 the walls on the wall-walks and terraces, which sort at their caster's priority depth (a no-z variant sank them \
@@ -432,6 +448,21 @@ map = 0
 x = 2542
 y = 488
 z = -5
+zoom = 20.0
+
+[[fixture]]
+name = "minoc-roofs-radar-dots-zoom-20"
+guards = """Minoc's roofs at zoom 20, where the statics turn to radar dots: the dots of a roof close up. A dot is an \
+upright card one unit (11 z) tall, and the dot in front of it on screen stands one card lower; a roof falling 3 z a \
+cell toward the camera took it 3 z lower again, which left slits between the rows of the roof's dots that showed \
+the floors, walls and land under it as dark stripes across the roofs, at every zoom from 20 out and in every style \
+(statics_collect.rs RADAR_DOT_ROOF_STEP_Z, 97f3ad47)."""
+tier = "quick"
+tags = ["roofs", "zoom", "minoc"]
+map = 1
+x = 2510
+y = 470
+z = 0
 zoom = 20.0
 
 [[fixture]]
