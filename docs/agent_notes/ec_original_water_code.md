@@ -991,8 +991,12 @@ new path. Perspective and rotated free views retain their existing surface
 geometry. Ordinary sprites and CC shoreline geometry are unchanged.
 
 Enhanced/KR styling filters authored coverage independently of nearest albedo
-and applies a 1.5-screen-pixel fade at the quad boundary. The source's overlap
-margin allows the fade without imposing a grid of holes. This is a deliberate
+and applies a coverage fade of up to 1.5 screen pixels at the quad boundary,
+kept inside the source's overlap margin, so the cell itself stays covered and
+neighbours leave no grid of holes. The margin is about 1.3 pixels wide at zoom 1
+and narrows as the view zooms out: a fade of 1.5 pixels at every zoom reached
+into the cell and left a band at every cell edge (stripes over the walls under
+Britain's flat walkway tops from zoom 4 out, 2026-12-08). This is a deliberate
 styling improvement, not a claim that UOSA added the same fade. The fade applies
 only where that quad is drawn: other EC surfaces, and these in perspective and
 rotated views, lie on their horizontal cell, abutting their neighbours with no

@@ -21,7 +21,7 @@ import package::shaders::world::pixel_art_filters::{pixel_art_atlas_nearest_uv, 
 import package::shaders::world::client_filter::{TEXTURE_FILTER_CLIENT_BILINEAR, client_sprite_mip_box};
 import package::shaders::world::art::atlas_pages::{ArtPage, art_page, art_page_varying, art_page_sample,
     art_page_atlas_size, art_page_client_filtered};
-import package::shaders::world::ec_item_quad::ec_item_quad_world;
+import package::shaders::world::ec_item_quad::{ec_item_quad_world, EC_ITEM_QUAD_MARGIN_UV};
 import package::shaders::world::ec_item_surface::{apply_ec_item_surface, ec_item_surface_record};
 import package::shaders::world::ec_liquid::{ec_liquid_texture_uv, ec_liquid_world_uv};
 
@@ -100,6 +100,8 @@ const PROJECTED_SHADOW_PRIORITY_Z_OFFSET: f32 = -0.5;
 const PROJECTED_SHADOW_GROUND_LIFT: f32 = 0.012;
 // static_batches.rs: an opaque Classic water diamond keeps the sea's sampling.
 const STATIC_FLAG_CC_WATER_FILL: u32 = 1u << 26u;
+// The widest coverage fade of an Enhanced-art surface at its camera quad's boundary, in screen pixels.
+const EC_SURFACE_EDGE_FADE_PIXELS: f32 = 1.5;
 
 // The view z of an upright sprite's logical point: its anchor at its priority z and tie level (art/depth.wesl).
 fn sprite_logical_view_z(inst: SpriteInstance) -> f32 {
@@ -793,13 +795,18 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         }
     }
     if (surface_header.x != 0u && !use_ec_item_water && ec_camera_quad_geometry(inst.flat_quad)) {
-        // The authored overlap margin allows a 1.5-pixel coverage fade at the
+        // The authored overlap margin allows a coverage fade at the
         // quad boundary without drawing a hard cutout over the liquid below.
         // Only the camera quad has that margin: a surface on its horizontal cell (every other EC surface, and the
         // camera quads in perspective and rotated views) meets its neighbours edge to edge, and a fade there
         // showed what lies under the surface along every cell edge (EC floors in perspective).
+        // The fade stays in the margin, past the cell's edges: the surface covers its whole cell. The margin is a
+        // pixel and a third wide at zoom 1 and narrows as the view zooms out, where 1.5 pixels reached into the cell
+        // and the fades of two neighbours left a band at every cell edge that showed what lies under the floor:
+        // stripes over the walls under a flat roof at zoom 4 and beyond (Britain's walkway tops, 1493,1639).
+        let fade = min(EC_SURFACE_EDGE_FADE_PIXELS * surface_footprint, vec2<f32>(EC_ITEM_QUAD_MARGIN_UV));
         let edge = min(uv_in_tile_for_shading, vec2<f32>(1.0) - uv_in_tile_for_shading);
-        color.a *= smoothstep(0.0, 1.5, min(edge.x / surface_footprint.x, edge.y / surface_footprint.y));
+        color.a *= smoothstep(0.0, 1.0, min(edge.x / fade.x, edge.y / fade.y));
     }
     let blend_surface = (inst.is_wet_flags & 2u) != 0u && (effects.terrain_transition_flags & 2u) == 0u;
     if (blend_surface) {
