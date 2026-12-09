@@ -7,7 +7,8 @@
 // the period and the pattern never jumps.
 // ============================================================================
 
-// The cells after which the noise repeats. Matches FOG_NOISE_PERIOD_CELLS in fog_pass.rs.
+// The cells after which the noise repeats. Matches FOG_NOISE_PERIOD_CELLS in fog_pass.rs. A power of two, as fog_hash
+// requires.
 const FOG_NOISE_PERIOD: i32 = 64;
 // The cloud layer's octaves: four, the finest an eighth of a bank, give the banks soft, wispy edges.
 const FOG_CLOUD_OCTAVES: i32 = 4;
@@ -32,9 +33,11 @@ const FOG_HASH_SEED_STEP: u32 = 0x9E3779B9u;
 const FOG_HASH_SHIFT: u32 = 16u;
 const FOG_U32_MAX: f32 = 4294967295.0;
 
-// A hash of a lattice point, wrapped to the period first, in 0..1.
+// A hash of a lattice point, wrapped to the period first, in 0..1. Every octave's period is FOG_NOISE_PERIOD times a
+// power of two (fog_fbm), itself a power of two, so the wrap is the low bits of the point's two's complement: the
+// non-negative remainder ((cell % period) + period) % period, without the divisions.
 fn fog_hash(cell: vec2<i32>, period: i32, seed: u32) -> f32 {
-    let wrapped = vec2<u32>(((cell % period) + period) % period);
+    let wrapped = vec2<u32>(cell & vec2<i32>(period - 1));
     var v = wrapped * FOG_HASH_MULTIPLIER + vec2<u32>(FOG_HASH_INCREMENT + seed * FOG_HASH_SEED_STEP, FOG_HASH_INCREMENT);
     v.x += v.y * FOG_HASH_MULTIPLIER;
     v.y += v.x * FOG_HASH_MULTIPLIER;
