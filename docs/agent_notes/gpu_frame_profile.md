@@ -35,7 +35,10 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   48.9 to 35.9 in UOD-Painterly (on the land shader at 8 waves; from 36.5 to 16.7 and 59.2 to 36.8 before it),
   pixel-identical. Zoom 50 shows too many chunks to cache, but its frame is now the CPU's, about 37 ms. Beyond zoom
   20 the EC land draws one material a tile, a level of detail the user approved: it takes 6.8-8.5 ms of GPU off
-  zoom 50 and none of the frame, and changes 3.5-3.9 % of that view.
+  zoom 50 and none of the frame, and changes 3.5-3.9 % of that view. Since the cache packs its chunks into pages
+  under a VRAM budget ([packed pages](#packed-pages)) it holds every chunk out to zoom 20: zoom 12 takes 9.5 ms of
+  GPU instead of 17.4 in Enhanced and zoom 19 10.3 instead of 23.2 (7.9-13.6 ms less in the EC styles), in 32 and 64
+  MiB, for 0.13-0.49 ms more at zooms 1 and 4.9.
 - **Bottlenecks at far zoom.**
   - Zoom 4.9: the EC frames are the land's fragment shading. The art is cheap there (0.26 M vertices), and Classic is
     CPU-bound (83 % busy).
@@ -725,6 +728,56 @@ the level of detail below (81 more). Opaque pass ms (frame ms):
   captures beyond zoom 20 change, by more than 4 levels on 2.5-6.7 % of their pixels: the five zoom 50 views in
   every style that draws the EC land, Classic with EC sources included. No capture at zoom 20 or nearer changes
   for it.
+
+### Packed pages
+
+2026-12-09, on dev 0898805c. The fix's 128 slots held the 128 chunks nearest the centre of a zoom 12 view's
+about 470, and a third of that frame missed: 9.6 of its 18.9 ms of GPU in Enhanced. Every slot took 591 kB, however
+few layers its chunk held. The cache now packs the stacks ([ec_terrain_stack_cache.md](ec_terrain_stack_cache.md)):
+- A chunk's stacks fill 64 KiB pages of a 2D array of 1024 x 1024 RGBA32Uint layers, 256 pages a layer: its headers,
+  its guard and the layers its first page has room for, the others in more pages. A layer is one texel instead of
+  two: its four corners' alphas are 2-bit codes (none, the material's cardinal or diagonal byte, owned), which the
+  shader normalizes as the uncached path does. Most chunks take one page, Britain's views 1-29 % more pages than
+  chunks; a 16-material checkerboard takes the most, five.
+- The texture grows by whole layers (16 MiB) to the pages the view needs, within the graphics setting
+  `ec_terrain_cache_mib` (default 256 MiB, 4,096 pages), and gives the top layers back 5 s after the view needs
+  fewer. A view that needs more than the budget caches the chunks nearest its centre.
+
+Total GPU ms of all passes (frame ms), before → after, means of two interleaved launches each, 1900 x 1000, after
+the cache filled; dev's `BAKES_PER_FRAME` of 2 kept:
+
+| Style | city-britain (1) | zoomout-britain (4.9) | zoom12-britain (12) | zoom19-britain (19) |
+|---|---:|---:|---:|---:|
+| Classic | not run | 3.43 → 3.43 (4.75 → 4.69) | 4.65 → 4.63 (6.31 → 6.22) | 5.17 → 5.17 (6.73 → 6.75) |
+| Enhanced | 4.06 → 4.19 (4.69 → 4.80) | 8.47 → 8.67 (9.01 → 9.24) | 17.41 → 9.51 (18.00 → 10.35) | 23.21 → 10.34 (23.87 → 11.29) |
+| KR-like | 6.58 → 6.75 (7.18 → 7.36) | 13.82 → 14.31 (14.56 → 14.87) | 25.29 → 17.26 (26.03 → 18.08) | 32.90 → 19.29 (33.54 → 20.35) |
+| UOD-Painterly | 12.67 → 12.90 (13.39 → 13.61) | 24.71 → 25.00 (25.44 → 25.86) | 26.02 → 18.02 (26.77 → 18.83) | 31.99 → 19.01 (32.46 → 20.07) |
+
+| View | chunks cached, before → after | pages | layers (MiB) | texture before |
+|---|---:|---:|---:|---:|
+| city-britain (1) | 16 → 34 | 43-44 | 1 (16) | 9.5 MB |
+| zoomout-britain (4.9) | 80 → 131 | 140-142 | 1 (16) | 47 MB |
+| zoom12-britain (12) | 128 → 468 | 477-479 | 2 (32) | 76 MB |
+| zoom19-britain (19) | 128 → 969 | 979-981 | 4 (64) | 76 MB |
+
+- **Zooms 12 and 19** lose 7.9-8.0 and 12.9-13.6 ms of GPU in the EC styles: every chunk the view shows is cached,
+  none overflows. Enhanced's zoom 12 frame goes from 18.0 to 10.4 ms, its zoom 19 one from 23.9 to 11.3.
+- **Zooms 1 and 4.9 cost 0.13-0.49 ms more** in the EC styles, where both builds cache every chunk the view shows: a
+  hit's own cost. The land pixel shaders take about 350 instructions more (Enhanced's 25,121 → 25,475,
+  UOD-Painterly's 37,919 → 38,268), with the same 128 or 96 VGPRs, waves (8 and 10) and scratch (RADV's statistics,
+  `RADV_DEBUG=shaderstats`): the alpha codes' decode and the pages' addressing, not split further.
+- **Filling** takes longer: two bakes a frame, so it follows the frame rate. The cached chunks stop changing 1.8 s
+  after the view arrives at zoom 12 and 3.0 s at zoom 19 in Enhanced, 3.0 and 4.8 s in KR-like and UOD-Painterly
+  (0.1-0.4 s for the slots' 128 before); meanwhile the chunks not yet baked miss as before.
+- **VRAM.** The texture is 16, 16, 32 and 64 MiB at the four views; sysfs's VRAM, 3.0-3.6 GB with the desktop's,
+  varies more between launches than that. GTT stays at 464-474 MiB, within 0.1-4.7 MiB of before: no spill.
+- **Exact.** Captures of the four views in the EC styles and of zooms 4.9-19 in Classic, after the fill, are
+  identical to before's or within 1 level, as two launches of before are. One capture of UOD-Painterly at zoom 19
+  differs on 10 pixels (4 by up to 72 levels), triangle edges in the grass; the other launch of the same build is
+  identical to before's.
+- **One page a chunk, the rest uncached** (the design first approved) was measured too: its zoom 4.9 cost 4.0-4.6
+  ms more than before, for the 9-11 dense chunks near the centre that overflowed their page and missed. Enhanced
+  took 10.49 ms at zoom 12 and 10.99 at 19 with it, against 9.51 and 10.34 with the further pages.
 
 ## UOD-Painterly's land
 
