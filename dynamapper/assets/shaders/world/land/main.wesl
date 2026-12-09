@@ -329,24 +329,13 @@ fn apply_kr_material_micro_contrast(
   return max(shaped, vec3<f32>(0.0));
 }
 
-fn kr_height_contact_shadow(world_tile: vec2<i32>, center_height: f32, strength: f32) -> f32 {
+// The KR relief's two shadows at a tile of height center_height, from its four neighbours' heights read once: x, the
+// contact shadow, where a neighbour stands above the tile and covers it; y, the cliff bank's, where a steep step lies
+// beside it, on a slope or its unlit side.
+fn kr_relief_shadows(world_tile: vec2<i32>, center_height: f32, Nw: vec3<f32>, L: vec3<f32>, strength: f32) -> vec2<f32> {
   let relief_strength = clamp(strength, 0.0, 1.5);
   if (relief_strength <= 0.0001) {
-    return 0.0;
-  }
-
-  let west = atlas_read_height(world_tile.x - 1, world_tile.y);
-  let east = atlas_read_height(world_tile.x + 1, world_tile.y);
-  let north = atlas_read_height(world_tile.x, world_tile.y - 1);
-  let south = atlas_read_height(world_tile.x, world_tile.y + 1);
-  let cover_height = max(max(west, east), max(north, south)) - center_height;
-  return smoothstep(0.04, 0.55, max(cover_height, 0.0)) * relief_strength;
-}
-
-fn kr_cliff_bank_shadow(world_tile: vec2<i32>, center_height: f32, Nw: vec3<f32>, L: vec3<f32>, strength: f32) -> f32 {
-  let relief_strength = clamp(strength, 0.0, 1.5);
-  if (relief_strength <= 0.0001) {
-    return 0.0;
+    return vec2<f32>(0.0);
   }
 
   let west = atlas_read_height(world_tile.x - 1, world_tile.y);
@@ -354,13 +343,17 @@ fn kr_cliff_bank_shadow(world_tile: vec2<i32>, center_height: f32, Nw: vec3<f32>
   let north = atlas_read_height(world_tile.x, world_tile.y - 1);
   let south = atlas_read_height(world_tile.x, world_tile.y + 1);
   let max_height = max(max(west, east), max(north, south));
+  let cover_height = max_height - center_height;
+  let contact = smoothstep(0.04, 0.55, max(cover_height, 0.0)) * relief_strength;
+
   let min_height = min(min(west, east), min(north, south));
   let height_range = max(max_height - min_height, 0.0);
   let height_step = max(max_height - center_height, center_height - min_height);
   let steep_height = smoothstep(0.18, 0.95, height_range) * smoothstep(0.08, 0.62, height_step);
   let slope_steepness = smoothstep(0.12, 0.55, 1.0 - normalize(Nw).y);
   let unlit_side = 1.0 - smoothstep(0.18, 0.72, max(dot(normalize(Nw), normalize(L)), 0.0));
-  return steep_height * (0.35 + 0.65 * max(slope_steepness, unlit_side)) * relief_strength;
+  let bank = steep_height * (0.35 + 0.65 * max(slope_steepness, unlit_side)) * relief_strength;
+  return vec2<f32>(contact, bank);
 }
 
 fn blend_ec_terrain_transitions(
@@ -886,18 +879,9 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
       ambient_strength, diffuse_strength, sharpness_factor, sharpness_mix,
       fill_strength, rim_strength, specular_strength, enable_gloom
     );
-    let contact_shadow = kr_height_contact_shadow(
-      world_tile,
-      tile.tile_height,
-      effects.kr_land_relief_shadow_strength,
-    );
-    let bank_shadow = kr_cliff_bank_shadow(
-      world_tile,
-      tile.tile_height,
-      Nw,
-      L,
-      effects.kr_land_relief_shadow_strength,
-    );
+    let relief_shadows = kr_relief_shadows(world_tile, tile.tile_height, Nw, L, effects.kr_land_relief_shadow_strength);
+    let contact_shadow = relief_shadows.x;
+    let bank_shadow = relief_shadows.y;
     hdr_rgb *= 1.0 - contact_shadow * 0.10 - bank_shadow * 0.08;
     let ndotl_shadow = 1.0 - smoothstep(0.18, 0.76, max(dot(normalize(Nw), normalize(L)), 0.0));
     let slope_shadow = clamp(1.0 - normalize(Nw).y, 0.0, 1.0);
