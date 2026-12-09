@@ -116,7 +116,8 @@ const LAND_CHEAP_PATH: bool = constants::LAND_KEY_CHEAP_PATH != 0;
 // Rows per role of land_page_lookup: a row per land id, then an area row per
 // land id (LAND_PAGE_LOOKUP_TILE_CAPACITY in render/assets/land.rs).
 const LAND_PAGE_LOOKUP_TILE_CAPACITY: u32 = 32768u;
-// The role whose row holds a Classic texmap's edge colours (LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS in land.rs).
+// The role whose row holds a Classic texmap's edge colours (LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS in land.rs); on the EC
+// atlas, the bump's mean (ec_liquid.wesl LIQUID_LOOKUP_ROLE_BUMP_MEAN).
 const LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS: u32 = 7u;
 // A slot's x: its page index in the low 16 bits but the top one, and its stretch (q8) in the high 16. The top bit of
 // a material's base slot (role 0) says it has the bump layer's environment map, items 3 and 4 (land.rs

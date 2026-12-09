@@ -184,6 +184,9 @@ pub(super) fn create_aux_atlas_images(
         super::super::ec_item_surface::append_sprite_hues(&mut images.get_mut(&surface_lookup).expect("new item lookup"),
             *source, drawn_item, &mut layers);
     }
+    // The calm water's bump means, from the layers as the array image takes them.
+    super::super::ec_item_surface::append_water_bump_means(&mut images.get_mut(&surface_lookup).expect("new item lookup"),
+        &layers);
 
     let layer_count = layers.len().max(1) as u32;
     let texture_format = layers.format().texture_format();

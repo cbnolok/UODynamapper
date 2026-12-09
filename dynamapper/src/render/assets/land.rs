@@ -4,6 +4,7 @@ pub mod routing;
 pub mod route_file;
 pub(crate) mod aux_layers;
 mod aux_atlas;
+pub(crate) mod liquid_bump_mean;
 #[cfg(test)]
 mod liquid_sampling_tests;
 
@@ -118,6 +119,10 @@ const LAND_PAGE_LOOKUP_ROLE_COVERAGE_PARAMS: u32 = 6;
 /// transitions blend two texmaps only where their facing edges differ (land/cc_transitions.wesl). Mirrored as
 /// `LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS` in land/land_bindings.wesl.
 const LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS: u32 = 7;
+/// The mean of a material's bump (`LAND_PAGE_LOOKUP_ROLE_NORMAL`), as f32 bits, on the EC atlas' rows, whose edge
+/// colours role is free: the calm water's bump (`write_liquid_bump_means`). Mirrored as `LIQUID_LOOKUP_ROLE_BUMP_MEAN`
+/// in ec_liquid.wesl.
+const LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN: u32 = LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS;
 /// The strip of a Classic texmap's side averaged into its edge colour: this fraction of the texmap's width or height,
 /// at least one texel.
 const CC_TEXMAP_EDGE_STRIP_DIVISOR: usize = 8;
@@ -697,6 +702,44 @@ fn write_land_lookup_entry(
     }
 }
 
+fn read_land_lookup_entry(bytes: &[u8], tile_id: u32, role: u32) -> [u32; 4] {
+    let texel_offset = (role * LAND_PAGE_LOOKUP_TILE_CAPACITY + tile_id) as usize * 16;
+    std::array::from_fn(|index| {
+        let start = texel_offset + index * 4;
+        u32::from_le_bytes(bytes[start..start + 4].try_into().expect("a lookup value"))
+    })
+}
+
+/// Writes the bump mean (`LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN`) of each of the first `rows` EC rows with a bump, from the
+/// atlas layers `layer` gives: once a bump, for the rows that share it. A mean that cannot be read stays zero, with a
+/// warning.
+fn write_liquid_bump_means<'a>(
+    lookup_bytes: &mut [u8],
+    rows: u32,
+    layer: impl Fn(u32) -> eyre::Result<liquid_bump_mean::LayerTexels<'a>>,
+) {
+    let mut means = std::collections::HashMap::new();
+    for row in 0..rows {
+        let normal = read_land_lookup_entry(lookup_bytes, row, LAND_PAGE_LOOKUP_ROLE_NORMAL);
+        if !lookup_slot_has_extent(normal) {
+            continue;
+        }
+        let [page_and_stretch, x, y, extent] = normal;
+        let slot = [page_and_stretch & LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, x, y, extent];
+        let mean = *means.entry(slot).or_insert_with(|| {
+            let [page, x, y, extent] = slot;
+            let extent = UVec2::new(extent & u32::from(u16::MAX), extent >> u16::BITS);
+            layer(page).and_then(|layer| liquid_bump_mean::liquid_bump_mean(layer, UVec2::new(x, y), extent))
+                .unwrap_or_else(|error| {
+                    console_logger::one(LogSev::Warn, LogAbout::RenderWorldLand,
+                        &format!("No bump mean for land row {row}: {error:#}; its calm water takes no bump."));
+                    [0.0; 4]
+                })
+        });
+        write_land_lookup_entry(lookup_bytes, row, LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN, mean.map(f32::to_bits));
+    }
+}
+
 /// Writes the lookup rows of land id `row` from the land id `tile_id` of an EC-layout package: its own, or the one a
 /// route names. `secondary` marks the package appended after the atlas package: its material ids are offset so its
 /// materials stay distinct from the atlas package's in the coverage transitions. `atlas_layer` maps the package's
@@ -955,6 +998,12 @@ fn create_land_shader_images(
     }
     for (id, colors) in cc_edge_colors {
         write_land_lookup_entry(&mut lookup_bytes, id, LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS, colors);
+    }
+    // The calm water's bump means, from the EC pages as the atlas image holds them.
+    if let (LandShaderAtlasSource::Ec { .. }, Some(atlas_bytes)) = (&source, atlas.data.as_deref()) {
+        write_liquid_bump_means(&mut lookup_bytes, written_rows.min(max_cc_tile_id), |page| {
+            liquid_bump_mean::LayerTexels::of_array(atlas_bytes, atlas_width, atlas_height, bc7_pages, page)
+        });
     }
 
     let mut lookup = Image::new(
@@ -1833,6 +1882,35 @@ mod tests {
             [pack(10, 50, 7), pack(30, 50, 7), pack(20, 40, 7), pack(20, 60, 7)]);
         // A texmap narrower than the divisor still averages one texel per side.
         assert_eq!(cc_texmap_edge_colors(layer.as_flattened(), LAYER_WIDTH, X, Y, 1, 1), [pack(10, 40, 7); 4]);
+    }
+
+    /// An EC row with a bump holds the shader's 16-tap mean of the bump's texels in its bump mean role, from the atlas
+    /// layer its slot names, whatever the slot's stretch; a row without one keeps zero.
+    #[test]
+    fn ec_rows_hold_their_bump_means() {
+        use liquid_bump_mean::{noise_bytes, shader_taps_mean, LayerTexels};
+        const EDGE: u32 = 32;
+        const LAYERS: u32 = 2;
+        const RGBA_BYTES: u32 = 4;
+        let atlas = noise_bytes((EDGE * EDGE * LAYERS * RGBA_BYTES) as usize);
+        let layer_bytes = (EDGE * EDGE * RGBA_BYTES) as usize;
+        let lookup_len = (LAND_PAGE_LOOKUP_TILE_CAPACITY * LAND_PAGE_LOOKUP_ROLE_COUNT) as usize * 16;
+        let mut lookup = vec![0u8; lookup_len];
+        let slot = |layer: u32, stretch: f32, origin: UVec2, extent: UVec2| [packed_page_and_stretch(layer, stretch),
+            origin.x, origin.y, extent.x | extent.y << u16::BITS];
+        let (first, second) = ((UVec2::new(3, 5), UVec2::new(21, 13)), (UVec2::new(16, 0), UVec2::new(16, 32)));
+        write_land_lookup_entry(&mut lookup, 0, LAND_PAGE_LOOKUP_ROLE_NORMAL, slot(0, 8.0, first.0, first.1));
+        write_land_lookup_entry(&mut lookup, 1, LAND_PAGE_LOOKUP_ROLE_NORMAL, slot(0, 2.0, first.0, first.1));
+        write_land_lookup_entry(&mut lookup, 3, LAND_PAGE_LOOKUP_ROLE_NORMAL, slot(1, 8.0, second.0, second.1));
+        write_liquid_bump_means(&mut lookup, 4, |page| LayerTexels::of_array(&atlas, EDGE, EDGE, false, page));
+        let expected = |layer: usize, (origin, extent): (UVec2, UVec2)| shader_taps_mean(
+            &atlas[layer * layer_bytes..(layer + 1) * layer_bytes], EDGE, origin, extent).map(f32::to_bits);
+        let mean = |row| read_land_lookup_entry(&lookup, row, LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN);
+        assert_eq!(mean(0), expected(0, first));
+        assert_eq!(mean(1), expected(0, first));
+        assert_eq!(mean(2), [0; 4]);
+        assert_eq!(mean(3), expected(1, second));
+        assert_ne!(mean(0), mean(3));
     }
 
     /// Floors, flagstones and brick are built surfaces, worn or not and with their names cut by the tiledata field;

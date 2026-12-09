@@ -326,7 +326,7 @@ fn main() {
     for (var index = 0u; index < 11u; index++) {
         let graph = select(min(index, 8u), 9u, index == 10u);
         samples[100u + index] = sample_ec_item_water(atlas, surface_lookup, linear_sampler,
-            vec4<u32>(7u + graph * 7u, 16u, 0u, 0u), vec2<f32>(0.75, 0.25),
+            vec4<u32>(7u + graph * 8u, 16u, 0u, 0u), vec2<f32>(0.75, 0.25),
             vec2<f32>(0.25, 0.75), vec2<f32>(0.0, 1.0), 0.25, index == 9u, false, 0.5, 0.0);
     }
     for (var index = 0u; index < 6u; index++) {
@@ -369,7 +369,7 @@ fn main() {
             dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
         });
         let lookup = device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width: 77, height: 1, depth_or_array_layers: 1 },
+            label: None, size: wgpu::Extent3d { width: 87, height: 1, depth_or_array_layers: 1 },
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
@@ -386,10 +386,12 @@ fn main() {
                 [if (1..=3).contains(&graph) || graph == 9 { 2 } else { 0 }, 2, 2, u32::from(graph != 9)],
                 [1.0f32.to_bits(), 0, 0, if graph == 1 || graph == 9 { 1 } else if graph == 2 { 2 } else { 0 }],
                 [0, 0, (if graph == 9 { 0.5f32 } else { 1.0f32 }).to_bits(), (if graph == 9 { 0.5f32 } else { 1.0f32 }).to_bits()],
+                // The bump mean, read by the calm water alone.
+                [0; 4],
             ]);
         }
         queue.write_texture(lookup.as_image_copy(), bytemuck::cast_slice(&records), wgpu::TexelCopyBufferLayout {
-            offset: 0, bytes_per_row: Some(77 * 16), rows_per_image: Some(1),
+            offset: 0, bytes_per_row: Some(87 * 16), rows_per_image: Some(1),
         }, lookup.size());
         let lookup_view = lookup.create_view(&wgpu::TextureViewDescriptor::default());
         let item_lookup = device.create_texture(&wgpu::TextureDescriptor {
@@ -593,6 +595,187 @@ fn main() {
                 assert!((actual[channel] - expected[channel]).abs() < 0.001,
                     "sample {sample} channel {channel}: {} != {}", actual[channel], expected[channel]);
             }
+        }
+        drop(mapped);
+        readback.unmap();
+    });
+}
+
+// The calm water's bump mean, made once a bump when its atlas is packed (liquid_bump_mean.rs), is the mean the shader
+// took at each pixel until 2026-12-08 to the bit: its 16 texel loads, on an RGBA8 and a BC7 array as the atlases hold
+// them, for slots of even and odd extents. The lookup's record reads back as the same bits (`ec_liquid_bump_mean`).
+#[test]
+#[ignore = "requires a Vulkan adapter with BC textures; run explicitly for liquid sampling changes"]
+fn liquid_bump_mean_matches_the_shader_taps_gpu() {
+    use super::liquid_bump_mean::{liquid_bump_mean, noise_bytes, LayerTexels};
+    use bevy::math::UVec2;
+    use udd_assets::bc7::{encode_for_vram, preferred_bc7_encoder_backend, ImageExtent, RawImageFormat,
+        VramTextureEncoding, BC7_BLOCK_BYTES, BC7_BLOCK_EDGE};
+    const EDGE: u32 = 64;
+    const LAYERS: u32 = 2;
+    // (layer, origin, extent, BC7): whole layers, slots off the block grid, odd extents whose taps truncate.
+    const SLOTS: [(u32, [u32; 2], [u32; 2], bool); 8] = [
+        (0, [0, 0], [EDGE, EDGE], false), (1, [5, 9], [37, 53], false), (1, [12, 3], [6, 10], false),
+        (0, [32, 32], [1, 1], false),
+        (0, [0, 0], [EDGE, EDGE], true), (1, [5, 9], [37, 53], true), (1, [12, 3], [6, 10], true),
+        (0, [33, 30], [31, 3], true),
+    ];
+    bevy::tasks::block_on(async {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.unwrap();
+        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::TEXTURE_COMPRESSION_BC, ..Default::default()
+        }).await.unwrap();
+        let mut shaders = ShaderCache::<String, ()>::new((), |_, source, _| {
+            let ShaderCacheSource::Wgsl(wgsl) = source else {
+                return Err(ShaderCacheError::CreateShaderModule("expected WGSL".into()));
+            };
+            Ok(wgsl)
+        });
+        let shader_id = |value| AssetId::<Shader>::Uuid { uuid: Uuid::from_u128(value) };
+        shaders.set_shader(shader_id(1), Shader::from_wesl(
+            include_str!("../../../../assets/shaders/world/uo_coords.wesl"),
+            "shaders/world/uo_coords.wesl",
+        ));
+        shaders.set_shader(shader_id(2), Shader::from_wesl(
+            include_str!("../../../../assets/shaders/world/ec_liquid.wesl"),
+            "shaders/world/ec_liquid.wesl",
+        ));
+        shaders.set_shader(shader_id(0), Shader::from_wesl(r#"
+import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_load, ec_liquid_bump_mean};
+@group(0) @binding(0) var rgba_atlas: texture_2d_array<f32>;
+@group(0) @binding(1) var bc7_atlas: texture_2d_array<f32>;
+@group(0) @binding(2) var lookup: texture_2d<u32>;
+// A slot a record: its layer, its origin and its extent as two halves each, 1 for the BC7 array.
+@group(0) @binding(3) var<storage, read> slots: array<vec4<u32>>;
+@group(0) @binding(4) var<storage, read_write> means: array<vec4<u32>>;
+
+// The shader's bump mean until 2026-12-08, verbatim.
+fn taps_mean(atlas: texture_2d_array<f32>, slot: EcLiquidSlot) -> vec4<f32> {
+    let taps = 4u;
+    var sum = vec4<f32>(0.0);
+    for (var y = 0u; y < taps; y++) {
+        for (var x = 0u; x < taps; x++) {
+            let texel = (vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5)) * vec2<f32>(slot.extent) / f32(taps);
+            sum += ec_liquid_load(atlas, slot, vec2<i32>(texel), true);
+        }
+    }
+    return sum / f32(taps * taps);
+}
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let record = slots[id.x];
+    let slot = EcLiquidSlot(true, i32(record.x), vec2<u32>(record.y & 0xffffu, record.y >> 16u),
+        vec2<u32>(record.z & 0xffffu, record.z >> 16u), 1.0);
+    var mean = taps_mean(rgba_atlas, slot);
+    if (record.w == 1u) {
+        mean = taps_mean(bc7_atlas, slot);
+    }
+    means[id.x * 2u] = bitcast<vec4<u32>>(mean);
+    means[id.x * 2u + 1u] = bitcast<vec4<u32>>(ec_liquid_bump_mean(lookup, id.x));
+}
+"#, "shaders/test/liquid_bump_mean_gpu.wesl"));
+        let wgsl = shaders.get(0, shader_id(0), &[]).unwrap();
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("liquid bump mean"),
+            source: wgpu::ShaderSource::Wgsl(wgsl.as_str().into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("main"),
+            compilation_options: Default::default(), cache: None,
+        });
+
+        // Texels of no pattern a tap could hide in; each layer BC7-encoded as the packer does.
+        let rgba = noise_bytes((EDGE * EDGE * LAYERS * 4) as usize);
+        let extent = ImageExtent::new(EDGE, EDGE).unwrap();
+        let layer_bytes = (EDGE * EDGE * 4) as usize;
+        let bc7: Vec<u8> = rgba.chunks_exact(layer_bytes).flat_map(|layer| {
+            encode_for_vram(layer, extent, RawImageFormat::Rgba8888,
+                VramTextureEncoding::Bc7(preferred_bc7_encoder_backend())).unwrap().bytes().to_vec()
+        }).collect();
+        let size = wgpu::Extent3d { width: EDGE, height: EDGE, depth_or_array_layers: LAYERS };
+        let array = |format, bytes: &[u8], bytes_per_row, rows_per_image| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+            });
+            queue.write_texture(texture.as_image_copy(), bytes, wgpu::TexelCopyBufferLayout {
+                offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(rows_per_image),
+            }, size);
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
+            })
+        };
+        let rgba_view = array(wgpu::TextureFormat::Rgba8Unorm, &rgba, EDGE * 4, EDGE);
+        let bc7_view = array(wgpu::TextureFormat::Bc7RgbaUnorm, &bc7, EDGE / BC7_BLOCK_EDGE * BC7_BLOCK_BYTES as u32,
+            EDGE / BC7_BLOCK_EDGE);
+
+        let cpu: Vec<[u32; 4]> = SLOTS.iter().map(|&(layer, origin, extent, bc7_slot)| {
+            let bytes = if bc7_slot { &bc7 } else { &rgba };
+            let texels = LayerTexels::of_array(bytes, EDGE, EDGE, bc7_slot, layer).unwrap();
+            liquid_bump_mean(texels, UVec2::from_array(origin), UVec2::from_array(extent)).unwrap().map(f32::to_bits)
+        }).collect();
+        let lookup = device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width: SLOTS.len() as u32, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(lookup.as_image_copy(), bytemuck::cast_slice(&cpu), wgpu::TexelCopyBufferLayout {
+            offset: 0, bytes_per_row: Some(SLOTS.len() as u32 * 16), rows_per_image: Some(1),
+        }, lookup.size());
+        let lookup_view = lookup.create_view(&wgpu::TextureViewDescriptor::default());
+        let slot_records: Vec<[u32; 4]> = SLOTS.iter().map(|&(layer, [x, y], [width, height], bc7_slot)| {
+            [layer, x | y << 16, width | height << 16, u32::from(bc7_slot)]
+        }).collect();
+        let slots = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: (slot_records.len() * 16) as u64, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
+        queue.write_buffer(&slots, 0, bytemuck::cast_slice(&slot_records));
+        let result_size = (SLOTS.len() * 2 * 16) as u64;
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: result_size, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: result_size, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        });
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&rgba_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bc7_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&lookup_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: slots.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: output.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bindings, &[]);
+            pass.dispatch_workgroups(SLOTS.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, result_size);
+        queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |result| { sender.send(result).unwrap(); });
+        device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(20)),
+        }).unwrap();
+        receiver.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
+        let mapped = readback.slice(..).get_mapped_range().unwrap();
+        let gpu: &[[[u32; 4]; 2]] = bytemuck::cast_slice(&mapped);
+        for (index, ([taps, stored], expected)) in gpu.iter().zip(&cpu).enumerate() {
+            assert_eq!(taps, expected, "slot {index} {:?}: the shader's taps {:?} != the packed mean {:?}",
+                SLOTS[index], taps.map(f32::from_bits), expected.map(f32::from_bits));
+            assert_eq!(stored, expected, "slot {index}: the lookup's record");
         }
         drop(mapped);
         readback.unmap();

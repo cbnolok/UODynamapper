@@ -23,8 +23,9 @@ const EC_WATER_CLIENT_TIME_PER_SECOND: f32 = 1.0;
 // under a texel of the original water's bump; from about zoom 5.5 the water is calm.
 const EC_LIQUID_DETAIL_FULL_TEXELS: f32 = 1.0;
 const EC_LIQUID_DETAIL_NONE_TEXELS: f32 = 4.0;
-// The bump's mean: the average of this many of its texels a side, spread evenly over it, the same for every pixel.
-const EC_LIQUID_BUMP_MEAN_TAPS_PER_AXIS: u32 = 4u;
+// The role whose row holds the bump's mean (`ec_liquid_bump_mean`) on the EC atlas, the Classic texmaps' edge colours'
+// on the Classic atlas (LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN in render/assets/land.rs).
+const LIQUID_LOOKUP_ROLE_BUMP_MEAN: u32 = 7u;
 // The least rise toward the camera per unit of sight a level gradient divides by (`ec_liquid_level_gradient`), for a
 // line of sight near the horizon.
 const EC_LIQUID_LEVEL_MIN_SIGHT_RISE: f32 = 0.05;
@@ -103,17 +104,12 @@ fn ec_liquid_detail(slot: EcLiquidSlot, footprint: f32, stretch: f32) -> f32 {
     return 1.0 - smoothstep(EC_LIQUID_DETAIL_FULL_TEXELS, EC_LIQUID_DETAIL_NONE_TEXELS, texels);
 }
 
-// The mean of the bump `slot`'s texels (EC_LIQUID_BUMP_MEAN_TAPS_PER_AXIS).
-fn ec_liquid_bump_mean(atlas: texture_2d_array<f32>, slot: EcLiquidSlot) -> vec4<f32> {
-    let taps = EC_LIQUID_BUMP_MEAN_TAPS_PER_AXIS;
-    var sum = vec4<f32>(0.0);
-    for (var y = 0u; y < taps; y++) {
-        for (var x = 0u; x < taps; x++) {
-            let texel = (vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5)) * vec2<f32>(slot.extent) / f32(taps);
-            sum += ec_liquid_load(atlas, slot, vec2<i32>(texel), true);
-        }
-    }
-    return sum / f32(taps * taps);
+// The mean of a bump's texels, the same for every pixel: the record at `index` of `lookup`, beside the bump's slot, as
+// f32 bits. It is made once a bump when its atlas is packed, from the 16 texels this shader once loaded at each pixel
+// (render/assets/land/liquid_bump_mean.rs).
+fn ec_liquid_bump_mean(lookup: texture_2d<u32>, index: u32) -> vec4<f32> {
+    let dims = textureDimensions(lookup);
+    return bitcast<vec4<f32>>(textureLoad(lookup, vec2<i32>(i32(index % dims.x), i32(index / dims.x)), 0));
 }
 
 fn ec_liquid_reflection_uv(view_position: vec3<f32>) -> vec2<f32> {
@@ -209,7 +205,7 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
         color = ec_liquid_sample(atlas, linear_sampler, surface, uv + bump * bump_strength, linear, true);
     }
     if (detail < 1.0) {
-        var bump = ec_liquid_bump_mean(atlas, normal).rg;
+        var bump = ec_liquid_bump_mean(lookup, LIQUID_LOOKUP_ROLE_BUMP_MEAN * LIQUID_LOOKUP_CAPACITY + payload).rg;
         if (params.w == 0u) {
             bump = bump * 2.0 - vec2<f32>(1.0);
         }

@@ -7,6 +7,7 @@ use udd_assets::bc7::{self, expected_bc7_byte_len, ImageExtent, VramTextureData,
 use udd_assets::tex_aux_ec::{is_tex_aux_ec_reserved_key, TexAuxEcPackage, TexAuxEcSlotRecord, TEX_AUX_EC_MISSING_TEXTURE_ID};
 
 use super::aux_atlas::{pad_aux_rgba, AUX_ATLAS_TILE_SIZE};
+use super::liquid_bump_mean::LayerTexels;
 use crate::console_logger::{self, LogAbout, LogSev};
 
 const RGBA_BYTES: usize = 4;
@@ -219,6 +220,12 @@ impl AuxLayers {
 
     fn assert_format(&self, format: AuxLayerFormat) {
         assert_eq!(self.format, format, "a {format:?} image in a {:?} array", self.format);
+    }
+
+    /// Layer `layer`'s texels, as the mean of an EC water's bump reads them (liquid_bump_mean.rs).
+    pub(crate) fn texels(&self, layer: u32) -> eyre::Result<LayerTexels<'_>> {
+        let bytes = self.layers.get(layer as usize).ok_or_else(|| eyre::eyre!("no auxiliary layer {layer}"))?;
+        LayerTexels::of_array(bytes, AUX_ATLAS_TILE_SIZE, AUX_ATLAS_TILE_SIZE, self.format == AuxLayerFormat::Bc7, 0)
     }
 
     /// The layers in order, as the array image takes them.

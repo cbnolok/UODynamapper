@@ -6,6 +6,10 @@ import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_sample, ec_l
     ec_liquid_detail, ec_liquid_bump_mean};
 import package::shaders::world::texture_data::texture_color_rgb;
 
+// The record of an item water's bump mean (ec_liquid.wesl `ec_liquid_bump_mean`), after its window's
+// (BUMP_MEAN_RECORD in render/assets/ec_item_surface/water.rs).
+const ITEM_WATER_BUMP_MEAN_RECORD: u32 = 7u;
+
 fn ec_item_is_water(header: vec4<u32>) -> bool {
     return header.x != 0u && (header.y & ITEM_SURFACE_WATER) != 0u;
 }
@@ -68,7 +72,7 @@ fn sample_ec_item_water(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>,
     }
     if (detail < 1.0) {
         let calm = ec_liquid_sample(atlas, linear_sampler, slot, ec_liquid_texture_uv(calm_coordinates, slot.stretch,
-            vec2<f32>(0.0)) + ec_liquid_bump_mean(atlas, bump_slot).rg, linear, true);
+            vec2<f32>(0.0)) + ec_liquid_bump_mean(lookup, index + ITEM_WATER_BUMP_MEAN_RECORD).rg, linear, true);
         surface = mix(calm, surface, detail);
     }
     // 0x59c1e3..0x59c283 selects bump TEXTURE alpha. The reflection stage at

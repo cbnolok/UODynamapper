@@ -20,6 +20,7 @@ const FOURTH_SOURCE_POSITION: u8 = 3;
 mod hue_mask;
 mod water;
 pub(super) use hue_mask::append as append_sprite_hues;
+pub(super) use water::append_bump_means as append_water_bump_means;
 
 /// One item source of the item lookups: its tile data, item art and material inputs, and where its records start.
 #[derive(Clone, Copy)]

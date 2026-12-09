@@ -24,7 +24,8 @@ edges and relies on authored transition texmaps and placed art.
 
 - **Which edges blend.** At load, `cc_texmap_edge_colors` (`assets/land.rs`)
   stores each texmap's mean colour along its four sides, as lookup role 7
-  (`LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS`). Each side's strip is an eighth of
+  (`LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS`; on the EC atlas the role holds the
+  calm water's bump mean). Each side's strip is an eighth of
   the texmap deep. A neighbour blends only where its facing side and the
   owner's differ by more than `CC_TRANSITION_SEAM_MIN`, reaching full strength
   at `CC_TRANSITION_SEAM_FULL`. Diagonal neighbours compare corner colours, the
