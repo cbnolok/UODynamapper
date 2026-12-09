@@ -35,8 +35,10 @@ pub const TEXARRAY_BIG_MAX_TILE_LAYERS: u32 = 2_048;
 
 // ── Tile Metadata Atlas sizing constants ───────────────────────────────────
 /// Texels per atlas page (width & height).  Each texel encodes one tile's
-/// metadata in Rg16Uint (4 bytes), so one page = PAGE² × 4 bytes.
+/// metadata in Rg16Uint (4 bytes), so one page = PAGE² × 4 bytes. A power of two: the land shaders' page walk divides
+/// by it with shifts (atlas.wesl atlas_tile_texel).
 pub const TILE_ATLAS_PAGE_TEXELS: u32 = 2_048;
+const _: () = assert!(TILE_ATLAS_PAGE_TEXELS.is_power_of_two(), "the land shaders shift by the atlas page size");
 /// Tiles stored per atlas page along each axis (matches page texels 1:1).
 pub const TILE_ATLAS_TILES_PER_PAGE: u32 = 2_048;
 /// Number of atlas layers allocated at startup.  Britannia (7168×4096 tiles)

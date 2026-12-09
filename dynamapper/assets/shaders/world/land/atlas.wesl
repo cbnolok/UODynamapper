@@ -43,14 +43,18 @@ fn atlas_tile_texel(world_x: i32, world_z: i32) -> vec3<u32> {
     let wx = u32(world_x);
     let wz = u32(world_z);
 
-    let pw = ATLAS.page_texels.x;
-    let ph = ATLAS.page_texels.y;
+    // A page's sides are powers of two (texture_array.rs TILE_ATLAS_PAGE_TEXELS): the divisions by them are shifts.
+    // Divided by the uniform, every inlined page walk took a sequence of instructions where a shift takes one: 3500
+    // to 5300 of the land pixel shader's 30600 to 45900 and 2700 of its vertex shader's 7900, and 0.2 to 2.9 ms of
+    // GPU at zooms 1 to 25, the most in UOD-Painterly (RADV, 2026-12-09).
+    let page_shift = countTrailingZeros(ATLAS.page_texels);
+    let page_mask = ATLAS.page_texels - 1u;
 
-    let page_x = wx / pw;
-    let page_y = wz / ph;
+    let page_x = wx >> page_shift.x;
+    let page_y = wz >> page_shift.y;
 
-    let off_x = wx % pw;
-    let off_y = wz % ph;
+    let off_x = wx & page_mask.x;
+    let off_y = wz & page_mask.y;
 
     let page_index = page_y * ATLAS.world_pages_x + page_x;
     var layer: u32 = ATLAS_NO_LAYER;
@@ -164,7 +168,7 @@ fn atlas_read_z(world_x: i32, world_z: i32) -> i32 {
 
 // The signed UO z of the tiles at `a`, `b` and `c`, as atlas_read_z. When `b` and `c` lie in the page of `a`, as a
 // cell's other corners do but at the page's last row or column, they take the texel of `a` moved by their offset: the
-// page table's divisions and lookup run once instead of three times (main.wesl land_full_detail_plane).
+// page walk's shifts and page table lookup run once instead of three times (main.wesl land_full_detail_plane).
 fn atlas_read_z_near(a: vec2<i32>, b: vec2<i32>, c: vec2<i32>) -> vec3<i32> {
   let texel = atlas_tile_texel(a.x, a.y);
   let at_a = vec2<i32>(texel.xy);
