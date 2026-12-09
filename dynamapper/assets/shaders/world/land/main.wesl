@@ -31,7 +31,8 @@ import package::shaders::world::land::land_bindings::{
   LAND_NORMAL_MAPS, LAND_SHARPENING, LAND_GRUNGE, LAND_CHEAP_PATH
 };
 import package::shaders::world::land::atlas::{atlas_read_meta, atlas_read_height, atlas_read_z, atlas_read_z_near,
-  atlas_read_terrain_flags, chunk_edge_blend_factor};
+  atlas_read_terrain_flags, chunk_edge_blend_factor, atlas_block_texel, atlas_block_tile_texel, atlas_read_block_height,
+  atlas_read_block_z, atlas_texel_terrain_flags};
 import package::shaders::world::art::depth::{cell_priority_view_z, view_z_depth, cave_lift, cave_outside_tone,
   LAND_PRIORITY_Z_OFFSET};
 import package::shaders::world::land::noise::{hash, fbm_billow, domain_warp};
@@ -338,10 +339,13 @@ fn kr_relief_shadows(world_tile: vec2<i32>, center_height: f32, Nw: vec3<f32>, L
     return vec2<f32>(0.0);
   }
 
-  let west = atlas_read_height(world_tile.x - 1, world_tile.y);
-  let east = atlas_read_height(world_tile.x + 1, world_tile.y);
-  let north = atlas_read_height(world_tile.x, world_tile.y - 1);
-  let south = atlas_read_height(world_tile.x, world_tile.y + 1);
+  // The 3 x 3 tiles around world_tile walk the page table once (atlas_block_texel).
+  let origin = world_tile - vec2<i32>(1);
+  let block_texel = atlas_block_texel(origin, vec2<u32>(2u));
+  let west = atlas_read_block_height(block_texel, origin, vec2<i32>(0, 1));
+  let east = atlas_read_block_height(block_texel, origin, vec2<i32>(2, 1));
+  let north = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 0));
+  let south = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 2));
   let max_height = max(max(west, east), max(north, south));
   let cover_height = max_height - center_height;
   let contact = smoothstep(0.04, 0.55, max(cover_height, 0.0)) * relief_strength;
@@ -454,13 +458,18 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
   // rock over the opening covers the cave floor behind it as it does without the cut. The lift, in view z, rides in
   // world_position.w, which nothing else reads, and the rasteriser blends it across the triangle.
   var land_view_z_lift = 0.0;
-  let corner_flags = atlas_read_terrain_flags(wx, wz) | atlas_read_terrain_flags(wx - 1, wz)
-    | atlas_read_terrain_flags(wx, wz - 1) | atlas_read_terrain_flags(wx - 1, wz - 1);
+  // The cells around the vertex and its own cell's corners walk the page table once (atlas_block_texel).
+  let corner_origin = vec2<i32>(wx - 1, wz - 1);
+  let corner_block_texel = atlas_block_texel(corner_origin, vec2<u32>(2u));
+  let corner_flags = atlas_texel_terrain_flags(atlas_block_tile_texel(corner_block_texel, corner_origin, vec2<i32>(1, 1)))
+    | atlas_texel_terrain_flags(atlas_block_tile_texel(corner_block_texel, corner_origin, vec2<i32>(0, 1)))
+    | atlas_texel_terrain_flags(atlas_block_tile_texel(corner_block_texel, corner_origin, vec2<i32>(1, 0)))
+    | atlas_texel_terrain_flags(atlas_block_tile_texel(corner_block_texel, corner_origin, vec2<i32>(0, 0)));
   if ((corner_flags & TERRAIN_FLAG_PLAYER_CAVE) != 0u) {
     land_view_z_lift = cave_lift(scene.cave_lift_z);
   }
   out.world_position.w = land_view_z_lift;
-  out.depth_cell = vec3<i32>(wx, wz, land_cell_average_z(vec2<i32>(wx, wz)));
+  out.depth_cell = vec3<i32>(wx, wz, land_block_cell_average_z(corner_block_texel, corner_origin, vec2<i32>(1, 1)));
   // The clip z carries a bound of that depth instead of the vertex's own: never farther than any fragment of the
   // triangles around the vertex writes, so the fragment entry may declare its depth no nearer (`fragment`) and the
   // GPU rejects the land behind the opaque statics, drawn before it, unshaded. The coarser meshes of the far zooms,
@@ -1127,19 +1136,28 @@ struct LandFragmentOutput {
 // cell's own z and its neighbours' toward +x, +y and both (Land.ApplyStretch). The same as the cell's z on level
 // ground. ClassicUO keeps the bare z for a land with no texmap, which Dynamapper stretches anyway.
 fn land_cell_average_z(cell: vec2<i32>) -> i32 {
-  let z_top = atlas_read_z(cell.x, cell.y);
-  let z_right = atlas_read_z(cell.x + 1, cell.y);
-  let z_left = atlas_read_z(cell.x, cell.y + 1);
-  let z_bottom = atlas_read_z(cell.x + 1, cell.y + 1);
+  // The cell's four corners walk the page table once (atlas_block_texel).
+  return land_block_cell_average_z(atlas_block_texel(cell, vec2<u32>(1u)), cell, vec2<i32>(0));
+}
+
+// land_cell_average_z of the cell at `origin + offset`, in the block of atlas_block_texel(origin, ...), which holds the
+// cell's corners toward +x and +y.
+fn land_block_cell_average_z(block_texel: vec3<u32>, origin: vec2<i32>, offset: vec2<i32>) -> i32 {
+  let z_top = atlas_read_block_z(block_texel, origin, offset);
+  let z_right = atlas_read_block_z(block_texel, origin, offset + vec2<i32>(1, 0));
+  let z_left = atlas_read_block_z(block_texel, origin, offset + vec2<i32>(0, 1));
+  let z_bottom = atlas_read_block_z(block_texel, origin, offset + vec2<i32>(1, 1));
   if (abs(z_top - z_bottom) <= abs(z_left - z_right)) {
     return (z_top + z_bottom) >> 1u;
   }
   return (z_left + z_right) >> 1u;
 }
 
-// The view z of the land's cell `cell` as its fragments take it (`fragment`), before the cave lift.
-fn land_cell_view_z(cell: vec2<i32>) -> f32 {
-  return cell_priority_view_z(vec2<f32>(cell), f32(land_cell_average_z(cell)) + LAND_PRIORITY_Z_OFFSET);
+// The view z of the land's cell at `origin + offset` as its fragments take it (`fragment`), before the cave lift, in the
+// block of atlas_block_texel(origin, ...), which holds the cell's corners toward +x and +y.
+fn land_cell_view_z(block_texel: vec3<u32>, origin: vec2<i32>, offset: vec2<i32>) -> f32 {
+  return cell_priority_view_z(vec2<f32>(origin + offset),
+    f32(land_block_cell_average_z(block_texel, origin, offset)) + LAND_PRIORITY_Z_OFFSET);
 }
 
 // The nearest view z of the land's fragments on the full-detail triangles around the vertex `vertex` (`vertex`), each
@@ -1150,16 +1168,18 @@ fn land_cell_view_z(cell: vec2<i32>) -> f32 {
 //   of the triangles, which say whether it is lifted.
 fn land_depth_bound_view_z(vertex: vec2<i32>) -> f32 {
   let reach = LAND_TRIANGLES_CELL_REACH + LAND_BANK_CELL_REACH;
-  var triangles_bound = land_cell_view_z(vertex);
+  // The cells' corners, `reach` each way from the vertex, walk the page table once (atlas_block_texel).
+  let origin = vertex - vec2<i32>(reach);
+  let block_texel = atlas_block_texel(origin, vec2<u32>(u32(2 * reach)));
+  var triangles_bound = land_cell_view_z(block_texel, origin, vec2<i32>(reach));
   var banked_bound = triangles_bound;
   var flags = 0u;
   var banked = false;
   for (var dy = -reach; dy < reach; dy++) {
     for (var dx = -reach; dx < reach; dx++) {
       let offset = vec2<i32>(dx, dy);
-      let cell = vertex + offset;
-      let view_z = land_cell_view_z(cell);
-      let cell_flags = atlas_read_terrain_flags(cell.x, cell.y);
+      let view_z = land_cell_view_z(block_texel, origin, offset + reach);
+      let cell_flags = atlas_texel_terrain_flags(atlas_block_tile_texel(block_texel, origin, offset + reach));
       banked_bound = max(banked_bound, view_z);
       flags |= cell_flags;
       if (all(offset >= vec2<i32>(-LAND_TRIANGLES_CELL_REACH)) && all(offset < vec2<i32>(LAND_TRIANGLES_CELL_REACH))) {

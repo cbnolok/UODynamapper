@@ -158,7 +158,11 @@ fn atlas_read_height(world_x: i32, world_z: i32) -> f32 {
 // The signed UO z of a tile, 0 outside the paged region like atlas_read_meta,
 // without the texture lookups atlas_read_meta also does.
 fn atlas_read_z(world_x: i32, world_z: i32) -> i32 {
-  let texel = atlas_tile_texel(world_x, world_z);
+  return atlas_texel_z(atlas_tile_texel(world_x, world_z));
+}
+
+// The signed UO z at an atlas texel (atlas_tile_texel), 0 outside the paged region.
+fn atlas_texel_z(texel: vec3<u32>) -> i32 {
   if (texel.z >= ATLAS.max_layers) {
     return 0;
   }
@@ -187,10 +191,44 @@ fn atlas_read_z_near(a: vec2<i32>, b: vec2<i32>, c: vec2<i32>) -> vec3<i32> {
   return z;
 }
 
+// The atlas texel of the tile at `origin` when the tiles from it to `origin + extent` all lie in its page, where theirs
+// are it moved by their offset (atlas_block_tile_texel): a block of reads walks the page table once instead of once a
+// read, as atlas_read_z_near. Its layer is ATLAS_NO_LAYER otherwise, and each read walks the page table itself.
+fn atlas_block_texel(origin: vec2<i32>, extent: vec2<u32>) -> vec3<u32> {
+  var texel = atlas_tile_texel(origin.x, origin.y);
+  if (texel.z >= ATLAS.max_layers || any(texel.xy + extent >= ATLAS.page_texels)) {
+    texel.z = ATLAS_NO_LAYER;
+  }
+  return texel;
+}
+
+// The texel of the tile at `origin + offset`, as atlas_tile_texel, in the block of atlas_block_texel(origin, ...).
+fn atlas_block_tile_texel(block_texel: vec3<u32>, origin: vec2<i32>, offset: vec2<i32>) -> vec3<u32> {
+  var texel = vec3<u32>(block_texel.xy + vec2<u32>(offset), block_texel.z);
+  if (block_texel.z == ATLAS_NO_LAYER) {
+    texel = atlas_tile_texel(origin.x + offset.x, origin.y + offset.y);
+  }
+  return texel;
+}
+
+// The signed UO z of the tile at `origin + offset`, as atlas_read_z, in the block of atlas_block_texel(origin, ...).
+fn atlas_read_block_z(block_texel: vec3<u32>, origin: vec2<i32>, offset: vec2<i32>) -> i32 {
+  return atlas_texel_z(atlas_block_tile_texel(block_texel, origin, offset));
+}
+
+// The height of the tile at `origin + offset`, as atlas_read_height, in the block of atlas_block_texel(origin, ...).
+fn atlas_read_block_height(block_texel: vec3<u32>, origin: vec2<i32>, offset: vec2<i32>) -> f32 {
+  return f32(atlas_read_block_z(block_texel, origin, offset)) * UO_Z_TO_WORLD_SCALE;
+}
+
 // The reviewed EC terrain flags of a tile (G bits 13-15), 0 outside the paged region, without the
 // texture lookups atlas_read_meta also does.
 fn atlas_read_terrain_flags(world_x: i32, world_z: i32) -> u32 {
-  let texel = atlas_tile_texel(world_x, world_z);
+  return atlas_texel_terrain_flags(atlas_tile_texel(world_x, world_z));
+}
+
+// The reviewed EC terrain flags at an atlas texel (atlas_tile_texel), 0 outside the paged region.
+fn atlas_texel_terrain_flags(texel: vec3<u32>) -> u32 {
   if (texel.z >= ATLAS.max_layers) {
     return 0u;
   }

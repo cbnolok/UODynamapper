@@ -206,8 +206,12 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
     texel pattern of the sea and the grass (the regression harness).
 - GPU, the land shaders' other page walks: a land fragment walks the atlas page table for every tile it reads (about 80
   call sites in the land shaders, the normals' and transitions' neighbours most), each a page table load before the
-  texel's. The walk's divisions alone cost 0.2-2.9 ms (now shifts); reads around one cell could share one walk the way
-  `parked/land-seam-read-reuse` does. Not measured.
+  texel's. The walk's divisions alone cost 0.2-2.9 ms (now shifts). Since 2026-12-09 the normals', the clients'
+  per-vertex grey's, the KR relief's and the vertex's corner flags' and depth bound's neighbours share one walk a
+  block when it lies in one page (atlas.wesl `atlas_block_texel`). Left, not measured: the EC transitions' eight
+  neighbours (`ec_transition_boundary_weight`, `blend_ec_terrain_transitions`) and the uncached stack's 16 cells
+  (coverage.wesl), all through `atlas_read_meta`, which would take the texel in a split like `atlas_texel_z`;
+  `land_cell_is_flat`'s three; and the seam search's (`parked/land-seam-read-reuse`).
 - The ground statics' sea (art/ground.wesl) projects GROUND_ART_Y_BIAS above its height (static_placement.rs, a
   comment from rasterized depth; its depth is now its cell's): where its edge lies on the land's, over a seabed, the
   seabed's sand shows in a line a pixel wide along it, in the open sea at every zoom (1670,2047 at

@@ -10,7 +10,7 @@
 // ============================================================================
 
 
-import package::shaders::world::land::atlas::{atlas_read_height, atlas_read_z};
+import package::shaders::world::land::atlas::{atlas_block_texel, atlas_read_block_height, atlas_read_block_z};
 
 // ============================================================================
 // Cubic interpolation helpers (value + derivative) for heightfield normals
@@ -40,10 +40,13 @@ fn cubic_value(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
 fn get_geometric_normal_local(world_pos: vec3<f32>) -> vec3<f32> {
   let wx = i32(round(world_pos.x));
   let wz = i32(round(world_pos.z));
-  let hL = atlas_read_height(wx - 1, wz);
-  let hR = atlas_read_height(wx + 1, wz);
-  let hD = atlas_read_height(wx, wz - 1);
-  let hU = atlas_read_height(wx, wz + 1);
+  // The 3 x 3 tiles around (wx, wz) walk the page table once (atlas_block_texel).
+  let origin = vec2<i32>(wx - 1, wz - 1);
+  let block_texel = atlas_block_texel(origin, vec2<u32>(2u));
+  let hL = atlas_read_block_height(block_texel, origin, vec2<i32>(0, 1));
+  let hR = atlas_read_block_height(block_texel, origin, vec2<i32>(2, 1));
+  let hD = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 0));
+  let hU = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 2));
   let dHdx = 0.5 * (hR - hL);
   let dHdz = 0.5 * (hU - hD);
   return normalize(vec3<f32>(-dHdx, 1.0, -dHdz));
@@ -59,26 +62,29 @@ fn get_bicubic_normal(world_pos: vec3<f32>) -> vec3<f32> {
 
   let ix = i32(base_x);
   let iz = i32(base_z);
+  // The 4 x 4 tiles walk the page table once (atlas_block_texel).
+  let origin = vec2<i32>(ix - 1, iz - 1);
+  let block_texel = atlas_block_texel(origin, vec2<u32>(3u));
 
-  let h00 = atlas_read_height(ix - 1, iz - 1);
-  let h10 = atlas_read_height(ix + 0, iz - 1);
-  let h20 = atlas_read_height(ix + 1, iz - 1);
-  let h30 = atlas_read_height(ix + 2, iz - 1);
+  let h00 = atlas_read_block_height(block_texel, origin, vec2<i32>(0, 0));
+  let h10 = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 0));
+  let h20 = atlas_read_block_height(block_texel, origin, vec2<i32>(2, 0));
+  let h30 = atlas_read_block_height(block_texel, origin, vec2<i32>(3, 0));
 
-  let h01 = atlas_read_height(ix - 1, iz + 0);
-  let h11 = atlas_read_height(ix + 0, iz + 0);
-  let h21 = atlas_read_height(ix + 1, iz + 0);
-  let h31 = atlas_read_height(ix + 2, iz + 0);
+  let h01 = atlas_read_block_height(block_texel, origin, vec2<i32>(0, 1));
+  let h11 = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 1));
+  let h21 = atlas_read_block_height(block_texel, origin, vec2<i32>(2, 1));
+  let h31 = atlas_read_block_height(block_texel, origin, vec2<i32>(3, 1));
 
-  let h02 = atlas_read_height(ix - 1, iz + 1);
-  let h12 = atlas_read_height(ix + 0, iz + 1);
-  let h22 = atlas_read_height(ix + 1, iz + 1);
-  let h32 = atlas_read_height(ix + 2, iz + 1);
+  let h02 = atlas_read_block_height(block_texel, origin, vec2<i32>(0, 2));
+  let h12 = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 2));
+  let h22 = atlas_read_block_height(block_texel, origin, vec2<i32>(2, 2));
+  let h32 = atlas_read_block_height(block_texel, origin, vec2<i32>(3, 2));
 
-  let h03 = atlas_read_height(ix - 1, iz + 2);
-  let h13 = atlas_read_height(ix + 0, iz + 2);
-  let h23 = atlas_read_height(ix + 1, iz + 2);
-  let h33 = atlas_read_height(ix + 2, iz + 2);
+  let h03 = atlas_read_block_height(block_texel, origin, vec2<i32>(0, 3));
+  let h13 = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 3));
+  let h23 = atlas_read_block_height(block_texel, origin, vec2<i32>(2, 3));
+  let h33 = atlas_read_block_height(block_texel, origin, vec2<i32>(3, 3));
 
   // dH/dx: interpolate row-derivatives along Z
   let row0 = cubic_interp_value_and_derivative(h00, h10, h20, h30, frac_x);
@@ -124,11 +130,14 @@ fn get_bent_normal(world_pos: vec3<f32>, base_normal_world: vec3<f32>) -> vec3<f
   let cx = i32(floor(world_pos.x));
   let cz = i32(floor(world_pos.z));
 
-  let hc = atlas_read_height(cx, cz);
-  let hl = atlas_read_height(cx - 1, cz);
-  let hr = atlas_read_height(cx + 1, cz);
-  let hd = atlas_read_height(cx, cz - 1);
-  let hu = atlas_read_height(cx, cz + 1);
+  // The 3 x 3 tiles around (cx, cz) walk the page table once (atlas_block_texel).
+  let origin = vec2<i32>(cx - 1, cz - 1);
+  let block_texel = atlas_block_texel(origin, vec2<u32>(2u));
+  let hc = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 1));
+  let hl = atlas_read_block_height(block_texel, origin, vec2<i32>(0, 1));
+  let hr = atlas_read_block_height(block_texel, origin, vec2<i32>(2, 1));
+  let hd = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 0));
+  let hu = atlas_read_block_height(block_texel, origin, vec2<i32>(1, 2));
 
   // Use only the *max* positive step: stable across ridges.
   let hmax = max(max(hl, hr), max(hd, hu));
@@ -155,8 +164,9 @@ fn get_bent_normal(world_pos: vec3<f32>, base_normal_world: vec3<f32>) -> vec3<f
 // One UO z unit in the client's terrain space, where a cell edge is 1 (UOKR 0x00b86f38: 4 * sqrt(2) / 44).
 const CLIENT_TERRAIN_Z_UNIT: f32 = 0.12856454;
 
-fn client_height(world_x: i32, world_z: i32) -> f32 {
-  return f32(atlas_read_z(world_x, world_z)) * CLIENT_TERRAIN_Z_UNIT;
+// The tile at `origin + offset` in the block of atlas_block_texel(origin, ...).
+fn client_height(block_texel: vec3<u32>, origin: vec2<i32>, offset: vec2<i32>) -> f32 {
+  return f32(atlas_read_block_z(block_texel, origin, offset)) * CLIENT_TERRAIN_Z_UNIT;
 }
 
 // The client's normal at a vertex of height c with north neighbour n, west neighbour w and north-west neighbour nw.
@@ -180,16 +190,19 @@ fn client_vertex_terrain_shade(world_pos: vec3<f32>, L: vec3<f32>) -> f32 {
   let f = world_pos.xz - cell;
   let x = i32(cell.x);
   let z = i32(cell.y);
+  // The 3 x 3 tiles around (x, z) walk the page table once (atlas_block_texel).
+  let origin = vec2<i32>(x - 1, z - 1);
+  let block_texel = atlas_block_texel(origin, vec2<u32>(2u));
   // h_<x offset><z offset>, m = -1, 0, p = +1.
-  let h_mm = client_height(x - 1, z - 1);
-  let h_0m = client_height(x, z - 1);
-  let h_pm = client_height(x + 1, z - 1);
-  let h_m0 = client_height(x - 1, z);
-  let h_00 = client_height(x, z);
-  let h_p0 = client_height(x + 1, z);
-  let h_mp = client_height(x - 1, z + 1);
-  let h_0p = client_height(x, z + 1);
-  let h_pp = client_height(x + 1, z + 1);
+  let h_mm = client_height(block_texel, origin, vec2<i32>(0, 0));
+  let h_0m = client_height(block_texel, origin, vec2<i32>(1, 0));
+  let h_pm = client_height(block_texel, origin, vec2<i32>(2, 0));
+  let h_m0 = client_height(block_texel, origin, vec2<i32>(0, 1));
+  let h_00 = client_height(block_texel, origin, vec2<i32>(1, 1));
+  let h_p0 = client_height(block_texel, origin, vec2<i32>(2, 1));
+  let h_mp = client_height(block_texel, origin, vec2<i32>(0, 2));
+  let h_0p = client_height(block_texel, origin, vec2<i32>(1, 2));
+  let h_pp = client_height(block_texel, origin, vec2<i32>(2, 2));
   // Corner greys: g_<x corner><z corner>.
   let g_00 = client_vertex_grey(h_00, h_0m, h_m0, h_mm, L);
   let g_10 = client_vertex_grey(h_p0, h_pm, h_00, h_0m, L);
