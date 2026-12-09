@@ -168,22 +168,46 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   `specialize_material_meshes`'s mesh key (`land_mesh_key`) and stops with a warning if a Bevy update changes it.
 - GPU, the coarse land meshes' full-detail point (land/main.wesl `land_full_detail_point`, 2e02fd30, the shore seam's
   fix): every fragment of a mesh coarser than one cell a quad, all of them from zoom 10, finds its point on its line of
-  sight, about 3,300 instructions in each land pipeline, then the full-detail triangle its pixel lies on
-  (`land_full_detail_pixel_point`). It costs 0.25-0.8 ms of GPU at zoom 4.9 (+2 to +7 %) and perhaps 0.2 ms in Classic
-  at zoom 50; the walk down the line of sight and the pixel's triangle (2026-12-08) another 0.15 ms in Classic and
-  Enhanced at zoom 4.9 (`gp_measure.py` zoomout-britain; KR-like's and UOD-Painterly's runs vary by 0.3-0.5 ms). Each
-  taken out in turn (2026-12-08, one run each, inexact), in Classic and Enhanced the search cost 0.1-0.75 ms of GPU
-  at zooms 4.9, 12 and 25 and the pixel's triangle another 0.15-0.9 ms. Level ground is not where the search costs:
-  there its first plane read lands on the surface and returns. Parked (branch `parked/land-level-quad-skip`): the
-  coarse quads up to 4 cells a side whose heights are all one skip the search, their vertices reading the
-  (side + 1)² heights and passing the level on flat. Exact (the regression harness, 4 styles), but it saved nothing
-  measurable at zoom 4.9 or 12, cost 0.03 ms at zoom 4.9 and 0.7 ms in KR-like at zoom 12, and with the 8-cell quads
-  (zoom 20-35, 81 reads a vertex) another 0.18 ms in Classic at zoom 25. What costs is the search on slopes and
-  steps, and the pixel's triangle, which every coarse fragment finds. Should zoom 50 become GPU-bound and a level quad
-  come to skip more than that first read, its 16- and 32-cell quads could take their level from a flag texture: an
-  R8Uint per atlas page, a texel per 2 x 2 cells, the AND of each cell's "four corners at one height" bit, mipped for
-  4- to 32-cell blocks and made on the CPU from the atlas's mirror when a page is written (`enqueue_rg16u_block`); one
-  read a vertex at any quad size.
+  sight, then the full-detail triangle its pixel lies on (`land_full_detail_pixel_point`). Since the atlas page walk
+  shifts (atlas.wesl atlas_tile_texel, 2026-12-09) the two cost 0.41, 0.73 and 0.36 ms of GPU in Classic at zooms
+  4.9, 12 and 25 and 0.8 at zoom 50, 9-13 % of its GPU, and 0.46 and 0.45 ms in Enhanced at zooms 4.9 and 25 (the
+  `noseam` probe, inexact, 1 run; `gp_measure.py`; Enhanced's zoom 12 varies by 0.4 ms, KR-like's and
+  UOD-Painterly's by 0.3-0.7). Measured 2026-12-08/09:
+  - The pixel's triangle takes no registers (the land pipelines' VGPRs and waves are the same without it) and 1,170
+    instructions. It costs the work it runs: its band test passes in 40 % of the waves at zoom 4.9 and in nearly all
+    at 12 and 25, where pixel centres lie exactly on the triangles' edges, ties no narrower band leaves out; every
+    such wave then projects the triangle's corners, and reads the plane across in 3, 89 and 33 % of the waves at
+    zooms 4.9, 12 and 25. It costs 0.13, 0.33 and 0.08 ms in Classic at those zooms (`nopixel`, inexact).
+  - The search's reaches and walk past its plane steps run in 8-19 % of the waves; without them it costs 0.04-0.11
+    ms less in Classic at zooms 4.9-25 and 0.11-0.25 in Enhanced (`nowalk`, inexact).
+  - Parked (branch `parked/land-seam-read-reuse`), pixel-identical within the runs' noise (the regression harness,
+    4 styles): the pixel's triangle takes its corners' z from the search where the search read that triangle last,
+    and both read the cells near the fragment's from one page walk (atlas.wesl `AtlasAnchor`). 0.03-0.09 ms off
+    Classic at zooms 4.9-25 (3 runs), within Enhanced's and UOD-Painterly's variation, KR-like's zoom 12 0.6 ms
+    slower in both runs; 60 more lines.
+  - Not built, option B, a min/max z per block beside the atlas read once a vertex: a bound on the search can save at
+    most the reaches' and walk's cost above, and level ground cannot skip the pixel's triangle. Skipping it on level
+    triangles (the `levelskip` probe) changed 0.01-5 % of the pixels in every style at zooms 4-25: the cell a pixel
+    on a level edge takes shows, most in Classic's sea at zoom 4.
+  - Parked (branch `parked/land-level-quad-skip`): the coarse quads up to 4 cells a side whose heights are all one
+    skip the search, their vertices reading the (side + 1)² heights and passing the level on flat. Exact, but it saved
+    nothing measurable at zoom 4.9 or 12, cost 0.03 ms at zoom 4.9 and 0.7 ms in KR-like at zoom 12, and with the
+    8-cell quads (zoom 20-35, 81 reads a vertex) another 0.18 ms in Classic at zoom 25: level ground's search returns
+    at its first read. Should zoom 50 become GPU-bound and a level quad come to skip more than that read, its 16- and
+    32-cell quads could take their level from a flag texture: an R8Uint per atlas page, a texel per 2 x 2 cells, the
+    AND of each cell's "four corners at one height" bit, mipped for 4- to 32-cell blocks and made on the CPU from the
+    atlas's mirror when a page is written (`enqueue_rg16u_block`); one read a vertex at any quad size.
+  - Not changed, the full-detail mesh at more zooms: with every land mesh below zoom 20 one cell a quad (a local hack
+    of the meshes' steps; moving the first coarse zoom to 6, 8 or 12 would cost what it cost at that zoom), the GPU
+    took 0.22, 0.89, 1.74 and 6.1 ms more in Classic at zooms 4.9, 6, 8 and 12 (2 runs, 0.07 apart at most), 0.5,
+    1.8, 4.3 and 16 in Enhanced, 0.7, 1.9, 4.7 and 18 in KR-like and 1.9, 4, 9.3 and 26 in UOD-Painterly (1 run
+    each), for 1.5 to 2.5 times the land's vertices: the coarse meshes cost less, their point and pixel's triangle
+    included. It also changes 0.5-29 % of the pixels at zooms 4-18 in every style, by up to 198 levels, most in the
+    texel pattern of the sea and the grass (the regression harness).
+- GPU, the land shaders' other page walks: a land fragment walks the atlas page table for every tile it reads (about 80
+  call sites in the land shaders, the normals' and transitions' neighbours most), each a page table load before the
+  texel's. The walk's divisions alone cost 0.2-2.9 ms (now shifts); reads around one cell could share one walk the way
+  `parked/land-seam-read-reuse` does. Not measured.
 - The ground statics' sea (art/ground.wesl) projects GROUND_ART_Y_BIAS above its height (static_placement.rs, a
   comment from rasterized depth; its depth is now its cell's): where its edge lies on the land's, over a seabed, the
   seabed's sand shows in a line a pixel wide along it, in the open sea at every zoom (1670,2047 at
