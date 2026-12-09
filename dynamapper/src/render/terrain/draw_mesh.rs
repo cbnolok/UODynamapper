@@ -59,8 +59,10 @@ use crate::{
 //      is 1 (zoom < 10), the standard 8×8-tile chunk can use three detail
 //      levels: High (81 verts), Medium (25 verts), Low (9 verts).
 //      `sys_update_existing_chunk_mesh_lod` live-swaps the `Mesh3d` handle on
-//      all existing entities when the LOD threshold is crossed — no geometry
-//      rebuild, just a handle reassignment.
+//      every existing entity whose handle is not the zoom's LOD — no geometry
+//      rebuild, just a handle reassignment.  It runs before the frame's new
+//      chunks are built and checks every chunk on every run, so once the view
+//      settles no chunk keeps the LOD of the views before.
 //
 // Analysis:
 //
@@ -81,11 +83,13 @@ use crate::{
 //
 //   Wide meshes (scale ≥ 2) are always 81 verts because at those zoom levels
 //   the world area already guarantees low screen-space density.  LOD swaps
-//   only fire at scale=1 and only on zoom boundary crossings (zoom 4.0 and
-//   10.0), so the per-frame overhead is near-zero.
+//   only fire at scale=1 and only reassign the chunks whose handle differs
+//   (after a zoom boundary crossing of `lod_from_zoom`, or a chunk built from
+//   the LOD before it); the rest of a run is one handle comparison per chunk,
+//   four times a second, so the per-frame overhead is near-zero.
 //
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct LandMeshHandles {
     pub high: Handle<Mesh>,
     pub medium: Handle<Mesh>,
@@ -195,6 +199,13 @@ fn mesh_for_scale(handles: &LandMeshHandles, scale: u32, lod: LandMeshLod) -> Ha
     }
 }
 
+/// The mesh every land chunk draws once the view at `zoom` has settled: the wide mesh of the zoom's chunk scale, or
+/// at scale 1 the zoom's LOD. A chunk with another mesh is left from the views before, until the scale handoff
+/// despawns it or the LOD swap re-meshes it.
+pub(crate) fn settled_land_mesh(handles: &LandMeshHandles, zoom: f32) -> AssetId<Mesh> {
+    mesh_for_scale(handles, scale_from_zoom(zoom), lod_from_zoom(zoom)).id()
+}
+
 use crate::render::assets::tile_atlas::{
     Rg16u, TileAtlas, TERRAIN_SHADER_FLAG_NEVER_BLENDS, TERRAIN_SHADER_FLAG_REVIEWED_LIQUID, cell_terrain_flags,
     is_black_land, is_cave_exit_frame,
@@ -235,6 +246,10 @@ impl Default for LandMeshScratch {
     }
 }
 
+/// Gives every scale-1 land chunk the mesh of the zoom's LOD (four times a second, before the chunks of the frame are
+/// built: terrain.rs). Every run checks every chunk, not only the runs that change the LOD: a chunk built from the
+/// LOD before a change, or while a wide scale was in force, kept it until the next change, so the LOD drawn depended
+/// on the views before (up to 10 % of a harness capture, and coarse land at zoom 1; 2026-12-08).
 pub fn sys_update_existing_chunk_mesh_lod(
     render_zoom: Res<crate::render::view::camera::RenderZoom>,
     land_mesh_handles_r: Res<LandMeshHandles>,
@@ -248,30 +263,29 @@ pub fn sys_update_existing_chunk_mesh_lod(
     }
 
     let next_lod = lod_from_zoom(render_zoom.0);
-    if *current_lod == next_lod {
-        return;
+    if *current_lod != next_lod {
+        log_system_add_update::<DrawLandChunkMeshPlugin>(fname!());
+
+        console_logger::one(
+            LogSev::Debug,
+            LogAbout::RenderWorldLand,
+            &format!(
+                "Land mesh LOD changed: {:?} -> {:?} (zoom={:.2})",
+                *current_lod, next_lod, render_zoom.0
+            ),
+        );
+        *current_lod = next_lod;
     }
 
-    log_system_add_update::<DrawLandChunkMeshPlugin>(fname!());
-
-    console_logger::one(
-        LogSev::Debug,
-        LogAbout::RenderWorldLand,
-        &format!(
-            "Land mesh LOD changed: {:?} -> {:?} (zoom={:.2})",
-            *current_lod, next_lod, render_zoom.0
-        ),
-    );
-
+    // Only a chunk with another handle is written, so an unchanged chunk keeps its Mesh3d unchanged (the cave mouth
+    // veil follows Changed<Mesh3d>).
     let next_mesh = mesh_for_lod(&land_mesh_handles_r, next_lod);
     for (chunk_mesh, mut mesh3d) in chunk_mesh_q.iter_mut() {
-        if chunk_mesh.scale != 1 {
+        if chunk_mesh.scale != 1 || mesh3d.0.id() == next_mesh.id() {
             continue;
         }
         mesh3d.0 = next_mesh.clone();
     }
-
-    *current_lod = next_lod;
 }
 
 // ---- HELPER TRAITS / UTILS
@@ -1247,5 +1261,43 @@ mod tests {
         sort_construction_targets(&mut targets, chunk_of_world_position(camera));
         assert_eq!(chunk_of_world_position(camera), (3, 6));
         assert_eq!((targets[0].chunk_origin_chunk_units_x, targets[0].chunk_origin_chunk_units_z), (3, 6));
+    }
+
+    /// A run of the LOD swap leaves every scale-1 chunk with the zoom's LOD even when the LOD resource already holds
+    /// it: chunks built from an older LOD (in the frame of a change, or while a wide scale was in force) kept it
+    /// until the next change, so a capture's land depended on the views before it (2026-12-08). Wide chunks keep
+    /// their scale's mesh.
+    #[test]
+    fn the_lod_swap_gives_every_scale_one_chunk_the_zooms_lod() {
+        use crate::render::view::camera::RenderZoom;
+        use bevy::ecs::system::RunSystemOnce;
+        const WIDE_SCALE: u32 = 2;
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mesh = || meshes.add(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD));
+        let handles = LandMeshHandles { high: mesh(), medium: mesh(), low: mesh(), wide16: mesh(), wide32: mesh(),
+            wide64: mesh(), wide128: mesh(), wide256: mesh() };
+        let lods = [LandMeshLod::High, LandMeshLod::Medium, LandMeshLod::Low];
+        let chunk = |scale| LCMesh { parent_map_id: 0, gx: 0, gy: 0, scale, last_blocks_loaded_version: None };
+        // Each LOD's zoom at the time of writing; the expected mesh follows lod_from_zoom whatever its thresholds.
+        for zoom in [1.0, 4.0, 10.0] {
+            let lod = lod_from_zoom(zoom);
+            let mut world = World::new();
+            world.insert_resource(RenderZoom(zoom));
+            world.insert_resource(lod);
+            world.insert_resource(ChunkScale(1));
+            let chunks: Vec<Entity> = lods.iter()
+                .map(|&built| world.spawn((chunk(1), Mesh3d(mesh_for_lod(&handles, built)))).id())
+                .collect();
+            let wide_mesh = mesh_for_scale(&handles, WIDE_SCALE, lod);
+            let wide = world.spawn((chunk(WIDE_SCALE), Mesh3d(wide_mesh.clone()))).id();
+            let want = mesh_for_lod(&handles, lod);
+            world.insert_resource(handles.clone());
+            world.run_system_once(sys_update_existing_chunk_mesh_lod).unwrap();
+            for entity in chunks {
+                assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, want, "zoom {zoom}");
+            }
+            assert_eq!(world.get::<Mesh3d>(wide).unwrap().0, wide_mesh, "zoom {zoom}");
+            assert_eq!(*world.resource::<LandMeshLod>(), lod);
+        }
     }
 }
