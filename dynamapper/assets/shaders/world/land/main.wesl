@@ -156,6 +156,8 @@ const CAVE_MOUTH_BACKDROP_MODE: f32 = 2.0;
 const CAVE_MOUTH_BACKDROP_DEPTH: f32 = 0.0;
 // The near plane's depth (reversed z): the depth bound of the land meshes coarser than full detail (`vertex`).
 const LAND_NEAREST_DEPTH: f32 = 1.0;
+// The vertex normal where no stage reads it (`vertex`, land_reads_surface_normal).
+const LAND_UNREAD_SURFACE_NORMAL: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
 // How far into the opening, in tiles, its black fades in from nothing at its border with the land around it, so that
 // the opening has no straight edge.
 const CAVE_MOUTH_FEATHER_TILES: f32 = 0.5;
@@ -483,21 +485,26 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
   out.uv = ec_liquid_camera_reflection_uv(final_world_pos.xyz, scene.ec_reflection_camera_distance, scene.render_zoom);
   out.instance_index = in.instance_index;
 
-  // Base geometric normal (fast central-difference)
-  let geometric_normal_local = get_geometric_normal_local(out.world_position.xyz);
-  var Nw = mesh_functions::mesh_normal_local_to_world(geometric_normal_local, in.instance_index);
+  // The normal is Classic's vertex Lambert's (below) and the fragment's surface normal's base. Where the fragment
+  // reads none (land_reads_surface_normal), it is left up, unread: its height reads are skipped.
+  var Nw = LAND_UNREAD_SURFACE_NORMAL;
+  if (shading_mode == 0u || land_reads_surface_normal()) {
+    // Base geometric normal (fast central-difference)
+    let geometric_normal_local = get_geometric_normal_local(out.world_position.xyz);
+    Nw = mesh_functions::mesh_normal_local_to_world(geometric_normal_local, in.instance_index);
 
-  // Optional smooth/bicubic normal with edge blend to avoid inter-chunk seams
-  if (normal_mode == 1u) {
-    let smooth_local = get_bicubic_normal(out.world_position.xyz);
-    let smooth_world = mesh_functions::mesh_normal_local_to_world(smooth_local, in.instance_index);
-    let blend_edge = chunk_edge_blend_factor(out.world_position.x, out.world_position.z);
-    Nw = normalize(mix(smooth_world, Nw, blend_edge));
-  }
+    // Optional smooth/bicubic normal with edge blend to avoid inter-chunk seams
+    if (normal_mode == 1u) {
+      let smooth_local = get_bicubic_normal(out.world_position.xyz);
+      let smooth_world = mesh_functions::mesh_normal_local_to_world(smooth_local, in.instance_index);
+      let blend_edge = chunk_edge_blend_factor(out.world_position.x, out.world_position.z);
+      Nw = normalize(mix(smooth_world, Nw, blend_edge));
+    }
 
-  // Optional bent normal (same occlusion-proxy logic reused in fragment path)
-  if (enable_bent == 1u) {
-    Nw = get_bent_normal(out.world_position.xyz, Nw);
+    // Optional bent normal (same occlusion-proxy logic reused in fragment path)
+    if (enable_bent == 1u) {
+      Nw = get_bent_normal(out.world_position.xyz, Nw);
+    }
   }
 
   out.world_normal = Nw;
@@ -516,14 +523,22 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
 // Fragment shader
 // ============================================================================
 
+// Whether shade_land reads the surface normal (land_surface_normal). Classic lighting uses the vertex Lambert, and the
+// clients' per-vertex grey (TERRAIN_SHADING_CLIENT_PER_VERTEX, Enhanced's and KR-like's) its own corner normals, not a
+// fragment normal; the normal maps' bump reads it under the per-vertex grey. Only KR-profile shadow weathering
+// consumes it when those controls are combined.
+fn land_reads_surface_normal() -> bool {
+  let shadow_grunge = LAND_GRUNGE && effects.post_process_profile == 2u
+    && clamp(effects.grunge_strength, 0.0, 1.0) > 0.0001;
+  let client_light = LAND_SHADING_MODE == 0u
+    || (land_light.terrain_shading_model == TERRAIN_SHADING_CLIENT_PER_VERTEX && !LAND_NORMAL_MAPS);
+  return shadow_grunge || !client_light;
+}
+
 // Geometry is shared by every material in the ownership stack. Keep its
 // height reconstruction outside the per-layer shading calls.
 fn land_surface_normal(in: LandVertexOutput) -> vec3<f32> {
-  // Classic lighting uses the vertex Lambert, not a fragment normal. Only
-  // KR-profile shadow weathering consumes it when those controls are combined.
-  let shadow_grunge = LAND_GRUNGE && effects.post_process_profile == 2u
-    && clamp(effects.grunge_strength, 0.0, 1.0) > 0.0001;
-  if (LAND_SHADING_MODE == 0u && !shadow_grunge) {
+  if (!land_reads_surface_normal()) {
     return in.world_normal;
   }
   var normal_mode = effects.normal_mode;
