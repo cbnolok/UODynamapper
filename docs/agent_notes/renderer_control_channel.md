@@ -189,7 +189,12 @@ waiting for a texture bake or a mesh, `stale_mesh_chunks` those drawn with a
 mesh other than the view's (another chunk scale's, while a scale handoff runs,
 or another LOD's, until the LOD swap that runs four times a second), and
 `chunk_sync_pending` whether the chunk sync still has spawns, despawns or a
-scale handoff queued; `status.render.uniforms_dirty` style
+scale handoff queued; `status.terrain.cached_chunks` the chunks the EC terrain
+stack cache publishes, and `stack_cache` its texture's `layers` (16 MiB each),
+the `chunks` in its pages, the `pages` they take and its `overflowed_chunks`,
+which its budget had too few pages for
+([ec_terrain_stack_cache.md](ec_terrain_stack_cache.md));
+`status.render.uniforms_dirty` style
 values not yet pushed to the materials, and `status.render.fog_clouds` the
 fog's cloud settings (its fourth value is the drift, which the harness freezes).
 

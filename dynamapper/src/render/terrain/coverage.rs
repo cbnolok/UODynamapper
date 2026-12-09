@@ -8,7 +8,8 @@ use crate::render::assets::tile_atlas::is_black_land;
 mod cache;
 pub(crate) use cache::{RenderStackUploads, sys_clear_uploads as sys_clear_stack_cache_uploads,
     sys_extract_uploads as sys_extract_stack_cache_uploads, sys_prepare as sys_prepare_stack_cache,
-    sys_render_upload as sys_render_upload_stack_cache};
+    sys_render_upload as sys_render_upload_stack_cache, DEFAULT_BUDGET_MIB as DEFAULT_STACK_CACHE_MIB,
+    LAYER_MIB as STACK_CACHE_LAYER_MIB};
 
 /// GPU role 6: material ID, signed sorting key, cardinal/diagonal bytes,
 /// then class (bits 0..2), positive exponent (3), terrain policy (4..6),
@@ -177,6 +178,10 @@ impl EcTerrainBases {
         self.values.iter().filter(|value| value[2] != u16::MAX).count()
     }
 
+    /// The stack cache's texture layers, the chunks in its pages and the pages they take, and the chunks its budget had
+    /// too few pages for.
+    pub fn stack_cache_usage(&self) -> (u32, usize, usize, usize) { self.cache.usage() }
+
     pub fn begin_map(&mut self, map: u32) {
         if self.map != Some(map) {
             self.map = Some(map);
@@ -192,6 +197,7 @@ impl EcTerrainBases {
         if [value[0], value[1]] != limits {
             *value = [limits[0], limits[1], u16::MAX, u16::MAX];
             self.dirty = true;
+            self.cache.limits_changed(chunk);
         }
     }
 

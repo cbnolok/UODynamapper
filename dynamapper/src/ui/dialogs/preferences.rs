@@ -5,7 +5,8 @@ use crate::{
     diagnostics::frame_limiter::{frame_limiter_for_options, FrameLimiterSettings},
     app::present_mode_for_vsync,
     render::{mobiles::{bc7_encoding::MobileBc7Quality, in_between::MobileInBetweenFrames,
-        sharpening::MobileOutlineWidth, upscales::MobileUpscale}, view::camera::UiCameraResource},
+        sharpening::MobileOutlineWidth, upscales::MobileUpscale}, view::camera::UiCameraResource,
+        terrain::coverage::{DEFAULT_STACK_CACHE_MIB, STACK_CACHE_LAYER_MIB}},
     world::mobile_motion::MobileStop,
     world::player_movement::MOVEMENT_SPEED_MULTIPLIER_RANGE,
     render::mobiles::pace::MobileWalkPace,
@@ -35,6 +36,17 @@ const ROUTE_PROFILE_HOVER: &str = "The profile of the land and item routes (Land
     applies it while the player stands there.";
 /// Hover text of the route file's "Reload" button.
 const ROUTE_FILE_RELOAD_HOVER: &str = "Read LandRoutes.kdl again. Saving your copy reloads it too.";
+/// The Enhanced terrain cache's budget the slider offers, in MiB: from one layer of the cache texture to
+/// EC_TERRAIN_CACHE_SLIDER_LAYERS.
+const EC_TERRAIN_CACHE_MIB_RANGE: std::ops::RangeInclusive<u32> =
+    STACK_CACHE_LAYER_MIB..=STACK_CACHE_LAYER_MIB * EC_TERRAIN_CACHE_SLIDER_LAYERS;
+/// The slider's most layers (1024 MiB); a hand-edited graphics.toml may give more, up to the cache's own limit.
+const EC_TERRAIN_CACHE_SLIDER_LAYERS: u32 = 64;
+/// Hover text of the "Enhanced terrain cache" slider.
+const EC_TERRAIN_CACHE_HOVER: &str = "The video memory the Enhanced terrain's blend cache grows to. Each 16 MiB holds \
+    up to 256 chunks of 32 x 32 tiles, fewer where many materials meet, the nearest the view's centre first; a far \
+    view blends the others per pixel, which costs GPU time. It takes no more than the view needs, and gives it back a \
+    few seconds after the view needs less.";
 /// Hover text of the "Gumps and paperdoll" choice.
 const GUMPS_AND_PAPERDOLL_HOVER: &str = "Which client's gumps and paperdoll the gump windows draw. Like the art and \
     land sources, the shader preset doesn't change it.";
@@ -74,6 +86,7 @@ pub struct PreferencesDialogState {
     pub gumps_and_paperdoll: GumpClient,
     pub cc_terrain_transitions: bool,
     pub ec_terrain_transitions: bool,
+    pub ec_terrain_cache_mib: u32,
     pub perspective_camera: bool,
     pub enable_statics: bool,
     pub enable_static_lights: bool,
@@ -131,6 +144,7 @@ impl Default for PreferencesDialogState {
             gumps_and_paperdoll: GumpClient::default(),
             cc_terrain_transitions: false,
             ec_terrain_transitions: false,
+            ec_terrain_cache_mib: DEFAULT_STACK_CACHE_MIB,
             perspective_camera: false,
             enable_statics: true,
             enable_static_lights: false,
@@ -214,6 +228,7 @@ fn sys_sync_settings_to_state(
         state.gumps_and_paperdoll = settings.graphics.gumps_and_paperdoll;
         state.cc_terrain_transitions = settings.graphics.cc_terrain_transitions;
         state.ec_terrain_transitions = settings.graphics.ec_terrain_transitions;
+        state.ec_terrain_cache_mib = settings.graphics.ec_terrain_cache_mib;
         state.perspective_camera = settings.app.window.perspective_camera;
         state.enable_statics = settings.world_rendering.enable_statics;
         state.enable_static_lights = settings.world_rendering.enable_static_lights;
@@ -626,6 +641,15 @@ pub fn sys_render_preferences_dialog(
                                     .changed() {
                                     settings.graphics.ec_terrain_transitions = state.ec_terrain_transitions;
                                 }
+                                ui.horizontal(|ui| {
+                                    ui.label("Enhanced terrain cache:");
+                                    if ui.add(egui::Slider::new(&mut state.ec_terrain_cache_mib, EC_TERRAIN_CACHE_MIB_RANGE)
+                                        .step_by(f64::from(STACK_CACHE_LAYER_MIB)).suffix(" MiB"))
+                                        .on_hover_text(EC_TERRAIN_CACHE_HOVER)
+                                        .changed() {
+                                        settings.graphics.ec_terrain_cache_mib = state.ec_terrain_cache_mib;
+                                    }
+                                });
                             });
                             // A gap, not a separator: a separator takes the height available, the screen's.
                             ui.add_space(PREFERENCES_COLUMN_GAP);

@@ -12,4 +12,9 @@ route_profile = ""
 gumps_and_paperdoll = "classic"
 cc_terrain_transitions = false
 ec_terrain_transitions = true
+# The video memory the Enhanced terrain's blend cache grows to, in MiB: 16 MiB holds up to 256 chunks of 32 x 32 tiles,
+# fewer where many materials meet, the nearest the view's centre first; the others are blended per pixel, which costs
+# GPU time. Taken in steps of 16 MiB, 16 at least; it holds no more than the view needs, and shrinks back a few seconds
+# after the view needs less.
+ec_terrain_cache_mib = 256
 sharpening_strength = 0.0

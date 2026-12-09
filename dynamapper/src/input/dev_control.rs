@@ -245,6 +245,11 @@ fn poll_control(
                             "submitted_metadata_revision": uploads.submitted_metadata_revision,
                             "metadata_pending": atlas.has_pending_uploads() || uploads.pending_ops != 0,
                             "cached_chunks": terrain_bases.as_ref().map(|bases| bases.cached_chunk_count()),
+                            "stack_cache": terrain_bases.as_ref().map(|bases| {
+                                let (layers, chunks, pages, overflowed) = bases.stack_cache_usage();
+                                json!({"layers": layers, "chunks": chunks, "pages": pages,
+                                    "overflowed_chunks": overflowed})
+                            }),
                             "unbuilt_chunks": unbuilt_chunks, "pending_bakes": pending_bakes,
                             "stale_mesh_chunks": stale_mesh_chunks, "chunk_sync_pending": chunk_sync_pending})
                     });

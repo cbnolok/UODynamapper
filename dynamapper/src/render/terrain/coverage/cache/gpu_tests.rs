@@ -7,6 +7,17 @@ const LOOKUP_CAPACITY: usize = crate::render::assets::land::routing::LAND_ROUTE_
 const LOOKUP_WIDTH: usize = 256;
 const LOOKUP_ROLES: usize = 7;
 const COVERAGE_ROLE: usize = 6;
+/// The test cache texture's layers, and the pages the chunk is baked into: the first in the second layer, off its first
+/// row and column, so the lookup's layer and its page's origin both count; the next ones elsewhere, in both layers.
+const STACK_LAYERS: u32 = 2;
+const STACK_PAGES: [u32; 3] = [PAGES_PER_LAYER + 2 * PAGES_PER_ROW + 5, 3 * PAGES_PER_ROW + 9, PAGES_PER_LAYER + 1];
+/// The chunk's rows from this one on hold a checkerboard of 16 materials, whose layers its first page has no room for.
+const DENSE_FROM: usize = 26;
+/// A corner there, read from a next page.
+const DENSE_CORNER: usize = 28 * SIDE + 16;
+/// The alpha bytes the decode is checked for, all.
+const ALPHA_BYTES: u32 = 256;
+const WORKGROUP_SIZE: u32 = 64;
 
 #[test]
 #[ignore = "requires a Vulkan adapter; run explicitly for terrain stack changes"]
@@ -38,6 +49,7 @@ fn cached_layers_and_alpha_match_original_gpu_reconstruction() {
                 else if x == 10 && y == 10 { Some(7) }
                 else if x == 11 && y == 10 { Some(8) }
                 else if x == 12 && y == 10 { Some(61) }
+                else if y >= DENSE_FROM { Some((10 + (y % 4) * 4 + x % 4) as u16) }
                 else { None };
                 if let Some(value) = value { raw[(y + 1) * HALO + x + 1] = value; }
             }
@@ -47,9 +59,14 @@ fn cached_layers_and_alpha_match_original_gpu_reconstruction() {
         let never_blends = 17 * HALO + 3;
         let cells = std::array::from_fn(|index| if liquids[index] { CELL_LIQUID } else { 0 }
             | if index == never_blends { CELL_NEVER_BLENDS } else { 0 });
-        let cached = build_stack_layer(UVec2::ONE, 0, &raw, &params, &available, &cells, [1, 60]).unwrap();
-        let probe_at = 15 * WIDTH + 15 * RECORDS_PER_CORNER;
-        assert_eq!(cached[probe_at][0], 17);
+        let mut cached = tests::stacks(build_stack_pages(UVec2::ONE, 0, &raw, &params, &available, &cells, [1, 60]));
+        let pages = &STACK_PAGES[..cached.len() / PAGE_TEXELS];
+        assert!(pages.len() > 1, "the chunk's layers fit its first page");
+        place_pages(&mut cached, pages);
+        let probe = cached[15 * SIDE + 15];
+        assert_eq!(probe[0], 17);
+        let dense = cached[DENSE_CORNER];
+        assert_ne!(tests::location(dense[3]).0 as u32, pages[0]);
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.unwrap();
@@ -81,7 +98,7 @@ fn atlas_read_meta(x: i32, y: i32) -> TileUniform {
         shaders.set_shader(id(5), Shader::from_wesl(
             include_str!("../../../../../assets/shaders/world/land/transitions.wesl"), "shaders/world/land/transitions.wesl"));
         shaders.set_shader(id(0), Shader::from_wesl(r#"
-import package::shaders::world::land::coverage::{EcTerrainStack, ec_terrain_cache, ec_cache_layer, ec_cache_grime_mask, ec_layer_tile, ec_terrain_stack_uncached};
+import package::shaders::world::land::coverage::{EcTerrainStack, ec_terrain_cache, ec_cache_layer, ec_cache_alpha, ec_cache_grime_mask, ec_layer_tile, ec_terrain_stack_uncached};
 import package::shaders::world::land::transitions::{ec_transition_boundary_weight, ec_transition_boundary_weight_from_mask};
 @group(0) @binding(4) var<storage, read_write> result: array<vec4<u32>>;
 @group(0) @binding(5) var<uniform> test_mode: vec4<u32>;
@@ -106,6 +123,15 @@ fn cached_stack(world: vec2<f32>) -> EcTerrainStack {
 }
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    // The four corners' alphas of a layer texel whose bytes are both the invocation's, and whose codes are test_mode.y.
+    if (test_mode.x == 2u) {
+        if (gid.x < 256u) {
+            let layer = vec4<u32>(0u, 0u, test_mode.y, gid.x | (gid.x << 8u));
+            result[gid.x] = vec4<u32>(bitcast<u32>(ec_cache_alpha(layer, 0u)), bitcast<u32>(ec_cache_alpha(layer, 1u)),
+                bitcast<u32>(ec_cache_alpha(layer, 2u)), bitcast<u32>(ec_cache_alpha(layer, 3u)));
+        }
+        return;
+    }
     if (test_mode.x != 0u) {
         if (gid.x == 0u) {
             let cached = cached_stack(vec2<f32>(47.5));
@@ -137,7 +163,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (bitcast<u32>(before) != bitcast<u32>(after)) { difference |= 8u; }
         }
     }
-    result[index] = vec4<u32>(difference, cached.count, original.count, 0u);
+    result[index] = vec4<u32>(difference, cached.count, original.count, cache.count);
 }
 "#, "shaders/test/cached_terrain.wesl"));
         let wgsl = shaders.get(0, id(0), &[]).unwrap();
@@ -148,12 +174,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             label: None, layout: None, module: &module, entry_point: Some("main"),
             compilation_options: Default::default(), cache: None,
         });
-        let texture = |width, height, format| device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        let texture = |width, height, layers, format| device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
             format, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
         });
-        let cells = texture(96, 96, wgpu::TextureFormat::R32Uint);
+        let cells = texture(96, 96, 1, wgpu::TextureFormat::R32Uint);
         let mut cell_data = vec![3u32 << 16; 96 * 96];
         for y in 0..HALO {
             for x in 0..HALO {
@@ -168,7 +194,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         queue.write_texture(cells.as_image_copy(), bytemuck::cast_slice(&cell_data),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(96 * 4), rows_per_image: Some(96) }, cells.size());
         let lookup_height = (LOOKUP_ROLES * LOOKUP_CAPACITY / LOOKUP_WIDTH) as u32;
-        let lookup = texture(LOOKUP_WIDTH as u32, lookup_height, wgpu::TextureFormat::Rgba32Uint);
+        let lookup = texture(LOOKUP_WIDTH as u32, lookup_height, 1, wgpu::TextureFormat::Rgba32Uint);
         let mut lookup_data = vec![[0u32; 4]; LOOKUP_ROLES * LOOKUP_CAPACITY];
         for (payload, value) in params.iter().enumerate() {
             if available[payload] { lookup_data[payload][3] = 1 | (1 << 16); }
@@ -177,14 +203,20 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         queue.write_texture(lookup.as_image_copy(), bytemuck::cast_slice(&lookup_data),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(LOOKUP_WIDTH as u32 * 16),
                 rows_per_image: Some(lookup_height) }, lookup.size());
-        let bases = texture(3, 3, wgpu::TextureFormat::Rgba16Uint);
+        let bases = texture(3, 3, 1, wgpu::TextureFormat::Rgba16Uint);
         let mut base_data = [[u16::MAX; 4]; 9];
-        base_data[4] = [1, 60, 0, 0];
+        base_data[4] = [1, 60, STACK_PAGES[0] as u16, 0];
         queue.write_texture(bases.as_image_copy(), bytemuck::cast_slice(&base_data),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(3 * 8), rows_per_image: Some(3) }, bases.size());
-        let stacks = texture(WIDTH as u32, HEIGHT as u32, wgpu::TextureFormat::Rgba32Uint);
-        queue.write_texture(stacks.as_image_copy(), bytemuck::cast_slice(&cached),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(WIDTH as u32 * 16), rows_per_image: Some(HEIGHT as u32) }, stacks.size());
+        let stacks = texture(LAYER_SIDE, LAYER_SIDE, STACK_LAYERS, wgpu::TextureFormat::Rgba32Uint);
+        for (&page, records) in pages.iter().zip(cached.chunks(PAGE_TEXELS)) {
+            let (layer, origin) = page_origin(page);
+            queue.write_texture(wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d { x: origin.x, y: origin.y, z: layer }, ..stacks.as_image_copy()
+            }, bytemuck::cast_slice(records),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(PAGE_SIDE * 16), rows_per_image: Some(PAGE_SIDE) },
+                wgpu::Extent3d { width: PAGE_SIDE, height: PAGE_SIDE, depth_or_array_layers: 1 });
+        }
         let views = [cells.create_view(&Default::default()), lookup.create_view(&Default::default()),
             bases.create_view(&Default::default()), stacks.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
@@ -222,9 +254,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let result = bytemuck::cast_slice::<u8, [u32; 4]>(&readback.slice(..).get_mapped_range().unwrap()).to_vec();
             readback.unmap(); result
         };
-        let result = dispatch(9216 / 64);
+        let result = dispatch(9216 / WORKGROUP_SIZE);
         for (index, sample) in result.iter().enumerate() { assert_eq!(sample[0], 0, "sample {index}: {sample:?}"); }
         assert_eq!(result[4 * 1024 + 15 * 32 + 15][1], 17);
+        // The centre sample of the dense corner hits the cache, whose layers lie in a next page.
+        assert_eq!(result[4 * 1024 + DENSE_CORNER][3], dense[0]);
 
         queue.write_buffer(&mode, 0, bytemuck::cast_slice(&[1u32, 0, 0, 0]));
         let role_rows = (LOOKUP_CAPACITY / LOOKUP_WIDTH) as u32;
@@ -241,16 +275,32 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             role_layout, role_extent);
         let pixel_layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16), rows_per_image: Some(1) };
         let pixel_extent = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
-        let write_stack = |x, y, value: [u32; 4]| queue.write_texture(wgpu::TexelCopyTextureInfo {
-            origin: wgpu::Origin3d { x, y, z: 0 }, ..stacks.as_image_copy()
-        }, bytemuck::cast_slice(&value), pixel_layout, pixel_extent);
-        write_stack((15 * RECORDS_PER_CORNER + 1) as u32, 15, [0xdead, 1, 1, 0]);
-        write_stack(0, 32, [1, 1, 1, 1]); // Wrong map: poisoned cache must be ignored.
+        // A texel of a page, by its index there.
+        let write_stack = |page: u32, index: usize, value: [u32; 4]| {
+            let (layer, origin) = page_origin(page);
+            queue.write_texture(wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d { x: origin.x + index as u32 % PAGE_SIDE, y: origin.y + index as u32 / PAGE_SIDE,
+                    z: layer }, ..stacks.as_image_copy()
+            }, bytemuck::cast_slice(&value), pixel_layout, pixel_extent)
+        };
+        let (probe_page, probe_first) = tests::location(probe[3]);
+        write_stack(probe_page as u32, probe_first, [0xdead, 1, 1, 0]);
+        write_stack(pages[0], GUARD_AT, [1, 1, 1, 1]); // Wrong map: poisoned cache must be ignored.
         assert_eq!(dispatch(1)[0], [17, 17, 1, 1]);
-        write_stack(0, 32, [2, 1, 0, 1]); // Wrong native chunk.
+        write_stack(pages[0], GUARD_AT, [2, 1, 0, 1]); // Wrong native chunk.
         assert_eq!(dispatch(1)[0], [17, 17, 1, 1]);
-        write_stack(0, 32, [1, 1, 0, 1]);
-        write_stack((15 * RECORDS_PER_CORNER) as u32, 15, [17, u32::MAX, u32::MAX, 0]);
+        write_stack(pages[0], GUARD_AT, [1, 1, 0, 1]);
+        write_stack(pages[0], 15 * SIDE + 15, [17, u32::MAX, u32::MAX, probe[3]]);
         assert_eq!(dispatch(1)[0], [17, 17, 1, 1]); // Wrong raw owner.
+
+        // Each alpha code decodes every byte to the original normalization's bits (land/coverage.wesl `ec_cache_alpha`).
+        let codes = [ALPHA_CARDINAL, ALPHA_DIAGONAL, ALPHA_OWNED, ALPHA_NONE].iter().enumerate()
+            .fold(0, |codes, (corner, code)| codes | code << (corner as u32 * ALPHA_CODE_BITS));
+        queue.write_buffer(&mode, 0, bytemuck::cast_slice(&[2u32, codes << PAYLOAD_BITS, 0, 0]));
+        let result = dispatch(ALPHA_BYTES / WORKGROUP_SIZE);
+        for byte in 0..ALPHA_BYTES as usize {
+            let expected = tests::original_alpha(byte as u8).to_bits();
+            assert_eq!(result[byte], [expected, expected, 1.0f32.to_bits(), 0.0f32.to_bits()], "byte {byte}");
+        }
     });
 }

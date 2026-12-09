@@ -283,6 +283,9 @@ pub struct SectGraphics {
     pub gumps_and_paperdoll: GumpClient,
     pub cc_terrain_transitions: bool,
     pub ec_terrain_transitions: bool,
+    /// The VRAM the Enhanced terrain's stack cache grows to, in MiB (render/terrain/coverage/cache/runtime.rs): whole
+    /// layers of `STACK_CACHE_LAYER_MIB`, one at least.
+    pub ec_terrain_cache_mib: u32,
     pub sharpening_strength: f32, // 0.0 to 1.0
 }
 
@@ -1451,6 +1454,18 @@ mod tests {
             assert_eq!((loaded.cc_terrain_transitions, loaded.ec_terrain_transitions), (cc, ec));
             assert_eq!(loaded.terrain_transition_flags(), flags);
         }
+    }
+
+    /// The bundled stack cache budget is the renderer's default, and a graphics.toml from before it takes it.
+    #[test]
+    fn the_bundled_ec_terrain_cache_budget_is_the_default() {
+        use crate::render::terrain::coverage::DEFAULT_STACK_CACHE_MIB;
+        let bundled = parse_strict::<GraphicsFile>(GRAPHICS_CONFIG_FILE, BUNDLED_GRAPHICS).expect("bundled graphics");
+        assert_eq!(bundled.graphics.ec_terrain_cache_mib, DEFAULT_STACK_CACHE_MIB);
+        let older = BUNDLED_GRAPHICS.lines().filter(|line| !line.starts_with("ec_terrain_cache_mib"))
+            .collect::<Vec<_>>().join("\n");
+        let load = parse_app_state(GRAPHICS_CONFIG_FILE, &older, &bundled).expect("lenient load");
+        assert_eq!(load.value.graphics.ec_terrain_cache_mib, DEFAULT_STACK_CACHE_MIB);
     }
 
     /// The bundled transitions (STYLE_RULES §5): EC blending on, CC transitions off, the shader word's zero.
