@@ -7,7 +7,7 @@ mod settings;
 use input::{ControlInput, InputState, PointerButton, inject_control_input, focus_control_context};
 use settings::{ControlSetting, ControlSettings};
 use crate::settings::{ClientTextureSource, LandTextureSource};
-use crate::render::terrain::{LCMesh, draw_mesh::PendingTextureBake};
+use crate::render::terrain::{LCMesh, draw_mesh::{LandMeshHandles, PendingTextureBake, settled_land_mesh}};
 use crate::render::assets::tile_atlas::{LandUploadTelemetry, TileAtlas};
 use crate::render::terrain::coverage::EcTerrainBases;
 use crate::app::{app_states::AppState, system_sets::MovementSystems};
@@ -172,7 +172,8 @@ fn poll_control(
     terrain_bases: Option<Res<EcTerrainBases>>,
     view: (Query<(Entity, &Window), With<PrimaryWindow>>,
         Query<&Text, With<crate::ui::overlays::cursor::OverlayCursorInspectText>>,
-        Query<(Has<Mesh3d>, Has<PendingTextureBake>), With<LCMesh>>),
+        Query<(Option<&Mesh3d>, Has<PendingTextureBake>), With<LCMesh>>,
+        Option<Res<LandMeshHandles>>, Option<Res<crate::diagnostics::WorldmapRuntimeDiagnostics>>),
     mut input: ResMut<ControlInput>,
     pointer: Res<InjectedPointer>,
     locals: (Local<Option<(PathBuf, f64)>>, Local<ControlSwitch>),
@@ -194,7 +195,7 @@ fn poll_control(
 ) {
     let (static_lights, art_stats, sprite_atlas, ground_atlas, picking, terrain_cursor, light_sprites, z_view,
         caves, static_instances, mobiles) = render_state;
-    let (windows, inspect_text, land_chunks) = view;
+    let (windows, inspect_text, land_chunks, land_meshes, chunk_sync) = view;
     let (mut capture_pending, mut switch) = locals;
     if capture_pending.as_ref().is_some_and(|(path, started)|
         path.exists() || time.elapsed_secs_f64() - started > CAPTURE_PENDING_SECONDS) {
@@ -224,19 +225,28 @@ fn poll_control(
                     let position = player.current_pos.map(|p| json!([p.x, p.y, p.z, p.m]));
                     let rendered = player.prev_rendered_pos.map(|p| json!([p.x, p.y, p.z, p.m]));
                     // A land source switch re-bakes every chunk's texture slots; chunks whose textures are still
-                    // streaming stay pending too.
-                    let (mut unbuilt_chunks, mut pending_bakes) = (0, 0);
-                    for (has_mesh, pending) in &land_chunks {
-                        unbuilt_chunks += usize::from(!has_mesh);
+                    // streaming stay pending too. A chunk drawn with a mesh other than the view's is left from the
+                    // views before: a scale handoff still keeps it, or the LOD swap has not reached it yet.
+                    let view_mesh = land_meshes.as_ref()
+                        .map(|handles| settled_land_mesh(handles, control_settings.zoom()));
+                    let (mut unbuilt_chunks, mut pending_bakes, mut stale_mesh_chunks) = (0, 0, 0);
+                    for (mesh, pending) in &land_chunks {
+                        unbuilt_chunks += usize::from(mesh.is_none());
                         pending_bakes += usize::from(pending);
+                        stale_mesh_chunks += usize::from(mesh.zip(view_mesh)
+                            .is_some_and(|(mesh, view)| mesh.0.id() != view));
                     }
+                    // Spawns and despawns the chunk sync spreads over frames, and a scale handoff in flight.
+                    let chunk_sync_pending = chunk_sync.as_ref().is_some_and(|sync| sync.pending_spawns != 0
+                        || sync.pending_despawns != 0 || sync.transition_target_scale.is_some());
                     let terrain = atlas.as_ref().zip(uploads.as_ref()).map(|(atlas, uploads)| {
                         let uploads = uploads.snapshot();
                         json!({"metadata_revision": atlas.content_revision,
                             "submitted_metadata_revision": uploads.submitted_metadata_revision,
                             "metadata_pending": atlas.has_pending_uploads() || uploads.pending_ops != 0,
                             "cached_chunks": terrain_bases.as_ref().map(|bases| bases.cached_chunk_count()),
-                            "unbuilt_chunks": unbuilt_chunks, "pending_bakes": pending_bakes})
+                            "unbuilt_chunks": unbuilt_chunks, "pending_bakes": pending_bakes,
+                            "stale_mesh_chunks": stale_mesh_chunks, "chunk_sync_pending": chunk_sync_pending})
                     });
                     let uniforms = control_settings.uniforms();
                     let settings = control_settings.settings();

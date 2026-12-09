@@ -185,15 +185,24 @@ and graphics keys, both sources, the camera mode), `zoom`, `applied_sources`
 collected with), `waiting_pipelines` (render pipelines still compiling, counted
 in the render world), `switch_serial` and `frames_since_switch`.
 `status.terrain.pending_bakes` and `unbuilt_chunks` count land chunks still
-waiting for a texture bake or a mesh, `status.render.uniforms_dirty` style
+waiting for a texture bake or a mesh, `stale_mesh_chunks` those drawn with a
+mesh other than the view's (another chunk scale's, while a scale handoff runs,
+or another LOD's, until the LOD swap that runs four times a second), and
+`chunk_sync_pending` whether the chunk sync still has spawns, despawns or a
+scale handoff queued; `status.render.uniforms_dirty` style
 values not yet pushed to the materials, and `status.render.fog_clouds` the
 fog's cloud settings (its fourth value is the drift, which the harness freezes).
 
 `control.py wait-ready` adds a switch's readiness to the scene's: at least
 `MIN_FRAMES_AFTER_SWITCH` frames since the last switch, no waiting pipelines, no
 pending bakes, no dirty uniforms and applied sources equal to the requested
-ones (art only while statics are drawn). The stable fingerprint also covers the
-static-light and light-sprite counts, the z-view and the switch serial. This is
+ones (art only while statics are drawn). Every view, switched or not, also
+waits for its land (`control.py land_settled`): no unbuilt or stale chunk and
+no chunk sync pending. Without it, a capture right after a zoom change could
+show chunks with the LOD of the views before, which the LOD swap replaces only
+at its next run (2026-12-08). The stable
+fingerprint also covers the static-light and light-sprite counts, the z-view
+and the switch serial. This is
 still not a GPU fence: discard the first capture after a switch and require two
 identical frames, as after a launch.
 

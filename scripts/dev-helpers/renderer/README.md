@@ -57,7 +57,10 @@ loading order (equal digests: the same statics), and `land_invalidated_chunks`,
 the cached statics chunks rebuilt because the land they read changed. Terrain can be ready while the bridge's sprites are still streaming.
 
 Run `wait-ready` after teleporting and before capturing. It requires current and
-rendered positions to agree, submitted terrain metadata, and art with no misses
+rendered positions to agree, submitted terrain metadata, settled land (every
+chunk built with the view's mesh, of the view's scale and LOD, and the chunk
+sync idle: `status.terrain.unbuilt_chunks`, `stale_mesh_chunks` and
+`chunk_sync_pending`), and art with no misses
 or pending pages across three stable snapshots. The timeout is bounded by
 `--timeout` (30 seconds by default). This guards known CPU collection/upload
 queues; it is not a GPU fence or proof that shader compilation and every color

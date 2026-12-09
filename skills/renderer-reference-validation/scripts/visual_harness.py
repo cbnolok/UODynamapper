@@ -878,7 +878,7 @@ class Launch:
             if (status.get('position') == position and status.get('rendered_position') == position and terrain
                     and not terrain['metadata_pending']
                     and terrain['metadata_revision'] == terrain['submitted_metadata_revision']
-                    and self.control.switch_settled(status)):
+                    and self.control.land_settled(status) and self.control.switch_settled(status)):
                 fingerprint = self.control.scene_fingerprint(status)
                 stable = stable + 1 if fingerprint == previous else 1
                 previous = fingerprint
@@ -2105,6 +2105,17 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
         first = encode(source, source.with_name('a.jpg'), 'jpeg')
         second = encode(source, source.with_name('b.jpg'), 'jpeg')
         self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_readiness_waits_for_the_views_land_meshes(self):
+        """A capture waits until every land chunk is built with the view's mesh and the chunk sync is idle: a chunk
+        of another scale or LOD left from the views before changed captures by up to 10 % (2026-12-08)."""
+        control = load_control()
+        settled = {'unbuilt_chunks': 0, 'stale_mesh_chunks': 0, 'chunk_sync_pending': False}
+        self.assertTrue(control.land_settled({'terrain': settled}))
+        for key, value in (('unbuilt_chunks', 3), ('stale_mesh_chunks', 1), ('chunk_sync_pending', True)):
+            self.assertFalse(control.land_settled({'terrain': settled | {key: value}}), key)
+        # A binary from before the two fields reports only unbuilt_chunks.
+        self.assertTrue(control.land_settled({'terrain': {'unbuilt_chunks': 0}}))
 
     def test_window_limit(self):
         self.assertEqual(parse_window('1900x1000'), (1900, 1000))

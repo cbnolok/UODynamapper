@@ -102,6 +102,11 @@ impl ControlSettings<'_> {
         self.uniforms.as_deref()
     }
 
+    /// The camera zoom in force.
+    pub(super) fn zoom(&self) -> f32 {
+        self.zoom.0
+    }
+
     /// The Render Style (Shading) and Time of Day (World Scene) buttons. Returns whether the active preset changed.
     pub(super) fn set_preset(&mut self, style: &str, time: &str) -> Result<bool, String> {
         let (Some(uniforms), Some(presets)) = (self.uniforms.as_mut(), self.presets.as_mut()) else {

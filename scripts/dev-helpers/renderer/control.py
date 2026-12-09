@@ -29,6 +29,15 @@ def switch_settled(status):
             and (applied.get('art') == settings.get('art_texture_source') or not settings.get('enable_statics')))
 
 
+def land_settled(status):
+    """Whether the land draws the view's chunks alone, each with the view's mesh: none waits for its mesh, none of
+    another chunk scale or LOD stands (a scale handoff, or the LOD swap that runs four times a second) and the chunk
+    sync has nothing queued. A binary from before stale_mesh_chunks and chunk_sync_pending reports them as none."""
+    terrain = status.get('terrain') or {}
+    return (not terrain.get('unbuilt_chunks') and not terrain.get('stale_mesh_chunks')
+            and not terrain.get('chunk_sync_pending'))
+
+
 def mobiles_settled(status):
     """Whether every drawn mobile shows its final frames: no layer waits for its clip, in-betweens or 2x frames; true
     for a build without status.mobiles."""
@@ -84,7 +93,8 @@ def wait_for_input(endpoint, timeout):
 
 
 def wait_for_scene(endpoint, timeout, position=None):
-    """Wait for matching terrain, art and mobiles, and a settled runtime switch, across three stable snapshots."""
+    """Wait for matching and settled terrain, art and mobiles, and a settled runtime switch, across three stable
+    snapshots."""
     deadline = time.monotonic() + timeout
     stable = 0
     previous = None
@@ -100,7 +110,7 @@ def wait_for_scene(endpoint, timeout, position=None):
         if (position is not None and status.get('position') == list(position)
                 and status.get('rendered_position') == list(position) and terrain and art
                 and not terrain['metadata_pending']
-                and terrain['metadata_revision'] == terrain['submitted_metadata_revision']
+                and terrain['metadata_revision'] == terrain['submitted_metadata_revision'] and land_settled(status)
                 and art['map_id'] == position[3] and art['visible_chunks'] > 0
                 and art['atlas_misses'] == 0 and art['pending_pages'] == 0
                 # The chunks still building off the frame; a binary from before those builds reports none.
