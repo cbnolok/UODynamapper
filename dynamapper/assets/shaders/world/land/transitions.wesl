@@ -45,25 +45,56 @@ fn ec_transition_materials_compatible(current: TileUniform, neighbor: TileUnifor
   return current_liquid == neighbor_liquid;
 }
 
+// Whether `neighbor`'s texture blends into `current`'s edge: an EC terrain texture with an extent, of another payload,
+// both liquid or both solid. The stack cache's grime masks keep this decision for each neighbour (coverage.wesl
+// `ec_terrain_corner_stack`, by their grime keys).
+fn ec_transition_neighbor_grimes(current: TileUniform, neighbor: TileUniform) -> bool {
+  if (neighbor.texture_size != 2u) {
+    return false;
+  }
+
+  if (!ec_transition_materials_compatible(current, neighbor)) {
+    return false;
+  }
+
+  if (neighbor.texture_payload == current.texture_payload) {
+    return false;
+  }
+
+  if (neighbor.texture_extent.x == 0u || neighbor.texture_extent.y == 0u) {
+    return false;
+  }
+
+  return true;
+}
+
+// A tile's grime key, what `ec_transition_neighbor_grimes` reads of a neighbour, for the stack cache's bake to keep
+// for 4 x 4 cells: its payload, whether it is liquid (`ec_transition_materials_compatible`), and whether it is an EC
+// terrain texture with an extent; `ec_transition_grime_tile` gives it back as a tile.
+const EC_GRIME_KEY_PAYLOAD: u32 = 0xffffu;
+const EC_GRIME_KEY_LIQUID: u32 = 0x10000u;
+const EC_GRIME_KEY_BLENDS: u32 = 0x20000u;
+
+fn ec_transition_grime_key(tile: TileUniform) -> u32 {
+  let liquid = tile.is_wet == 1u || (tile.terrain_flags & TERRAIN_FLAG_REVIEWED_LIQUID) != 0u;
+  let blends = tile.texture_size == 2u && tile.texture_extent.x != 0u && tile.texture_extent.y != 0u;
+  return (tile.texture_payload & EC_GRIME_KEY_PAYLOAD) | select(0u, EC_GRIME_KEY_LIQUID, liquid)
+    | select(0u, EC_GRIME_KEY_BLENDS, blends);
+}
+
+fn ec_transition_grime_tile(key: u32) -> TileUniform {
+  let blends = (key & EC_GRIME_KEY_BLENDS) != 0u;
+  return TileUniform(0.0, select(0u, 2u, blends), 0u, 0u, vec2<u32>(0u), vec2<u32>(select(0u, 1u, blends)),
+    select(0u, 1u, (key & EC_GRIME_KEY_LIQUID) != 0u), 0u, key & EC_GRIME_KEY_PAYLOAD, 0.0);
+}
+
 fn ec_transition_boundary_neighbor_weight(
   current_tile: TileUniform,
   neighbor_tile: TileUniform,
   offset: vec2<i32>,
   uv_in_tile: vec2<f32>,
 ) -> f32 {
-  if (neighbor_tile.texture_size != 2u) {
-    return 0.0;
-  }
-
-  if (!ec_transition_materials_compatible(current_tile, neighbor_tile)) {
-    return 0.0;
-  }
-
-  if (neighbor_tile.texture_payload == current_tile.texture_payload) {
-    return 0.0;
-  }
-
-  if (neighbor_tile.texture_extent.x == 0u || neighbor_tile.texture_extent.y == 0u) {
+  if (!ec_transition_neighbor_grimes(current_tile, neighbor_tile)) {
     return 0.0;
   }
 
@@ -82,19 +113,7 @@ fn ec_transition_boundary_diagonal_weight(
   offset: vec2<i32>,
   uv_in_tile: vec2<f32>,
 ) -> f32 {
-  if (neighbor_tile.texture_size != 2u) {
-    return 0.0;
-  }
-
-  if (!ec_transition_materials_compatible(current_tile, neighbor_tile)) {
-    return 0.0;
-  }
-
-  if (neighbor_tile.texture_payload == current_tile.texture_payload) {
-    return 0.0;
-  }
-
-  if (neighbor_tile.texture_extent.x == 0u || neighbor_tile.texture_extent.y == 0u) {
+  if (!ec_transition_neighbor_grimes(current_tile, neighbor_tile)) {
     return 0.0;
   }
 

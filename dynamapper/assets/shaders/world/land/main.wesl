@@ -71,7 +71,7 @@ import package::shaders::world::ec_liquid_camera::ec_liquid_camera_reflection_uv
 import package::shaders::world::texture_data::texture_color_rgb;
 import package::shaders::world::srgb::{encode_srgb, decode_srgb};
 import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
-import package::shaders::world::land::coverage::{EcTerrainStack, EcTerrainCache, EcTerrainLayer, ec_coverage_params, ec_terrain_cache, ec_cache_layer, ec_cache_grime_mask, ec_terrain_stack_uncached, ec_layer_tile, ec_pack_layer, EC_STACK_MAX_ZOOM};
+import package::shaders::world::land::coverage::{EcTerrainStack, EcTerrainCache, EcTerrainLayer, ec_coverage_params, ec_terrain_cache, ec_cache_layer, ec_stack_layer, ec_cache_grime_mask, ec_terrain_stack_uncached, ec_terrain_single_stack, ec_layer_tile, EC_STACK_MAX_ZOOM};
 import package::shaders::world::land::liquid_bank::{ec_liquid_bank, ec_bank_vertex};
 import package::shaders::world::land::cc_transitions::{blend_cc_terrain_transitions, cc_transition_dry_material};
 import package::shaders::world::projection::{camera_relative_world_to_clip, world_view_direction,
@@ -962,10 +962,11 @@ fn finish_land(hdr_rgb: vec3<f32>) -> vec4<f32> {
 }
 
 // Each call of compose_land supplies a literal selector: the cached call has no live fallback arrays; the uncached
-// call reads the original reconstruction. Keep their layer ordering, bank selection and shading in one routine.
+// call reads the original reconstruction, decoded as the cache's layers are. Keep their layer ordering, bank selection
+// and shading in one routine.
 fn ec_composition_layer(cache: EcTerrainCache, stack: ptr<function, EcTerrainStack>, cached: bool, index: u32) -> EcTerrainLayer {
   if (cached) { return ec_cache_layer(cache, index); }
-  return EcTerrainLayer((*stack).layers[index], (*stack).alpha[index]);
+  return ec_stack_layer((*stack).layers[index], cache);
 }
 
 fn ec_composition_grime_mask(cache: EcTerrainCache, material: vec4<u32>, cached: bool) -> u32 {
@@ -976,8 +977,8 @@ fn ec_composition_grime_mask(cache: EcTerrainCache, material: vec4<u32>, cached:
 // The land's colour at the fragment: the passes of `shade_land` over it, in order, each laid over the ones before it.
 // The lead pass is taken whole; a second one, when its alpha is above 0, mixes over it; then the EC coverage layers
 // above the lead's, each by its coverage. `composed` says whether the EC coverage stack (`cache`, or `stack` when
-// not `cached`) covers the fragment. Without it the lead is the fragment's own tile and the second its liquid's dry
-// bank, while neighbour smoothing is off.
+// not `cached`, where `cache` holds its count and where the fragment reads it) covers the fragment. Without it the
+// lead is the fragment's own tile and the second its liquid's dry bank, while neighbour smoothing is off.
 // shade_land has this one call site, in a loop over the passes, and compose_land its two calls (cached and
 // uncached), so the shader holds two copies of it: NIR/ACO inline a function at every call site, and with ten copies
 // of shade_land the land pixel shader was 286,000 instructions with 7,500 SGPRs spilled and took RADV about 32 s to
@@ -987,7 +988,7 @@ fn ec_composition_grime_mask(cache: EcTerrainCache, material: vec4<u32>, cached:
 fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32,
     use_cheap_path: bool,
     cache: EcTerrainCache, stack: ptr<function, EcTerrainStack>, cached: bool, composed: bool, ec_transitions: bool) -> vec3<f32> {
-  let count = select(0u, select((*stack).count, cache.count, cached), composed);
+  let count = select(0u, cache.count, composed);
   var second_alpha = 0.0;
   var first = 0u;
   var liquid_material = 0xffffffffu;
@@ -1107,20 +1108,19 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
 // declared in land_color, its zeros were written to scratch for every pixel, and frames were up to 90 % slower;
 // here only the fragments the cache misses pay for it.
 fn compose_land_uncached(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGradients,
-    surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, cache: EcTerrainCache,
-    ec_transitions: bool) -> vec4<f32> {
+    surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, ec_transitions: bool) -> vec4<f32> {
   var stack: EcTerrainStack;
+  var cache: EcTerrainCache;
   if (scene.render_zoom > EC_STACK_MAX_ZOOM) {
     // Far out a tile spans two pixels or less: its own material alone, a stack of one layer (a level of detail: the
     // blends between materials go).
-    stack.layers[0] = ec_pack_layer(tile.texture_payload, ec_coverage_params(tile.texture_payload));
-    stack.alpha[0] = 1.0;
-    stack.count = 1u;
+    ec_terrain_single_stack(&stack, tile.texture_payload);
+    cache.count = stack.count;
   } else {
-    ec_terrain_stack_uncached(&stack, in.world_position.xz);
+    cache = ec_terrain_stack_uncached(&stack, in.world_position.xz);
   }
   var color = vec4<f32>(0.0);
-  if (stack.count > 0u) {
+  if (cache.count > 0u) {
     color = vec4<f32>(compose_land(in, tile, world_gradients, surface_normal, client_shade, use_cheap_path, cache,
       &stack, false, true, ec_transitions), 1.0);
   }
@@ -1538,7 +1538,7 @@ fn land_color(in: LandVertexOutput) -> vec4<f32> {
     composed = cache.count > 0u;
     if (!composed) {
       let reconstructed = compose_land_uncached(in, tile, world_gradients, surface_normal, client_shade, use_cheap_path,
-        cache, ec_transitions);
+        ec_transitions);
       hdr_rgb = reconstructed.rgb;
       uncached = reconstructed.w > 0.0;
     }

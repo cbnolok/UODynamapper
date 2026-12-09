@@ -98,28 +98,43 @@ fn atlas_read_meta(x: i32, y: i32) -> TileUniform {
         shaders.set_shader(id(5), Shader::from_wesl(
             include_str!("../../../../../assets/shaders/world/land/transitions.wesl"), "shaders/world/land/transitions.wesl"));
         shaders.set_shader(id(0), Shader::from_wesl(r#"
-import package::shaders::world::land::coverage::{EcTerrainStack, ec_terrain_cache, ec_cache_layer, ec_cache_alpha, ec_cache_grime_mask, ec_layer_tile, ec_terrain_stack_uncached};
+import package::shaders::world::land::coverage::{EcTerrainStack, ec_terrain_cache, ec_cache_layer, ec_cache_alpha, ec_cache_grime_mask, ec_cache_texel, ec_cache_page, ec_cache_first, ec_layer_tile, ec_terrain_stack_uncached, ec_stack_layer};
 import package::shaders::world::land::transitions::{ec_transition_boundary_weight, ec_transition_boundary_weight_from_mask};
 @group(0) @binding(4) var<storage, read_write> result: array<vec4<u32>>;
 @group(0) @binding(5) var<uniform> test_mode: vec4<u32>;
-// Adapt the compact production view to the original stack representation so
-// every shading field and alpha bit can be compared independently of shading.
-fn original_stack(world: vec2<f32>) -> EcTerrainStack {
-    var stack: EcTerrainStack;
-    ec_terrain_stack_uncached(&stack, world);
-    return stack;
+// A fragment's stack as texels and decoded layers, so every shading field, alpha code and alpha bit can be compared
+// independently of shading.
+struct Layers {
+    texels: array<vec4<u32>, 17>,
+    decoded: array<vec4<u32>, 17>,
+    alpha: array<f32, 17>,
+    count: u32,
 }
-fn cached_stack(world: vec2<f32>) -> EcTerrainStack {
+fn original_stack(world: vec2<f32>) -> Layers {
+    var stack: EcTerrainStack;
+    let cache = ec_terrain_stack_uncached(&stack, world);
+    var layers: Layers;
+    layers.count = cache.count;
+    for (var index = 0u; index < cache.count; index++) {
+        let layer = ec_stack_layer(stack.layers[index], cache);
+        layers.texels[index] = stack.layers[index];
+        layers.decoded[index] = layer.material;
+        layers.alpha[index] = layer.alpha;
+    }
+    return layers;
+}
+fn cached_stack(world: vec2<f32>) -> Layers {
     let cache = ec_terrain_cache(world);
     if (cache.count == 0u) { return original_stack(world); }
-    var stack: EcTerrainStack;
-    stack.count = cache.count;
+    var layers: Layers;
+    layers.count = cache.count;
     for (var index = 0u; index < cache.count; index++) {
         let layer = ec_cache_layer(cache, index);
-        stack.layers[index] = layer.material;
-        stack.alpha[index] = layer.alpha;
+        layers.texels[index] = ec_cache_texel(ec_cache_page(cache), ec_cache_first(cache) + index);
+        layers.decoded[index] = layer.material;
+        layers.alpha[index] = layer.alpha;
     }
-    return stack;
+    return layers;
 }
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -136,7 +151,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (gid.x == 0u) {
             let cached = cached_stack(vec2<f32>(47.5));
             let original = original_stack(vec2<f32>(47.5));
-            result[0] = vec4<u32>(cached.count, original.count, cached.layers[0].x, original.layers[0].x);
+            result[0] = vec4<u32>(cached.count, original.count, cached.texels[0].x, original.texels[0].x);
         }
         return;
     }
@@ -152,13 +167,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var difference = u32(cached.count != original.count);
     for (var layer = 0u; layer < min(cached.count, original.count); layer++) {
         // The completed sort key word now stores four neighbor masks. Layer
-        // order/aliases still must match the original signed-key reconstruction.
-        if (any(cached.layers[layer].xzw != original.layers[layer].xzw)) { difference |= 2u; }
+        // order/aliases and alpha codes still must match the original signed-key reconstruction.
+        if (any(cached.texels[layer].xzw != original.texels[layer].xzw)) { difference |= 2u; }
         if (bitcast<u32>(cached.alpha[layer]) != bitcast<u32>(original.alpha[layer])) { difference |= 4u; }
         if (cache.count > 0u) {
-            let tile = ec_layer_tile(original.layers[layer], 0.0);
+            let tile = ec_layer_tile(original.decoded[layer], 0.0);
             let before = ec_transition_boundary_weight(tile, vec2<i32>(floor(world)), fract(world));
-            let mask = ec_cache_grime_mask(cache, cached.layers[layer]);
+            let mask = ec_cache_grime_mask(cache, cached.decoded[layer]);
             let after = ec_transition_boundary_weight_from_mask(tile, fract(world), mask);
             if (bitcast<u32>(before) != bitcast<u32>(after)) { difference |= 8u; }
         }
