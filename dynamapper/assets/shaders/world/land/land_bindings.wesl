@@ -116,6 +116,15 @@ const LAND_CHEAP_PATH: bool = constants::LAND_KEY_CHEAP_PATH != 0;
 // Rows per role of land_page_lookup: a row per land id, then an area row per
 // land id (LAND_PAGE_LOOKUP_TILE_CAPACITY in render/assets/land.rs).
 const LAND_PAGE_LOOKUP_TILE_CAPACITY: u32 = 32768u;
+
+// The texel of land_page_lookup's entry `index`, in rows of the texture's width. The width is a power of two
+// (LAND_PAGE_LOOKUP_WIDTH in render/assets/land.rs), so the division and remainder by it are a shift and a mask, as
+// the atlas page walk's by the page size (atlas.wesl atlas_tile_texel).
+fn land_page_lookup_texel(index: u32) -> vec2<i32> {
+  let width = textureDimensions(land_page_lookup).x;
+  return vec2<i32>(i32(index & (width - 1u)), i32(index >> countTrailingZeros(width)));
+}
+
 // The role whose row holds a Classic texmap's edge colours (LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS in land.rs); on the EC
 // atlas, the bump's mean (ec_liquid.wesl LIQUID_LOOKUP_ROLE_BUMP_MEAN).
 const LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS: u32 = 7u;

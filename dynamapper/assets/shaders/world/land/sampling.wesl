@@ -29,7 +29,7 @@
 
 
 import package::shaders::world::common_bindings::{LandEffectsUniform};
-import package::shaders::world::land::land_bindings::{TileUniform, tex_small, tex_big, land_page_atlas, land_page_lookup, LAND_PAGE_LOOKUP_TILE_CAPACITY, LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, tex_small_sampler, scene, classic_land_art_atlas, classic_land_art_lookup, texture_variation, LAND_TEXTURE_VARIATION_MATERIAL_CAPACITY,
+import package::shaders::world::land::land_bindings::{TileUniform, tex_small, tex_big, land_page_atlas, land_page_lookup, land_page_lookup_texel, LAND_PAGE_LOOKUP_TILE_CAPACITY, LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, tex_small_sampler, scene, classic_land_art_atlas, classic_land_art_lookup, texture_variation, LAND_TEXTURE_VARIATION_MATERIAL_CAPACITY,
   LAND_LINEAR_FILTERING, LAND_TEXTURE_FILTER, LAND_TEXTURE_VARIATION, LAND_CC_TRANSITIONS};
 import package::shaders::world::pixel_art_filters::{pixel_art_uv_iq, pixel_art_uv_iq_grad};
 import package::shaders::world::client_filter::{client_filtered_rect_sampled, TEXTURE_FILTER_CLIENT_BILINEAR};
@@ -94,12 +94,7 @@ fn ec_world_uv(world_xz: vec2<f32>, tile: TileUniform) -> vec2<f32> {
 }
 
 fn ec_lookup_uv(payload: u32, role: u32) -> vec2<i32> {
-  let lookup_dims = textureDimensions(land_page_lookup);
-  let lookup_index = role * LAND_PAGE_LOOKUP_TILE_CAPACITY + payload;
-  return vec2<i32>(
-    i32(lookup_index % lookup_dims.x),
-    i32(lookup_index / lookup_dims.x),
-  );
+  return land_page_lookup_texel(role * LAND_PAGE_LOOKUP_TILE_CAPACITY + payload);
 }
 
 fn read_ec_lookup_slot(payload: u32, role: u32) -> LandLookupSlot {

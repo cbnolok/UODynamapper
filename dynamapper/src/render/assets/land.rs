@@ -101,7 +101,9 @@ impl<'a> SecondaryEnhancedLand<'a> {
     }
 }
 
+/// A power of two: the land shaders divide by it with shifts (land_bindings.wesl land_page_lookup_texel).
 const LAND_PAGE_LOOKUP_WIDTH: u32 = 256;
+const _: () = assert!(LAND_PAGE_LOOKUP_WIDTH.is_power_of_two(), "the land shaders shift by the page lookup's width");
 /// Lookup rows per role: a row per land id, then an area row per land id (`routing::LandRowMap`). Mirrored as
 /// `LAND_PAGE_LOOKUP_TILE_CAPACITY` in land/land_bindings.wesl and `LIQUID_LOOKUP_CAPACITY` in ec_liquid.wesl.
 const LAND_PAGE_LOOKUP_TILE_CAPACITY: u32 = routing::LAND_ROUTE_ROW_COUNT as u32;

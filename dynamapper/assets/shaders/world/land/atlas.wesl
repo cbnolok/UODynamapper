@@ -15,7 +15,7 @@
 //   R bit 15:     is_wet flag (tile has IsWet in tiledata.mul)
 // ============================================================================
 
-import package::shaders::world::land::land_bindings::{TileUniform, AtlasParams, ATLAS, tile_meta_atlas, land_page_lookup, CHUNK_TILE_NUM_DIM,
+import package::shaders::world::land::land_bindings::{TileUniform, AtlasParams, ATLAS, tile_meta_atlas, land_page_lookup, land_page_lookup_texel, CHUNK_TILE_NUM_DIM,
   LAND_PAGE_LOOKUP_TILE_CAPACITY, LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS, LAND_PAGE_LOOKUP_PAGE_INDEX_MASK,
   LAND_PAGE_LOOKUP_FLAG_BUMP_ENVIRONMENT, TERRAIN_FLAG_BUMP_ENVIRONMENT};
 import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
@@ -105,12 +105,7 @@ fn atlas_read_meta(world_x: i32, world_z: i32) -> TileUniform {
     tile = TileUniform(tile_height, tex_size, texture_payload, 0u, vec2<u32>(0u), vec2<u32>(0u), is_wet, terrain_flags,
       texture_payload, 0.0);
     if (tex_size == 2u || tex_size == 4u) {
-      let lookup_dims = textureDimensions(land_page_lookup);
-      let lookup_uv = vec2<i32>(
-        i32(texture_payload % lookup_dims.x),
-        i32(texture_payload / lookup_dims.x),
-      );
-      let slot = textureLoad(land_page_lookup, lookup_uv, 0);
+      let slot = textureLoad(land_page_lookup, land_page_lookup_texel(texture_payload), 0);
       let page_index = slot.x & LAND_PAGE_LOOKUP_PAGE_INDEX_MASK;
       let stretch_q8 = slot.x >> 16u;
       let texture_stretch = f32(stretch_q8) / 256.0;
@@ -145,9 +140,8 @@ fn atlas_read_meta(world_x: i32, world_z: i32) -> TileUniform {
 // unpack4x8unorm: low u, high u, low v, high v (land.rs `cc_texmap_edge_colors`). Zero for any other payload.
 fn atlas_read_cc_edge_colors(payload: u32) -> vec4<u32> {
   if (payload >= LAND_PAGE_LOOKUP_TILE_CAPACITY) { return vec4<u32>(0u); }
-  let lookup_dims = textureDimensions(land_page_lookup);
   let index = LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS * LAND_PAGE_LOOKUP_TILE_CAPACITY + payload;
-  return textureLoad(land_page_lookup, vec2<i32>(i32(index % lookup_dims.x), i32(index / lookup_dims.x)), 0);
+  return textureLoad(land_page_lookup, land_page_lookup_texel(index), 0);
 }
 
 // Convenience wrapper: just return the world-space Y height for a tile.

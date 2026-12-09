@@ -3,7 +3,7 @@
 // ownership cells. Keep every distinct material there and the chunk's base;
 // this bound does not truncate the chunk's (up to 49) original material passes.
 import package::shaders::world::land::land_bindings::{
-    TileUniform, land_page_lookup, LAND_PAGE_LOOKUP_TILE_CAPACITY, ec_terrain_bases, ec_terrain_stacks,
+    TileUniform, land_page_lookup, land_page_lookup_texel, LAND_PAGE_LOOKUP_TILE_CAPACITY, ec_terrain_bases, ec_terrain_stacks,
     LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, LAND_PAGE_LOOKUP_FLAG_BUMP_ENVIRONMENT, TERRAIN_FLAG_BUMP_ENVIRONMENT,
 };
 import package::shaders::world::land::atlas::atlas_read_meta;
@@ -22,7 +22,7 @@ fn ec_coverage_params(payload: u32) -> vec4<u32> {
     let dims = textureDimensions(land_page_lookup);
     // Classic lookups have no EC coverage records.
     if (payload >= LAND_PAGE_LOOKUP_TILE_CAPACITY || index >= dims.x * dims.y) { return vec4<u32>(0u); }
-    return textureLoad(land_page_lookup, vec2<i32>(i32(index % dims.x), i32(index / dims.x)), 0);
+    return textureLoad(land_page_lookup, land_page_lookup_texel(index), 0);
 }
 
 fn ec_material_at(cell: vec2<i32>) -> u32 {
@@ -38,8 +38,7 @@ fn ec_pack_layer(payload: u32, params: vec4<u32>) -> vec4<u32> {
 }
 
 fn ec_layer_tile(layer: vec4<u32>, height: f32) -> TileUniform {
-    let dims = textureDimensions(land_page_lookup);
-    let slot = textureLoad(land_page_lookup, vec2<i32>(i32(layer.z % dims.x), i32(layer.z / dims.x)), 0);
+    let slot = textureLoad(land_page_lookup, land_page_lookup_texel(layer.z), 0);
     let extent = vec2<u32>(slot.w & 65535u, slot.w >> 16u);
     let flags = layer.w >> 16u;
     let wet = u32((flags & 7u) == 2u);
