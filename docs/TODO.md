@@ -212,6 +212,16 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   neighbours (`ec_transition_boundary_weight`, `blend_ec_terrain_transitions`) and the uncached stack's 16 cells
   (coverage.wesl), all through `atlas_read_meta`, which would take the texel in a split like `atlas_texel_z`;
   `land_cell_is_flat`'s three; and the seam search's (`parked/land-seam-read-reuse`).
+- GPU, the EC land between zooms 7 and 20: the terrain stack cache holds 128 chunks (`coverage/cache/runtime.rs`
+  `MAX_SLOTS`, 76 MB of VRAM), all a 1920 x 1080 view shows out to zoom 7, and beyond zoom 20 the land draws one
+  material a tile. In between, the chunks farther from the centre rebuild their stacks in the shader: at zoom 12
+  (Britain, Enhanced, 1900 x 1000, 2026-12-09) 33 % of the frame's pixels miss, and the misses take 9.6 of its 18.9 ms
+  of GPU (the `missmark` probe of [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#far-zoom); 8.6 of the
+  land's 14.1 ms with the statics off). About 380 slots (225 MB) would hold zoom 12's chunks, at that VRAM and the
+  CPU's bakes of the chunks a moving view brings in (`BAKES_PER_FRAME`); the one-material level of detail from a
+  nearer zoom than 20 changes the image. With the statics off the land takes 5.5, 8.4, 14.1 and 14.6 ms for the same
+  1.9 M pixels at zooms 1, 4.9, 12 and 25 in Enhanced (21.4 and 21.0 at 12 and 25 in UOD-Painterly); what zoom 25's
+  costs, with no stack built, is not measured.
 - The ground statics' sea (art/ground.wesl) projects GROUND_ART_Y_BIAS above its height (static_placement.rs, a
   comment from rasterized depth; its depth is now its cell's): where its edge lies on the land's, over a seabed, the
   seabed's sand shows in a line a pixel wide along it, in the open sea at every zoom (1670,2047 at
