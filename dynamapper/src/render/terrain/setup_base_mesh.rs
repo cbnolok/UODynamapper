@@ -98,21 +98,19 @@ fn grid_mesh(positions: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, indices: Vec<u32>, st
 /// This startup system generates shared terrain meshes for multiple LODs and scales.
 pub fn setup_land_mesh(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     log_system_add_startup::<super::DrawLandChunkMeshPlugin>(StartupSystems::SetupSceneStage1, fname!());
-    // Standard 32×32 tile meshes at three vertex-density LODs:
+    // Standard 32×32 tile meshes at two vertex-density LODs (draw_mesh.rs `lod_from_zoom`):
     let high = meshes.add(build_chunk_mesh(32, 1));   // 1089 verts (zoom < 4)
-    let medium = meshes.add(build_chunk_mesh(32, 2)); // 289 verts  (zoom 4–10)
-    let low = meshes.add(build_chunk_mesh(32, 4));    // 81 verts   (zoom 10+ fallback)
-    // Wide meshes for reduced entity count at high zoom:
-    let wide16 = meshes.add(build_chunk_mesh(64, 2)); // 1089 verts, covers 64×64 tiles (zoom 10–25)
-    let wide32 = meshes.add(build_chunk_mesh(128, 4)); // 1089 verts, covers 128×128 tiles (zoom 25–50)
-    let wide64 = meshes.add(build_chunk_mesh(256, 8)); // 1089 verts, covers 256×256 tiles (zoom ≥50)
-    let wide128 = meshes.add(build_chunk_mesh(512, 16)); // 1089 verts, covers 512×512 tiles (extreme zoom-out)
-    let wide256 = meshes.add(build_chunk_mesh(1024, 32)); // 1089 verts, covers 1024×1024 tiles (maximum zoom-out)
+    let medium = meshes.add(build_chunk_mesh(32, 2)); // 289 verts  (zoom 4–5, until the wide meshes)
+    // Wide meshes for reduced entity count at high zoom (draw_mesh.rs `scale_from_zoom`):
+    let wide16 = meshes.add(build_chunk_mesh(64, 2)); // 1089 verts, covers 64×64 tiles (zoom 5–10)
+    let wide32 = meshes.add(build_chunk_mesh(128, 4)); // 1089 verts, covers 128×128 tiles (zoom 10–20)
+    let wide64 = meshes.add(build_chunk_mesh(256, 8)); // 1089 verts, covers 256×256 tiles (zoom 20–35)
+    let wide128 = meshes.add(build_chunk_mesh(512, 16)); // 1089 verts, covers 512×512 tiles (zoom 35–50)
+    let wide256 = meshes.add(build_chunk_mesh(1024, 32)); // 1089 verts, covers 1024×1024 tiles (zoom ≥ 50)
 
     commands.insert_resource(LandMeshHandles {
         high,
         medium,
-        low,
         wide16,
         wide32,
         wide64,

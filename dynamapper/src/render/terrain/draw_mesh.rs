@@ -48,16 +48,18 @@ use crate::{
 // The terrain renderer uses a two-level dispatch for choosing the mesh
 // assigned to each chunk entity:
 //
-//   1. **Chunk Scale** (`scale_from_zoom` → `mesh_for_scale`):  At higher zoom
-//      levels, multiple 8×8 base blocks are merged into a single "super-chunk"
-//      entity (16×16, 32×32, ... up to 256×256 tiles).  Each wide mesh keeps a
-//      constant 81 vertices but increases the step between samples so the mesh
-//      covers a larger world area.  This is the *primary* mechanism for
-//      reducing draw-call and entity pressure as the camera zooms out.
+//   1. **Chunk Scale** (`scale_from_zoom` → `mesh_for_scale`):  From zoom 5,
+//      several 32×32-tile chunks are merged into a single "super-chunk"
+//      entity (64×64, 128×128, ... up to 1024×1024 tiles).  Each wide mesh keeps
+//      the same 33×33 grid (1089 vertices) but increases the step between
+//      samples so the mesh covers a larger world area.  This is the *primary*
+//      mechanism for reducing draw-call and entity pressure as the camera zooms out.
 //
 //   2. **LOD within Scale=1** (`lod_from_zoom` → `mesh_for_lod`):  When scale
-//      is 1 (zoom < 10), the standard 8×8-tile chunk can use three detail
-//      levels: High (81 verts), Medium (25 verts), Low (9 verts).
+//      is 1 (zoom < 5), the standard 32×32-tile chunk uses one of two detail
+//      levels: High (step 1, 1089 verts) below zoom 4, Medium (step 2, 289 verts)
+//      from zoom 4. A third, Low (step 4 from zoom 10), was removed on 2026-12-09:
+//      scale 1 ends at zoom 5, so no chunk ever drew it.
 //      `sys_update_existing_chunk_mesh_lod` live-swaps the `Mesh3d` handle on
 //      every existing entity whose handle is not the zoom's LOD — no geometry
 //      rebuild, just a handle reassignment.  It runs before the frame's new
@@ -67,21 +69,15 @@ use crate::{
 // Analysis:
 //
 //   For real-time interactive rendering, the LOD variation at scale=1 saves
-//   negligible GPU work (at most ~7 200 VS invocations across ~100 chunks),
-//   since modern GPUs process millions of vertices per millisecond.
+//   negligible GPU work, since modern GPUs process millions of vertices per
+//   millisecond: the land's cost is its pixels.
 //
-//   However, the LOD system becomes meaningful for **offline / export
-//   rendering**: when rasterising the full 7 000 × 4 000 tile map at 1:1 or
-//   1:10 zoom to an image file, the renderer must produce geometry for the
-//   entire world at the chosen detail level.  In that scenario:
-//     - 1:1 export at scale=1 → ~437 500 chunks × 81 verts = 35 M vertices.
-//       Dropping to Medium (25 verts) or Low (9 verts) reduces this to
-//       ~11 M or ~4 M, which can matter for the offline capture pipeline
-//       even if the GPU could handle 35 M.
-//     - The pre-built mesh assets cost trivial VRAM (8 meshes, ≤ 81 verts
-//       each ≈ a few KB total), so the complexity cost is purely code-side.
+//   Offline exports choose their chunk scale from the zoom as the view does
+//   (scene.rs), so a far export draws wide chunks too.  The pre-built mesh
+//   assets cost trivial VRAM (7 meshes, ≤ 1089 verts each), so the complexity
+//   cost is purely code-side.
 //
-//   Wide meshes (scale ≥ 2) are always 81 verts because at those zoom levels
+//   Wide meshes (scale ≥ 2) are always 1089 verts because at those zoom levels
 //   the world area already guarantees low screen-space density.  LOD swaps
 //   only fire at scale=1 and only reassign the chunks whose handle differs
 //   (after a zoom boundary crossing of `lod_from_zoom`, or a chunk built from
@@ -91,18 +87,19 @@ use crate::{
 
 #[derive(Resource, Clone)]
 pub struct LandMeshHandles {
+    /// 32×32 tile mesh (step=1, 1089 verts) for zoom < 4.
     pub high: Handle<Mesh>,
+    /// 32×32 tile mesh (step=2, 289 verts) for zoom 4–5.
     pub medium: Handle<Mesh>,
-    pub low: Handle<Mesh>,
-    /// 16×16 tile mesh (step=2, 81 verts) for zoom 10–25.
+    /// 64×64 tile mesh (step=2, 1089 verts), scale 2, for zoom 5–10.
     pub wide16: Handle<Mesh>,
-    /// 32×32 tile mesh (step=4, 81 verts) for zoom 25–50.
+    /// 128×128 tile mesh (step=4, 1089 verts), scale 4, for zoom 10–20.
     pub wide32: Handle<Mesh>,
-    /// 64×64 tile mesh (step=8, 81 verts) for zoom ≥50.
+    /// 256×256 tile mesh (step=8, 1089 verts), scale 8, for zoom 20–35.
     pub wide64: Handle<Mesh>,
-    /// 128×128 tile mesh (step=16, 81 verts) for extreme zoom-out.
+    /// 512×512 tile mesh (step=16, 1089 verts), scale 16, for zoom 35–50.
     pub wide128: Handle<Mesh>,
-    /// 256×256 tile mesh (step=32, 81 verts) for maximum zoom-out.
+    /// 1024×1024 tile mesh (step=32, 1089 verts), scale 32, for zoom ≥ 50.
     pub wide256: Handle<Mesh>,
 }
 
@@ -111,14 +108,13 @@ pub enum LandMeshLod {
     #[default]
     High,
     Medium,
-    Low,
 }
 
 impl LandMeshHandles {
     /// The actual assigned mesh decides cursor topology, including delayed LOD
     /// swaps. Keep these dimensions paired with setup_base_mesh::setup_land_mesh.
     pub(crate) fn grid(&self, mesh: &Mesh3d) -> Option<(u32, u32)> {
-        [(&self.high, 32, 1), (&self.medium, 32, 2), (&self.low, 32, 4),
+        [(&self.high, 32, 1), (&self.medium, 32, 2),
             (&self.wide16, 64, 2), (&self.wide32, 128, 4), (&self.wide64, 256, 8),
             (&self.wide128, 512, 16), (&self.wide256, 1024, 32)]
             .into_iter().find(|(handle, _, _)| handle.id() == mesh.0.id()).map(|(_, span, step)| (span, step))
@@ -129,29 +125,28 @@ impl LandMeshHandles {
 /// At higher zoom (more zoomed out), fewer vertices are needed because each
 /// chunk covers fewer screen pixels.
 ///
-/// Only effective at scale=1 (zoom < 10).  For real-time interactive use the
-/// vertex savings are negligible, but the distinction matters for offline
-/// full-map exports where the entire 7k×4k world is rasterised at once.
+/// Only effective at scale=1 (zoom < 5, `scale_from_zoom`).  For real-time
+/// interactive use the vertex savings are negligible.
 fn lod_from_zoom(zoom: f32) -> LandMeshLod {
-    if zoom >= 10.0 {
-        LandMeshLod::Low // 9 verts, step=4  — chunks are tiny on screen
-    } else if zoom >= 4.0 {
-        LandMeshLod::Medium // 25 verts, step=2
+    if zoom >= MEDIUM_LOD_MIN_ZOOM {
+        LandMeshLod::Medium // 289 verts, step=2
     } else {
-        LandMeshLod::High // 81 verts, step=1  — full detail up close
+        LandMeshLod::High // 1089 verts, step=1  — full detail up close
     }
 }
+
+/// The zoom from which a scale-1 chunk draws the Medium LOD (`lod_from_zoom`).
+const MEDIUM_LOD_MIN_ZOOM: f32 = 4.0;
 
 fn mesh_for_lod(handles: &LandMeshHandles, lod: LandMeshLod) -> Handle<Mesh> {
     match lod {
         LandMeshLod::High => handles.high.clone(),
         LandMeshLod::Medium => handles.medium.clone(),
-        LandMeshLod::Low => handles.low.clone(),
     }
 }
 
-/// Active chunk scale: how many base 8×8 blocks each entity covers per dimension.
-/// 1 = standard (8×8 tiles), 2 = wide (16×16), 4 = extra-wide (32×32), 8 = ultra (64×64).
+/// Active chunk scale: how many 32×32-tile chunks each entity covers per dimension.
+/// 1 = standard (32×32 tiles), 2 = wide (64×64), 4 = extra-wide (128×128), 8 = ultra (256×256), up to 32 (1024×1024).
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChunkScale(pub u32);
 impl Default for ChunkScale {
@@ -161,12 +156,12 @@ impl Default for ChunkScale {
 }
 
 /// Choose chunk scale from zoom level.  Higher zoom → larger chunks → fewer entities.
-///  - zoom <  10 → scale 1  (standard 8×8,   entity count ×1)
-///  - zoom 10–25 → scale 2  (wide 16×16,     entity count ÷4)
-///  - zoom 25–50 → scale 4  (extra-wide 32×32, entity count ÷16)
-///  - zoom 50–64 → scale 8  (ultra 64×64,    entity count ÷64)
-///  - zoom 64–80 → scale 16 (huge 128×128,   entity count ÷256)
-///  - zoom ≥ 80  → scale 32 (massive 256×256, entity count ÷1024)
+///  - zoom <  5  → scale 1  (standard 32×32,     entity count ×1)
+///  - zoom 5–10  → scale 2  (wide 64×64,         entity count ÷4)
+///  - zoom 10–20 → scale 4  (extra-wide 128×128, entity count ÷16)
+///  - zoom 20–35 → scale 8  (ultra 256×256,      entity count ÷64)
+///  - zoom 35–50 → scale 16 (huge 512×512,       entity count ÷256)
+///  - zoom ≥ 50  → scale 32 (massive 1024×1024,  entity count ÷1024)
 pub fn scale_from_zoom(zoom: f32) -> u32 {
     if zoom >= 50.0 {
         32
@@ -185,7 +180,7 @@ pub fn scale_from_zoom(zoom: f32) -> u32 {
 
 /// Select the correct mesh handle for a given chunk scale and LOD.
 ///
-/// Top-level dispatch: wide meshes for scale ≥ 2 (fixed 81 verts covering a
+/// Top-level dispatch: wide meshes for scale ≥ 2 (the same 1089 verts covering a
 /// larger world area), or LOD-variable meshes for scale=1.  See the block
 /// comment above `LandMeshHandles` for the full design rationale.
 fn mesh_for_scale(handles: &LandMeshHandles, scale: u32, lod: LandMeshLod) -> Handle<Mesh> {
@@ -1274,12 +1269,12 @@ mod tests {
         const WIDE_SCALE: u32 = 2;
         let mut meshes = Assets::<Mesh>::default();
         let mut mesh = || meshes.add(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD));
-        let handles = LandMeshHandles { high: mesh(), medium: mesh(), low: mesh(), wide16: mesh(), wide32: mesh(),
+        let handles = LandMeshHandles { high: mesh(), medium: mesh(), wide16: mesh(), wide32: mesh(),
             wide64: mesh(), wide128: mesh(), wide256: mesh() };
-        let lods = [LandMeshLod::High, LandMeshLod::Medium, LandMeshLod::Low];
+        let lods = [LandMeshLod::High, LandMeshLod::Medium];
         let chunk = |scale| LCMesh { parent_map_id: 0, gx: 0, gy: 0, scale, last_blocks_loaded_version: None };
         // Each LOD's zoom at the time of writing; the expected mesh follows lod_from_zoom whatever its thresholds.
-        for zoom in [1.0, 4.0, 10.0] {
+        for zoom in [1.0, 4.0] {
             let lod = lod_from_zoom(zoom);
             let mut world = World::new();
             world.insert_resource(RenderZoom(zoom));

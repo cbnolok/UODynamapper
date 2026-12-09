@@ -93,7 +93,7 @@ fn terrain_cursor_mesh_grids_match_all_generated_mesh_dimensions() {
     app.update();
     let handles = app.world().resource::<LandMeshHandles>();
     let meshes = app.world().resource::<Assets<Mesh>>();
-    for handle in [&handles.high, &handles.medium, &handles.low, &handles.wide16, &handles.wide32,
+    for handle in [&handles.high, &handles.medium, &handles.wide16, &handles.wide32,
         &handles.wide64, &handles.wide128, &handles.wide256] {
         let (span, step) = handles.grid(&Mesh3d(handle.clone())).unwrap();
         let mesh = meshes.get(handle).unwrap();
