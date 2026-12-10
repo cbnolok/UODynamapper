@@ -1,6 +1,7 @@
 // UOWaterShader's optional fourth stage uses the item's own material parameters.
 // It is composed over the lit liquid, before the frame's color processing.
-import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_sample, ec_liquid_texture_uv, ec_liquid_world_uv};
+import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_sample, ec_liquid_texture_uv, ec_liquid_world_uv,
+    ec_lookup_record};
 
 const SHORELINE_FILTER_ZOOM: f32 = 20.0;
 const SHORELINE_FILTER_TAPS_PER_AXIS: u32 = 4u;
@@ -9,11 +10,10 @@ fn apply_ec_item_liquid(current: vec4<f32>, atlas: texture_2d_array<f32>,
                         lookup: texture_2d<u32>, liquid_sampler: sampler, item: u32,
                         local_uv: vec2<f32>, world_xz: vec2<f32>, time: f32,
                         animate: bool, linear: bool, footprint: vec2<f32>) -> vec4<f32> {
-    let dims = textureDimensions(lookup);
     let index = item * 2u;
-    let source = textureLoad(lookup, vec2<i32>(i32(index % dims.x), i32(index / dims.x)), 0);
+    let source = ec_lookup_record(lookup, index);
     if (source.x == 0u) { return current; }
-    let params = textureLoad(lookup, vec2<i32>(i32((index + 1u) % dims.x), i32((index + 1u) / dims.x)), 0);
+    let params = ec_lookup_record(lookup, index + 1u);
     let repetition = bitcast<f32>(params.x);
     let velocity = bitcast<vec2<f32>>(params.yz);
     // The original mesh stores local V as 1-v before the mode-2 transform

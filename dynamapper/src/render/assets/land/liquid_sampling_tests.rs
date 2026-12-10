@@ -41,6 +41,10 @@ struct ProjectionView {
             include_str!("../../../../assets/shaders/world/texture_data.wesl"),
             "shaders/world/texture_data.wesl",
         ));
+        shaders.set_shader(shader_id(20), Shader::from_wesl(
+            include_str!("../../../../assets/shaders/world/client_filter.wesl"),
+            "shaders/world/client_filter.wesl",
+        ));
         shaders.set_shader(shader_id(2), Shader::from_wesl(
             include_str!("../../../../assets/shaders/world/ec_liquid.wesl"),
             "shaders/world/ec_liquid.wesl",
@@ -368,8 +372,11 @@ fn main() {
         let view = atlas.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
         });
+        // The lookups are a power of two wide, as the shaders address them (ec_liquid.wesl `ec_lookup_record`).
+        const SURFACE_LOOKUP_WIDTH: u32 = 128;
+        const ITEM_LOOKUP_WIDTH: u32 = 8;
         let lookup = device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width: 87, height: 1, depth_or_array_layers: 1 },
+            label: None, size: wgpu::Extent3d { width: SURFACE_LOOKUP_WIDTH, height: 1, depth_or_array_layers: 1 },
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
@@ -390,21 +397,23 @@ fn main() {
                 [0; 4],
             ]);
         }
+        records.resize(SURFACE_LOOKUP_WIDTH as usize, [0; 4]);
         queue.write_texture(lookup.as_image_copy(), bytemuck::cast_slice(&records), wgpu::TexelCopyBufferLayout {
-            offset: 0, bytes_per_row: Some(87 * 16), rows_per_image: Some(1),
+            offset: 0, bytes_per_row: Some(SURFACE_LOOKUP_WIDTH * 16), rows_per_image: Some(1),
         }, lookup.size());
         let lookup_view = lookup.create_view(&wgpu::TextureViewDescriptor::default());
         let item_lookup = device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width: 6, height: 1, depth_or_array_layers: 1 },
+            label: None, size: wgpu::Extent3d { width: ITEM_LOOKUP_WIDTH, height: 1, depth_or_array_layers: 1 },
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let params = [1.0f32.to_bits(), 0, 0, 0];
-        let records = [[2u32, 2, 2, 1], params, [2, 2, 2, 2], params, [2, 2, 2, 0], params];
+        let mut records = vec![[2u32, 2, 2, 1], params, [2, 2, 2, 2], params, [2, 2, 2, 0], params];
+        records.resize(ITEM_LOOKUP_WIDTH as usize, [0; 4]);
         queue.write_texture(item_lookup.as_image_copy(), bytemuck::cast_slice(&records), wgpu::TexelCopyBufferLayout {
-            offset: 0, bytes_per_row: Some(6 * 16), rows_per_image: Some(1),
+            offset: 0, bytes_per_row: Some(ITEM_LOOKUP_WIDTH * 16), rows_per_image: Some(1),
         }, item_lookup.size());
         let item_view = item_lookup.create_view(&wgpu::TextureViewDescriptor::default());
         let result_size = 118 * 16;
@@ -640,6 +649,10 @@ fn liquid_bump_mean_matches_the_shader_taps_gpu() {
         shaders.set_shader(shader_id(2), Shader::from_wesl(
             include_str!("../../../../assets/shaders/world/ec_liquid.wesl"),
             "shaders/world/ec_liquid.wesl",
+        ));
+        shaders.set_shader(shader_id(3), Shader::from_wesl(
+            include_str!("../../../../assets/shaders/world/client_filter.wesl"),
+            "shaders/world/client_filter.wesl",
         ));
         shaders.set_shader(shader_id(0), Shader::from_wesl(r#"
 import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_load, ec_liquid_bump_mean};

@@ -1,14 +1,14 @@
 // UOStaticTerrainShader binds sources 1,2,0,3: keep source1 RGB in TEMP,
 // select source2 alpha, blend source0 RGB against TEMP, then source3 coverage.
-import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_sample, ec_liquid_texture_uv, ec_liquid_world_uv};
+import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_sample, ec_liquid_texture_uv, ec_liquid_world_uv,
+    ec_lookup_record};
 
 import package::shaders::world::texture_data::{texture_data_rgb, texture_color_rgb};
 
 const ITEM_SURFACE_WATER: u32 = 16u;
 
 fn ec_item_surface_record(lookup: texture_2d<u32>, index: u32) -> vec4<u32> {
-    let width = textureDimensions(lookup).x;
-    return textureLoad(lookup, vec2<i32>(i32(index % width), i32(index / width)), 0);
+    return ec_lookup_record(lookup, index);
 }
 
 fn ec_item_surface_source(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>,

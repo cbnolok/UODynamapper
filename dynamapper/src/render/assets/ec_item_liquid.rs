@@ -6,6 +6,7 @@ use udd_assets::tilemeta::{EcMaterialPhysicalPackage, TileMetaItemTextureRef, Ti
 use uocf::enhanced::tileart::ArtMaterial;
 
 const LOOKUP_WIDTH: u32 = 256;
+const _: () = assert!(LOOKUP_WIDTH.is_power_of_two(), "the shaders shift by the lookup's width (ec_liquid.wesl `ec_lookup_record`)");
 /// Graphics per item source; the Kingdom Reborn items follow the Enhanced ones (`ec_item_surface::KR_ITEM_RECORD_BASE`).
 const ITEM_CAPACITY: u32 = 65_536;
 const ITEM_RECORD_COUNT: u32 = ITEM_CAPACITY * super::ec_item_surface::ITEM_SOURCE_COUNT as u32;

@@ -15,6 +15,7 @@ pub(crate) const KR_ITEM_RECORD_BASE: u32 = ITEM_CAPACITY as u32;
 /// The item headers of the lookup, one per graphic of each source; the descriptors follow them.
 const ITEM_HEADER_COUNT: usize = ITEM_CAPACITY * ITEM_SOURCE_COUNT;
 const LOOKUP_WIDTH: usize = 256;
+const _: () = assert!(LOOKUP_WIDTH.is_power_of_two(), "the shaders shift by the lookup's width (ec_liquid.wesl `ec_lookup_record`)");
 /// Item position of the static terrain shader's fourth map (coverage alpha).
 const FOURTH_SOURCE_POSITION: u8 = 3;
 mod hue_mask;

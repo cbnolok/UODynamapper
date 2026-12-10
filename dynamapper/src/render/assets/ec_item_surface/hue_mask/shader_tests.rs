@@ -20,6 +20,7 @@ fn original_hue_uses_encoded_red_mask_alpha_and_native_block_seams() {
             ("shaders/world/art/hue.wesl", include_str!("../../../../../assets/shaders/world/art/hue.wesl")),
             ("shaders/world/ec_item_surface.wesl", include_str!("../../../../../assets/shaders/world/ec_item_surface.wesl")),
             ("shaders/world/ec_liquid.wesl", include_str!("../../../../../assets/shaders/world/ec_liquid.wesl")),
+            ("shaders/world/client_filter.wesl", include_str!("../../../../../assets/shaders/world/client_filter.wesl")),
             ("shaders/world/texture_data.wesl", include_str!("../../../../../assets/shaders/world/texture_data.wesl")),
         ].into_iter().enumerate() {
             shaders.set_shader(id(index as u128 + 1), Shader::from_wesl(source, path));
@@ -79,10 +80,12 @@ fn main() {
         queue.write_texture(palette.as_image_copy(), &hues, wgpu::TexelCopyBufferLayout {
             offset: 0, bytes_per_row: Some(1024 * 4), rows_per_image: Some(1024),
         }, palette.size());
-        let lookup = texture(3, 1, 1, wgpu::TextureFormat::Rgba32Uint);
-        let records = [[0u32; 4], [0, 0, 0, 256 | (2 << 16)], [1, 0, 0, 44 | (2 << 16)]];
+        // A power of two wide, as the shaders address it (ec_liquid.wesl `ec_lookup_record`).
+        const TEST_LOOKUP_WIDTH: u32 = 4;
+        let lookup = texture(TEST_LOOKUP_WIDTH, 1, 1, wgpu::TextureFormat::Rgba32Uint);
+        let records = [[0u32; 4], [0, 0, 0, 256 | (2 << 16)], [1, 0, 0, 44 | (2 << 16)], [0; 4]];
         queue.write_texture(lookup.as_image_copy(), bytemuck::cast_slice(&records), wgpu::TexelCopyBufferLayout {
-            offset: 0, bytes_per_row: Some(3 * 16), rows_per_image: Some(1),
+            offset: 0, bytes_per_row: Some(TEST_LOOKUP_WIDTH * 16), rows_per_image: Some(1),
         }, lookup.size());
         let view = masks.create_view(&wgpu::TextureViewDescriptor::default());
         let palette_view = palette.create_view(&wgpu::TextureViewDescriptor::default());

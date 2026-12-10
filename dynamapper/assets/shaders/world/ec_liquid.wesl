@@ -3,6 +3,7 @@
 // sampler so source selection, displacement, and color are owner-independent.
 
 import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
+import package::shaders::world::client_filter::{client_bilinear_rect, client_tap_texels};
 
 // The land page lookup's rows per role (LAND_PAGE_LOOKUP_TILE_CAPACITY in
 // land/land_bindings.wesl and render/assets/land.rs).
@@ -38,21 +39,28 @@ struct EcLiquidSlot {
     stretch: f32,
 }
 
+// The record at `index` of an EC lookup, its records laid row by row. Every lookup is a power of two wide (LOOKUP_WIDTH
+// in render/assets/ec_item_surface.rs and ec_item_liquid.rs, LAND_PAGE_LOOKUP_WIDTH in land.rs, 1 for a placeholder),
+// so a mask and a shift find its texel: an integer division costs dozens of instructions on GPUs without a divider.
+fn ec_lookup_record(lookup: texture_2d<u32>, index: u32) -> vec4<u32> {
+    let width = textureDimensions(lookup).x;
+    return textureLoad(lookup, vec2<i32>(i32(index & (width - 1u)), i32(index >> countTrailingZeros(width))), 0);
+}
+
 fn ec_liquid_slot(lookup: texture_2d<u32>, payload: u32, role: u32) -> EcLiquidSlot {
-    let dims = textureDimensions(lookup);
-    let index = role * LIQUID_LOOKUP_CAPACITY + payload;
-    let value = textureLoad(lookup, vec2<i32>(i32(index % dims.x), i32(index / dims.x)), 0);
+    let value = ec_lookup_record(lookup, role * LIQUID_LOOKUP_CAPACITY + payload);
     let extent = vec2<u32>(value.w & 0xffffu, value.w >> 16u);
     return EcLiquidSlot(all(extent > vec2<u32>(0u)), i32(value.x & LIQUID_LOOKUP_PAGE_INDEX_MASK), value.yz,
         extent, max(f32(value.x >> 16u) / 256.0, 0.01));
 }
 
+// The texel wraps with one integer remainder an axis (`client_tap_texels`).
 fn ec_liquid_load(atlas: texture_2d_array<f32>, slot: EcLiquidSlot,
                   texel: vec2<i32>, repeat: bool) -> vec4<f32> {
     let extent = vec2<i32>(slot.extent);
     var local = clamp(texel, vec2<i32>(0), extent - vec2<i32>(1));
     if (repeat) {
-        local = ((texel % extent) + extent) % extent;
+        local = client_tap_texels(texel, extent, true).first;
     }
     return textureLoad(atlas, vec2<i32>(slot.origin) + local, slot.layer, 0);
 }
@@ -72,14 +80,8 @@ fn ec_liquid_sample(atlas: texture_2d_array<f32>, linear_sampler: sampler, slot:
         let px = vec2<f32>(slot.origin) + clamp(local, vec2<f32>(0.5), vec2<f32>(slot.extent) - vec2<f32>(0.5));
         return textureSampleLevel(atlas, linear_sampler, px / vec2<f32>(textureDimensions(atlas)), slot.layer, 0.0);
     }
-    let footprint = local - vec2<f32>(0.5);
-    let first = vec2<i32>(floor(footprint));
-    let weight = fract(footprint);
-    let upper_left = ec_liquid_load(atlas, slot, first, repeat);
-    let upper_right = ec_liquid_load(atlas, slot, first + vec2<i32>(1, 0), repeat);
-    let lower_left = ec_liquid_load(atlas, slot, first + vec2<i32>(0, 1), repeat);
-    let lower_right = ec_liquid_load(atlas, slot, first + vec2<i32>(1, 1), repeat);
-    return mix(mix(upper_left, upper_right, weight.x), mix(lower_left, lower_right, weight.x), weight.y);
+    // Here the source repeats: its four texels wrap with one remainder an axis, the second from the first.
+    return client_bilinear_rect(atlas, slot.layer, vec2<i32>(slot.origin), vec2<i32>(slot.extent), local, true, false);
 }
 
 // The world units a screen pixel spans on the level water, from its world xz's screen derivatives `world_dx` and
@@ -108,8 +110,7 @@ fn ec_liquid_detail(slot: EcLiquidSlot, footprint: f32, stretch: f32) -> f32 {
 // f32 bits. It is made once a bump when its atlas is packed, from the 16 texels this shader once loaded at each pixel
 // (render/assets/land/liquid_bump_mean.rs).
 fn ec_liquid_bump_mean(lookup: texture_2d<u32>, index: u32) -> vec4<f32> {
-    let dims = textureDimensions(lookup);
-    return bitcast<vec4<f32>>(textureLoad(lookup, vec2<i32>(i32(index % dims.x), i32(index / dims.x)), 0));
+    return bitcast<vec4<f32>>(ec_lookup_record(lookup, index));
 }
 
 fn ec_liquid_reflection_uv(view_position: vec3<f32>) -> vec2<f32> {
@@ -151,9 +152,7 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
     let fallback = ec_liquid_slot(lookup, payload, 0u);
     let normal = ec_liquid_slot(lookup, payload, 3u);
     let animated = ec_liquid_slot(lookup, payload, 4u);
-    let lookup_dims = textureDimensions(lookup);
-    let params_index = 5u * LIQUID_LOOKUP_CAPACITY + payload;
-    let params = textureLoad(lookup, vec2<i32>(i32(params_index % lookup_dims.x), i32(params_index / lookup_dims.x)), 0);
+    let params = ec_lookup_record(lookup, 5u * LIQUID_LOOKUP_CAPACITY + payload);
     var surface = fallback;
     var uv = world_xz / fallback.stretch;
     // The calm water's (EC_LIQUID_DETAIL_FULL_TEXELS): the camera reflection's at its centre.
