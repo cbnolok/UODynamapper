@@ -1,4 +1,4 @@
-use super::draw_mesh::{ChunkScale, LandMeshHandles, LandMeshLod};
+use super::draw_mesh::{ChunkScale, LandMeshHandles};
 use bevy::{
     prelude::*,
     mesh::Indices,
@@ -117,7 +117,6 @@ pub fn setup_land_mesh(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>)
         wide128,
         wide256,
     });
-    commands.insert_resource(LandMeshLod::default());
     commands.insert_resource(ChunkScale::default());
 }
 

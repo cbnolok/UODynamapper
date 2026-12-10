@@ -486,9 +486,11 @@ impl Plugin for DrawLandChunkMeshPlugin {
                 (
                     sys_sync_land_upload_budget.before(SceneRenderLandSystems::RenderLandChunks),
                     // Before the chunk builds: a chunk built earlier in the frame gets its mesh only at the
-                    // commands' sync point, after this run, with the LOD this run is about to replace. It runs in
-                    // the frame the zoom changes: the zoom's writers (the wheel and keys in UpdateCamera, the control
-                    // socket's `set zoom` in MovementActions) run before the chunk sync (app.rs).
+                    // commands' sync point, after this run. The builds read the frame's zoom as this run does, so a
+                    // chunk built in the frame of a change takes the new LOD and one built before it is re-meshed
+                    // here. It runs in the frame the zoom changes: the zoom's writers (the wheel and keys in
+                    // UpdateCamera, the control socket's `set zoom` in MovementActions) run before the chunk sync
+                    // (app.rs).
                     draw_mesh::sys_update_existing_chunk_mesh_lod
                         .in_set(SceneRenderLandSystems::RenderLandChunks)
                         .after(SceneRenderLandSystems::SyncLandChunks)

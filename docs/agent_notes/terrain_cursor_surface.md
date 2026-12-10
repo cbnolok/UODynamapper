@@ -10,7 +10,8 @@ terrain-only query; visible static ownership remains the separate GPU query.
 The query uses only land chunk entities with an assigned mesh and current view
 visibility on the player's facet. `LandMeshHandles::grid` identifies the actual
 assigned handle, rather than predicting it from the current zoom. This matters
-because LOD swaps are throttled and wide meshes have different sample spacing.
+because a scale handoff keeps the chunks of the scale before for some frames
+and wide meshes have different sample spacing.
 The dimension table is tested against all eight meshes from `setup_land_mesh`.
 
 Triangles use the mesh's NW-SE diagonal. Positions read the CPU metadata atlas,

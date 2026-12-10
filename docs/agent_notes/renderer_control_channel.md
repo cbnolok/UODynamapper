@@ -187,7 +187,7 @@ in the render world), `switch_serial` and `frames_since_switch`.
 `status.terrain.pending_bakes` and `unbuilt_chunks` count land chunks still
 waiting for a texture bake or a mesh, `stale_mesh_chunks` those drawn with a
 mesh other than the view's (another chunk scale's, while a scale handoff runs,
-or another LOD's, until the LOD swap that runs four times a second), and
+or another LOD's, until the LOD swap of the frame the zoom changes in), and
 `chunk_sync_pending` whether the chunk sync still has spawns, despawns or a
 scale handoff queued; `status.terrain.cached_chunks` the chunks the EC terrain
 stack cache publishes, and `stack_cache` its texture's `layers` (16 MiB each),
@@ -204,8 +204,10 @@ pending bakes, no dirty uniforms and applied sources equal to the requested
 ones (art only while statics are drawn). Every view, switched or not, also
 waits for its land (`control.py land_settled`): no unbuilt or stale chunk and
 no chunk sync pending. Without it, a capture right after a zoom change could
-show chunks with the LOD of the views before, which the LOD swap replaces only
-at its next run (2026-12-08). The stable
+show the chunks of the scale before, which a scale handoff keeps for some
+frames, and the LOD of the views before, which the LOD swap replaced only at its
+next run, up to a quarter of a second later (2026-12-08; it runs in the frame of
+the zoom's change since 2026-12-10). The stable
 fingerprint also covers the static-light and light-sprite counts, the z-view
 and the switch serial. This is
 still not a GPU fence: discard the first capture after a switch and require two

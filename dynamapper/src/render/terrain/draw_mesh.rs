@@ -104,7 +104,7 @@ pub struct LandMeshHandles {
     pub wide256: Handle<Mesh>,
 }
 
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum LandMeshLod {
     #[default]
     High,
@@ -195,11 +195,17 @@ fn mesh_for_scale(handles: &LandMeshHandles, scale: u32, lod: LandMeshLod) -> Ha
     }
 }
 
+/// The mesh a land chunk of `scale` is built with at `zoom`: its scale's wide mesh, or at scale 1 the zoom's LOD, read
+/// from the zoom of the frame that builds it, never from a value kept since an earlier frame.
+fn chunk_mesh(handles: &LandMeshHandles, scale: u32, zoom: f32) -> Handle<Mesh> {
+    mesh_for_scale(handles, scale, lod_from_zoom(zoom))
+}
+
 /// The mesh every land chunk draws once the view at `zoom` has settled: the wide mesh of the zoom's chunk scale, or
 /// at scale 1 the zoom's LOD. A chunk with another mesh is left from the views before, until the scale handoff
 /// despawns it or the LOD swap re-meshes it.
 pub(crate) fn settled_land_mesh(handles: &LandMeshHandles, zoom: f32) -> AssetId<Mesh> {
-    mesh_for_scale(handles, scale_from_zoom(zoom), lod_from_zoom(zoom)).id()
+    chunk_mesh(handles, scale_from_zoom(zoom), zoom).id()
 }
 
 use crate::render::assets::tile_atlas::{
@@ -258,7 +264,8 @@ pub(super) fn lod_swap_due() -> impl SystemCondition<()> {
 pub fn sys_update_existing_chunk_mesh_lod(
     render_zoom: Res<crate::render::view::camera::RenderZoom>,
     land_mesh_handles_r: Res<LandMeshHandles>,
-    mut current_lod: ResMut<LandMeshLod>,
+    // The LOD of the last run, for the log only: every chunk is built and swapped from the zoom itself.
+    mut current_lod: Local<LandMeshLod>,
     mut chunk_mesh_q: Query<(&LCMesh, &mut Mesh3d)>,
 ) {
     let next_lod = lod_from_zoom(render_zoom.0);
@@ -358,7 +365,7 @@ pub fn sys_draw_spawned_land_chunks(
         Or<(Without<Mesh3d>, With<PendingTextureBake>)>,
     >,
     land_mesh_handles_r: Res<LandMeshHandles>,
-    current_lod: Res<LandMeshLod>,
+    render_zoom: Res<crate::render::view::camera::RenderZoom>,
     shared_land_material_r: Res<SharedLandMaterial>,
     mut frame_pacing: LandFramePacing,
     mut system_diagnostics: ResMut<crate::diagnostics::WorldmapSystemDiagnostics>,
@@ -1097,7 +1104,7 @@ pub fn sys_draw_spawned_land_chunks(
                             &mut commands,
                             chunk_data,
                             &land_mesh_handles_r,
-                            *current_lod,
+                            render_zoom.0,
                             &shared_land_material_r,
                             chunk_data.chunk_scale,
                         );
@@ -1147,12 +1154,11 @@ fn draw_land_chunk(
     commands: &mut Commands,
     chunk_data_ref: &LandChunkConstructionData,
     land_mesh_handles_r: &Res<LandMeshHandles>,
-    current_lod: LandMeshLod,
+    zoom: f32,
     shared_land_material_r: &Res<SharedLandMaterial>,
     chunk_scale: u32,
 ) {
-    let chunk_mesh_handle: Handle<Mesh> =
-        mesh_for_scale(land_mesh_handles_r, chunk_scale, current_lod);
+    let chunk_mesh_handle: Handle<Mesh> = chunk_mesh(land_mesh_handles_r, chunk_scale, zoom);
     let chunk_material_handle: Handle<LandCustomMeshMaterial> = shared_land_material_r.0.clone();
 
     // Compute chunk origin (in tile units) for the transform.
@@ -1267,11 +1273,11 @@ mod tests {
         assert_eq!((targets[0].chunk_origin_chunk_units_x, targets[0].chunk_origin_chunk_units_z), (3, 6));
     }
 
-    /// A run of the LOD swap leaves every scale-1 chunk with the zoom's LOD even when the LOD resource already holds
-    /// it: chunks built from an older LOD (in the frame of a change, or while a wide scale was in force) kept it
-    /// until the next change, so a capture's land depended on the views before it (2026-12-08). Wide chunks keep
-    /// their scale's mesh. The chunk scale in force does not matter: at a zoom of a wide scale, a scale-1 chunk kept
-    /// through the handoff takes the zoom's LOD too.
+    /// A run of the LOD swap leaves every scale-1 chunk with the zoom's LOD even when its last run had the same LOD:
+    /// chunks built from an older LOD (in the frame of a change, or while a wide scale was in force) kept it until the
+    /// next change, so a capture's land depended on the views before it (2026-12-08). Wide chunks keep their scale's
+    /// mesh. The chunk scale in force does not matter: at a zoom of a wide scale, a scale-1 chunk kept through the
+    /// handoff takes the zoom's LOD too. A chunk built at the zoom takes the same mesh as the swapped ones.
     #[test]
     fn the_lod_swap_gives_every_scale_one_chunk_the_zooms_lod() {
         use crate::render::view::camera::RenderZoom;
@@ -1290,7 +1296,6 @@ mod tests {
             let lod = lod_from_zoom(zoom);
             let mut world = World::new();
             world.insert_resource(RenderZoom(zoom));
-            world.insert_resource(lod);
             let chunks: Vec<Entity> = lods.iter()
                 .map(|&built| world.spawn((chunk(1), Mesh3d(mesh_for_lod(&handles, built)))).id())
                 .collect();
@@ -1303,7 +1308,14 @@ mod tests {
                 assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, want, "zoom {zoom}");
             }
             assert_eq!(world.get::<Mesh3d>(wide).unwrap().0, wide_mesh, "zoom {zoom}");
-            assert_eq!(*world.resource::<LandMeshLod>(), lod);
+            world.insert_resource(SharedLandMaterial(Handle::default()));
+            let built = world.spawn(chunk(1)).id();
+            let data = LandChunkConstructionData { entity: Some(built), chunk_origin_chunk_units_x: 0,
+                chunk_origin_chunk_units_z: 0, chunk_scale: 1, has_mesh: false };
+            world.run_system_once(move |mut commands: Commands, handles: Res<LandMeshHandles>,
+                material: Res<SharedLandMaterial>| draw_land_chunk(&mut commands, &data, &handles, zoom, &material, 1))
+                .unwrap();
+            assert_eq!(world.get::<Mesh3d>(built).unwrap().0, want, "zoom {zoom}");
         }
     }
 

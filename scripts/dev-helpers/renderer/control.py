@@ -31,8 +31,9 @@ def switch_settled(status):
 
 def land_settled(status):
     """Whether the land draws the view's chunks alone, each with the view's mesh: none waits for its mesh, none of
-    another chunk scale or LOD stands (a scale handoff, or the LOD swap that runs four times a second) and the chunk
-    sync has nothing queued. A binary from before stale_mesh_chunks and chunk_sync_pending reports them as none."""
+    another chunk scale or LOD stands (a scale handoff, or a LOD the swap of the zoom's frame has not reached) and
+    the chunk sync has nothing queued. A binary from before stale_mesh_chunks and chunk_sync_pending reports them as
+    none."""
     terrain = status.get('terrain') or {}
     return (not terrain.get('unbuilt_chunks') and not terrain.get('stale_mesh_chunks')
             and not terrain.get('chunk_sync_pending'))
