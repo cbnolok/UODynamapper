@@ -151,3 +151,27 @@ impl UniformState {
         self.effects.mobile_sharpening = self.mobile_sharpening;
     }
 }
+
+#[cfg(test)]
+impl UniformState {
+    /// A uniform state of the defaults, no style's, for the tests of the systems that read it.
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            effects: LandEffectsUniform::default(),
+            lighting: GlobalLightingUniforms::default(),
+            land_lighting: LandLightingUniforms::default(),
+            global_lighting: 1.0,
+            client_lighting: None,
+            client_shadows: None,
+            local_lights: None,
+            land_texture_variation: None,
+            light_cover: LightCover::ClassicUo,
+            player_floor_rule: None,
+            mobile_sharpening: crate::render::terrain::mesh_material::MOBILE_SHARPENING_OFF,
+            sun: SunAngles::default(),
+            dirty: false,
+            saved_snapshot: None,
+            active_preset: String::new(),
+        }
+    }
+}

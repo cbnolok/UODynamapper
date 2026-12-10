@@ -207,7 +207,6 @@ pub fn sys_update_shared_land_material(
     ),
     mut last_atlas_params: Local<Option<tile_atlas::AtlasParams>>,
     mut last_global_lighting: Local<f32>,
-    mut last_render_zoom: Local<f32>,
     mut last_static_light_signature: Local<u64>,
     mut last_client_view_scale: Local<f32>,
     mut last_land_max_z: Local<Option<f32>>,
@@ -230,7 +229,11 @@ pub fn sys_update_shared_land_material(
     let atlas_changed = *last_atlas_params != Some(tile_atlas.params);
     let lighting_meaningfully_changed =
         (current_global_lighting - *last_global_lighting).abs() > 0.01;
-    let zoom_changed = (current_render_zoom - *last_render_zoom).abs() > 0.1;
+    // The shader takes every change of the zoom, however small: its thresholds (zooms 8, 10 and 20 in land/main.wesl
+    // and land/sampling.wesl) then switch at the camera's zoom, not 0.1 past it. In the orthographic views the client
+    // view scale follows the zoom, so a smooth zoom modified the material in every frame already.
+    let zoom_changed = materials.get(&shared_mat.0)
+        .is_some_and(|mat| mat.extension.scene_uniform.render_zoom != current_render_zoom);
     let current_client_view_scale =
         camera_q.iter().next().map_or(1.0, mesh_material::client_view_scale);
     let client_view_scale_changed = (current_client_view_scale - *last_client_view_scale).abs()
@@ -271,7 +274,6 @@ pub fn sys_update_shared_land_material(
             }
             if zoom_changed {
                 mat.extension.scene_uniform.render_zoom = current_render_zoom;
-                *last_render_zoom = current_render_zoom;
             }
             if atlas_changed {
                 mat.extension.atlas_params = tile_atlas.params;
@@ -460,6 +462,63 @@ mod tests {
                 .any(|light| light.x == 1000.0)
         );
     }
+
+    /// A land material of default uniforms and no images, for the systems that write its uniforms.
+    fn test_land_material() -> LandCustomMeshMaterial {
+        LandCustomMeshMaterial {
+            base: StandardMaterial::default(),
+            extension: mesh_material::LandMaterialExtension {
+                texarray_small: Handle::default(),
+                texarray_big: Handle::default(),
+                land_page_atlas: Handle::default(),
+                land_page_lookup: Handle::default(),
+                tile_meta_atlas: Handle::default(),
+                atlas_params: Default::default(),
+                scene_uniform: Default::default(),
+                effects_uniform: Default::default(),
+                global_lighting_uniform: Default::default(),
+                land_lighting_uniform: Default::default(),
+                static_light_uniform: Default::default(),
+                visual_grunge_texture: Handle::default(),
+                texture_variation_uniform: mesh_material::LandTextureVariationUniform::from_materials(
+                    &Default::default(),
+                ),
+                classic_land_art_atlas: Handle::default(),
+                classic_land_art_lookup: Handle::default(),
+                ec_terrain_bases: Handle::default(),
+                ec_terrain_stacks: Handle::default(),
+            },
+        }
+    }
+
+    /// The land material takes every change of the zoom in the run that sees it, however small: from 9.98 to 10.03
+    /// the zoom crosses the land shader's zoom-10 thresholds (land/main.wesl), and a material that took only changes
+    /// past 0.1 drew 10.03 with 9.98's blur, sharpening and water animation until the zoom moved on (2026-12-10).
+    #[test]
+    fn the_land_material_takes_every_zoom_change() {
+        use crate::render::view::camera::RenderZoom;
+        const ZOOMS: [f32; 4] = [1.0, 9.98, 10.03, 10.031];
+        let mut world = World::new();
+        let mut materials = Assets::<LandCustomMeshMaterial>::default();
+        let material = materials.add(test_land_material());
+        world.insert_resource(materials);
+        world.insert_resource(draw_mesh::SharedLandMaterial(material.clone()));
+        world.insert_resource(tile_atlas::TileAtlas::new(Default::default(), 0));
+        world.insert_resource(crate::render::uniform_state::UniformState::for_tests());
+        world.insert_resource(crate::world::z_view::ZViewLimit::default());
+        world.insert_resource(crate::world::caves::CavesRes::default());
+        world.insert_resource(crate::render::scene::SceneStateData { map_id: 0 });
+        // One system across the runs, as in the app: it keeps its state from run to run.
+        let mut schedule = Schedule::default();
+        schedule.add_systems(sys_update_shared_land_material);
+        for zoom in ZOOMS {
+            world.insert_resource(RenderZoom(zoom));
+            schedule.run(&mut world);
+            let pushed = world.resource::<Assets<LandCustomMeshMaterial>>().get(&material).unwrap()
+                .extension.scene_uniform.render_zoom;
+            assert_eq!(pushed, zoom, "zoom {zoom}");
+        }
+    }
 }
 
 impl Plugin for DrawLandChunkMeshPlugin {
@@ -500,7 +559,11 @@ impl Plugin for DrawLandChunkMeshPlugin {
                         .in_set(SceneRenderLandSystems::RenderLandChunks)
                         .after(SceneRenderLandSystems::SyncLandChunks)
                         .run_if(in_state(AppState::InGame)),
-                    sys_update_shared_land_material.run_if(in_state(AppState::InGame)),
+                    // After the zoom's writers (UpdateCamera, and MovementActions before it): the shader takes a zoom
+                    // in the frame it changes.
+                    sys_update_shared_land_material
+                        .after(MovementSystems::UpdateCamera)
+                        .run_if(in_state(AppState::InGame)),
                     sys_apply_land_shader_simplification_override
                         .run_if(in_state(AppState::InGame))
                         .after(sys_update_shared_land_material),
