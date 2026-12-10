@@ -11,6 +11,8 @@ pub(crate) use runtime::{StackCache, sys_extract_bakes, sys_prepare, DEFAULT_BUD
 mod gpu_tests;
 
 pub(super) const SIDE: usize = 32;
+/// The cells a chunk's bake reads along each axis: its own and one beyond each edge (land/coverage_bake.wesl).
+#[cfg(test)]
 pub(super) const HALO: usize = SIDE + 2;
 
 /// A chunk's stacks fill pages: squares of PAGE_SIDE x PAGE_SIDE RGBA32Uint texels (64 KiB) of an array layer of the

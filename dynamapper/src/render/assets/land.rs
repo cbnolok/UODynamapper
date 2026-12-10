@@ -1306,6 +1306,7 @@ fn sys_apply_land_texture_source_changes(
     mut materials: ResMut<Assets<LandCustomMeshMaterial>>,
     shared_mat: Res<crate::render::terrain::draw_mesh::SharedLandMaterial>,
     mut terrain_bases: ResMut<coverage::EcTerrainBases>,
+    mut tile_atlas: ResMut<crate::render::assets::tile_atlas::TileAtlas>,
     time: Res<Time<Real>>,
     chunks: Query<Entity, With<crate::render::terrain::LCMesh>>,
 ) {
@@ -1341,6 +1342,8 @@ fn sys_apply_land_texture_source_changes(
     // Enhanced and Kingdom Reborn land differ in their terrain definitions, so the per-chunk base ownership and the
     // cached stacks are rebuilt from the packages now drawn. A Classic atlas does not read them.
     terrain_bases.set_sources(coverage::EcTerrainSources::from_cache(&cache_r));
+    // The chunks are written again below, with the new routes: until then the atlas holds their cells as routed before.
+    tile_atlas.forget_writes();
 
     if source_changed {
         console_logger::one(

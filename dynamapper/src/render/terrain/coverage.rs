@@ -74,40 +74,39 @@ impl EcTerrainParams {
     }
 }
 
-/// The terrain parameters and the stack availability of each lookup row (a land id, or an area row: routing.rs), from
-/// the EC-layout package the land page atlas draws it from: the atlas package, or the other one for the rows routed to
-/// it. Mirrors the atlas lookup's role 6 (`write_enhanced_land_lookup`); rows not resolved have neither.
+/// The terrain parameters of each lookup row (a land id, or an area row: routing.rs), from the EC-layout package the
+/// land page atlas draws it from: the atlas package, or the other one for the rows routed to it. Mirrors the atlas
+/// lookup's role 6 (`write_enhanced_land_lookup`); rows not resolved have none.
 pub struct EcTerrainSources {
     pub params: Vec<Option<EcTerrainParams>>,
-    pub available: Vec<bool>,
 }
 
 impl EcTerrainSources {
     pub fn none() -> Self {
-        Self { params: vec![None; crate::render::assets::land::routing::LAND_ROUTE_ROW_COUNT],
-            available: vec![false; crate::render::assets::land::routing::LAND_ROUTE_ROW_COUNT] }
+        Self { params: vec![None; crate::render::assets::land::routing::LAND_ROUTE_ROW_COUNT] }
     }
 
     pub fn from_cache(cache: &crate::render::assets::land::cache::LandTextureCache) -> Self {
         let Some(primary) = cache.atlas_enhanced_land() else { return Self::none() };
         let secondary = cache.secondary_enhanced_land().map(|(_, package)| package);
         let row_count = cache.routes().row_count() as u32;
-        let (params, available) = (0..crate::render::assets::land::routing::LAND_ROUTE_ROW_COUNT as u32).map(|id| {
+        let params = (0..crate::render::assets::land::routing::LAND_ROUTE_ROW_COUNT as u32).map(|id| {
             if id >= row_count {
-                return (None, false);
+                return None;
             }
             // The land id a route names draws its terrain parameters too.
             let routed = cache.routed_enhanced_land(id);
             match (routed, secondary) {
-                (Some((package, target)), Some(secondary)) if std::sync::Arc::ptr_eq(package, secondary) => (
-                    EcTerrainParams::for_tile(package, target).map(EcTerrainParams::from_secondary_package), true),
-                (Some((package, target)), _) if std::sync::Arc::ptr_eq(package, primary) => {
-                    (EcTerrainParams::for_tile(primary, target), true)
+                (Some((package, target)), Some(secondary)) if std::sync::Arc::ptr_eq(package, secondary) => {
+                    EcTerrainParams::for_tile(package, target).map(EcTerrainParams::from_secondary_package)
                 }
-                _ => (EcTerrainParams::for_tile(primary, crate::render::assets::land::routing::land_id_of_row(id)), routed.is_some()),
+                (Some((package, target)), _) if std::sync::Arc::ptr_eq(package, primary) => {
+                    EcTerrainParams::for_tile(primary, target)
+                }
+                _ => EcTerrainParams::for_tile(primary, crate::render::assets::land::routing::land_id_of_row(id)),
             }
-        }).unzip();
-        Self { params, available }
+        }).collect();
+        Self { params }
     }
 }
 
@@ -153,7 +152,7 @@ impl EcTerrainBases {
             TextureDimension::D2, bytemuck::cast_slice(&values).to_vec(), TextureFormat::Rgba16Uint,
             bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD,
         ));
-        let cache = cache::StackCache::new(images, sources.available);
+        let cache = cache::StackCache::new(images);
         Self { image, params: sources.params, cache, dimensions, map: None, values, dirty: false, sources_revision: 0 }
     }
 
@@ -162,13 +161,13 @@ impl EcTerrainBases {
 
     pub fn stack_image(&self) -> Handle<Image> { self.cache.image.clone() }
 
-    /// Takes the terrain parameters and stack availability of the land source now drawn (the source changed, and with
-    /// it the EC-layout package each id comes from) and drops every published base and cached stack, so the next chunk
-    /// pass republishes them; the image handles stay bound to the land material.
+    /// Takes the terrain parameters of the land source now drawn (the source changed, and with it the EC-layout package
+    /// each id comes from) and drops every published base and cached stack, so the next chunk pass republishes them;
+    /// the image handles stay bound to the land material.
     pub fn set_sources(&mut self, sources: EcTerrainSources) {
         self.params = sources.params;
         self.sources_revision += 1;
-        self.cache.set_available(sources.available);
+        self.cache.clear();
         self.map = None;
         self.values.fill([u16::MAX; 4]);
         self.dirty = true;

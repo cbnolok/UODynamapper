@@ -1,25 +1,21 @@
 //! A budgeted cache of the native chunks the view shows, published only after metadata uploads settle: a chunk's stacks
 //! fill pages of the cache texture, whose array layers grow with the view up to the graphics settings' budget and
 //! shrink back once it needs fewer. The render world bakes them (bake.rs), once the atlas holds their chunk's halo.
-use super::{HALO, LAYER_SIDE, MAX_CHUNK_PAGES, PAGES_PER_LAYER, SIDE};
+use super::{LAYER_SIDE, MAX_CHUNK_PAGES, PAGES_PER_LAYER, SIDE};
 use super::bake::{BakeBatch, BakeChannel, BakeJob, BakeReport, RenderStackBakes};
 use super::super::EcTerrainBases;
 use crate::console_logger::{self, LogAbout, LogSev};
-use crate::render::assets::land::{cache::LandTextureCache, routing::LandRowMap};
-use crate::world::maps::MapPlane;
+use crate::render::assets::land::cache::LandTextureCache;
 use crate::content::MapPlanesRes;
 use crate::world::player::Player;
-use crate::render::{assets::tile_atlas::{AtlasCells, LandUploadTelemetry, Rg16u, TileAtlas, LAND_SOURCE_EC_ATLAS,
-    TERRAIN_SHADER_FLAG_NEVER_BLENDS, TERRAIN_SHADER_FLAG_REVIEWED_LIQUID}};
+use crate::render::{assets::tile_atlas::{AtlasCells, LandUploadTelemetry, TileAtlas},
+    terrain::MAP_STORAGE_BLOCK_TILE_DIM};
 use crate::world::coords::scale_uo_z_to_bevy_units;
 use bevy::{asset::RenderAssetUsages, prelude::*, render::{Extract, renderer::RenderDevice,
     render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
         TextureViewDimension}}};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use bevy::platform::hash::FixedHasher;
-use std::hash::{BuildHasher, Hasher};
 use std::{sync::Arc, time::Duration};
-use uocf::classic::map::MapBlockRelPos;
 
 /// A stack texel's bytes (RGBA32Uint).
 const TEXEL_BYTES: u32 = 16;
@@ -55,8 +51,9 @@ pub(crate) fn budget_layers(budget_mib: u32, device_layers: u32) -> u32 {
 /// A chunk the cache baked, or asked the render world to bake.
 struct Entry {
     limits: [u16; 2],
-    /// What the bake reads of its halo (`halo_key`), as the atlas held it when the cache asked for the bake, and whether
-    /// it still does: checked again when the atlas changes cells of it, taken as changed if the view doesn't want it.
+    /// The atlas's fingerprint of its halo when the cache asked for its bake (`TileAtlas::fingerprint`), and whether it
+    /// still holds the halo so: checked again when the atlas changes cells of it, taken as changed if the view doesn't
+    /// want it.
     halo: u64,
     current: bool,
     /// Its pages, the first the one the bases name; none when the budget had too few for them: the shader rebuilds its
@@ -80,7 +77,7 @@ struct Entry {
 }
 
 impl Entry {
-    /// A chunk to bake with `limits` and the halo `halo` into `pages`, which hold none of its stacks yet.
+    /// A chunk to bake with `limits` and the halo of fingerprint `halo` into `pages`, which hold none of its stacks yet.
     fn new(limits: [u16; 2], halo: u64, pages: Vec<u32>, needed: usize) -> Self {
         let short = pages.len() < needed;
         Self { limits, halo, current: true, pages, needed, short, bake: 0, waiting: false, ran: false, valid: false }
@@ -116,7 +113,6 @@ struct ViewKey {
 
 pub(crate) struct StackCache {
     pub image: Handle<Image>,
-    available: Vec<bool>,
     /// The chunks baked. Their pages' bookkeeping: each page's chunk (none for a free one), as many as the texture's
     /// layers hold once this frame's bakes are written; the free pages; and the pages of chunks the view doesn't want,
     /// evicted, a chunk's together, for new ones. Bakes take the lowest, so the chunks fill the low layers and the top
@@ -140,7 +136,7 @@ pub(crate) struct StackCache {
     unchecked: HashSet<UVec2>,
     touched: Vec<UVec2>,
     /// Whether a pass over the desired chunks may find one to bake: cleared after a pass that left none but those an
-    /// event brings back (new limits, an atlas change, the metadata settling).
+    /// event brings back (new limits, an atlas change, a block the atlas holds, the metadata settling).
     scan: bool,
     /// Whether the entries were last published with the metadata settled, and whether the view went beyond
     /// EC_STACK_MAX_ZOOM, where none is.
@@ -149,7 +145,9 @@ pub(crate) struct StackCache {
     /// When the view began to need fewer layers than the texture holds, and the layers the last frame's bakes went in
     /// since.
     fewer_since: Option<(Duration, u32)>,
+    /// The atlas's `content_revision` and `written_revision` the entries and the pass over the desired chunks follow.
     atlas_revision: u64,
+    written_revision: u64,
     /// The last bake's sequence number, and the channel the bakes go to the render world by, and its reports on them
     /// come back (bake.rs).
     sequence: u64,
@@ -157,8 +155,7 @@ pub(crate) struct StackCache {
 }
 
 impl StackCache {
-    /// `available`: per land id, whether the land page atlas draws it from an EC-layout package.
-    pub fn new(images: &mut Assets<Image>, available: Vec<bool>) -> Self {
+    pub fn new(images: &mut Assets<Image>) -> Self {
         let mut image = Image::new(
             Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
             TextureDimension::D2, vec![0; TEXEL_BYTES as usize], TextureFormat::Rgba32Uint,
@@ -169,16 +166,11 @@ impl StackCache {
         image.texture_view_descriptor = Some(TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array), ..Default::default()
         });
-        Self { image: images.add(image), available, entries: HashMap::new(), pages: Vec::new(), free: BTreeSet::new(),
+        Self { image: images.add(image), entries: HashMap::new(), pages: Vec::new(), free: BTreeSet::new(),
             evictable: BTreeSet::new(), layers: 0, texture_layers: 0, desired: Vec::new(), wanted: HashSet::new(),
-            view: None, spill: 0, unchecked: HashSet::new(), touched: Vec::new(), scan: true, ready: false, suspended: false,
-            fewer_since: None, atlas_revision: u64::MAX, sequence: 0, channel: Arc::default() }
-    }
-
-    /// Takes the payload availability of another land source and drops every cached stack.
-    pub fn set_available(&mut self, available: Vec<bool>) {
-        self.available = available;
-        self.clear();
+            view: None, spill: 0, unchecked: HashSet::new(), touched: Vec::new(), scan: true, ready: false,
+            suspended: false, fewer_since: None,
+            atlas_revision: u64::MAX, written_revision: u64::MAX, sequence: 0, channel: Arc::default() }
     }
 
     /// Drops every cached stack; the texture keeps its layers, all free. The bakes the render world has yet to run go
@@ -197,6 +189,7 @@ impl StackCache {
         self.touched.clear();
         self.scan = true;
         self.atlas_revision = u64::MAX;
+        self.written_revision = u64::MAX;
     }
 
     /// `chunk`'s limits changed (`EcTerrainBases::set`), unpublishing it: a chunk the view wants is baked again, and one
@@ -329,14 +322,16 @@ impl StackCache {
         self.touched.push(chunk);
     }
 
-    /// Checks the entries whose halo the atlas changed cells of (`mark_changed`): a halo that changed, or that the atlas
-    /// no longer holds, unpublishes its chunk until it is baked again, or the atlas holds it as it was again. One the
-    /// view doesn't want is unpublished unread, until the view wants it and it is baked again: a teleport leaves every
-    /// entry such, its halo gone from the atlas.
-    fn check(&mut self, atlas: &TileAtlas) {
+    /// Checks the entries whose halo the atlas changed cells of (`mark_changed`), within the map's `map_cells`: a halo
+    /// whose fingerprint changed, or that the atlas no longer holds, unpublishes its chunk until it is baked again, or
+    /// the atlas holds it as it was again (its pages dropped and written again as they were, or the atlas resized). One
+    /// the view doesn't want is unpublished unread, until the view wants it and it is baked again: a teleport leaves
+    /// every entry such, its halo gone from the atlas.
+    fn check(&mut self, atlas: &TileAtlas, map_cells: UVec2) {
         for chunk in std::mem::take(&mut self.unchecked) {
             let Some(entry) = self.entries.get_mut(&chunk) else { continue; };
-            entry.current = self.wanted.contains(&chunk) && halo_key(atlas, chunk) == entry.halo;
+            entry.current = self.wanted.contains(&chunk)
+                && atlas.fingerprint(halo_cells(chunk, map_cells)) == Some(entry.halo);
             self.scan |= !entry.current;
             self.touched.push(chunk);
         }
@@ -426,6 +421,51 @@ impl StackCache {
             .filter(|entry| self.ready && !self.suspended && entry.valid && entry.current && entry.limits == limits)
             .and_then(|entry| entry.pages.first().copied())
     }
+
+    /// A pass over the desired chunks, nearest the view's centre first, for this frame's bakes (`batch`, at most
+    /// BAKES_PER_FRAME): those with limits and without a current bake of them in the texture's first `layers` layers,
+    /// once the atlas holds their halo within the map's `map_cells` as the land writes it now (`TileAtlas::fingerprint`),
+    /// and those kept that are to grow, or whose last bake the render world dropped. A chunk whose halo the atlas
+    /// doesn't hold waits for the atlas's next written block or change, which scans again.
+    fn request_bakes(&mut self, atlas: &TileAtlas, map_cells: UVec2, layers: u32, budget: u32,
+        published: &mut Published, batch: &mut BakeBatch) {
+        let limit = layers * PAGES_PER_LAYER;
+        let mut rescan = false;
+        for index in 0..self.desired.len() {
+            let chunk = self.desired[index];
+            let limits = published.limits(chunk);
+            if limits[0] == u16::MAX { continue; }
+            // A chunk with a page in a layer the cache is about to drop is baked again below it.
+            let kept = self.entries.get(&chunk).filter(|entry| entry.limits == limits && entry.current
+                && entry.pages.iter().all(|&page| page < limit));
+            if let Some(entry) = kept {
+                if !entry.wants_bake() { continue; }
+                if batch.len() == BAKES_PER_FRAME {
+                    rescan = true;
+                    break;
+                }
+                if !self.grow(chunk, layers, budget, published) { continue; }
+            } else {
+                if batch.len() == BAKES_PER_FRAME {
+                    rescan = true;
+                    break;
+                }
+                let Some(halo) = atlas.fingerprint(halo_cells(chunk, map_cells)) else { continue; };
+                // As many pages as its last bake needed, one for a new chunk, or one if the budget has too few.
+                let needed = self.entries.get(&chunk).map_or(1, |entry| entry.needed);
+                // Its previous bake's pages are free for this one.
+                self.release(chunk);
+                let pages = self.allocate(needed, layers, budget, published)
+                    .or_else(|| (needed > 1).then(|| self.allocate(1, layers, budget, published)).flatten())
+                    .unwrap_or_default();
+                let empty = pages.is_empty();
+                self.insert(chunk, Entry::new(limits, halo, pages, needed));
+                if empty { continue; }
+            }
+            self.request(chunk, published.map, batch);
+        }
+        self.scan = rescan;
+    }
 }
 
 /// The bases' published pages, written as the cache changes them.
@@ -504,87 +544,13 @@ fn desired_chunks(project: &impl Fn(Vec3) -> Option<Vec3>, viewport: Vec2, level
     desired
 }
 
-/// The lookup rows (`rows`) the cells of `chunk`'s halo draw, as the land atlas holds them.
-fn raw_halo(plane: &MapPlane, chunk: UVec2, rows: &LandRowMap) -> Option<Box<[u16; HALO * HALO]>> {
-    // A 34-square neighborhood touches six native 8-square blocks per axis.
-    // Read cached blocks only; missing in-world data defers this bake.
-    let origin = IVec2::new(chunk.x as i32 * 4 - 1, chunk.y as i32 * 4 - 1);
-    let blocks: [_; 36] = std::array::from_fn(|index| {
-        let point = origin + IVec2::new(index as i32 % 6, index as i32 / 6);
-        if point.x < 0 || point.y < 0 { return None; }
-        plane.block_no_update(MapBlockRelPos { x: point.x as u32, y: point.y as u32 })
-    });
-    for (index, block) in blocks.iter().enumerate() {
-        let point = origin + IVec2::new(index as i32 % 6, index as i32 / 6);
-        if point.x >= 0 && point.y >= 0 && (point.x as u32) < plane.size_blocks.width
-            && (point.y as u32) < plane.size_blocks.height && block.is_none() { return None; }
-    }
-    let mut raw = Box::new([u16::MAX; HALO * HALO]);
-    for y in 0..HALO {
-        for x in 0..HALO {
-            let (px, py) = (x + 7, y + 7);
-            if let Some(block) = blocks[(py / 8) * 6 + px / 8] {
-                let id = block.cells[(py % 8) * 8 + px % 8].id;
-                // The halo starts one tile before the chunk's first; past the map's west or north edge no block is read.
-                let (tile_x, tile_y) = ((chunk.x * SIDE as u32 + x as u32).wrapping_sub(1),
-                    (chunk.y * SIDE as u32 + y as u32).wrapping_sub(1));
-                raw[y * HALO + x] = rows.row(id, tile_x, tile_y);
-            }
-        }
-    }
-    Some(raw)
-}
-
-/// The atlas's cells of `chunk`'s halo, row-major, none beyond the map's west or north edge; read a row at a time.
-fn read_halo(atlas: &TileAtlas, chunk: UVec2) -> impl Iterator<Item = Option<Rg16u>> + '_ {
-    let first = (chunk * SIDE as u32).as_ivec2() - IVec2::ONE;
-    (first.y..first.y + HALO as i32).flat_map(move |y| {
-        let outside = if y < 0 { HALO } else { first.x.min(0).unsigned_abs() as usize };
-        std::iter::repeat_n(None, outside)
-            .chain(atlas.read_row(first.x.max(0) as u32, y.max(0) as u32, (HALO - outside) as u32))
-    })
-}
-
-/// Whether the atlas holds `chunk`'s halo as the map does (`raw`): an EC atlas cell of each payload the EC-layout land
-/// page atlas draws, and none of any other.
-fn resident_matches(atlas: &TileAtlas, chunk: UVec2, raw: &[u16; HALO * HALO], available: &[bool]) -> bool {
-    read_halo(atlas, chunk).zip(raw).all(|(cell, &payload)| {
-        let ec = cell.filter(|cell| cell.texture_source() == LAND_SOURCE_EC_ATLAS);
-        if available.get(usize::from(payload)).copied().unwrap_or(false) {
-            ec.is_some_and(|cell| cell.payload() == payload)
-        } else {
-            ec.is_none()
-        }
-    })
-}
-
-/// What the bake reads of a cell (coverage_bake.wesl, through `atlas_read_meta`; none an unloaded one): of an EC atlas
-/// cell its payload, its wet bit and the flags the stacks read, whether it is liquid and whether it never blends, as a
-/// black cave exit frame on the player's cave's mouth, which comes and goes with the player's cave; of any other cell
-/// nothing, as it owns no material and blends into no neighbour.
-fn bake_input(cell: Option<Rg16u>) -> u32 {
-    const EC_CELL: u32 = 1 << 31;
-    const WET_SHIFT: u32 = u16::BITS;
-    const FLAGS_SHIFT: u32 = WET_SHIFT + 1;
-    const STACK_FLAGS: u16 = TERRAIN_SHADER_FLAG_NEVER_BLENDS | TERRAIN_SHADER_FLAG_REVIEWED_LIQUID;
-    cell.filter(|cell| cell.texture_source() == LAND_SOURCE_EC_ATLAS).map_or(0, |cell| EC_CELL
-        | u32::from(cell.payload()) | u32::from(cell.is_wet()) << WET_SHIFT
-        | u32::from(cell.terrain_flags() & STACK_FLAGS) << FLAGS_SHIFT)
-}
-
-/// A hash of what the bake reads of `chunk`'s halo (`bake_input`): while the atlas's cells hash the same, its stacks
-/// are those baked.
-fn halo_key(atlas: &TileAtlas, chunk: UVec2) -> u64 {
-    let mut hasher = FixedHasher.build_hasher();
-    for cell in read_halo(atlas, chunk) { hasher.write_u32(bake_input(cell)); }
-    hasher.finish()
-}
-
-/// The cells of `chunk`'s halo: from one cell before the chunk's first to one after its last, as `halo_key` reads
-/// them.
-fn halo_cells(chunk: UVec2) -> AtlasCells {
+/// The cells of `chunk`'s halo, as the bake reads them (coverage_bake.wesl): from one cell before the chunk's first to
+/// one after its last, within a map of `map_cells` cells. The land writes none beyond the map, where the bake reads
+/// the atlas as the land draws it.
+fn halo_cells(chunk: UVec2, map_cells: UVec2) -> AtlasCells {
     let first = chunk * SIDE as u32;
-    AtlasCells::new(first.saturating_sub(UVec2::ONE), first + UVec2::splat(SIDE as u32))
+    AtlasCells::new(first.saturating_sub(UVec2::ONE),
+        (first + UVec2::splat(SIDE as u32)).min(map_cells.saturating_sub(UVec2::ONE)))
 }
 
 /// The chunks of a map of `dimensions` chunks whose halo holds some of `cells`.
@@ -593,7 +559,7 @@ fn chunks_reading(cells: AtlasCells, dimensions: UVec2) -> impl Iterator<Item = 
     let min = cells.min.saturating_sub(UVec2::ONE) / side;
     let max = ((cells.max + UVec2::ONE) / side).min(dimensions.saturating_sub(UVec2::ONE));
     (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| UVec2::new(x, y)))
-        .filter(move |&chunk| halo_cells(chunk).intersects(&cells))
+        .filter(move |&chunk| halo_cells(chunk, UVec2::MAX).intersects(&cells))
 }
 
 /// Marks the entries to check again since the atlas's `content_revision` was `previous`: those whose halo the atlas
@@ -608,7 +574,7 @@ fn mark_changed(cache: &mut StackCache, atlas: &TileAtlas, previous: u64, dimens
         let span = (cells.max / SIDE as u32 + UVec2::splat(2)).saturating_sub(cells.min / SIDE as u32);
         // A change wider than the entries are many checks the entries instead of its chunks.
         if span.x as usize * span.y as usize > entries.len() {
-            unchecked.extend(entries.keys().filter(|&&chunk| halo_cells(chunk).intersects(&cells)));
+            unchecked.extend(entries.keys().filter(|&&chunk| halo_cells(chunk, UVec2::MAX).intersects(&cells)));
         } else {
             unchecked.extend(chunks_reading(cells, dimensions).filter(|chunk| entries.contains_key(chunk)));
         }
@@ -696,7 +662,6 @@ pub(crate) fn sys_prepare(
     }
     let needed = (cache.desired.len() + cache.spill).div_ceil(PAGES_PER_LAYER as usize) as u32;
     let layers = cache.fit(needed, budget, now, &mut published);
-    let limit = layers * PAGES_PER_LAYER;
 
     if cache.atlas_revision != atlas.content_revision {
         let previous = cache.atlas_revision;
@@ -706,56 +671,23 @@ pub(crate) fn sys_prepare(
         // far view holds many entries, and the atlas changes with every page it streams.
         mark_changed(cache, &atlas, previous, dimensions);
     }
+    if cache.written_revision != atlas.written_revision {
+        // The atlas holds more blocks: a chunk waiting for its halo may be baked.
+        cache.written_revision = atlas.written_revision;
+        cache.scan = true;
+    }
     let uploads = telemetry.snapshot();
     // The render thread acknowledges a revision only after the entire budgeted
     // upload queue has been issued. This is a dependency, not a timed delay.
     let ready = !atlas.has_pending_uploads() && uploads.submitted_metadata_revision == atlas.content_revision;
-    if ready { cache.check(&atlas); }
+    let map_cells = UVec2::new(plane.size_blocks.width, plane.size_blocks.height) * MAP_STORAGE_BLOCK_TILE_DIM;
+    if ready { cache.check(&atlas, map_cells); }
     // The bakes read the atlas as the land draws it: with the metadata settled, as on the GPU now.
     let textures = materials.get(&shared_material.0)
         .map(|material| [material.extension.tile_meta_atlas.id(), material.extension.land_page_lookup.id()]);
     if let Some(textures) = textures.filter(|_| ready && cache.scan && cache.channel.pipeline_ready()) {
-        let rows = land.land_rows(map);
         let mut batch = BakeBatch::new(atlas.content_revision, atlas.params, textures);
-        let mut rescan = false;
-        for index in 0..cache.desired.len() {
-            let chunk = cache.desired[index];
-            let limits = published.limits(chunk);
-            if limits[0] == u16::MAX { continue; }
-            // A chunk with a page in a layer the cache is about to drop is baked again below it.
-            let kept = cache.entries.get(&chunk).filter(|entry| entry.limits == limits && entry.current
-                && entry.pages.iter().all(|&page| page < limit));
-            if let Some(entry) = kept {
-                if !entry.wants_bake() { continue; }
-                if batch.len() == BAKES_PER_FRAME {
-                    rescan = true;
-                    break;
-                }
-                if !cache.grow(chunk, layers, budget, &mut published) { continue; }
-            } else {
-                if batch.len() == BAKES_PER_FRAME {
-                    rescan = true;
-                    break;
-                }
-                let Some(raw) = raw_halo(plane, chunk, &rows) else {
-                    rescan = true;
-                    continue;
-                };
-                if !resident_matches(&atlas, chunk, &raw, &cache.available) { continue; }
-                // As many pages as its last bake needed, one for a new chunk, or one if the budget has too few.
-                let needed = cache.entries.get(&chunk).map_or(1, |entry| entry.needed);
-                // Its previous bake's pages are free for this one.
-                cache.release(chunk);
-                let pages = cache.allocate(needed, layers, budget, &mut published)
-                    .or_else(|| (needed > 1).then(|| cache.allocate(1, layers, budget, &mut published)).flatten())
-                    .unwrap_or_default();
-                let empty = pages.is_empty();
-                cache.insert(chunk, Entry::new(limits, halo_key(&atlas, chunk), pages, needed));
-                if empty { continue; }
-            }
-            cache.request(chunk, map, &mut batch);
-        }
-        cache.scan = rescan;
+        cache.request_bakes(&atlas, map_cells, layers, budget, &mut published, &mut batch);
         if !batch.is_empty() { cache.channel.send(batch); }
     }
     sync_texture(cache, &mut images, &mut materials, &shared_material);
@@ -842,7 +774,7 @@ mod tests {
     /// The pages of a cache of `layers` layers, all taken by the chunks (n, 0), n the page.
     fn filled(layers: u32) -> (StackCache, Vec<[u16; 4]>, UVec2) {
         let mut images = Assets::<Image>::default();
-        let mut cache = StackCache::new(&mut images, Vec::new());
+        let mut cache = StackCache::new(&mut images);
         let dimensions = UVec2::new(layers * PAGES_PER_LAYER, 1);
         let mut values = vec![[0, 0, u16::MAX, u16::MAX]; dimensions.x as usize];
         let mut dirty = false;
@@ -946,7 +878,7 @@ mod tests {
         assert!(!cache.entries.contains_key(&SPILLING));
     }
 
-    /// The chunks whose halo holds a changed cell are those `halo_key` reads it for.
+    /// The chunks whose halo holds a changed cell are those whose bake reads it.
     #[test]
     fn the_chunks_reading_a_cell_are_those_whose_halo_holds_it() {
         const DIMENSIONS: UVec2 = UVec2::new(6, 5);
@@ -955,68 +887,9 @@ mod tests {
             let mut found: Vec<_> = chunks_reading(cells, DIMENSIONS).collect();
             found.sort_by_key(|chunk| (chunk.y, chunk.x));
             let all: Vec<_> = (0..DIMENSIONS.y).flat_map(|y| (0..DIMENSIONS.x).map(move |x| UVec2::new(x, y)))
-                .filter(|&chunk| halo_cells(chunk).intersects(&cells)).collect();
+                .filter(|&chunk| halo_cells(chunk, UVec2::MAX).intersects(&cells)).collect();
             assert_eq!(found, all, "{cells:?}");
         }
-    }
-
-    /// The atlas holds a chunk's halo once it holds each EC payload of the map's halo in an EC cell, and nothing else
-    /// there; its bake's inputs change with a cell's payload, wet bit, liquid flag or never blending flag, not with its
-    /// height or its other flags.
-    #[test]
-    fn residency_requires_matching_ec_halo_and_the_halo_key_follows_what_the_bake_reads() {
-        let mut atlas = TileAtlas::new(AtlasParams {
-            page_texels: UVec2::splat(128), tiles_per_page: UVec2::splat(128),
-            max_layers: 1, world_pages_x: 2, ..Default::default()
-        }, 1);
-        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
-        let raw = [2; HALO * HALO];
-        let mut available = vec![false; 3];
-        available[2] = true;
-        assert!(!resident_matches(&atlas, UVec2::ONE, &raw, &available));
-        let data = vec![Rg16u::pack(2, 0, 2, false, 0); 128 * 128];
-        atlas.enqueue_rg16u_block(layer, UVec2::ZERO, UVec2::splat(128), &data);
-        assert!(resident_matches(&atlas, UVec2::ONE, &raw, &available));
-        let key = halo_key(&atlas, UVec2::ONE);
-        // Liquid, and never blending (a black cave exit frame on the player's cave's mouth, flags 2) need a new bake.
-        for (wet, flags) in [(true, 0), (false, 4), (false, 2)] {
-            atlas.enqueue_rg16u_block(layer, UVec2::splat(31), UVec2::ONE, &[Rg16u::pack(2, 0, 2, wet, flags)]);
-            assert_ne!(halo_key(&atlas, UVec2::ONE), key, "wet {wet}, flags {flags}");
-            assert!(resident_matches(&atlas, UVec2::ONE, &raw, &available));
-        }
-        // A height, and the cave's mouth flag (1), don't.
-        atlas.enqueue_rg16u_block(layer, UVec2::splat(31), UVec2::ONE, &[Rg16u::pack(2, 5, 2, false, 1)]);
-        assert_eq!(halo_key(&atlas, UVec2::ONE), key);
-        // Checking just the current cell would overlook an unsettled neighbor.
-        let revision = atlas.content_revision;
-        atlas.enqueue_rg16u_block(layer, UVec2::splat(31), UVec2::ONE, &[Rg16u::pack(1, 0, 2, false, 0)]);
-        assert!(!resident_matches(&atlas, UVec2::ONE, &raw, &available));
-        assert_ne!(halo_key(&atlas, UVec2::ONE), key);
-        // Cell (31, 31) is in the halo of chunk (1, 1), and of chunk (0, 0), but not of chunk (2, 2), whose halo starts at 63.
-        let mut images = Assets::<Image>::default();
-        let mut cache = StackCache::new(&mut images, available.clone());
-        for chunk in [UVec2::ZERO, UVec2::ONE, UVec2::splat(2)] { cache.insert(chunk, Entry::new([0, 0], key, Vec::new(), 1)); }
-        mark_changed(&mut cache, &atlas, revision, UVec2::splat(4));
-        assert_eq!(cache.unchecked, HashSet::from([UVec2::ZERO, UVec2::ONE]));
-        cache.unchecked.clear();
-        mark_changed(&mut cache, &atlas, atlas.content_revision, UVec2::splat(4));
-        assert!(cache.unchecked.is_empty());
-        atlas.enqueue_rg16u_block(layer, UVec2::splat(31), UVec2::ONE, &[data[0]]);
-        assert!(resident_matches(&atlas, UVec2::ONE, &raw, &available));
-        assert_eq!(halo_key(&atlas, UVec2::ONE), key);
-        // A check keeps the entry the view wants, its halo as it was, and takes the one it doesn't as changed.
-        cache.wanted = HashSet::from([UVec2::ONE]);
-        cache.unchecked.extend([UVec2::ZERO, UVec2::ONE]);
-        cache.check(&atlas);
-        assert!(cache.unchecked.is_empty());
-        assert!(cache.entries[&UVec2::ONE].current);
-        assert!(!cache.entries[&UVec2::ZERO].current);
-        // A CC payload with the same number is not an EC source match, nor what the bake reads of one.
-        atlas.enqueue_rg16u_block(layer, UVec2::splat(31), UVec2::ONE, &[Rg16u::pack(2, 0, 0, false, 0)]);
-        assert!(!resident_matches(&atlas, UVec2::ONE, &raw, &available));
-        assert_ne!(halo_key(&atlas, UVec2::ONE), key);
-        atlas.ensure_layer_for_page(IVec2::X);
-        assert!(!resident_matches(&atlas, UVec2::ONE, &raw, &available));
     }
 
     /// A batch for the tests' bakes.
@@ -1035,7 +908,7 @@ mod tests {
         const BUDGET: u32 = 1;
         const NEEDED: u32 = 3;
         let mut images = Assets::<Image>::default();
-        let mut cache = StackCache::new(&mut images, Vec::new());
+        let mut cache = StackCache::new(&mut images);
         let dimensions = UVec2::new(PAGES_PER_LAYER, 1);
         let mut values = vec![[0, 0, u16::MAX, u16::MAX]; dimensions.x as usize];
         let mut dirty = false;
@@ -1081,6 +954,140 @@ mod tests {
         // A changed halo unpublishes it.
         cache.entries.get_mut(&CHUNK).unwrap().current = false;
         assert_eq!(cache.publication(CHUNK, LIMITS), None);
+    }
+
+    /// The tests' map: one atlas page of PAGE x PAGE cells, MAP_CHUNKS chunks.
+    const PAGE: u32 = 128;
+    const MAP_CHUNKS: UVec2 = UVec2::new(PAGE / SIDE as u32, PAGE / SIDE as u32);
+    const MAP_CELLS: UVec2 = UVec2::new(PAGE, PAGE);
+
+    /// A land atlas of the map's page, its layer, a cache that wants `chunks`, and the map's published values.
+    fn land(chunks: &[UVec2]) -> (TileAtlas, u32, StackCache, Vec<[u16; 4]>) {
+        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(PAGE), tiles_per_page: UVec2::splat(PAGE),
+            max_layers: 1, world_pages_x: 1, ..Default::default() }, 1);
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        let mut images = Assets::<Image>::default();
+        let mut cache = StackCache::new(&mut images);
+        cache.ready = true;
+        cache.set_desired(chunks.to_vec());
+        let values = vec![[0, 0, u16::MAX, u16::MAX]; MAP_CHUNKS.element_product() as usize];
+        (atlas, layer, cache, values)
+    }
+
+    /// Writes the 8 x 8 cells from `origin` of the atlas's `layer` (draw_mesh.rs writes a map block at a time), each
+    /// with the payload `payload`.
+    fn write_block(atlas: &mut TileAtlas, layer: u32, origin: UVec2, payload: u16) {
+        const BLOCK: u32 = MAP_STORAGE_BLOCK_TILE_DIM;
+        let cells = vec![Rg16u::pack(payload, 0, 2, false, 0); (BLOCK * BLOCK) as usize];
+        atlas.enqueue_rg16u_block(layer, origin, UVec2::splat(BLOCK), &cells);
+    }
+
+    /// The render world runs every bake the cache asked for, each needing one page.
+    fn run_bakes(cache: &mut StackCache) {
+        let reports: Vec<_> = cache.entries.iter().filter(|(_, entry)| entry.waiting)
+            .flat_map(|(&chunk, entry)| [BakeReport::Ran(entry.bake, chunk), BakeReport::Needed(entry.bake, chunk, 1)])
+            .collect();
+        cache.channel.report(reports);
+        cache.take_reports();
+    }
+
+    /// A chunk whose halo the atlas doesn't hold whole, as the land writes it now, is not baked, nor published, nor
+    /// looked at again until the atlas holds another block; then it is baked and published. A halo past the map's
+    /// edge is held within the map.
+    #[test]
+    fn a_chunk_whose_halo_the_atlas_does_not_hold_is_baked_once_it_does() {
+        const BLOCK: u32 = MAP_STORAGE_BLOCK_TILE_DIM;
+        const WAITING: UVec2 = UVec2::new(1, 1);
+        const EDGE: UVec2 = UVec2::new(0, 3);
+        // The block of cells 64..72 by 40..48 is in the halo of WAITING (cells 31..=64), not of EDGE (0..=32 by
+        // 95..=128, 127 the map's last).
+        const MISSING: UVec2 = UVec2::new(64, 40);
+        let (mut atlas, layer, mut cache, mut values) = land(&[WAITING, EDGE]);
+        let mut dirty = false;
+        let mut published = Published { values: &mut values, dimensions: MAP_CHUNKS, dirty: &mut dirty, map: 0 };
+        for y in (0..PAGE).step_by(BLOCK as usize) {
+            for x in (0..PAGE).step_by(BLOCK as usize) {
+                if UVec2::new(x, y) != MISSING { write_block(&mut atlas, layer, UVec2::new(x, y), 2); }
+            }
+        }
+        // Cells it read as zero before they were written (a page's fresh layer, or another map's or source's cells)
+        // would make a valid looking bake: the cache never asks for one.
+        let mut first = batch();
+        cache.request_bakes(&atlas, MAP_CELLS, 1, 1, &mut published, &mut first);
+        assert_eq!(first.len(), 1);
+        assert!(cache.entries[&EDGE].waiting);
+        assert!(!cache.entries.contains_key(&WAITING));
+        assert!(!cache.scan, "a chunk waiting for its halo is not looked at every frame");
+        run_bakes(&mut cache);
+        assert!(cache.publication(EDGE, [0, 0]).is_some());
+        assert_eq!(cache.publication(WAITING, [0, 0]), None);
+        let mut again = batch();
+        cache.request_bakes(&atlas, MAP_CELLS, 1, 1, &mut published, &mut again);
+        assert!(again.is_empty() && cache.publication(WAITING, [0, 0]).is_none());
+        // The block arrives: the atlas holds another, and the chunk is baked and published.
+        let revision = atlas.written_revision;
+        write_block(&mut atlas, layer, MISSING, 2);
+        assert_ne!(atlas.written_revision, revision);
+        let mut arrived = batch();
+        cache.request_bakes(&atlas, MAP_CELLS, 1, 1, &mut published, &mut arrived);
+        assert_eq!(arrived.len(), 1);
+        assert!(cache.entries[&WAITING].waiting);
+        run_bakes(&mut cache);
+        assert!(cache.publication(WAITING, [0, 0]).is_some());
+        assert!(cache.publication(EDGE, [0, 0]).is_some());
+    }
+
+    /// A change to cells of a chunk unpublishes and bakes again the chunks whose halo holds them, its neighbours'
+    /// among them, and no other, once checked with the metadata settled; a write that changes nothing changes no bake,
+    /// nor does the atlas's page written again as it was after its mappings were cleared.
+    #[test]
+    fn a_change_to_a_chunks_cells_bakes_the_chunks_that_read_them_again() {
+        const BLOCK: u32 = MAP_STORAGE_BLOCK_TILE_DIM;
+        // Cells 56..64 by 0..8 are chunk (1, 0)'s, and (63, y) is in the halo of chunk (2, 0), which starts at 63.
+        const CHANGED: UVec2 = UVec2::new(56, 0);
+        let chunks: Vec<_> = (0..3).map(|x| UVec2::new(x, 0)).collect();
+        let (mut atlas, layer, mut cache, mut values) = land(&chunks);
+        let mut dirty = false;
+        let mut published = Published { values: &mut values, dimensions: MAP_CHUNKS, dirty: &mut dirty, map: 0 };
+        for y in (0..PAGE).step_by(BLOCK as usize) {
+            for x in (0..PAGE).step_by(BLOCK as usize) { write_block(&mut atlas, layer, UVec2::new(x, y), 2); }
+        }
+        let mut first = batch();
+        cache.request_bakes(&atlas, MAP_CELLS, 1, 1, &mut published, &mut first);
+        assert_eq!(first.len(), chunks.len());
+        run_bakes(&mut cache);
+        assert!(chunks.iter().all(|&chunk| cache.publication(chunk, [0, 0]).is_some()));
+        // The same cells written again change no bake.
+        let revision = atlas.content_revision;
+        write_block(&mut atlas, layer, CHANGED, 2);
+        mark_changed(&mut cache, &atlas, revision, MAP_CHUNKS);
+        cache.check(&atlas, MAP_CELLS);
+        assert!(chunks.iter().all(|&chunk| cache.publication(chunk, [0, 0]).is_some()));
+        // Nor does every cell dropped and written again as it was, as after the atlas's resize: every entry is checked.
+        let revision = atlas.content_revision;
+        atlas.clear_all_mappings();
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        for y in (0..PAGE).step_by(BLOCK as usize) {
+            for x in (0..PAGE).step_by(BLOCK as usize) { write_block(&mut atlas, layer, UVec2::new(x, y), 2); }
+        }
+        mark_changed(&mut cache, &atlas, revision, MAP_CHUNKS);
+        assert_eq!(cache.unchecked.len(), chunks.len());
+        cache.check(&atlas, MAP_CELLS);
+        assert!(chunks.iter().all(|&chunk| cache.publication(chunk, [0, 0]).is_some()));
+        // Changed cells unpublish the chunks reading them, until baked again.
+        let revision = atlas.content_revision;
+        write_block(&mut atlas, layer, CHANGED, 3);
+        mark_changed(&mut cache, &atlas, revision, MAP_CHUNKS);
+        cache.check(&atlas, MAP_CELLS);
+        let stale = [UVec2::new(1, 0), UVec2::new(2, 0)];
+        assert!(stale.iter().all(|&chunk| cache.publication(chunk, [0, 0]).is_none()));
+        assert!(cache.publication(UVec2::ZERO, [0, 0]).is_some());
+        let mut again = batch();
+        cache.request_bakes(&atlas, MAP_CELLS, 1, 1, &mut published, &mut again);
+        assert_eq!(again.len(), stale.len());
+        assert!(stale.iter().all(|chunk| cache.entries[chunk].waiting) && !cache.entries[&UVec2::ZERO].waiting);
+        run_bakes(&mut cache);
+        assert!(chunks.iter().all(|&chunk| cache.publication(chunk, [0, 0]).is_some()));
     }
 
     /// A chunk whose stacks need more pages than the budget has left keeps the bake it has, published, until the

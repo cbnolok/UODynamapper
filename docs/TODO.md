@@ -216,13 +216,11 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#packed-pages)): it holds every chunk a 1900 x 1000 view
   shows out to zoom 20 (969 chunks, 64 MiB at zoom 19), and zooms 12 and 19 take 7.9-13.6 ms less GPU in the EC
   styles. Left:
-  - The GPU bakes the stacks (land/coverage_bake.wesl), 16 chunks a frame. The main thread still reads a chunk's
-    34 x 34 halo from the map and checks it against the atlas before asking for its bake, about 30 µs a chunk, 0.5-0.6
-    ms a filling frame ([ec_terrain_stack_cache.md](agent_notes/ec_terrain_stack_cache.md#measured)), not profiled
-    further: `raw_halo` looks up each cell's lookup row (`LandRowMap::row`), then `resident_matches` and `halo_key`
-    each read the halo from the atlas.
-  - The first frame after a zoom change checks every entry the atlas changed cells of, 4.9-5.5 ms at zoom 19 in
-    Britain (5.4-6.2 before the GPU bake).
+  - The main thread's frame while a view fills takes 103-206 µs of `sys_prepare` at zooms 12 and 19
+    ([ec_terrain_stack_cache.md](agent_notes/ec_terrain_stack_cache.md#measured)): a written block or an atlas change
+    starts a pass over the view's chunks, a fingerprint of up to 36 block hashes for each one not baked. A pass over
+    only the chunks whose halo a written block completes would follow the changes instead. The land's writes hash each
+    block they hold for the first time or change (`TileAtlas::mark_written`), not timed apart.
   - Not measured at 3840 x 2160, whose zoom 19 view shows 3,255 chunks against the default budget's 4,096 pages.
 - The ground statics' sea (art/ground.wesl) projects GROUND_ART_Y_BIAS above its height (static_placement.rs, a
   comment from rasterized depth; its depth is now its cell's): where its edge lies on the land's, over a seabed, the

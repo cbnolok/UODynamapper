@@ -3,8 +3,10 @@
 #![allow(dead_code)]
 
 //use crate::console_logger::{self, LogAbout, LogSev};
+use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
+use std::hash::{BuildHasher, Hasher};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -444,6 +446,9 @@ fn coalesce_dirty_regions(regions: &mut Vec<LayerDirtyRegion>) {
 /// How many changed cell rectangles `TileAtlas::changed_cells_after` keeps: a consumer further behind treats every
 /// cell as changed. A frame of land loading writes one rectangle per 8x8 block, far fewer than this.
 const CHANGED_CELLS_LOG_CAPACITY: usize = 8192;
+/// The side of the blocks of cells whose writes the atlas tracks (`TileAtlas::fingerprint`): the land writes a map block
+/// at a time (draw_mesh.rs).
+const WRITTEN_BLOCK_SIDE: u32 = crate::render::terrain::MAP_STORAGE_BLOCK_TILE_DIM;
 
 /// A rectangle of world cells, both corners included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -545,6 +550,15 @@ pub struct TileAtlas {
     /// The revision `changed_cells` holds every change after: an older one dropped out of the log, or
     /// `clear_all_mappings` changed every cell.
     changed_cells_since: u64,
+    /// Per layer, for each block of WRITTEN_BLOCK_SIDE x WRITTEN_BLOCK_SIDE cells of its page, row-major (none until
+    /// the layer is written), a hash of its cells, never 0: taken by a write that covers the block whole, whether or not
+    /// it changes it, and again by any write that changes it; 0, not written, when the layer takes another page, after
+    /// `forget_writes` and after `clear_all_mappings` (`fingerprint`).
+    written: Vec<Vec<u64>>,
+    /// Bumped when a block becomes written: a reader waiting for cells the atlas doesn't hold yet looks again.
+    pub written_revision: u64,
+    /// The map the land writes (`begin_map`).
+    map: Option<u32>,
     /// Tracks modified regions per layer.
     ///
     /// We keep multiple rectangles and coalesce only overlapping or edge-sharing ones so the
@@ -574,30 +588,99 @@ impl TileAtlas {
         self.page_row(x, y).and_then(|cells| cells.first().copied())
     }
 
-    /// The cells `x..x + count` of row `y`, each as `read_cell` reads it: a page lookup for each page the row crosses,
-    /// not for each cell.
-    pub(crate) fn read_row(&self, x: u32, y: u32, count: u32) -> impl Iterator<Item = Option<Rg16u>> + '_ {
-        let width = self.params.page_texels.x.max(1);
-        let end = x + count;
-        std::iter::successors(Some(x), move |&start| Some((start / width + 1) * width))
-            .take_while(move |&start| start < end)
-            .flat_map(move |start| {
-                let run = ((start / width + 1) * width).min(end) - start;
-                let cells = self.page_row(start, y).unwrap_or_default();
-                (0..run as usize).map(move |index| cells.get(index).copied())
-            })
+    /// The layer the atlas maps the page of cell (`x`, `y`) to; none when it maps none.
+    fn layer_of(&self, x: u32, y: u32) -> Option<u32> {
+        let p = &self.params;
+        if p.page_texels.x == 0 || p.page_texels.y == 0 { return None; }
+        let index = (y / p.page_texels.y) * p.world_pages_x + x / p.page_texels.x;
+        if index >= 256 { return None; }
+        Some(p.page_to_layer[(index / 4) as usize][(index % 4) as usize]).filter(|&layer| layer != u32::MAX)
     }
 
     /// The mirrored cells of row `y` from `x` to the end of its page; none when the atlas maps no layer there.
     fn page_row(&self, x: u32, y: u32) -> Option<&[Rg16u]> {
         let p = &self.params;
-        if p.page_texels.x == 0 || p.page_texels.y == 0 { return None; }
-        let index = (y / p.page_texels.y) * p.world_pages_x + x / p.page_texels.x;
-        if index >= 256 { return None; }
-        let layer = p.page_to_layer[(index / 4) as usize][(index % 4) as usize];
-        let data = self.cpu_mirror.get(layer as usize)?.as_ref()?;
+        let data = self.cpu_mirror.get(self.layer_of(x, y)? as usize)?.as_ref()?;
         let row = ((y % p.page_texels.y) * p.page_texels.x) as usize;
         data.get(row + (x % p.page_texels.x) as usize..data.len().min(row + p.page_texels.x as usize))
+    }
+
+    /// A page's blocks along x, and its blocks in all (`written`).
+    fn page_blocks(&self) -> (u32, usize) {
+        let blocks = (self.params.page_texels + UVec2::splat(WRITTEN_BLOCK_SIDE - 1)) / WRITTEN_BLOCK_SIDE;
+        (blocks.x, blocks.element_product() as usize)
+    }
+
+    /// A hash of `cells` as the atlas holds them, once it holds them as the land writes them now: their pages mapped,
+    /// and each of their blocks written whole since its page took its layer, since the mappings were cleared and since
+    /// the land last began a map or another land source (`forget_writes`); none until then. It hashes the blocks'
+    /// hashes, one lookup a block, no cell read: cells written again as they were, into another layer or after a
+    /// resize, hash the same.
+    pub(crate) fn fingerprint(&self, cells: AtlasCells) -> Option<u64> {
+        let (blocks_x, _) = self.page_blocks();
+        let page_texels = self.params.page_texels.max(UVec2::ONE);
+        let (min, max) = (cells.min / WRITTEN_BLOCK_SIDE, cells.max / WRITTEN_BLOCK_SIDE);
+        let mut hasher = FixedHasher.build_hasher();
+        for y in min.y..=max.y {
+            for x in min.x..=max.x {
+                let cell = UVec2::new(x, y) * WRITTEN_BLOCK_SIDE;
+                let layer = self.layer_of(cell.x, cell.y)?;
+                let block = (cell % page_texels) / WRITTEN_BLOCK_SIDE;
+                let hash = *self.written.get(layer as usize)?.get((block.y * blocks_x + block.x) as usize)?;
+                if hash == 0 { return None; }
+                hasher.write_u64(hash);
+            }
+        }
+        Some(hasher.finish())
+    }
+
+    /// Hashes the blocks of `layer` that `size` cells from `offset` cover whole, and those of them it `changed` that it
+    /// covers in part and that were written whole before, from the mirror.
+    fn mark_written(&mut self, layer: usize, offset: UVec2, size: UVec2, changed: bool) {
+        let (blocks_x, blocks) = self.page_blocks();
+        let page_width = self.params.page_texels.x as usize;
+        let side = WRITTEN_BLOCK_SIDE as usize;
+        let Some(mirror) = self.cpu_mirror[layer].as_ref() else { return; };
+        let hashes = &mut self.written[layer];
+        if hashes.is_empty() { hashes.resize(blocks, 0); }
+        let (first, end) = (offset / WRITTEN_BLOCK_SIDE, (offset + size + UVec2::splat(WRITTEN_BLOCK_SIDE - 1))
+            / WRITTEN_BLOCK_SIDE);
+        let mut newly = false;
+        for y in first.y..end.y {
+            for x in first.x..end.x {
+                let origin = UVec2::new(x, y) * WRITTEN_BLOCK_SIDE;
+                let whole = origin.cmpge(offset).all() && (origin + WRITTEN_BLOCK_SIDE).cmple(offset + size).all();
+                let hash = &mut hashes[(y * blocks_x + x) as usize];
+                let rehash = if whole { changed || *hash == 0 } else { changed && *hash != 0 };
+                if !rehash { continue; }
+                let mut hasher = FixedHasher.build_hasher();
+                for row in 0..side {
+                    let start = (origin.y as usize + row) * page_width + origin.x as usize;
+                    for cell in &mirror[start..start + side] {
+                        hasher.write_u32(u32::from(cell.r) | u32::from(cell.g) << u16::BITS);
+                    }
+                }
+                newly |= *hash == 0;
+                // Never 0, which says not written.
+                *hash = hasher.finish() | 1;
+            }
+        }
+        if newly { self.written_revision = self.written_revision.wrapping_add(1); }
+    }
+
+    /// Takes no block as written: the land is to write every cell again, for another map or another land source, and
+    /// those it hasn't yet hold what it wrote before.
+    pub(crate) fn forget_writes(&mut self) {
+        for hashes in &mut self.written { hashes.clear(); }
+    }
+
+    /// The land begins to write `map`: if it wrote another one, no block is taken as written (`forget_writes`). The
+    /// page mappings stay, keyed by their page alone, and hold the other map's cells until written.
+    pub(crate) fn begin_map(&mut self, map: u32) {
+        if self.map != Some(map) {
+            self.map = Some(map);
+            self.forget_writes();
+        }
     }
 
     /// The cells whose `read_cell` may have changed after `content_revision` was `revision`, so a consumer that read cells
@@ -640,6 +723,9 @@ impl TileAtlas {
             content_revision: 0,
             changed_cells: std::collections::VecDeque::new(),
             changed_cells_since: 0,
+            written: vec![Vec::new(); max_layers],
+            written_revision: 0,
+            map: None,
             dirty_regions: vec![Vec::new(); max_layers],
             pending_dirty_write_count: 0,
             extract_staging: Vec::new(),
@@ -715,6 +801,7 @@ impl TileAtlas {
         if let Some(old_page) = evicted_page {
             self.record_changed_cells(self.page_cells(old_page));
         }
+        self.written[layer as usize].clear();
         self.layer_to_page[layer as usize] = page;
         self.layer_access_tick[layer as usize] = self.current_tick;
 
@@ -782,6 +869,7 @@ impl TileAtlas {
                 any_changed = true;
             }
         }
+        self.mark_written(layer_idx, offset, size, any_changed);
 
         if !any_changed {
             return;
@@ -814,6 +902,7 @@ impl TileAtlas {
         self.current_tick = 0;
         self.params.page_to_layer = [bevy::math::UVec4::MAX; 64];
         self.cpu_mirror.fill(None);
+        self.forget_writes();
         for regions in &mut self.dirty_regions {
             regions.clear();
         }
@@ -829,6 +918,7 @@ impl TileAtlas {
         self.layer_to_page.resize(new_len, IVec2::ZERO);
         self.layer_access_tick.resize(new_len, 0);
         self.cpu_mirror.resize(new_len, None);
+        self.written.resize_with(new_len, Vec::new);
         self.dirty_regions.resize_with(new_len, Vec::new);
 
         self.clear_all_mappings();
@@ -1115,28 +1205,72 @@ mod upload_tests {
         }
     }
 
-    /// A row reads each cell as `read_cell` does: across pages, mapped or not, and past the world's pages.
+    /// The atlas fingerprints cells once their blocks were each written whole since their page took its layer, unchanged
+    /// or not; a page that takes another's layer, cleared mappings, and the land beginning another map or forgetting its
+    /// writes hold none until written again. The same cells hash the same wherever and whenever written, and a changed
+    /// cell changes their fingerprint.
     #[test]
-    fn a_row_reads_its_cells_as_the_atlas() {
+    fn the_atlas_fingerprints_the_cells_of_blocks_written_whole_since_their_page_took_its_layer() {
         const PAGE: u32 = 16;
-        const PAGES_X: u32 = 3;
-        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(PAGE), max_layers: 2,
-            world_pages_x: PAGES_X, ..Default::default() }, 2);
-        let (first, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
-        let (second, _) = atlas.ensure_layer_for_page(IVec2::new(2, 0));
-        let texels = |base: u16| (0..PAGE * PAGE).map(|i| Rg16u::pack(base + i as u16, 0, 2, false, 0))
-            .collect::<Vec<_>>();
-        atlas.enqueue_rg16u_block(first, UVec2::ZERO, UVec2::splat(PAGE), &texels(0));
-        atlas.enqueue_rg16u_block(second, UVec2::ZERO, UVec2::splat(PAGE), &texels(1000));
-        for y in [0, 5, PAGE - 1, PAGE] {
-            for (x, count) in [(0, PAGES_X * PAGE + 7), (3, 1), (PAGE - 1, 2), (PAGE + 4, PAGE), (2 * PAGE - 3, 34),
-                (0, 0)] {
-                let row: Vec<_> = atlas.read_row(x, y, count).collect();
-                let cells: Vec<_> = (x..x + count).map(|x| atlas.read_cell(x, y)).collect();
-                assert_eq!(row, cells, "row {y} from {x}, {count} cells");
-            }
-        }
-        assert!(atlas.read_row(0, 0, 2 * PAGE).take(PAGE as usize).all(|cell| cell.is_some()));
+        const BLOCK: u32 = WRITTEN_BLOCK_SIDE;
+        const TILE: u16 = 3;
+        const OTHER_TILE: u16 = 4;
+        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(PAGE), max_layers: 1, world_pages_x: 2,
+            ..Default::default() }, 1);
+        let block = |x: u32, y: u32| AtlasCells::new(UVec2::new(x, y) * BLOCK, UVec2::new(x + 1, y + 1) * BLOCK - 1);
+        let page = |x: u32| AtlasCells::new(UVec2::new(x * PAGE, 0), UVec2::new((x + 1) * PAGE - 1, PAGE - 1));
+        let write = |atlas: &mut TileAtlas, layer, offset: UVec2, size: UVec2, tile: u16| {
+            let texels = vec![Rg16u::pack(tile, 0, 2, false, 0); size.element_product() as usize];
+            atlas.enqueue_rg16u_block(layer, offset, size, &texels);
+        };
+        let held = |atlas: &TileAtlas, cells| atlas.fingerprint(cells).is_some();
+        assert!(!held(&atlas, block(0, 0)));
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        assert!(!held(&atlas, block(0, 0)));
+        // A write of part of a block holds none of it.
+        write(&mut atlas, layer, UVec2::ONE, UVec2::splat(BLOCK), TILE);
+        assert!(!held(&atlas, block(0, 0)) && !held(&atlas, AtlasCells::new(UVec2::ONE, UVec2::ONE)));
+        // A whole block's write, the same cells again, holds it.
+        let revision = atlas.written_revision;
+        write(&mut atlas, layer, UVec2::ZERO, UVec2::splat(BLOCK), TILE);
+        assert_ne!(atlas.written_revision, revision);
+        assert!(held(&atlas, block(0, 0)) && held(&atlas, AtlasCells::new(UVec2::ONE, UVec2::splat(BLOCK - 1))));
+        assert!(!held(&atlas, AtlasCells::new(UVec2::ZERO, UVec2::new(BLOCK, 0))));
+        let (revision, first) = (atlas.written_revision, atlas.fingerprint(block(0, 0)));
+        write(&mut atlas, layer, UVec2::ZERO, UVec2::splat(BLOCK), TILE);
+        assert_eq!((atlas.written_revision, atlas.fingerprint(block(0, 0))), (revision, first));
+        write(&mut atlas, layer, UVec2::ZERO, UVec2::splat(PAGE), TILE);
+        let whole = atlas.fingerprint(page(0));
+        assert!(whole.is_some());
+        // A write of part of a block held that changes a cell changes its fingerprint, and one back undoes it.
+        write(&mut atlas, layer, UVec2::ONE, UVec2::ONE, OTHER_TILE);
+        assert!(held(&atlas, block(0, 0)) && atlas.fingerprint(block(0, 0)) != first);
+        write(&mut atlas, layer, UVec2::ONE, UVec2::ONE, TILE);
+        assert_eq!(atlas.fingerprint(block(0, 0)), first);
+        // A page of the map unmapped, and one that takes the layer: neither is held.
+        assert!(!held(&atlas, AtlasCells::new(UVec2::new(PAGE, 0), UVec2::new(PAGE, 0))));
+        let (other, _) = atlas.ensure_layer_for_page(IVec2::X);
+        assert_eq!(other, layer);
+        assert!(!held(&atlas, page(0)) && !held(&atlas, block(2, 0)));
+        // The same cells in the other page hash the same.
+        write(&mut atlas, layer, UVec2::ZERO, UVec2::splat(PAGE), TILE);
+        assert_eq!(atlas.fingerprint(page(1)), whole);
+        // The land beginning a map forgets its writes when it is another, as does another land source.
+        atlas.begin_map(0);
+        assert!(!held(&atlas, block(2, 0)));
+        write(&mut atlas, layer, UVec2::ZERO, UVec2::splat(PAGE), TILE);
+        atlas.begin_map(0);
+        assert!(held(&atlas, block(2, 0)));
+        atlas.forget_writes();
+        assert!(!held(&atlas, block(2, 0)));
+        write(&mut atlas, layer, UVec2::ZERO, UVec2::splat(PAGE), TILE);
+        atlas.clear_all_mappings();
+        assert!(!held(&atlas, block(2, 0)));
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::X);
+        assert!(!held(&atlas, block(2, 0)));
+        // Written again as they were after the mappings were cleared, as after a resize, the cells hash as before.
+        write(&mut atlas, layer, UVec2::ZERO, UVec2::splat(PAGE), TILE);
+        assert_eq!(atlas.fingerprint(page(1)), whole);
     }
 
     #[test]

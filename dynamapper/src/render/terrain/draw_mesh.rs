@@ -374,6 +374,8 @@ pub fn sys_draw_spawned_land_chunks(
         .last_update()
         .unwrap_or_else(Instant::now);
     let current_map_id = scene_state_data_r.map_id;
+    // Before any write of the map: the atlas's pages hold another map's cells until written (`TileAtlas::fingerprint`).
+    tile_atlas_r.begin_map(current_map_id);
 
     // ── Initialize the background loader (once) ─────────────────────
     if locals.loader.is_none() {

@@ -124,25 +124,44 @@ the chunks it shows, nearest the viewport-center ray's ground intersection first
 then the ring around them, which it shows next when it moves, at most as many as
 the budget holds. They are listed again only when the camera, the viewport or the
 map changes. The cache asks for at most 16 bakes a frame (`BAKES_PER_FRAME`).
-It reads already cached native map blocks; it performs no file I/O. A missing
-in-world halo block defers baking. Existing entries need no rebake after CPU
-block eviction because loaded map contents and source parameters are immutable.
+It reads no map block and no cell on the CPU, and performs no file I/O.
 
-A chunk is baked only once the metadata atlas holds its whole halo as the map
-does (`resident_matches`: an EC cell of each payload the EC land page atlas
-draws, none of any other) and the render world has submitted every write of
-that metadata revision; the bake then reads the atlas on the GPU, as the land
-draws it. The entry keeps a 64-bit hash of what the bake read of the 34×34
-cells (`halo_key`: an EC cell's payload, wet bit, reviewed-liquid and
-never-blends flags, nothing of any other cell), no snapshot of them. When the
-atlas changes cells of its halo, the chunk is unpublished until the hash
-matches again or a new bake runs; a chunk the view doesn't want is unpublished
-without reading its halo (a teleport leaves all of them so), and baked again if
-the view wants it back. Both read the halo a row at a time
-(`TileAtlas::read_row`), a page lookup for each page a row crosses. Heights and
-the other flags do not change the stacks. Mapping changes invalidate residency just as pixel changes do. Map
-changes clear entries; changed chunk pass limits unpublish the chunk and bake it
-again. No image or material mutation occurs while the cache is idle.
+A chunk is baked only once the metadata atlas holds its whole halo, the 34×34
+cells the bake reads, within the map, as the land writes it now, and the render
+world has submitted every write of that metadata revision; the bake then reads
+the atlas on the GPU, as the land draws it. The atlas keeps a 64-bit hash of
+each 8×8 block of each layer, from its CPU mirror: taken when the land writes
+the block whole (it writes a map block at a time, draw_mesh.rs), even with what
+the block held, and again when a write changes it; none, not written, once the
+layer takes another page, the mappings are cleared (a resize), or the land
+begins another map or another land source (`begin_map`, `forget_writes`), whose
+cells it writes again: until then a layer holds a former page's, map's or
+route's cells, or zeros. A halo's fingerprint (`TileAtlas::fingerprint`) hashes
+its at most 36 blocks' hashes, a lookup each, and is none while one is not
+written; cells past the map's edge are left out, since the land writes none
+there and the bake reads them as the land draws them. A chunk whose halo has
+none is passed over until the atlas writes another block (`written_revision`)
+or changes cells, which scan the view's chunks again: no frame polls for it.
+The entry keeps its halo's fingerprint, no cell. When the atlas changes cells of
+the halo (`changed_cells_after`; mapping changes as pixel changes do), the
+chunk is checked once the metadata settles, before it is published again: it
+stays if the fingerprint is the same (cells written again as they were, as
+after a resize), and is unpublished and baked again if not, or if the view
+doesn't want it, unread (a teleport leaves all of them so). Every bit of a cell
+counts, heights and the player's cave flag among them, though few of them change
+the stacks. Map changes clear entries; changed chunk pass limits unpublish the
+chunk and bake it again. No image or material mutation occurs while the cache
+is idle.
+
+Why a published bake never read missing or stale cells: the CPU mirror the
+hashes come from is what the GPU atlas holds once that revision's writes are
+submitted (the readiness gate), a write that changes nothing leaving both as
+they were; a block's hash says the land wrote it for the current map and route
+since its layer took the page, and follows its cells; a batch is dropped at
+extraction if the atlas changed since the cache asked for it, and a later
+change of the halo's cells is checked before the chunk is published again. The
+fingerprints are 64-bit hashes, as the halo key before them was: two halos
+hashing the same is the one way a check could pass a changed one.
 
 ### A bake's round trip
 
@@ -234,8 +253,12 @@ at zoom 19, and a 1900×1000 one 795.
 - **Bookkeeping.** The entries by chunk, each page's chunk, the free and the
   evictable pages (ordered sets), the entries to check against the atlas and
   those whose publication may have changed. An idle frame touches none of them:
-  its cost does not grow with the budget. A view change costs a pass over its
-  chunks, an atlas change one over the chunks whose halo it touched.
+  its cost does not grow with the budget. An atlas change marks the entries
+  whose halo it touched, each checked by its halo's fingerprint once the
+  metadata settles. A view change, an atlas change or a newly written block
+  costs a pass over the view's chunks: a lookup for each one kept, a
+  fingerprint for each other. A land write that changes a block, or holds it
+  for the first time, hashes its 64 cells.
 - **Bakes.** A bake whose pages lie in layers the texture does not hold yet
   (its growth prepared a frame later) is dropped and asked for again. A bake
   with a page in a layer a shrink drops goes with it.
@@ -310,6 +333,33 @@ temporary probe on `sys_prepare` (median of each, ranges over the styles):
   0.036-0.058, 16 0.023-0.034 and 32 0.017-0.023; 32 settled 0.03-0.06 s sooner
   than 16, for twice the main thread's frame.
 
+2026-12-10, the halo's fingerprints against reading it from the map and the
+atlas (5a5925ec), the same fills in the three EC styles, two launches before
+and one after (ranges over the styles and launches):
+
+| Fill | Settled, s | Baking frames | `sys_prepare` a baking frame, µs | Its sum, ms | Its slowest, ms |
+|---|---:|---:|---:|---:|---:|
+| Britain, zoom 12 | 1.53-1.72 → 1.52-1.79 | 28 → 28 | 452-477 → 103-114 | 12.8-14.3 → 2.9-3.3 | 0.75-0.92 → 0.28-0.30 |
+| Britain, zoom 19 | 3.43-3.61 → 3.45-3.55 | 32 → 32 | 516-530 → 173-179 | 20.7-24.1 → 5.8-5.9 | 4.77-4.96 → 0.44-0.47 |
+| Mountains, zoom 12 | 1.39-1.50 → 1.33-1.40 | 30 → 30 | 452-473 → 117-127 | 13.9-14.2 → 3.9-4.1 | 0.76-0.78 → 0.76-0.78 |
+| Snow, zoom 19 | 1.38-1.49 → 1.36-1.43 | 62 → 62 | 538-564 → 179-206 | 33.2-36.5 → 11.1-13.4 | 0.75-0.97 → 0.68-0.71 |
+
+- A baking frame's main thread reads no map block and no cell: a chunk's halo is
+  a fingerprint of at most 36 block hashes. What is left is the pass over the
+  view's chunks that a written block or an atlas change starts, a fingerprint
+  for each chunk not baked yet.
+- At zoom 19 in Britain the tile metadata atlas grows from 4 to 8 layers, which
+  drops and writes again every cell: the first frame after it checks every
+  entry the view still wants, and the fill's slowest frame takes 0.44-0.47 ms
+  instead of 4.8-5.0. The teleports' slowest frames take as long as before.
+- A first version took every change of a halo's cells as stale, unchecked: that
+  resize baked every chunk again, 61 baking frames and 4.6-4.7 s to settle in
+  Britain at zoom 19. The fingerprints keep a chunk whose cells come back as
+  they were.
+- An idle frame's `sys_prepare` takes 4.7-7.1 µs (4.6-7.5 before).
+- The land's writes hash each block they hold for the first time or change, on
+  the main thread too (`TileAtlas::mark_written`): not timed apart.
+
 ## Regression coverage
 
 The explicit Vulkan test runs the production bake on three chunks and compares
@@ -333,10 +383,17 @@ fallback behavior. A last pass stores every alpha byte at each corner of a
 layer texel and decodes it against the original normalization, the texel's
 payload and flags kept. A bake without grime masks fails it.
 
-CPU regressions cover the halo's residency and the inputs its key follows (wet,
-reviewed liquid, never blending; not heights), source-mode changes, atlas
-eviction, staged-versus-current revisions and atlas replacement with a pending
-backlog; the pages' layout, the most pages a chunk takes and the bake's and the
+CPU regressions cover the atlas's fingerprints (a whole block's write, not a
+part's, holds it, changed or not; a changed cell changes it and one written
+back restores it; the same cells hash the same in another page and after the
+mappings are cleared; a page that takes the layer, cleared mappings, another map
+or land source hold none until written again); a chunk whose halo misses a block
+not asked for until the land writes it, which bumps the written revision, then
+baked, and an edge chunk's halo held within the map; a change to a chunk's cells
+baking the chunks that read them again and no other, once checked, and the
+page's cells written again as they were after its mappings were cleared baking
+none; source-mode changes, atlas eviction, staged-versus-current revisions and
+atlas replacement with a pending backlog; the pages' layout, the most pages a chunk takes and the bake's and the
 fragment's constants against the cache's; the budget's layers, the allocator's
 order, a chunk's pages taken and evicted together, the budget's overflow, the
 shrink after the hold, the chunks an atlas change marks; and a bake's reports:

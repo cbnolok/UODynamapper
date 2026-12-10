@@ -853,6 +853,18 @@ diagonal byte, 255 where the layer owns the corner) instead of 2-bit codes namin
   by up to 29 levels on 2 pixels (Enhanced's zoom 19, whose two before differ by 79 levels on 2), as launches of one
   build do.
 
+### The halo's fingerprints
+
+2026-12-10: the cache asks for a chunk's bake once the tile metadata atlas's fingerprint of its halo says the atlas
+holds it, instead of reading the halo from the map and the atlas on the main thread
+([ec_terrain_stack_cache.md](ec_terrain_stack_cache.md#measured)). No shader changes. With the alpha bytes, against
+5a5925ec as above (two interleaved launches each, 1900 x 1000, after the fill): Classic within 0.02 ms, the EC styles
+0.13-0.17 ms less at zoom 1, 0.30-0.32 at 4.9, 0.22-0.32 at 12 and 0.27-0.28 at 19, what the alpha bytes alone gave.
+Of the 32 captures after, 22 are identical to one of before's two launches; the others differ from both by 1 level on
+up to 50 pixels (KR-like's zooms 12 and 19, whose two launches after differ from each other on 32 and 53), or by up
+to 79 levels on up to 9 pixels (Enhanced's and UOD-Painterly's zoom 19, whose two before differ by 79 and 46 levels
+on 2 and 10). The harness's quick tier against `gpubake-final-q`: 117 identical, 26 within, 0 changed.
+
 ## UOD-Painterly's land
 
 2026-12-07, on dev f4e7fbf4, the cuts checked again on 1e950060. The question: UOD-Painterly's land costs 2.0-2.7
