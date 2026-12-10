@@ -34,7 +34,8 @@ import package::shaders::world::land::land_bindings::{TileUniform, tex_small, te
 import package::shaders::world::pixel_art_filters::{pixel_art_uv_iq, pixel_art_uv_iq_grad};
 import package::shaders::world::client_filter::{client_filtered_rect_sampled, TEXTURE_FILTER_CLIENT_BILINEAR};
 import package::shaders::world::texture_data::texture_color_rgb;
-import package::shaders::world::ec_liquid::{ec_liquid_slot, ec_liquid_sample, ec_liquid_texture_uv, ec_liquid_world_uv};
+import package::shaders::world::ec_liquid::{ec_liquid_slot, ec_liquid_sample, ec_liquid_texture_uv, ec_liquid_world_uv,
+  ec_lookup_record};
 
 // Width in pixels of one Classic Client isometric tile — the world-unit
 // denominator shared by both CC and EC coordinate systems.
@@ -535,12 +536,7 @@ struct ClassicLandArtSlot {
 };
 
 fn read_classic_land_art_slot(tile_payload: u32) -> ClassicLandArtSlot {
-  let lookup_dims = textureDimensions(classic_land_art_lookup);
-  let lookup_uv = vec2<i32>(
-    i32(tile_payload % lookup_dims.x),
-    i32(tile_payload / lookup_dims.x),
-  );
-  let slot = textureLoad(classic_land_art_lookup, lookup_uv, 0);
+  let slot = ec_lookup_record(classic_land_art_lookup, tile_payload);
   return ClassicLandArtSlot(slot.x, vec2<u32>(slot.y, slot.z));
 }
 

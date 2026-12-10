@@ -170,10 +170,6 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
     the shadows' lever (1.3-1.5 ms at zooms 12 and 19).
   - Not taken: the KR client shadow's alpha through the hardware's bilinear taps, 0.16-0.19 ms less at zooms 12 and
     19 (one launch), within a level; it needs a linear sampler for the art atlases.
-- GPU: `land/sampling.wesl` `read_classic_land_art_slot` still divides by its lookup's width and takes the remainder
-  (`CLASSIC_LAND_ART_LOOKUP_WIDTH`, 256, in render/assets/land.rs); the shift and mask of `land_page_lookup_texel` and
-  `ec_lookup_record` apply, with a power-of-two assertion beside the constant. Read for land drawn from Classic art
-  and Classic wet land; not measured.
 - GPU, UOD-Painterly's land ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#uod-painterlys-land)): the
   colour wash's, mottle's and light decals' per-fragment work made once before the passes, if registers come free.
   Parked: the land tile's fields packed (branch `parked/land-tile-packing`), exact but Enhanced about 1 % slower, for

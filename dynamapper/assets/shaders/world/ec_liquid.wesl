@@ -39,9 +39,10 @@ struct EcLiquidSlot {
     stretch: f32,
 }
 
-// The record at `index` of an EC lookup, its records laid row by row. Every lookup is a power of two wide (LOOKUP_WIDTH
-// in render/assets/ec_item_surface.rs and ec_item_liquid.rs, LAND_PAGE_LOOKUP_WIDTH in land.rs, 1 for a placeholder),
-// so a mask and a shift find its texel: an integer division costs dozens of instructions on GPUs without a divider.
+// The record at `index` of a lookup (the EC ones, the Classic land art's), its records laid row by row. Every lookup is
+// a power of two wide (LOOKUP_WIDTH in render/assets/ec_item_surface.rs and ec_item_liquid.rs, LAND_PAGE_LOOKUP_WIDTH
+// and CLASSIC_LAND_ART_LOOKUP_WIDTH in land.rs, 1 for a placeholder), so a mask and a shift find its texel: an integer
+// division costs dozens of instructions on GPUs without a divider.
 fn ec_lookup_record(lookup: texture_2d<u32>, index: u32) -> vec4<u32> {
     let width = textureDimensions(lookup).x;
     return textureLoad(lookup, vec2<i32>(i32(index & (width - 1u)), i32(index >> countTrailingZeros(width))), 0);

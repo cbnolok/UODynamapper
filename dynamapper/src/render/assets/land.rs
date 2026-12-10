@@ -54,7 +54,10 @@ struct ClassicLandArtImages {
     lookup: Handle<Image>,
 }
 
+/// A power of two: the land shaders find a record with a mask and a shift (ec_liquid.wesl ec_lookup_record).
 const CLASSIC_LAND_ART_LOOKUP_WIDTH: u32 = 256;
+const _: () = assert!(CLASSIC_LAND_ART_LOOKUP_WIDTH.is_power_of_two(),
+    "the land shaders shift by the Classic land art lookup's width");
 const CLASSIC_LAND_ART_TILE_CAPACITY: u32 = 16_384;
 const TILEMETA_FLAG_WET: u64 = 0x80;
 

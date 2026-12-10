@@ -441,6 +441,12 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
        4.9, 12 and 19: KR-like -0.06 to -0.12 (its transparent pass -0.03 to -0.06), UOD-Painterly -0.01 to -0.14,
        Enhanced 0.00 to -0.07 (transparent -0.03 to -0.09), Classic -0.04 to +0.03. Pixel-identical (harness quick
        tier: 114 identical, 29 within, 0 changed).
+     - **Taken, 2026-12-10: the Classic land art lookup the same way** (land/sampling.wesl
+       `read_classic_land_art_slot` through `ec_lookup_record`, `CLASSIC_LAND_ART_LOOKUP_WIDTH` asserted a power of
+       two). The land pixel shaders lose 140-315 instructions: Classic 23,246 → 22,931, Enhanced 24,022 → 23,870,
+       KR-like 31,470 → 31,330 and UOD-Painterly 34,774 → 34,570. Their registers, waves and scratch are unchanged,
+       and so are the other pipelines. The harness's quick tier against the build before gives 122 identical, 21
+       within and 0 changed. Not timed.
      - What is left is option 3 of hidden_pixel_work.md, the art's and shadows' depth from the vertex and an early
        depth test, parked on its exact ties: `trearly` and `noshadow` bound it at 4.3 ms of this pass at zoom 12.
 5. **Smaller instances.**
@@ -1116,6 +1122,12 @@ frame are those of the land, the art and the ground:
 - The few modifications left (6-15 in the 999 frames, none in the idle views) come at a few zooms on the way out (in
   Classic: the art's at 1.85 and 2.87, the land's at 9.0-10.3). Their writers are not the zoom's.
 - GPU times and the idle views at zooms 1, 12 and 25 are within the launches' spread.
+- RADV compiler statistics:
+  - The binding costs the land pixel shaders -33 to +58 instructions (Classic 23,279 → 23,246, Enhanced 23,988 →
+    24,022, KR-like and UOD-Painterly +58) and 1-15 more spilled SGPRs.
+  - The art's grows from 10,013 to 10,028 instructions and KR-like's client shadow from 7,815 to 7,823; the ground
+    falls from 7,114 to 7,106.
+  - Registers, waves and scratch are unchanged.
 
 The orthographic land took the view scale a frame late: in 998 of the 999 frames its value differed from the
 camera's, and now in none. The art took the zoom only once it had moved 0.1. The orthographic camera hid that, since
