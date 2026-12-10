@@ -146,8 +146,9 @@ pub(crate) struct StackCache {
     /// EC_STACK_MAX_ZOOM, where none is.
     ready: bool,
     suspended: bool,
-    /// When the view began to need fewer layers than the texture holds.
-    fewer_since: Option<Duration>,
+    /// When the view began to need fewer layers than the texture holds, and the layers the last frame's bakes went in
+    /// since.
+    fewer_since: Option<(Duration, u32)>,
     atlas_revision: u64,
     /// The last bake's sequence number, and the channel the bakes go to the render world by, and its reports on them
     /// come back (bake.rs).
@@ -387,7 +388,8 @@ impl StackCache {
 
     /// Fits the texture's layers to the `needed` (within `budget`): those beyond the budget go at once, those beyond the
     /// view's need once it has needed fewer for SHRINK_HOLD. Returns the layers this frame's bakes go in: during the
-    /// hold the layers that stay, so the chunks the view wants in the others are baked again there.
+    /// hold the layers that stay, so the chunks the view wants in the others are baked again there: a pass over them
+    /// when the hold begins, and when the layers that stay drop again; not every frame of it.
     fn fit(&mut self, needed: u32, budget: u32, now: Duration, published: &mut Published) -> u32 {
         let needed = needed.clamp(1, budget);
         if self.layers > budget { self.shrink(budget, published); }
@@ -395,11 +397,12 @@ impl StackCache {
             self.fewer_since = None;
             return needed;
         }
-        let since = *self.fewer_since.get_or_insert(now);
+        let (since, last) = self.fewer_since.unwrap_or((now, u32::MAX));
         if now.saturating_sub(since) >= SHRINK_HOLD {
             self.shrink(needed, published);
         } else {
-            self.scan = true;
+            self.scan |= needed < last;
+            self.fewer_since = Some((since, needed));
         }
         needed
     }
@@ -876,11 +879,19 @@ mod tests {
         assert!(!cache.entries.contains_key(&UVec2::ZERO));
         assert_eq!(published.values[0][2], u16::MAX);
         assert_eq!(cache.allocate(1, 1, BUDGET, &mut published), Some(vec![1]));
-        // The view needs one layer: the cache keeps its four for the hold, then drops three with their chunks.
+        // The view needs one layer: the cache keeps its four for the hold, then drops three with their chunks. Its
+        // chunks are scanned, to bake those in the layers going below them, when the hold begins and when the layers
+        // that stay drop again.
         let start = Duration::from_secs(100);
-        assert_eq!(cache.fit(1, BUDGET, start, &mut published), 1);
-        assert_eq!(cache.layers, LAYERS + 1);
+        cache.scan = false;
+        assert_eq!(cache.fit(2, BUDGET, start, &mut published), 2);
+        assert!(std::mem::take(&mut cache.scan));
+        assert_eq!(cache.fit(2, BUDGET, start + SHRINK_HOLD / 4, &mut published), 2);
+        assert!(!cache.scan);
         assert_eq!(cache.fit(1, BUDGET, start + SHRINK_HOLD / 2, &mut published), 1);
+        assert!(std::mem::take(&mut cache.scan));
+        assert_eq!(cache.fit(1, BUDGET, start + SHRINK_HOLD * 3 / 4, &mut published), 1);
+        assert!(!cache.scan);
         assert_eq!(cache.layers, LAYERS + 1);
         assert_eq!(cache.fit(1, BUDGET, start + SHRINK_HOLD, &mut published), 1);
         assert_eq!(cache.layers, 1);

@@ -216,7 +216,9 @@ at zoom 19, and a 1900×1000 one 795.
 - **Shrink.** Once the view has needed fewer layers than the texture holds for
   `SHRINK_HOLD` (5 s), the top layers go, with the chunks still in them. During
   the hold, the chunks the view wants in them are baked again into the layers
-  that stay. A budget lowered below the layers drops them at once. Beyond zoom 20
+  that stay: a pass over the view's chunks when the hold begins, and again if
+  the layers that stay drop, not every frame of it. A budget lowered below the
+  layers drops them at once. Beyond zoom 20
   the view needs no page, so the cache shrinks to one layer after the hold.
   Each resize logs `EC terrain stack cache: A to B layers (N MiB)`.
 - **Overflow.** A chunk the budget has too few pages for takes one, and the
@@ -294,9 +296,9 @@ temporary probe on `sys_prepare` (median of each, ranges over the styles):
 - The slowest frame is the first after the view's change, which checks the
   entries the atlas changed cells of: at zoom 19 in Britain every entry the view
   still wants.
-- An idle frame's `sys_prepare` takes 4.6-7.1 µs (4.0-6.0 before), but 91-97
-  µs while the shrink hold scans the view's chunks every frame: after the
-  mountains' fill, which now ends within the hold.
+- An idle frame's `sys_prepare` takes 4.6-7.1 µs (4.0-6.0 before). The shrink
+  hold no longer scans the view's chunks every frame; it cost 91-97 µs a frame
+  for the rest of the 5 s once the mountains' fill ended within it.
 - The status command's longest frame in the fill: 37-103 ms (41-163 before),
   the view's change itself.
 - Bakes a frame (Enhanced): two took 0.12-0.18 ms of GPU a chunk, 8
