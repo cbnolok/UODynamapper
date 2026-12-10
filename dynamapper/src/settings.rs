@@ -1194,6 +1194,21 @@ mod tests {
         assert!(settings.app.window.ui_scale > 0.0);
     }
 
+    /// A teleport to another map is saved with the session's position, its map included, which the next launch
+    /// starts on (`sys_setup_uo_data`, the player's spawn).
+    #[test]
+    fn a_position_on_another_map_is_saved_with_its_map() {
+        let mut settings = load_from_files().unwrap_or_else(|error| panic!("{error:#}"));
+        let start = settings.session_state.world.last_p;
+        let elsewhere = UOVec4::new(start.x, start.y, start.z, if start.m == 0 { 3 } else { 0 });
+        assert!(sync_runtime_resources_to_settings(&mut settings, None, None, Some(elsewhere)));
+        assert!(!sync_runtime_resources_to_settings(&mut settings, None, None, Some(elsewhere)));
+        let saved = toml::to_string_pretty(&settings.session_state).unwrap();
+        let read: SectSessionState = parse_strict(SESSION_STATE_CONFIG_FILE, &saved).unwrap_or_else(|error| panic!("{error}"));
+        let saved_p = read.world.last_p;
+        assert_eq!((saved_p.x, saved_p.y, saved_p.z, saved_p.m), (elsewhere.x, elsewhere.y, elsewhere.z, elsewhere.m));
+    }
+
     #[test]
     fn only_settings_that_differ_from_the_bundled_file_get_a_cache_copy() {
         fn unchanged<T>(rel: &str)

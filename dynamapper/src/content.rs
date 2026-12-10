@@ -417,11 +417,10 @@ pub fn sys_setup_uo_data(mut commands: Commands, settings: Res<Settings>) {
         .take((MAX_MAP_INDEX + 1) as usize)
         .collect::<Vec<_>>();
 
+    // Every map plane udd_path holds is opened, so a teleport can go to any of them; opening reads only the packages'
+    // headers, and the map blocks and statics load as the view needs them.
+    let startup_map = u32::from(settings.session_state.world.last_p.m);
     for map_plane_index in 0..=MAX_MAP_INDEX {
-        if map_plane_index != settings.session_state.world.last_p.m as u32 {
-            continue;
-        }
-
         let map_file_name = format!("map{map_plane_index}.uddp");
         let map_path = resolve_optional_uddp_path(&udd_path, &map_file_name);
         if let Some(map_path) = map_path {
@@ -460,10 +459,13 @@ pub fn sys_setup_uo_data(mut commands: Commands, settings: Res<Settings>) {
             }
 
             map_planes[map_plane_index as usize] = Some(map_plane);
-        } else {
+        } else if map_plane_index == startup_map {
             lg_err(&format!(
                 "No map source selected for plane {map_plane_index}: {map_file_name} not found in udd_path."
             ));
+        } else {
+            // Only the startup map is required: the others are refused as teleport targets.
+            lg(&format!("Map plane {map_plane_index} not opened: {map_file_name} not found in udd_path."));
         }
     }
 

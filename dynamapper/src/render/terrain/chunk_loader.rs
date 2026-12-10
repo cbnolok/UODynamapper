@@ -33,12 +33,16 @@ const SUB_BATCH_SIZE: usize = 8192;
 // ---------------------------------------------------------------------------
 
 pub struct LoadRequest {
+    /// The map the blocks are read from, which their results name.
+    pub map_id: u32,
     pub map_package: Arc<UddpReader>,
     pub size_blocks_height: u32,
     pub blocks_to_load: Vec<MapBlockRelPos>,
 }
 
 pub struct LoadResult {
+    /// The request's map: a teleport to another map may come before its results.
+    pub map_id: u32,
     pub loaded_blocks: Vec<MapBlock>,
     /// True when this is the last sub-batch of the current request.
     pub is_final: bool,
@@ -59,10 +63,10 @@ impl ChunkLoader {
 
     /// Queues the request's sub-batches on the lane, in order.
     pub fn send_request(&self, request: LoadRequest) {
-        let LoadRequest { map_package, size_blocks_height, blocks_to_load } = request;
+        let LoadRequest { map_id, map_package, size_blocks_height, blocks_to_load } = request;
         let total_blocks = blocks_to_load.len();
         if total_blocks == 0 {
-            let _ = self.result_tx.send(LoadResult { loaded_blocks: Vec::new(), is_final: true });
+            let _ = self.result_tx.send(LoadResult { map_id, loaded_blocks: Vec::new(), is_final: true });
             return;
         }
         let blocks_to_load = Arc::new(blocks_to_load);
@@ -73,7 +77,7 @@ impl ChunkLoader {
                 let start = batch_index * SUB_BATCH_SIZE;
                 let batch_slice = &blocks[start..(start + SUB_BATCH_SIZE).min(blocks.len())];
                 let is_final = batch_index + 1 == num_sub_batches;
-                load_sub_batch(&map_package, batch_slice, size_blocks_height, is_final, &tx);
+                load_sub_batch(map_id, &map_package, batch_slice, size_blocks_height, is_final, &tx);
             });
         }
     }
@@ -99,6 +103,7 @@ impl Default for ChunkLoader {
 const SLOW_SUB_BATCH_US: u128 = 500;
 
 fn load_sub_batch(
+    map_id: u32,
     map_package: &UddpReader,
     batch_slice: &[MapBlockRelPos],
     size_blocks_height: u32,
@@ -117,7 +122,7 @@ fn load_sub_batch(
     });
     let total_loaded = loaded_blocks.len();
     // Send this sub-batch to the main thread immediately.
-    let _ = tx.send(LoadResult { loaded_blocks, is_final });
+    let _ = tx.send(LoadResult { map_id, loaded_blocks, is_final });
     let elapsed_us = t0.elapsed().as_micros();
     if elapsed_us > SLOW_SUB_BATCH_US {
         console_logger::one(

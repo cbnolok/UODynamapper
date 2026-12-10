@@ -46,7 +46,8 @@ python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control
 Use a separate terminal/tool call for commands while the bounded preview runs.
 Teleport validates loaded-map bounds and follows the same player/transform update
 and visible-chunk recompute as the UI dialog. `--z` and `--map` are explicit;
-currently unloaded maps are rejected. Status reports player/rendered positions,
+every map plane in udd_path is open, and a map whose package is missing is
+rejected. Status reports player/rendered positions,
 elapsed time, and the frame rate counted over 500 ms windows. Its `terrain`
 object reports CPU/submitted metadata revisions, pending metadata uploads and the
 number of published terrain-cache chunks. Equal revisions with no pending writes

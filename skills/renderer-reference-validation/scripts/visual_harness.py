@@ -506,8 +506,8 @@ def expand(fixtures, args):
 def plan_launches(captures, live=False):
     """Group captures by what is fixed at startup, in fixture order, chunked to the per-launch limit.
 
-    live: the captures the socket can switch to form one sequence per camera and map instead (the app loads only its
-    startup map), chunked by time at run time."""
+    live: the captures the socket can switch to form one sequence per camera and map instead (each launch starts on
+    its captures' map, as the labels were recorded before the app opened every map), chunked by time at run time."""
     groups = {}
     launches = []
     if live:
@@ -1866,7 +1866,7 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
         full = expand(fixtures, self.selection())
         launches = plan_launches(full, live=True)
         switching = [group for group in launches if live_capable(group[0].fixture)]
-        # One sequence per map: the app loads only the map it starts on.
+        # One sequence per map: each launch starts on its captures' map.
         self.assertEqual([{c.fixture.map for c in group} for group in switching], [{0}, {1}])
         self.assertEqual(sum(map(len, launches)), len(full))
         orders = [c.live_order() for group in switching for c in group]

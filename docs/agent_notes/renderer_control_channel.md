@@ -17,7 +17,9 @@ may leave a socket, so isolate each run in its own temporary directory.
 The UI dialog and endpoint share `controls::teleport::teleport_player` for loaded
 map/bounds validation and player/transform updates. Both request visible-chunk
 recomputation after success, including same-map teleports. Invalid destinations
-leave state untouched. This does not add loading for previously unloaded maps.
+leave state untouched. Every map plane in udd_path opens at startup, so a
+teleport may change map ([map_switch.md](map_switch.md)); a map whose package is
+missing is rejected.
 
 `status` exposes current and previously rendered player positions, elapsed time,
 frames counted over the last 500 ms window as `fps` and `frame_ms`, and the running

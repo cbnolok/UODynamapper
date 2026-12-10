@@ -274,6 +274,11 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
 - Implement fallback decode paths per content type.
 - Keep predictive prefetch rings optional until telemetry proves they improve real movement behavior.
 - Keep live editing persistence and delta-merging deferred until editor and gameplay ownership is explicit.
+- Statics of a map left by a teleport stay loaded (`LazyStaticsStore` has no eviction, unlike the map blocks since
+  2026-12-10): bounded by the places visited, at most a map's statics, but a long session over every map holds them
+  all ([map_switch.md](agent_notes/map_switch.md)). An idle eviction like the map blocks' would bound it to the view.
+- The regression harness's live mode still groups its captures per map, one launch each; a launch could now teleport
+  across maps, at the cost of comparing switched captures with labels recorded from launches on each map.
 - Keep any EC extra-pass exploration behind explicit feature gates and diagnostics.
 - A risk-guided BC7 pack encode (the user, 2026-11-28): spend more search on the blocks most likely to lose quality,
   as the 4x4 blocks across the Enhanced hooves' change from orange to grey that SPAN 2x shows washed

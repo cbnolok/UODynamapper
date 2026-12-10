@@ -39,8 +39,9 @@ zero tile, so the edges look as they always did on a first visit. Until 2026-12-
   outer corners took the west page's heights, the edge's outline 15 pixels further out in Classic and Enhanced. With
   the clear the captures match a fresh launch's.
 - **Another map.** The mappings are keyed by page alone and outlive a change of map (`TileAtlas::begin_map`), so the
-  pages of a smaller map read the larger one's cells past its edge. No session changes map today: only the startup
-  map loads (content.rs), and a teleport to another answers `Map {m} is not loaded` (world/teleport.rs).
+  pages of a smaller map read the larger one's cells past its edge. Every map plane in udd_path opens at startup
+  (content.rs, 2026-12-10), so a teleport changes map ([map_switch.md](map_switch.md)); before, only the startup map
+  loaded and a teleport to another answered `Map {m} is not loaded` (world/teleport.rs).
 
 Now the atlas clears them. `begin_map(map, map_cells)` (draw_mesh.rs, before any write of the map) unmaps the pages
 that lie wholly past the map's edge, freeing their layers, which the next pages take before any page is evicted

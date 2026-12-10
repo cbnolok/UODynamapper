@@ -412,20 +412,17 @@ pub fn sys_draw_spawned_land_chunks(
     // results each frame so deferred targets become ready progressively.
     if locals.pending {
         let results = locals.loader.as_ref().unwrap().drain_results();
-        if !results.is_empty() {
-            if let Some(plane) = map_planes_r
+        for result in results {
+            // Each result goes to the map it was read from: a request sent before a teleport to another map hands its
+            // blocks back after it.
+            map_planes_r
                 .0
-                .get_mut(current_map_id as usize)
+                .get_mut(result.map_id as usize)
                 .and_then(|opt| opt.as_mut())
-            {
-                for result in results {
-                    plane.insert_preloaded_blocks(result.loaded_blocks);
-                    if result.is_final {
-                        locals.pending = false;
-                    }
-                }
-            } else {
-                panic!("Requested map plane metadata is uncached?");
+                .expect("Requested map plane metadata is uncached?")
+                .insert_preloaded_blocks(result.loaded_blocks);
+            if result.is_final {
+                locals.pending = false;
             }
         }
         // If still loading, DON'T return — process any chunks we CAN render.
@@ -613,6 +610,7 @@ pub fn sys_draw_spawned_land_chunks(
             .as_ref()
             .unwrap()
             .send_request(chunk_loader::LoadRequest {
+                map_id: current_map_id,
                 map_package: plane_ref.package(),
                 size_blocks_height: plane_ref.size_blocks.height,
                 blocks_to_load: uncached_blocks,
@@ -662,11 +660,11 @@ pub fn sys_draw_spawned_land_chunks(
         let seen_bits_len = (((max_chunk_x as usize) * (max_chunk_y as usize))
             >> LandTextureCache::TILE_ID_WORD_SHIFT)
             + 1;
-        if scratch.block_seen_bits.len() != seen_bits_len {
-            scratch.block_seen_bits.resize(seen_bits_len, 0);
-        } else {
-            scratch.block_seen_bits.fill(0);
-        }
+        // Cleared whole: on another map's first frame a resize alone kept the bits the old map's last frame set, so
+        // blocks were left out of `blocks_to_draw` and the land ids only they hold missed the lookup, their cells
+        // packed as no-draw until the chunk was written again.
+        scratch.block_seen_bits.clear();
+        scratch.block_seen_bits.resize(seen_bits_len, 0);
 
         for target in &ready_targets {
             let gx = target.chunk_origin_chunk_units_x;

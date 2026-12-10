@@ -1202,10 +1202,12 @@ fn sys_pin_active_textures(
         .sum();
 }
 
+/// How long a map block stays loaded unread: `sys_pin_active_textures` reads the blocks in view every time it runs.
+const IDLE_MAP_BLOCK_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn sys_evict_idle_land_cache(
     mut cache_r: ResMut<cache::LandTextureCache>,
     mut map_planes_r: ResMut<crate::content::MapPlanesRes>,
-    scene_state_r: Res<crate::render::scene::SceneStateData>,
     mut tile_atlas: ResMut<crate::render::assets::tile_atlas::TileAtlas>,
     time: Res<Time<Real>>,
 ) {
@@ -1223,24 +1225,21 @@ fn sys_evict_idle_land_cache(
         );
     }
 
-    // 3. Evict idle map blocks from the active map plane (CPU RAM)
-    if let Some(plane) = map_planes_r
-        .0
-        .get_mut(scene_state_r.map_id as usize)
-        .and_then(|opt| opt.as_mut())
-    {
-        let evicted_blocks = plane.evict_idle_blocks(Duration::from_secs(60));
+    // 3. Evict idle map blocks from every map plane (CPU RAM): a map left by a teleport keeps no block in view, so its
+    // blocks all idle out.
+    for plane in map_planes_r.0.iter_mut().flatten() {
+        let evicted_blocks = plane.evict_idle_blocks(IDLE_MAP_BLOCK_TIMEOUT);
         if evicted_blocks > 0 {
             console_logger::one(
                 LogSev::Info,
                 LogAbout::Performance,
                 &format!(
                     "Evicted {} idle blocks from MapPlane {}.",
-                    evicted_blocks, scene_state_r.map_id
+                    evicted_blocks, plane.index
                 ),
             );
         }
-    };
+    }
 
     // 4. Check whether the texture arrays can be shrunk (usage low for >2 min).
     let (shrink_small, shrink_big) = cache_r.check_shrink_opportunity(now);

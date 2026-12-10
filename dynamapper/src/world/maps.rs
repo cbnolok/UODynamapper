@@ -246,6 +246,13 @@ impl MapPlane {
             }
         }
 
+        // A plane left with no block, the map a teleport left, gives its blocks' memory back: the arena otherwise
+        // keeps the most blocks it ever held.
+        if evicted > 0 && self.cached_blocks_free_list.len() == self.cached_blocks_arena.len() {
+            self.cached_blocks_arena = Vec::new();
+            self.cached_blocks_free_list = Vec::new();
+        }
+
         evicted
     }
 
@@ -528,6 +535,45 @@ mod tests {
         let mut texels = vec![PackedMapTexel { tile_id: 3, packed_meta: 0 }; PACKAGE_CHUNK_TEXEL_COUNT];
         texels[5].packed_meta = encode_map_cell_z(WORLD_Z_MAX) + 1;
         assert!(read_package_chunk_land_z(&package(texels), 0).is_err());
+    }
+
+    /// A plane whose blocks all idle out, as the map a teleport left does, gives their memory back and loads blocks
+    /// again afterwards.
+    #[test]
+    fn a_plane_whose_blocks_all_idle_out_frees_them() {
+        // Past the blocks' insertion, so a zero timeout finds them idle.
+        const IDLE: Duration = Duration::from_millis(2);
+        let side = PACKAGE_CHUNK_BLOCK_DIM;
+        let texels = vec![PackedMapTexel { tile_id: 3, packed_meta: 128 }; PACKAGE_CHUNK_TEXEL_COUNT];
+        let mut builder = UddpBuilder::new(LookupMode::DenseId);
+        builder.add_file(AddFileRequest {
+            data_type: DataType::Map as u8, compression: CompressionFlag::None, width: 0, height: 0,
+            virtual_path: None, path_hash64: None, id: None, data: bytemuck::cast_slice(&texels),
+        }).unwrap();
+        let package = Arc::new(UddpReader::open(builder.build().unwrap()).unwrap());
+        let block_count = (side * side) as usize;
+        let mut plane = MapPlane {
+            index: 3, size_blocks: MapSizeBlocks { width: side, height: side }, z_band: MapZBounds::CLIENT_FILES,
+            package: Arc::clone(&package), cached_block_indices: vec![u32::MAX; block_count],
+            cached_blocks_arena: Vec::new(), cached_blocks_free_list: Vec::new(),
+            cached_blocks_bitmask: vec![0; block_count.div_ceil(64)], blocks_loaded_version: 0,
+        };
+        let positions = [(0, 0), (1, 2), (side - 1, side - 1)].map(|(x, y)| MapBlockRelPos { x, y });
+        plane.insert_preloaded_blocks(load_blocks_from_package(&package, &positions, side).unwrap());
+        assert_eq!(plane.evict_idle_blocks(Duration::MAX), 0);
+        assert_eq!(plane.cached_blocks_arena.len(), positions.len(), "a plane still holding blocks keeps them");
+
+        std::thread::sleep(IDLE);
+        assert_eq!(plane.evict_idle_blocks(Duration::ZERO), positions.len());
+        assert_eq!((plane.cached_blocks_arena.capacity(), plane.cached_blocks_free_list.capacity()), (0, 0));
+        assert!(positions.iter().all(|position| !plane.is_block_cached(position) && plane.block(*position).is_none()));
+
+        plane.insert_preloaded_blocks(load_blocks_from_package(&package, &positions[1..], side).unwrap());
+        assert!(!plane.is_block_cached(&positions[0]));
+        for position in &positions[1..] {
+            let block = plane.block(*position).expect("a block loaded again");
+            assert_eq!((block.internal_coords.x, block.internal_coords.y), (position.x, position.y));
+        }
     }
 
     /// A map within the client files' range keeps their band; a wider one widens it to its own bounds.
