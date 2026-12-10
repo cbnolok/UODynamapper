@@ -384,6 +384,65 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
        captures nearer than zoom 20 change by more than 4 levels on 0.002-0.19 % of their pixels, at most 149
        levels on a shop floor's carpet pattern: the sprites' edges and fine detail where the box went. No capture
        of another style changes for it.
+   - **The pass at zooms 4.9 to 19** (2026-12-10, release build of dev 12b9d969). Probes of the art shader in
+     KR-like, GPU ms of the transparent pass against base, one launch each, 1900 x 1000 orthographic, Britain, after
+     the stack cache's fill. Base: 2.12, 4.92 and 5.71 ms at zooms 4.9, 12 and 19 (all passes 13.6, 17.2 and 18.9),
+     for 4.2, 5.0 and 4.6 M fragments; the opaque pass, which holds the land, moved by up to 0.6 ms in the probes.
+
+     | Probe | Leaves out of the transparent pass | fragments at zoom 12 | zoom 4.9 | zoom 12 | zoom 19 |
+     |---|---|---:|---:|---:|---:|
+     | `noshadow` | the KR client shadows | 2.08 M | -0.32 | -1.33 | -1.54 |
+     | `notrart` | the art pipeline's cards (the statics') | 2.71 M | -1.45 | -3.00 | -3.19 |
+     | `notrfoliage` | the foliage's cards | 0.65 M | -0.05 | -0.87 | -1.28 |
+     | `notrflat` | the flat cards: Classic's water and ground diamonds, the EC item surfaces | 0.24 M | -0.36 | -0.82 | -0.54 |
+     | `notrsurface` | the EC item surfaces alone | 0.24 M | -0.33 | -0.80 | -0.54 |
+     | `notrground` | the ground pipeline's cards | 0.18 M | -0.10 | -0.17 | -0.06 |
+     | `trearly` | the art's fragments, discarded on entry | (drawn) | -1.40 | -2.94 | -3.10 |
+     | `trlate` | the art's fragments, discarded after the alpha test | (drawn) | -0.26 | -0.75 | -0.82 |
+     | `trnofilter` | the client filter of the art and the shadows: one nearest tap (changes the image) | (drawn) | -0.68 | -1.91 | -2.17 |
+
+     - **The art's fragment shader is the cost**, not the rasterizer: discarding every fragment on entry (`trearly`)
+       takes as much as drawing none (`notrart`). At zoom 12, 2.2 ms come before the alpha test (`trearly` less
+       `trlate`): the instance and the derivatives, the client filter's 16 loads (the box is on at zooms past 2
+       texels a pixel), the item surfaces' maps. The fragments kept, shaded and blended, cost 0.75 ms. The client
+       filter is about 1.9 ms of the pass with the shadows' (`trnofilter`).
+     - **The shadows** cost 1.3-1.5 ms at zooms 12 and 19 for 2.1 M fragments, the art 3.0-3.2 ms for 2.7 M; the
+       vertices and the fixed work are about 0.4 ms at zoom 12 and 0.9 at 19.
+     - **The EC item surfaces cost 3.3 ns a fragment** at zoom 12 (0.80 ms for 0.24 M), against 0.9 ns for the rest
+       of the art. Their maps add two or three taps, and a repeating surface's art wraps the filter's texels
+       (`client_tap_texels`, a remainder an axis a tap); which of these dominates was not probed.
+     - **An early test saves only where a whole wave leaves.** A wave holds 64 fragments of one draw, which mixes
+       cards, their opaque, edge and empty texels. Three early tests, each discarding before the art's filter a
+       fragment that the pass would discard after it, measured slower (GPU ms of all passes against the tree without
+       them):
+       - `eo`: the art's alpha from the hardware's bilinear taps of the same footprint (4 samples where the filter
+         loads 16), 1/32 wide of the cutoff: the opaque pass discards what is surely under it, the transparent pass
+         what is surely over it. Exact. +0.19, +0.37, +0.73 and +0.84 ms at zooms 1, 4.9, 12 and 19 in KR-like (one
+         launch), slower in both passes.
+       - `eoz`: `eo`, and the transparent pass discards what those taps find fully transparent (which is not exact,
+         within a level): +0.13 to +0.74 ms.
+       - The EC item surfaces' and EC item water's alpha before the art's filter: their alpha never reads the art
+         (`ec_item_surface_coverage`, the water's bump and fourth map), so both passes could test it first, the
+         surface's colour, the art's filter and the water's shading after. Pixel-identical (harness quick tier
+         against `gpubake-final-q`: 117 identical, 26 within, 0 changed), art pixel shader 10,013 → 10,270
+         instructions, registers and waves unchanged. The transparent pass took 0.02-0.10 ms more in every style
+         and view, all passes 0.11-0.22 more in KR-like and -0.10 to +0.20 in UOD-Painterly (medians of two
+         interleaved launches, zooms 1, 4.9, 12 and 19): the surfaces are 0.24 M of KR-like's 5.0 M fragments at
+         zoom 12, and their waves hold the rest of their cards' art.
+     - **The KR client shadow through the hardware's bilinear taps** (`shs`): its alpha alone, 4 samples of the art
+       atlas where the filter loads 16 texels, takes 0.19 and 0.16 ms off the pass at zooms 12 and 19, 0.08 at 4.9
+       and 0.02 at zoom 1 (one launch). The hardware's weights are 8-bit, so the shadow moves by up to a level, and
+       the art atlas has no linear sampler of its own (the probe borrowed the grunge's). Not taken.
+     - **Taken: the EC lookups by shift and mask** (`ec_liquid.wesl` `ec_lookup_record`, the pattern of the land's
+       page walk and page lookup): every EC lookup is a power of two wide, asserted beside its constant, and a
+       repeating liquid's taps wrap with the client filter's one remainder an axis. The art pixel shader 12,468 →
+       10,013 instructions, KR-like's client shadow 10,254 → 7,815, the ground 9,838 → 7,114, the land's 1,080-3,220
+       fewer, registers and waves unchanged. GPU ms against base, medians of two interleaved launches at zooms 1,
+       4.9, 12 and 19: KR-like -0.06 to -0.12 (its transparent pass -0.03 to -0.06), UOD-Painterly -0.01 to -0.14,
+       Enhanced 0.00 to -0.07 (transparent -0.03 to -0.09), Classic -0.04 to +0.03. Pixel-identical (harness quick
+       tier: 114 identical, 29 within, 0 changed).
+     - What is left is option 3 of hidden_pixel_work.md, the art's and shadows' depth from the vertex and an early
+       depth test, parked on its exact ties: `trearly` and `noshadow` bound it at 4.3 ms of this pass at zoom 12.
 5. **Smaller instances.**
    - A `SpriteInstance` is 144 B, read once per quad per pass from memory: 236 MB a pass at zoom 50.
    - Packing its small integer fields would be lossless: `layer`, `depth_class`, `flat_quad`, `hue_flags` and the

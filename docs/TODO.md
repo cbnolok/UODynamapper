@@ -175,6 +175,18 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   28 % of that view and was slower.
 - GPU, parked by the user (2026-12-06): KR-like's transparent pass rejected by depth (hidden-pixel option 4, branch
   `parked/hp-art-depth-from-vertex`), held on its exact ties.
+  - Broken down 2026-12-10 ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md), item 4, "The pass at zooms
+    4.9 to 19"): at zoom 12 the pass's 4.9 ms are the art's fragments (3.0, 2.2 of them before the alpha test) and the
+    KR client shadows (1.3); the client filter's loads are 1.9 ms of it. Exact early tests per fragment (the art's
+    alpha from hardware taps, the item surfaces' and item water's alpha before the art's filter) measured 0.1-0.8 ms
+    slower: a wave holds fragments of many cards. Depth from the vertex, above, is what is left; it would also be
+    the shadows' lever (1.3-1.5 ms at zooms 12 and 19).
+  - Not taken: the KR client shadow's alpha through the hardware's bilinear taps, 0.16-0.19 ms less at zooms 12 and
+    19 (one launch), within a level; it needs a linear sampler for the art atlases.
+- GPU: `land/sampling.wesl` `read_classic_land_art_slot` still divides by its lookup's width and takes the remainder
+  (`CLASSIC_LAND_ART_LOOKUP_WIDTH`, 256, in render/assets/land.rs); the shift and mask of `land_page_lookup_texel` and
+  `ec_lookup_record` apply, with a power-of-two assertion beside the constant. Read for land drawn from Classic art
+  and Classic wet land; not measured.
 - GPU, UOD-Painterly's land ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#uod-painterlys-land)): the
   colour wash's, mottle's and light decals' per-fragment work made once before the passes, if registers come free.
   Parked: the land tile's fields packed (branch `parked/land-tile-packing`), exact but Enhanced about 1 % slower, for
