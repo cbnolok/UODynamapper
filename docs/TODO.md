@@ -144,6 +144,24 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
 - CPU, Classic at zoom 1: the frame (3.8-3.9 ms) is CPU-bound against 2.2-3.0 ms of GPU, and the night's changes made
   it 0.05-0.1 ms longer while the GPU time fell 9-16 %. Unexplained; the row-band entities (8bb49060) and the stack
   cache's per-frame chunk choice (6f111f5f) are the candidates.
+- CPU, a zoom's material modifications (2026-12-10): a modification of the shared land material re-prepares its bind
+  group and re-specializes every land chunk. One a frame cost 0.37-0.84 ms of render-world prepare, 0.32-0.86 ms of
+  queue and 0.45, 0.64 and 1.00 ms of frame in Classic at zooms 1, 12 and 25, 0.33, 0.60 and 0.71 ms in Enhanced
+  (dev build, idle, one forced a frame, 2 launches).
+  Every frame of a zoom modifies it, for the zoom (5f89e99f) and, in the orthographic camera, the client view
+  scale, and the five art and ground materials for the view scale and every 0.1 of zoom (`sys_update_art_materials`).
+  Bevy 0.20 writes a `ShaderBuffer` of the same size in place without re-preparing the materials that bind it
+  (bevy_render storage.rs `prepare_asset`), so the zoom and the view scale in a storage binding of their own,
+  written when they change, would cost a frame of a zoom one queue write and keep it exact. Open: `SceneUniform`
+  (world/common_bindings.wesl) is the land's and the art's, and the perspective depth that
+  `sys_fit_perspective_depth` keeps in every land, art and ground material could go the same way; the art's zoom
+  thresholds (art/ground.wesl `SHORELINE_FILTER_ZOOM`, the reflection's fade from zoom 10 to 20) still switch up to
+  0.1 past the camera's zoom.
+- CPU, the land material system (`sys_update_shared_land_material`) selects the land's static lights in every frame,
+  sorting all of them and scoring both lights of every comparison: 87, 226 and 426 µs a frame in Classic at zooms 1,
+  12 and 25, 135, 1,980 and 7,110-7,190 µs in Enhanced (dev build, idle, 1-3 launches), over a third of Enhanced's
+  20 ms main thread at zoom 25. Exact: build it only when `RenderStaticLightInstances` (rescanned only on change) or the
+  player's position changes, and score each light once.
 - CPU: batch the 40,000-50,000 client light sprites at zoom 50, one entity each today (item 6 of the profile, about
   3.8 ms of CPU a frame in Enhanced by day). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to
   large code.
