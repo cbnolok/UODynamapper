@@ -38,7 +38,8 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   zoom 50 and none of the frame, and changes 3.5-3.9 % of that view. Since the cache packs its chunks into pages
   under a VRAM budget ([packed pages](#packed-pages)) it holds every chunk out to zoom 20: zoom 12 takes 9.5 ms of
   GPU instead of 17.4 in Enhanced and zoom 19 10.3 instead of 23.2 (7.9-13.6 ms less in the EC styles), in 32 and 64
-  MiB, for 0.13-0.49 ms more at zooms 1 and 4.9.
+  MiB, for 0.13-0.49 ms more at zooms 1 and 4.9, which storing the alpha bytes took back ([alpha bytes](#alpha-bytes):
+  0.12-0.41 ms less there, 0.21-0.32 at zooms 12 and 19).
 - **Bottlenecks at far zoom.**
   - Zoom 4.9: the EC frames are the land's fragment shading. The art is cheap there (0.26 M vertices), and Classic is
     CPU-bound (83 % busy).
@@ -737,8 +738,9 @@ few layers its chunk held. The cache now packs the stacks ([ec_terrain_stack_cac
 - A chunk's stacks fill 64 KiB pages of a 2D array of 1024 x 1024 RGBA32Uint layers, 256 pages a layer: its headers,
   its guard and the layers its first page has room for, the others in more pages. A layer is one texel instead of
   two: its four corners' alphas are 2-bit codes (none, the material's cardinal or diagonal byte, owned), which the
-  shader normalizes as the uncached path does. Most chunks take one page, Britain's views 1-29 % more pages than
-  chunks; a 16-material checkerboard takes the most, five.
+  shader normalizes as the uncached path does (since 2026-12-10 the bytes themselves, [alpha bytes](#alpha-bytes)).
+  Most chunks take one page, Britain's views 1-29 % more pages than chunks; a 16-material checkerboard takes the
+  most, five.
 - The texture grows by whole layers (16 MiB) to the pages the view needs, within the graphics setting
   `ec_terrain_cache_mib` (default 256 MiB, 4,096 pages), and gives the top layers back 5 s after the view needs
   fewer. A view that needs more than the budget caches the chunks nearest its centre.
@@ -765,7 +767,8 @@ the cache filled; dev's `BAKES_PER_FRAME` of 2 kept:
 - **Zooms 1 and 4.9 cost 0.13-0.49 ms more** in the EC styles, where both builds cache every chunk the view shows: a
   hit's own cost. The land pixel shaders take about 350 instructions more (Enhanced's 25,121 → 25,475,
   UOD-Painterly's 37,919 → 38,268), with the same 128 or 96 VGPRs, waves (8 and 10) and scratch (RADV's statistics,
-  `RADV_DEBUG=shaderstats`): the alpha codes' decode and the pages' addressing, not split further.
+  `RADV_DEBUG=shaderstats`): the alpha codes' decode and the pages' addressing, split since: the decode's
+  ([alpha bytes](#alpha-bytes)).
 - **Filling** takes longer: two bakes a frame, so it follows the frame rate. The cached chunks stop changing 1.8 s
   after the view arrives at zoom 12 and 3.0 s at zoom 19 in Enhanced, 3.0 and 4.8 s in KR-like and UOD-Painterly
   (0.1-0.4 s for the slots' 128 before); meanwhile the chunks not yet baked miss as before.
@@ -811,6 +814,44 @@ each, 1900 x 1000, after the cache filled:
   before's; the other two, KR-like's zoom 4.9 and UOD-Painterly's zoom 12, differ from both by 1 level on 2 and 6
   pixels, as from the other launch of their own build. Two launches of one build differ by up to 72 levels on 8
   pixels (UOD-Painterly's zoom 19), before and after alike.
+
+### Alpha bytes
+
+2026-12-10, 5a5925ec against a layer texel that stores its four corners' alpha bytes (0, the material's cardinal or
+diagonal byte, 255 where the layer owns the corner) instead of 2-bit codes naming them
+([ec_terrain_stack_cache.md](ec_terrain_stack_cache.md#exact-inputs-and-representation)). Total GPU ms of all passes
+(frame ms), before → after, means of two interleaved launches each, 1900 x 1000, after the cache filled:
+
+| Style | city-britain (1) | zoomout-britain (4.9) | zoom12-britain (12) | zoom19-britain (19) |
+|---|---:|---:|---:|---:|
+| Classic | 2.49 → 2.49 (4.23 → 4.21) | 3.43 → 3.42 (4.80 → 4.73) | 4.62 → 4.58 (6.29 → 6.29) | 5.13 → 5.13 (6.76 → 6.85) |
+| Enhanced | 4.19 → 4.03 (5.08 → 5.04) | 8.77 → 8.44 (9.39 → 9.04) | 9.45 → 9.17 (10.31 → 9.99) | 10.18 → 9.86 (11.10 → 10.78) |
+| KR-like | 6.70 → 6.57 (7.30 → 7.13) | 14.07 → 13.76 (14.85 → 14.52) | 17.04 → 16.75 (17.90 → 17.57) | 19.04 → 18.73 (20.09 → 19.84) |
+| UOD-Painterly | 13.14 → 12.73 (13.69 → 13.50) | 24.97 → 24.72 (25.81 → 25.53) | 18.00 → 17.77 (18.81 → 18.59) | 18.92 → 18.71 (20.10 → 19.82) |
+
+- **A hit costs 0.12-0.41 ms less** at zooms 1 and 4.9 in the EC styles, about what the packed pages had added there
+  (0.13-0.49 ms, on another day), and 0.21-0.32 ms less at zooms 12 and 19; Classic moves 0.03 ms or less.
+  UOD-Painterly's zoom 1 is the noisiest: its two launches before took 12.88 and 13.41 ms, after 12.72 and 12.75.
+- **Where the cost went.** Variants that each drop one piece of a hit, RADV's statistics of UOD-Painterly's land pixel
+  shader (37,287 instructions before): the page-to-texel addressing (`ec_cache_texel`) takes 43 instructions, the
+  guard's reads 25, the header's owner check 108 (160 in Enhanced's extra variant). Without the codes' decode the
+  shader compiled 533 instructions larger, so the count does not place it; timed, the decode was the cost. A corner's
+  layers kept within one row of their page, with a location of their first texel's coordinates, took 38 instructions
+  off the pixel shader and 77 off the bake's, and timed -0.10 to +0.21 ms against before: noise, so it is not kept;
+  with the bytes it timed as the bytes alone or slower.
+- **The bytes compile to more instructions and run faster**: the land pixel shaders take 1,440-1,530 more, VGPRs, waves
+  and scratch unchanged (RADV gfx1150): UOD-Painterly 37,287 → 38,806 (128 VGPRs, 8 waves), KR-like 34,108 → 35,594
+  (128, 8), Enhanced 24,551 → 25,987 (96, 10), its extra variant 23,564 → 25,098 (72, 14), 17,664 bytes of scratch
+  each. The bake's compute shader takes 8,375 → 8,378 instructions, 64 VGPRs, 16 waves, 35,328 bytes of scratch and
+  8 KiB of LDS. Of variants with one side of the change, the builder's adds 38 instructions, the decode's 1,515.
+- **Same texel, same pages.** The raw alias keeps the low 16 bits of `z`, the first two corners' bytes above it; the
+  last two take `w`'s low 16 bits, where the cardinal and diagonal weights were, which only the alpha read; the flags
+  keep the high 16. The cache holds the same chunks in as many pages (43-44, 140-142, 477-479 and 979-981).
+- **Exact.** The harness's quick tier against the GPU bake's (`gpubake-final-q`): 116 identical, 27 within, 0
+  changed. Of the 16 bench captures after, 11 are identical to one of before's two launches; the other five differ
+  from both by 1 level on up to 31 pixels (KR-like's zoom 12, whose two launches before differ by 1 level on 22) or
+  by up to 29 levels on 2 pixels (Enhanced's zoom 19, whose two before differ by 79 levels on 2), as launches of one
+  build do.
 
 ## UOD-Painterly's land
 

@@ -216,13 +216,6 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#packed-pages)): it holds every chunk a 1900 x 1000 view
   shows out to zoom 20 (969 chunks, 64 MiB at zoom 19), and zooms 12 and 19 take 7.9-13.6 ms less GPU in the EC
   styles. Left:
-  - A hit costs 0.13-0.49 ms more GPU at zooms 1 and 4.9, where every chunk was cached before too: the land pixel
-    shaders' 350 instructions more, registers and waves unchanged, from the alpha codes' decode and the pages'
-    addressing (`coverage.wesl` `ec_cache_alpha`, `ec_cache_texel`), not split. Untried: a corner's layers kept
-    within one row of their page, so the location names their first texel's coordinates and a layer adds its
-    index; the alphas as floats again, two texels a layer, at twice the pages. The builder the bake shares
-    (`ec_terrain_corner_stack`, 2026-12-10) took about 980 instructions off those shaders, none of a hit's: zooms 1
-    and 4.9 take the same GPU time as with the CPU bake.
   - The GPU bakes the stacks (land/coverage_bake.wesl), 16 chunks a frame. The main thread still reads a chunk's
     34 x 34 halo from the map and checks it against the atlas before asking for its bake, about 30 µs a chunk, 0.5-0.6
     ms a filling frame ([ec_terrain_stack_cache.md](agent_notes/ec_terrain_stack_cache.md#measured)), not profiled

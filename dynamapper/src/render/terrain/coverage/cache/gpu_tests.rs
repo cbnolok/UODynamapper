@@ -2,7 +2,7 @@
 //! them: shading records, exact alpha and grime, bit for bit, with as many pages as the chunks need and with one each.
 use super::*;
 use super::bake::BakeJob;
-use super::tests::{ALPHA_CARDINAL, ALPHA_CODE_BITS, ALPHA_DIAGONAL, ALPHA_NONE, ALPHA_OWNED, PAYLOAD_BITS};
+use super::tests::{ALPHA_BITS, PAYLOAD_BITS, WEIGHTS_BITS};
 use crate::render::terrain::coverage::EcTerrainParams;
 use bevy::{asset::{uuid::Uuid, AssetId}, shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource}};
 use wgpu::util::DeviceExt;
@@ -54,8 +54,11 @@ const CHECKER_MATERIALS: usize = 16;
 const OWNED_WHEN_OUTSIDE_MATCHES: u32 = 8;
 /// The samples per chunk: three by three a cell.
 const SAMPLES: usize = 9 * SIDE * SIDE;
-/// The alpha bytes the decode is checked for, all.
+/// The alpha bytes the decode is checked for, all, and the step between a texel's corners' bytes.
 const ALPHA_BYTES: u32 = 256;
+const CORNER_BYTE_STEP: u32 = 64;
+/// The flags and weights of the texel the decode is checked with: the bytes take the weights' place, the flags stay.
+const FLAGS_AND_WEIGHTS: u32 = 0xa5c3_1e2d;
 const WORKGROUP_SIZE: u32 = 64;
 /// How long the test waits for the GPU.
 const GPU_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -177,12 +180,12 @@ fn atlas_read_meta(x: i32, y: i32) -> TileUniform {
             include_str!("../../../../../assets/shaders/world/land/coverage_bake.wesl").replace("@group(3)", "@group(0)"),
             "shaders/world/land/coverage_bake.wesl"));
         shaders.set_shader(id(0), Shader::from_wesl(r#"
-import package::shaders::world::land::coverage::{EcTerrainStack, ec_terrain_cache, ec_cache_layer, ec_cache_alpha, ec_cache_grime_mask, ec_cache_texel, ec_cache_page, ec_cache_first, ec_layer_tile, ec_terrain_stack_uncached, ec_stack_layer};
+import package::shaders::world::land::coverage::{EcTerrainStack, ec_terrain_cache, ec_cache_layer, ec_cache_alpha, ec_cache_with_alphas, ec_cache_grime_mask, ec_cache_texel, ec_cache_page, ec_cache_first, ec_layer_tile, ec_terrain_stack_uncached, ec_stack_layer};
 import package::shaders::world::land::transitions::{ec_transition_boundary_weight, ec_transition_boundary_weight_from_mask};
 @group(0) @binding(4) var<storage, read_write> result: array<vec4<u32>>;
 @group(0) @binding(5) var<uniform> test_mode: vec4<u32>;
 @group(0) @binding(6) var<storage, read> chunks: array<vec2<u32>>;
-// A fragment's stack as texels and decoded layers, so every shading field, alpha code and alpha bit can be compared
+// A fragment's stack as texels and decoded layers, so every shading field, alpha byte and alpha bit can be compared
 // independently of shading.
 struct Layers {
     texels: array<vec4<u32>, 17>,
@@ -218,12 +221,16 @@ fn cached_stack(world: vec2<f32>) -> Layers {
 }
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    // The four corners' alphas of a layer texel whose bytes are both the invocation's, and whose codes are test_mode.y.
+    // The four corners' alphas of a layer texel, the invocation's its payload, test_mode.y its flags and weights, and
+    // the invocation's plus test_mode.z for each corner after the first its alpha bytes; then the texel.
     if (test_mode.x == 2u) {
         if (gid.x < 256u) {
-            let layer = vec4<u32>(0u, 0u, test_mode.y, gid.x | (gid.x << 8u));
+            let bytes = (vec4<u32>(gid.x) + vec4<u32>(0u, 1u, 2u, 3u) * test_mode.z) % 256u;
+            let layer = ec_cache_with_alphas(vec4<u32>(0u, 0u, gid.x, test_mode.y),
+                bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u));
             result[gid.x] = vec4<u32>(bitcast<u32>(ec_cache_alpha(layer, 0u)), bitcast<u32>(ec_cache_alpha(layer, 1u)),
                 bitcast<u32>(ec_cache_alpha(layer, 2u)), bitcast<u32>(ec_cache_alpha(layer, 3u)));
+            result[256u + gid.x] = layer;
         }
         return;
     }
@@ -253,7 +260,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var difference = u32(cached.count != original.count);
     for (var layer = 0u; layer < min(cached.count, original.count); layer++) {
         // The completed sort key word now stores four neighbor masks. Layer
-        // order/aliases and alpha codes still must match the original signed-key reconstruction.
+        // order/aliases and alpha bytes still must match the original signed-key reconstruction.
         if (any(cached.texels[layer].xzw != original.texels[layer].xzw)) { difference |= 2u; }
         if (bitcast<u32>(cached.alpha[layer]) != bitcast<u32>(original.alpha[layer])) { difference |= 4u; }
         if (cache.count > 0u) {
@@ -468,14 +475,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         write_stack(first_page, PROBE_CORNER, [17, u32::MAX, u32::MAX, probe[3]]);
         assert_eq!(dispatch(1)[0], [17, 17, 1, 1]); // Wrong raw owner.
 
-        // Each alpha code decodes every byte to the original normalization's bits (land/coverage.wesl `ec_cache_alpha`).
-        let codes = [ALPHA_CARDINAL, ALPHA_DIAGONAL, ALPHA_OWNED, ALPHA_NONE].iter().enumerate()
-            .fold(0, |codes, (corner, code)| codes | code << (corner as u32 * ALPHA_CODE_BITS));
-        set_mode([2, codes << PAYLOAD_BITS, 0, 0]);
+        // Each corner decodes its own alpha byte, every byte, to the original normalization's bits (land/coverage.wesl
+        // `ec_cache_with_alphas`, `ec_cache_alpha`); the payload below them and the flags above them stay, and the bytes
+        // take the weights' place.
+        set_mode([2, FLAGS_AND_WEIGHTS, CORNER_BYTE_STEP, 0]);
         let result = dispatch(ALPHA_BYTES / WORKGROUP_SIZE);
-        for byte in 0..ALPHA_BYTES as usize {
-            let expected = tests::original_alpha(byte as u8).to_bits();
-            assert_eq!(result[byte], [expected, expected, 1.0f32.to_bits(), 0.0f32.to_bits()], "byte {byte}");
+        let low = |value: u32, bits: u32| value & ((1 << bits) - 1);
+        for byte in 0..ALPHA_BYTES {
+            let corners: [u32; 4] = std::array::from_fn(|corner| (byte + corner as u32 * CORNER_BYTE_STEP) % ALPHA_BYTES);
+            let expected = corners.map(|byte| tests::original_alpha(byte as u8).to_bits());
+            assert_eq!(result[byte as usize], expected, "byte {byte}");
+            let layer = result[(ALPHA_BYTES + byte) as usize];
+            assert_eq!(low(layer[2], PAYLOAD_BITS), byte, "byte {byte}");
+            assert_eq!(layer[3] >> WEIGHTS_BITS, FLAGS_AND_WEIGHTS >> WEIGHTS_BITS, "byte {byte}");
+            let bytes = (u64::from(layer[2]) | u64::from(layer[3]) << u32::BITS) >> PAYLOAD_BITS;
+            let stored: [u32; 4] =
+                std::array::from_fn(|corner| low((bytes >> (corner as u32 * ALPHA_BITS)) as u32, ALPHA_BITS));
+            assert_eq!(stored, corners, "byte {byte}");
         }
     });
 }

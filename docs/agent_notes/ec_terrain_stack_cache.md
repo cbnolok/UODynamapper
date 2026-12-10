@@ -51,17 +51,20 @@ the chunk's first/last retained passes (the bases' limits). It
 preserves canonical base aliases, first row-major non-base aliases, stable signed
 key ordering, the 49-pass key limit, positive-exponent exterior-edge membership,
 and the original cardinal/diagonal mask bytes. Point and bilinear filtering stay
-in the shader. A layer's alpha at each of its four corners is one of four
-values: 0, the material's cardinal byte, its diagonal byte, or 1.0 where the
-layer owns the corner. The cache stores a two-bit code per corner, and the
-shader (`ec_cache_alpha`) normalizes the byte the code names as the original
+in the shader. A layer's alpha at each of its four corners is the original
+mask's byte: 0, the material's cardinal byte, its diagonal byte, or 255 where
+the layer owns the corner (`ec_alpha_byte`). The layer texel stores the four
+bytes, and the shader (`ec_cache_alpha`) normalizes the corner's as the original
 shader does, retaining exact zero/one values: 1.0 for 255, otherwise the byte
 times the f32 reciprocal of 255 (0x3B808081). The uncached path divides by
 255.0, which this GPU's compiler turns into that multiply; a true division
-differs in 126 of the 256 bytes. Storing byte masks and renormalizing them
-by a division in the cached shader produced repeatable precision differences
-in native captures. A unit test pins the shader's constant to the reciprocal's
-bits, and the Vulkan test the decode of all 256 bytes under every code.
+differs in 126 of the 256 bytes. Renormalizing the bytes by a division in the
+cached shader produced repeatable precision differences in native captures. A
+unit test pins the shader's constant to the reciprocal's bits, and the Vulkan
+test the decode of all 256 bytes at each corner. Two-bit codes per corner
+(none, cardinal, diagonal, owned), decoded to the byte they name with the
+weights the texel kept, cost a hit 0.12-0.41 ms more GPU at 1900×1000
+([gpu_frame_profile.md](gpu_frame_profile.md#alpha-bytes)).
 A 34×34 raw halo supplies native chunk-border ownership.
 
 A chunk's stacks fill pages, 64×64 RGBA32Uint texels (64 KiB) each, of binding
@@ -70,8 +73,10 @@ texel `y*32+x` holds corner (x, y)'s header: its layer count, the 2×2 cells' ra
 IDs as two pairs, and the location of its layers. Texel 1024 is the guard,
 `[chunk x, chunk y, map, 1]`. The layers follow from texel 1025, one texel each,
 corner after corner, at most 17 a corner: the canonical material; four eight-bit
-transition-grime neighbor masks; the raw alias in the low 16 bits with the four
-alpha codes above it; and the weights and flags. Sorting finishes before a layer
+transition-grime neighbor masks; the raw alias in the low 16 bits with the first
+two corners' alpha bytes above it; and the last two corners' alpha bytes, in
+place of the cardinal and diagonal weights they come from, below the flags
+(`ec_cache_with_alphas`). Sorting finishes before a layer
 is written: its former signed-key word holds the grime masks, selected by the
 same owning-cell delta as the raw guard. The corners the first page's 3,071
 layer texels have no room for go on into the next pages, from their first texel;
@@ -324,8 +329,9 @@ headers and layers are those of the first run. The first pages lie in the
 texture's second layer, off its first row and column, the others in both layers.
 Removing the uncached lookup records proves that it actually exercises cache
 hits. Poisoned cache entries with wrong chunk, map or raw-owner guards prove
-fallback behavior. A last pass decodes every alpha byte under each code against
-the original normalization. A bake without grime masks fails it.
+fallback behavior. A last pass stores every alpha byte at each corner of a
+layer texel and decodes it against the original normalization, the texel's
+payload and flags kept. A bake without grime masks fails it.
 
 CPU regressions cover the halo's residency and the inputs its key follows (wet,
 reviewed liquid, never blending; not heights), source-mode changes, atlas

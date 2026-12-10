@@ -56,16 +56,13 @@ mod tests {
     const COVERAGE_WESL: &str = include_str!("../../../../assets/shaders/world/land/coverage.wesl");
     const BAKE_WESL: &str = include_str!("../../../../assets/shaders/world/land/coverage_bake.wesl");
     const LOCATION_FIRST_MASK: u32 = (1 << LOCATION_FIRST_BITS) - 1;
-    /// A layer texel: [material, grime masks (a byte a corner), payload | alpha codes, weights | flags]. Its alpha at
-    /// each of its four corners (x, y; next x, y; x, next y; next x, next y) is a code of ALPHA_CODE_BITS above the
-    /// payload's PAYLOAD_BITS: none, the cardinal weight (the weights' low byte), the diagonal one (their next byte), or
-    /// owned, 1.0 (land/coverage.wesl `ec_cache_alpha`).
+    /// A layer texel: [material, grime masks (a byte a corner), payload | two alpha bytes, two alpha bytes | flags].
+    /// Its alpha at each of its four corners (x, y; next x, y; x, next y; next x, next y) is a byte of ALPHA_BITS as the
+    /// original mask has it, from corner 0's up: the first two above the payload's PAYLOAD_BITS, the last two in place
+    /// of the WEIGHTS_BITS of weights below the flags (land/coverage.wesl `ec_cache_with_alphas`, `ec_cache_alpha`).
     pub(super) const PAYLOAD_BITS: u32 = 16;
-    pub(super) const ALPHA_CODE_BITS: u32 = 2;
-    pub(super) const ALPHA_NONE: u32 = 0;
-    pub(super) const ALPHA_CARDINAL: u32 = 1;
-    pub(super) const ALPHA_DIAGONAL: u32 = 2;
-    pub(super) const ALPHA_OWNED: u32 = 3;
+    pub(super) const ALPHA_BITS: u32 = 8;
+    pub(super) const WEIGHTS_BITS: u32 = 16;
 
     /// A u32 constant of a shader `source`.
     fn u32_const(source: &str, name: &str) -> u32 {
@@ -79,20 +76,9 @@ mod tests {
     }
 
     /// The original shader's mask normalization of an alpha byte: an owned or 255 byte is 1.0 exactly, any other is the
-    /// byte times the f32 reciprocal of 255 (`ec_cache_alpha` in land/coverage.wesl decodes the codes to these).
+    /// byte times the f32 reciprocal of 255 (`ec_cache_alpha` in land/coverage.wesl decodes the bytes to these).
     pub(super) fn original_alpha(byte: u8) -> f32 {
-        if byte == 255 { 1.0 } else { f32::from(byte) * (1.0f32 / 255.0) }
-    }
-
-    /// The alpha of a layer texel at a corner (0..4), as the original normalization of the byte its code names.
-    fn alpha(layer: [u32; 4], corner: u32) -> f32 {
-        let code = (layer[2] >> (PAYLOAD_BITS + corner * ALPHA_CODE_BITS)) & ((1 << ALPHA_CODE_BITS) - 1);
-        match code {
-            ALPHA_NONE => 0.0,
-            ALPHA_CARDINAL => original_alpha(layer[3] as u8),
-            ALPHA_DIAGONAL => original_alpha((layer[3] >> 8) as u8),
-            _ => 1.0,
-        }
+        if byte == u8::MAX { 1.0 } else { f32::from(byte) * (1.0f32 / 255.0) }
     }
 
     /// The bake lays out a chunk as the cache sizes it: its corners, the pages a job names, its limits and its raw
@@ -143,10 +129,13 @@ mod tests {
         assert_eq!(value("EC_CACHE_PAGES_PER_ROW"), PAGES_PER_ROW);
         assert_eq!(value("EC_CACHE_GUARD_AT") as usize, GUARD_AT);
         assert_eq!(value("EC_CACHE_PAYLOAD_BITS"), PAYLOAD_BITS);
-        assert_eq!(value("EC_CACHE_ALPHA_BITS"), ALPHA_CODE_BITS);
-        assert_eq!(value("EC_CACHE_ALPHA_NONE"), ALPHA_NONE);
-        assert_eq!(value("EC_CACHE_ALPHA_CARDINAL"), ALPHA_CARDINAL);
-        assert_eq!(value("EC_CACHE_ALPHA_OWNED"), ALPHA_OWNED);
+        assert_eq!(value("EC_CACHE_ALPHA_BITS"), ALPHA_BITS);
+        assert_eq!(value("EC_CACHE_ALPHA_OWNED"), u32::from(u8::MAX));
+        assert_eq!(value("EC_CACHE_WEIGHTS_BITS"), WEIGHTS_BITS);
+        assert_eq!(value("EC_CACHE_WORD_BITS"), u32::BITS);
+        // The four corners' bytes fill the payload's word above it and the weights' place below the flags.
+        const CORNERS: u32 = 4;
+        assert_eq!(PAYLOAD_BITS + CORNERS * ALPHA_BITS, u32::BITS + WEIGHTS_BITS);
         assert_eq!(value("EC_CACHE_MAX_LAYERS") as usize, MAX_STACK_LAYERS);
         for page in [0, 1, PAGES_PER_ROW, PAGES_PER_LAYER - 1, PAGES_PER_LAYER, 3 * PAGES_PER_LAYER + 37] {
             let (layer, origin) = page_origin(page);
@@ -157,7 +146,8 @@ mod tests {
     }
 
     /// The shader's alpha scale is the f32 reciprocal of 255 (0x3B808081), which the original normalization multiplies
-    /// by: a division by 255.0 differs from it for 126 bytes, so the decode reproduces every byte's bits only by it.
+    /// by: a division by 255.0 differs from it for 126 bytes, so the decode reproduces every byte's bits only by it
+    /// (gpu_tests.rs decodes each byte in the shader).
     #[test]
     fn the_shader_decodes_every_weight_with_the_original_normalization() {
         const RECIPROCAL_OF_255_BITS: u32 = 0x3B80_8081;
@@ -168,13 +158,10 @@ mod tests {
         let differs = (0..=u8::MAX).filter(|&byte| byte != u8::MAX
             && (f32::from(byte) * scale).to_bits() != (f32::from(byte) / 255.0).to_bits()).count();
         assert_eq!(differs, DIVISION_DIFFERS);
-        for byte in 0..=u8::MAX {
-            let weights = u32::from(byte) | (u32::from(byte) << 8);
-            for code in [ALPHA_CARDINAL, ALPHA_DIAGONAL] {
-                let layer = [0, 0, code << PAYLOAD_BITS, weights];
-                assert_eq!(alpha(layer, 0).to_bits(), original_alpha(byte).to_bits(), "byte {byte}, code {code}");
-            }
+        for byte in 0..u8::MAX {
+            assert_eq!(original_alpha(byte).to_bits(), (f32::from(byte) * scale).to_bits(), "byte {byte}");
         }
+        assert_eq!(original_alpha(u8::MAX), 1.0);
     }
 
     /// The cache bakes nothing beyond the zoom where the land shader stops reading it.

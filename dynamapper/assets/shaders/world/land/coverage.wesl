@@ -12,7 +12,7 @@ import package::shaders::world::land::transitions::{terrain_never_blends, ec_tra
 
 const NO_MATERIAL: u32 = 0xffffffffu;
 
-// A corner's stack (`ec_terrain_corner_stack`): its layers as the cache's layer texels, their alphas still codes.
+// A corner's stack (`ec_terrain_corner_stack`): its layers as the cache's layer texels, their alphas still bytes.
 struct EcTerrainStack {
     layers: array<vec4<u32>, 17>,
     count: u32,
@@ -50,31 +50,31 @@ fn ec_layer_tile(layer: vec4<u32>, height: f32) -> TileUniform {
         layer.z, f32(slot.x >> 16u) / 256.0);
 }
 
-// The alpha code of `material` at the chunk's cell `point`, one of the 2 x 2 cells from `corner`, as the original
-// mask's byte: owned, else its cardinal weight where a neighbour in its row or column owns it, else its diagonal weight
-// where a diagonal neighbour does (`owners`: the 4 x 4 cells around `corner`, row-major). The chunk's edge cells take
-// none from beyond it.
-fn ec_alpha_code(owners: array<u32, 16>, material: u32, point: vec2<i32>, corner: vec2<i32>) -> u32 {
+// The alpha of `material` at the chunk's cell `point`, one of the 2 x 2 cells from `corner`, as the original mask's
+// byte (`owners`: the 4 x 4 cells around `corner`, row-major): owned, EC_CACHE_ALPHA_OWNED; else its cardinal weight,
+// the low byte of its `weights`, where a neighbour in its row or column owns it; else its diagonal weight, their next
+// byte, where a diagonal neighbour does; else none, 0. The chunk's edge cells take none from beyond it.
+fn ec_alpha_byte(owners: array<u32, 16>, material: u32, weights: u32, point: vec2<i32>, corner: vec2<i32>) -> u32 {
     let q = point - corner + vec2<i32>(1);
     let index = u32(q.y * 4 + q.x);
     if (owners[index] == material) { return EC_CACHE_ALPHA_OWNED; }
     let horizontal = point.x > 0 && point.x < 31;
     let vertical = point.y > 0 && point.y < 31;
     if (horizontal && (owners[index - 1u] == material || owners[index + 1u] == material)) {
-        return EC_CACHE_ALPHA_CARDINAL;
+        return extractBits(weights, 0u, EC_CACHE_ALPHA_BITS);
     }
     if (vertical && (owners[index - 4u] == material || owners[index + 4u] == material)) {
-        return EC_CACHE_ALPHA_CARDINAL;
+        return extractBits(weights, 0u, EC_CACHE_ALPHA_BITS);
     }
     if (horizontal && vertical && (owners[index - 5u] == material || owners[index - 3u] == material
             || owners[index + 3u] == material || owners[index + 5u] == material)) {
-        return EC_CACHE_ALPHA_DIAGONAL;
+        return extractBits(weights, EC_CACHE_ALPHA_BITS, EC_CACHE_ALPHA_BITS);
     }
-    return EC_CACHE_ALPHA_NONE;
+    return 0u;
 }
 
 // The cell of the bilinear 2 x 2 from `corner` at its corner `owner` (x, y; next x, y; x, next y; next x, next y), as
-// a layer's alpha codes and grime masks follow them; the chunk's last row and column are their own next.
+// a layer's alpha bytes and grime masks follow them; the chunk's last row and column are their own next.
 fn ec_corner_cell(corner: vec2<i32>, owner: u32) -> vec2<i32> {
     let next = min(corner + vec2<i32>(1), vec2<i32>(31));
     return select(corner, next, vec2<bool>((owner & 1u) != 0u, (owner & 2u) != 0u));
@@ -88,10 +88,11 @@ const EC_GRIME_MASK_BITS: u32 = 8u;
 
 // The stack of the corner `corner` of `chunk`, whose bases hold `limits` (its base's payload and its last pass's): the
 // chunk's base and each distinct material the 4 x 4 cells around the corner own, sorted by pass key, as the cache's
-// layer texels (cache.rs): [material, the sort key, payload | its alpha codes at the four cells of the bilinear 2 x 2
-// (`ec_corner_cell`), weights | flags]. With `grime` the sort key gives way to the grime masks of those four cells, a
-// byte each (`EC_GRIME_NEIGHBORS`). The uncached fragment and the cache's bake (coverage_bake.wesl) both build their
-// stacks here; the fragment's `grime` is a literal false, which drops the cells' reads for it.
+// layer texels (cache.rs): [material, the sort key, payload | its alpha bytes at the first two cells of the bilinear
+// 2 x 2 (`ec_corner_cell`), its alpha bytes at the last two | flags] (`ec_cache_with_alphas`). With `grime` the sort key
+// gives way to the grime masks of those four cells, a byte each (`EC_GRIME_NEIGHBORS`). The uncached fragment and the
+// cache's bake (coverage_bake.wesl) both build their stacks here; the fragment's `grime` is a literal false, which
+// drops the cells' reads for it.
 fn ec_terrain_corner_stack(stack: ptr<function, EcTerrainStack>, chunk: vec2<i32>, corner: vec2<i32>, limits: vec2<u32>,
         grime: bool) {
     *stack = EcTerrainStack();
@@ -154,11 +155,11 @@ fn ec_terrain_corner_stack(stack: ptr<function, EcTerrainStack>, chunk: vec2<i32
     for (var index = 0u; index < (*stack).count; index++) {
         let layer = (*stack).layers[index];
         // The first layer is owned throughout.
-        var codes = EC_CACHE_ALPHA_ALL_OWNED;
+        var alphas = EC_CACHE_ALPHA_ALL_OWNED;
         if (index > 0u) {
-            codes = 0u;
+            alphas = 0u;
             for (var owner = 0u; owner < 4u; owner++) {
-                codes |= ec_alpha_code(owners, layer.x, ec_corner_cell(corner, owner), corner)
+                alphas |= ec_alpha_byte(owners, layer.x, layer.w, ec_corner_cell(corner, owner), corner)
                     << (owner * EC_CACHE_ALPHA_BITS);
             }
         }
@@ -179,7 +180,7 @@ fn ec_terrain_corner_stack(stack: ptr<function, EcTerrainStack>, chunk: vec2<i32
                 }
             }
         }
-        (*stack).layers[index] = vec4<u32>(layer.x, key_or_grime, layer.z | (codes << EC_CACHE_PAYLOAD_BITS), layer.w);
+        (*stack).layers[index] = ec_cache_with_alphas(vec4<u32>(layer.x, key_or_grime, layer.zw), alphas);
     }
 }
 
@@ -218,8 +219,8 @@ fn ec_terrain_stack_uncached(stack: ptr<function, EcTerrainStack>, world: vec2<f
 
 // A stack of one layer, the material of `payload` owned throughout: a fragment's own beyond EC_STACK_MAX_ZOOM.
 fn ec_terrain_single_stack(stack: ptr<function, EcTerrainStack>, payload: u32) {
-    (*stack).layers[0] = ec_pack_layer(payload, ec_coverage_params(payload))
-        | vec4<u32>(0u, 0u, EC_CACHE_ALPHA_ALL_OWNED << EC_CACHE_PAYLOAD_BITS, 0u);
+    (*stack).layers[0] = ec_cache_with_alphas(ec_pack_layer(payload, ec_coverage_params(payload)),
+        EC_CACHE_ALPHA_ALL_OWNED);
     (*stack).count = 1u;
 }
 
@@ -237,27 +238,25 @@ const EC_CACHE_CORNER_SHIFT: u32 = EC_CACHE_PAGE_SHIFT + EC_CACHE_PAGE_BITS;
 // row-major, of the array layer page / EC_CACHE_PAGES_PER_LAYER. The texels of its first, which the bases name, row-major
 // from its first: the 32 x 32 corners' headers, [layer count, the 2 x 2 cells' raw ids, the location of the corner's
 // layers]; the guard at EC_CACHE_GUARD_AT, [chunk, map, 1]; then the corners' layers, one texel each, [material, grime
-// masks, payload | alpha codes, weights | flags], and those it has no room for in its next pages, a corner's in one.
+// masks, payload | two alpha bytes, two alpha bytes | flags], and those it has no room for in its next pages, a
+// corner's in one.
 const EC_CACHE_PAGE_SIDE: u32 = 64u;
 const EC_CACHE_PAGES_PER_ROW: u32 = 16u;
 const EC_CACHE_PAGES_PER_LAYER: u32 = EC_CACHE_PAGES_PER_ROW * EC_CACHE_PAGES_PER_ROW;
 const EC_CACHE_GUARD_AT: u32 = 1024u;
 const EC_CACHE_MAX_LAYERS: u32 = 17u;
 const EC_CACHE_PAYLOAD_BITS: u32 = 16u;
-// A layer's alpha at a corner, a code of EC_CACHE_ALPHA_BITS above its payload: none; the cardinal weight, the low byte
-// of its weights, or the diagonal one, the next byte (EC_CACHE_WEIGHT_BITS each); or owned. As the original shader's
-// mask normalized them: an owned or 255 byte is 1.0 exactly, any other is the byte times the f32 reciprocal of 255
-// (0x3B808081, EC_CACHE_ALPHA_SCALE), which a division by 255.0 differs from for 126 bytes.
-const EC_CACHE_ALPHA_BITS: u32 = 2u;
-const EC_CACHE_ALPHA_NONE: u32 = 0u;
-const EC_CACHE_ALPHA_CARDINAL: u32 = 1u;
-const EC_CACHE_ALPHA_DIAGONAL: u32 = 2u;
-const EC_CACHE_ALPHA_OWNED: u32 = 3u;
-// A layer's codes owned at all four cells.
-const EC_CACHE_ALPHA_ALL_OWNED: u32 = EC_CACHE_ALPHA_OWNED | (EC_CACHE_ALPHA_OWNED << EC_CACHE_ALPHA_BITS)
-    | (EC_CACHE_ALPHA_OWNED << (2u * EC_CACHE_ALPHA_BITS)) | (EC_CACHE_ALPHA_OWNED << (3u * EC_CACHE_ALPHA_BITS));
-const EC_CACHE_WEIGHT_BITS: u32 = 8u;
-const EC_CACHE_WEIGHT_MAX: u32 = 255u;
+// A layer's alpha at each of its four corners, a byte of EC_CACHE_ALPHA_BITS as the original shader's mask has it
+// (`ec_alpha_byte`), from corner 0's up: the first two above its payload, the last two in place of its weights, the
+// EC_CACHE_WEIGHTS_BITS below its flags (`ec_cache_with_alphas`). As the original mask normalized them: an owned byte,
+// 255, is 1.0 exactly, any other is the byte times the f32 reciprocal of 255 (0x3B808081, EC_CACHE_ALPHA_SCALE), which
+// a division by 255.0 differs from for 126 bytes.
+const EC_CACHE_ALPHA_BITS: u32 = 8u;
+const EC_CACHE_ALPHA_OWNED: u32 = 255u;
+// A layer's alphas owned at all four cells.
+const EC_CACHE_ALPHA_ALL_OWNED: u32 = 0xffffffffu;
+const EC_CACHE_WEIGHTS_BITS: u32 = 16u;
+const EC_CACHE_WORD_BITS: u32 = 32u;
 const EC_CACHE_ALPHA_SCALE: f32 = 0.003921569;
 
 // Beyond this zoom (scene.render_zoom, larger is farther out), where a tile spans two pixels or less, every EC land
@@ -298,12 +297,19 @@ fn ec_cache_texel(page: u32, index: u32) -> vec4<u32> {
     return textureLoad(ec_terrain_stacks, vec2<i32>(at.xy), i32(at.z), 0);
 }
 
-// A cached layer's alpha at one of its four corners (x, y; next x, y; x, next y; next x, next y), decoded from its code.
+// A layer texel with its four corners' alpha bytes `alphas`, corner 0's lowest, in place: above its payload and of its
+// weights, which it has no more use for.
+fn ec_cache_with_alphas(layer: vec4<u32>, alphas: u32) -> vec4<u32> {
+    return vec4<u32>(layer.xy, layer.z | (alphas << EC_CACHE_PAYLOAD_BITS),
+        insertBits(layer.w, alphas >> (EC_CACHE_WORD_BITS - EC_CACHE_PAYLOAD_BITS), 0u, EC_CACHE_WEIGHTS_BITS));
+}
+
+// A cached layer's alpha at one of its four corners (x, y; next x, y; x, next y; next x, next y), decoded from its byte.
 fn ec_cache_alpha(layer: vec4<u32>, corner: u32) -> f32 {
-    let code = extractBits(layer.z, EC_CACHE_PAYLOAD_BITS + corner * EC_CACHE_ALPHA_BITS, EC_CACHE_ALPHA_BITS);
-    let byte = extractBits(layer.w, select(EC_CACHE_WEIGHT_BITS, 0u, code == EC_CACHE_ALPHA_CARDINAL), EC_CACHE_WEIGHT_BITS);
-    let value = select(f32(byte) * EC_CACHE_ALPHA_SCALE, 1.0, byte == EC_CACHE_WEIGHT_MAX || code == EC_CACHE_ALPHA_OWNED);
-    return select(value, 0.0, code == EC_CACHE_ALPHA_NONE);
+    let at = EC_CACHE_PAYLOAD_BITS + corner * EC_CACHE_ALPHA_BITS;
+    let word = select(layer.z, layer.w, at >= EC_CACHE_WORD_BITS);
+    let byte = extractBits(word, at % EC_CACHE_WORD_BITS, EC_CACHE_ALPHA_BITS);
+    return select(f32(byte) * EC_CACHE_ALPHA_SCALE, 1.0, byte == EC_CACHE_ALPHA_OWNED);
 }
 
 struct EcTerrainLayer {
@@ -342,8 +348,8 @@ fn ec_terrain_cache(world: vec2<f32>) -> EcTerrainCache {
     return cache;
 }
 
-// A stack's layer texel as the fragment that `cache` locates reads it: its alpha, the code at its owning cell where the
-// zero-exponent mask has point filtering, else the four codes mixed bilinear, and its payload alone. A cache hit's
+// A stack's layer texel as the fragment that `cache` locates reads it: its alpha, the byte at its owning cell where the
+// zero-exponent mask has point filtering, else the four bytes mixed bilinear, and its payload alone. A cache hit's
 // layers and an uncached stack's (`ec_terrain_stack_uncached`) both decode here.
 fn ec_stack_layer(layer: vec4<u32>, cache: EcTerrainCache) -> EcTerrainLayer {
     var alpha: f32;
@@ -354,7 +360,7 @@ fn ec_stack_layer(layer: vec4<u32>, cache: EcTerrainCache) -> EcTerrainLayer {
         alpha = mix(mix(ec_cache_alpha(layer, 0u), ec_cache_alpha(layer, 1u), fraction.x),
             mix(ec_cache_alpha(layer, 2u), ec_cache_alpha(layer, 3u), fraction.x), fraction.y);
     }
-    // The payload alone, without the alpha codes above it, as the shading reads it (`ec_layer_tile`).
+    // The payload alone, without the alpha bytes above it, as the shading reads it (`ec_layer_tile`).
     return EcTerrainLayer(vec4<u32>(layer.xy, extractBits(layer.z, 0u, EC_CACHE_PAYLOAD_BITS), layer.w), alpha);
 }
 
