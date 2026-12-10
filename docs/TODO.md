@@ -161,8 +161,7 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   cell, once a step (Enhanced at zoom 25 0.67 → 0.04 ms a frame, a 0.7 ms run each step; the lights of the nearest
   cell); a spatial index scoring only the lights that can beat the 16th (exact, every zoom near zoom 1's 16-24 µs;
   not measured); the static light uniform in a storage buffer written in place (no modification at all; not
-  measured). Also open: Enhanced at zoom 12 takes 0.3-1.2 ms longer a frame on dev 0540b28b than on 63a363a7, idle
-  and moving, GPU passes equal; not the lights (77b0f5e4 or 0540b28b).
+  measured).
 - CPU: batch the 40,000-50,000 client light sprites at zoom 50, one entity each today (item 6 of the profile, about
   3.8 ms of CPU a frame in Enhanced by day). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to
   large code.

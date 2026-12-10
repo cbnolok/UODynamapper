@@ -1120,9 +1120,11 @@ Classic and Enhanced, zooms 1, 12 and 25, orthographic 1900 x 1000, 2 interleave
   instead of 23.9 (means, with the chunks streaming in); running, 12.3-12.5 instead of 16.0, main thread 17.5-17.7
   instead of 24.6. Classic at zoom 25 takes 5.47 ms instead of 5.68-5.70 walking, 5.54-5.57 instead of 5.71-5.77
   running. Zoom 1 is within 0.2 ms, and Classic at zoom 12 within the launches' spread.
-- Enhanced at zoom 12 takes 0.3-1.2 ms longer a frame (median) on dev, idle as well as moving, and as long with no
-  selection at all (below), while its GPU passes take 8.9-9.2 ms in both builds. The lights are not the cause; the
-  scene frame buffer (77b0f5e4) and the land art lookup (0540b28b) are the other commits between the builds. Open.
+- Enhanced at zoom 12 took 0.3-1.2 ms longer a frame (median) on dev in these launches, idle as well as moving, and
+  as long with no selection at all (below), while its GPU passes took 8.9-9.2 ms in both builds. Three interleaved
+  launches of each commit put it at 0.13-0.25 ms of median and 0.02-0.17 of mean, with 0.6-0.9 ms less p90; the
+  mean grows with the scene frame buffer's GPU time
+  ([Enhanced at zoom 12, idle](#enhanced-at-zoom-12-idle-commit-by-commit)).
 - The pushed selection changes 2.0-2.5 times a step in Classic and 2.7-4.3 times in Enhanced, alike in both builds.
   Each change modifies the land's material (its bind group prepared again, its chunks re-specialized) and, a frame
   later, the veil's two copies of it.
@@ -1158,6 +1160,51 @@ Not measured, both exact: a spatial index of the lights (per chunk, scoring only
 would bring every zoom's selection near zoom 1's (16-24 µs for 463-772 lights); the static light uniform in a storage
 buffer written in place, as the scene frame is, would leave the material untouched while the player moves.
 
+#### Enhanced at zoom 12, idle, commit by commit
+
+2026-12-10, release builds of 63a363a7, 2201e795 (the selection), 77b0f5e4 (the scene frame buffer), 0540b28b (the
+land art lookup) and dev f5a31344, each with a scratch frame probe: the main world's First and Last, and the render
+world's set boundaries, swapchain acquire (`prepare_windows`) included, on one clock. Idle 8 s after a 3 s warm-up,
+orthographic 1900 x 1000, a human player, immediate present; Britain (1496,1628, z 10) and Yew (620,1020, z 0).
+Three launches of each build, interleaved in three orders. Frame medians, ms:
+
+| Build | Enhanced, Britain, zoom 1 | zoom 12 | zoom 25 | Enhanced, Yew, zoom 12 | Classic, Britain, zoom 12 | Classic, Yew, zoom 12 |
+|---|---|---|---|---|---|---|
+| 63a363a7 | 4.47-4.56 | 9.45-9.51 | 15.41-15.47 | 8.50-8.91 | 5.63-5.94 | 5.39-5.42 |
+| 2201e795 | 4.58-4.67 | 9.51-9.61 | 14.62-14.76 | 7.98-8.09 | 5.78-5.91 | 5.39-5.44 |
+| 77b0f5e4 | 4.57-4.64 | 9.60-9.73 | 14.61-14.78 | 7.95-8.04 (8.89) | 5.70-5.79 | 5.42-5.45 |
+| 0540b28b | 4.65-4.70 | 9.61-9.66 | 14.64-14.70 | 8.00-8.09 | 5.79-5.89 | 5.39-5.49 |
+| f5a31344 | 4.53-4.68 | 9.64-9.70 | 14.66-14.69 | 8.02-8.04 (8.78) | 5.74-5.81 | 5.42-5.45 |
+
+In parentheses, a launch whose view drew more (GPU 8.2-8.3 ms instead of 7.5-7.6). Enhanced at Britain, zoom 12:
+
+| Build | frame mean | frame p90 | GPU passes | swapchain wait | render world | main world, First to Last |
+|---|---|---|---|---|---|---|
+| 63a363a7 | 9.53-9.62 | 10.74-10.96 | 9.04-9.07 | 0.96-1.09 | 8.76-8.83 | 7.56-7.61 |
+| 2201e795 | 9.53-9.61 | 10.00-10.08 | 9.00-9.04 | 3.29-3.32 | 8.87-8.98 | 7.76-7.88 |
+| 77b0f5e4 | 9.62-9.73 | 10.12-10.24 | 9.04-9.12 | 3.25-3.41 | 8.95-9.08 | 7.86-7.97 |
+| 0540b28b | 9.64-9.68 | 10.08-10.14 | 9.06-9.15 | 3.16-3.46 | 8.96-9.04 | 7.88-7.89 |
+| f5a31344 | 9.64-9.70 | 10.10-10.17 | 9.06-9.12 | 3.12-3.63 | 8.98-9.06 | 7.83-7.93 |
+
+- The frame is the GPU's: from 2201e795 on, the render world waits 3.1-3.6 ms a frame for the swapchain image, and
+  it ends after the main world's Last in all frames but one of about 12,500. Between 63a363a7 and dev, the median grows
+  0.13-0.25 ms, the mean 0.02-0.17, and the p90 falls 0.6-0.9 ms. At Yew, dev is 0.5-0.9 ms faster: there
+  63a363a7's selection bounded the frame (GPU 90-92 % busy).
+- 2201e795 leaves the mean as it was. In 63a363a7 the 1.7 ms selection held a compute thread, the render world's
+  meshes to specialization took up to 1.73 ms instead of 0.28, and the frames alternated (p90 10.7-11.0).
+- 77b0f5e4 adds up to 0.07 ms of GPU at zooms 1 and 12. Enhanced at Britain: 3.94-3.96 → 3.97-4.01 ms at zoom 1,
+  9.00-9.04 → 9.04-9.12 at zoom 12. The transparent pass (art only) takes 0.02-0.03 ms more in the zoom 1 views and
+  in Classic: Enhanced at Britain, zoom 1, 0.57 → 0.59; Classic at zoom 12, 0.98-1.00 → 1.02-1.03 at Britain and
+  0.79-0.80 → 0.81-0.82 at Yew. At zoom 25, and at Yew's zoom 12 in Enhanced, it is within the spread. That fits the
+  binding's instructions ([the scene's frame values](#the-scenes-frame-values)); the frame follows at Britain's zoom
+  12, by 0.05-0.1 ms. The render world's prepare takes 0.1 ms longer (1.63-1.67 → 1.73-1.77 ms), hidden by the
+  swapchain wait.
+- 0540b28b changes nothing measurable.
+- The main world's First to Last stretches: with the 1.7 ms selection in it, it was shorter.
+- The values back in the materials' uniforms would undo the zoom's gain. A uniform binding of the same buffer needs a
+  hand-written bind group (Bevy's `AsBindGroup` binds a buffer handle only as storage) and still reads a second
+  binding; unmeasured.
+
 ### The scene's frame values
 
 A modification of a material re-prepares its bind group and re-specializes everything it draws (0.33-1.00 ms of
@@ -1186,7 +1233,9 @@ frame are those of the land, the art and the ground:
 - The few modifications left (6-15 in the 999 frames, none in the idle views) come at a few zooms on the way out (in
   Classic: the art's at 1.85 and 2.87, the land's at 9.0-10.3). Their writers are not the zoom's
   ([what still modifies a material](#what-still-modifies-a-material)).
-- GPU times and the idle views at zooms 1, 12 and 25 are within the launches' spread.
+- GPU times and the idle views at zooms 1, 12 and 25 are within the launches' spread. Three interleaved launches
+  each resolve up to 0.07 ms more GPU at zooms 1 and 12
+  ([Enhanced at zoom 12, idle](#enhanced-at-zoom-12-idle-commit-by-commit)).
 - RADV compiler statistics:
   - The binding costs the land pixel shaders -33 to +58 instructions (Classic 23,279 → 23,246, Enhanced 23,988 →
     24,022, KR-like and UOD-Painterly +58) and 1-15 more spilled SGPRs.
