@@ -1520,8 +1520,7 @@ pub fn sys_setup_terrain_cache(
         tiles_per_page,
         max_layers,
         world_pages_x: texture_array::TILE_ATLAS_WORLD_PAGES_X,
-        _pad: UVec2::ZERO,
-        page_to_layer: [bevy::math::UVec4::MAX; 64],
+        ..AtlasParams::default()
     };
 
     let tile_atlas = TileAtlas::new(params, texture_array::TILE_ATLAS_MAX_LAYERS);

@@ -139,7 +139,10 @@ cells it writes again: until then a layer holds a former page's, map's or
 route's cells, or zeros. A halo's fingerprint (`TileAtlas::fingerprint`) hashes
 its at most 36 blocks' hashes, a lookup each, and is none while one is not
 written; cells past the map's edge are left out, since the land writes none
-there and the bake reads them as the land draws them. A chunk whose halo has
+there and the bake reads them as the land draws them: the zero cell, as a fresh
+atlas holds them, whatever page or map their layer held before; clearing them is
+a change of cells, as a write is
+([tile_metadata_atlas.md](tile_metadata_atlas.md#past-the-maps-edge)). A chunk whose halo has
 none is passed over until the atlas writes another block (`written_revision`)
 or changes cells, which scan the view's chunks again: no frame polls for it.
 The entry keeps its halo's fingerprint, no cell. When the atlas changes cells of
@@ -157,7 +160,9 @@ Why a published bake never read missing or stale cells: the CPU mirror the
 hashes come from is what the GPU atlas holds once that revision's writes are
 submitted (the readiness gate), a write that changes nothing leaving both as
 they were; a block's hash says the land wrote it for the current map and route
-since its layer took the page, and follows its cells; a batch is dropped at
+since its layer took the page, and follows its cells; past the map's edge the
+atlas holds the zero cell from the moment a layer takes the page or the land
+begins the map, and the bake waits for its upload as for a write's; a batch is dropped at
 extraction if the atlas changed since the cache asked for it, and a later
 change of the halo's cells is checked before the chunk is published again. The
 fingerprints are 64-bit hashes, as the halo key before them was: two halos
@@ -387,7 +392,11 @@ CPU regressions cover the atlas's fingerprints (a whole block's write, not a
 part's, holds it, changed or not; a changed cell changes it and one written
 back restores it; the same cells hash the same in another page and after the
 mappings are cleared; a page that takes the layer, cleared mappings, another map
-or land source hold none until written again); a chunk whose halo misses a block
+or land source hold none until written again), the cells past the map's edge
+(zero in a page that crosses it whatever its layer held, a smaller map's pages
+past it unmapped and their layers taken first) and the page table's row (no
+entry for a page east of it, on the CPU and in the shaders' page walk, an
+explicit Vulkan test); a chunk whose halo misses a block
 not asked for until the land writes it, which bumps the written revision, then
 baked, and an edge chunk's halo held within the map; a change to a chunk's cells
 baking the chunks that read them again and no other, once checked, and the

@@ -39,15 +39,18 @@ const TILE_WET_SHIFT: u32 = 15u;
 // Returns once, at its end, as atlas_read_meta (below).
 fn atlas_tile_texel(world_x: i32, world_z: i32) -> vec3<u32> {
   var texel = vec3<u32>(0u, 0u, ATLAS_NO_LAYER);
-  if (world_x >= 0 && world_z >= 0) {
+  // A page's sides are powers of two (texture_array.rs TILE_ATLAS_PAGE_TEXELS): the divisions by them are shifts.
+  // Divided by the uniform, every inlined page walk took a sequence of instructions where a shift takes one: 3500
+  // to 5300 of the land pixel shader's 30600 to 45900 and 2700 of its vertex shader's 7900, and 0.2 to 2.9 ms of
+  // GPU at zooms 1 to 25, the most in UOD-Painterly (RADV, 2026-12-09).
+  let page_shift = countTrailingZeros(ATLAS.page_texels);
+  // A tile east of the page table's row, whose page_index would be the next row's first page's, has no page, as
+  // one west of it (tile_atlas.rs TileAtlas::page_index): as u32 a negative x lies east of the row, so one unsigned
+  // compare takes the place of the sign's.
+  if (u32(world_x) < (ATLAS.world_pages_x << page_shift.x) && world_z >= 0) {
     let wx = u32(world_x);
     let wz = u32(world_z);
 
-    // A page's sides are powers of two (texture_array.rs TILE_ATLAS_PAGE_TEXELS): the divisions by them are shifts.
-    // Divided by the uniform, every inlined page walk took a sequence of instructions where a shift takes one: 3500
-    // to 5300 of the land pixel shader's 30600 to 45900 and 2700 of its vertex shader's 7900, and 0.2 to 2.9 ms of
-    // GPU at zooms 1 to 25, the most in UOD-Painterly (RADV, 2026-12-09).
-    let page_shift = countTrailingZeros(ATLAS.page_texels);
     let page_mask = ATLAS.page_texels - 1u;
 
     let page_x = wx >> page_shift.x;

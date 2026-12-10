@@ -374,8 +374,11 @@ pub fn sys_draw_spawned_land_chunks(
         .last_update()
         .unwrap_or_else(Instant::now);
     let current_map_id = scene_state_data_r.map_id;
-    // Before any write of the map: the atlas's pages hold another map's cells until written (`TileAtlas::fingerprint`).
-    tile_atlas_r.begin_map(current_map_id);
+    // Before any write of the map: the atlas's pages hold another map's cells until written (`TileAtlas::fingerprint`),
+    // and past its edge as a fresh atlas holds them (`TileAtlas::begin_map`).
+    if let Some(map_meta) = world_geo_data_r.maps.get(&current_map_id) {
+        tile_atlas_r.begin_map(current_map_id, UVec2::new(map_meta.width, map_meta.height));
+    }
 
     // ── Initialize the background loader (once) ─────────────────────
     if locals.loader.is_none() {

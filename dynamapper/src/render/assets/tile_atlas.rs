@@ -316,6 +316,15 @@ impl Rg16u {
     }
 }
 
+/// The page table's vectors (`AtlasParams::page_to_layer`), as land/land_bindings.wesl declares them.
+pub const PAGE_TABLE_VECTORS: usize = 64;
+/// The page table's entries a vector, one a page.
+const PAGE_TABLE_LANES: u32 = 4;
+/// The pages the page table has an entry for, row-major, `AtlasParams::world_pages_x` a row (land/atlas.wesl).
+const PAGE_TABLE_ENTRIES: u32 = PAGE_TABLE_VECTORS as u32 * PAGE_TABLE_LANES;
+/// A page table entry of a page the atlas maps no layer to.
+const NO_LAYER: u32 = u32::MAX;
+
 /// Uniform parameters passed to the land shader to resolve world coordinates into atlas samples.
 /// This struct must be kept in sync with the shader's `AtlasParams` (including std140/std430 alignment).
 #[repr(C, align(16))]
@@ -332,7 +341,7 @@ pub struct AtlasParams {
     pub _pad: UVec2,
     /// A flattened array mapping page indices to physical layer indices.
     /// Each u32 stores the layer index, or u32::MAX if not mapped.
-    pub page_to_layer: [bevy::math::UVec4; 64], // Stores mapping for up to 256 pages!
+    pub page_to_layer: [bevy::math::UVec4; PAGE_TABLE_VECTORS], // Stores mapping for up to 256 pages!
 }
 
 impl Default for AtlasParams {
@@ -343,7 +352,7 @@ impl Default for AtlasParams {
             max_layers: 0,
             world_pages_x: 0,
             _pad: UVec2::ZERO,
-            page_to_layer: [bevy::math::UVec4::MAX; 64],
+            page_to_layer: [bevy::math::UVec4::splat(NO_LAYER); PAGE_TABLE_VECTORS],
         }
     }
 }
@@ -449,6 +458,14 @@ const CHANGED_CELLS_LOG_CAPACITY: usize = 8192;
 /// The side of the blocks of cells whose writes the atlas tracks (`TileAtlas::fingerprint`): the land writes a map block
 /// at a time (draw_mesh.rs).
 const WRITTEN_BLOCK_SIDE: u32 = crate::render::terrain::MAP_STORAGE_BLOCK_TILE_DIM;
+/// A cell the land never wrote, as a new layer holds it on the GPU and in its mirror: land source
+/// `LAND_SOURCE_CC_SMALL`, payload 0, z 0, no flag. A page's cells past the map's edge hold it (`TileAtlas::begin_map`).
+const UNWRITTEN_CELL: Rg16u = Rg16u { r: 0, g: 0 };
+
+/// The key of `page` in `TileAtlas::page_to_layer`.
+fn page_key(page: IVec2) -> u64 {
+    (page.x as u32 as u64) | ((page.y as u32 as u64) << 32)
+}
 
 /// A rectangle of world cells, both corners included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -559,6 +576,8 @@ pub struct TileAtlas {
     pub written_revision: u64,
     /// The map the land writes (`begin_map`).
     map: Option<u32>,
+    /// That map's size in cells; `UVec2::MAX` until the land begins one, no cell past its edge.
+    map_cells: UVec2,
     /// Tracks modified regions per layer.
     ///
     /// We keep multiple rectangles and coalesce only overlapping or edge-sharing ones so the
@@ -592,9 +611,24 @@ impl TileAtlas {
     fn layer_of(&self, x: u32, y: u32) -> Option<u32> {
         let p = &self.params;
         if p.page_texels.x == 0 || p.page_texels.y == 0 { return None; }
-        let index = (y / p.page_texels.y) * p.world_pages_x + x / p.page_texels.x;
-        if index >= 256 { return None; }
-        Some(p.page_to_layer[(index / 4) as usize][(index % 4) as usize]).filter(|&layer| layer != u32::MAX)
+        let index = self.page_index(UVec2::new(x, y) / p.page_texels)?;
+        Some(p.page_to_layer[(index / PAGE_TABLE_LANES) as usize][(index % PAGE_TABLE_LANES) as usize])
+            .filter(|&layer| layer != NO_LAYER)
+    }
+
+    /// The page table's entry of `page`; none for a page it has none for, past `world_pages_x` along x (whose entry
+    /// would be the next row's) or past its last entry.
+    fn page_index(&self, page: UVec2) -> Option<u32> {
+        let pages_x = self.params.world_pages_x;
+        let index = u64::from(page.y) * u64::from(pages_x) + u64::from(page.x);
+        (page.x < pages_x && index < u64::from(PAGE_TABLE_ENTRIES)).then_some(index as u32)
+    }
+
+    /// Points the page table's entry of `page`, if it has one, at `layer` (`NO_LAYER`: none).
+    fn set_page_table(&mut self, page: IVec2, layer: u32) {
+        if let Some(index) = self.page_index(page.as_uvec2()) {
+            self.params.page_to_layer[(index / PAGE_TABLE_LANES) as usize][(index % PAGE_TABLE_LANES) as usize] = layer;
+        }
     }
 
     /// The mirrored cells of row `y` from `x` to the end of its page; none when the atlas maps no layer there.
@@ -674,12 +708,71 @@ impl TileAtlas {
         for hashes in &mut self.written { hashes.clear(); }
     }
 
-    /// The land begins to write `map`: if it wrote another one, no block is taken as written (`forget_writes`). The
-    /// page mappings stay, keyed by their page alone, and hold the other map's cells until written.
-    pub(crate) fn begin_map(&mut self, map: u32) {
-        if self.map != Some(map) {
-            self.map = Some(map);
-            self.forget_writes();
+    /// The land begins to write `map`, of `map_cells` cells: if it wrote another one, no block is taken as written
+    /// (`forget_writes`). The page mappings stay, keyed by their page alone, and hold the other map's cells until
+    /// written; past the new map's edge, where the land writes none, the atlas holds them as a fresh one would: a page
+    /// wholly past it unmapped, and the cells of one it crosses unwritten (`clear_cells_outside_map`).
+    pub(crate) fn begin_map(&mut self, map: u32, map_cells: UVec2) {
+        if self.map == Some(map) && self.map_cells == map_cells { return; }
+        if self.map != Some(map) { self.forget_writes(); }
+        self.map = Some(map);
+        self.map_cells = map_cells;
+        let mapped: Vec<u32> = self.page_to_layer.iter().map(|&(_, layer)| layer).collect();
+        for layer in mapped {
+            let page = self.layer_to_page[layer as usize];
+            if (page.as_uvec2() * self.params.page_texels).cmplt(map_cells).all() {
+                self.clear_cells_outside_map(layer);
+            } else {
+                // Its layer keeps the cells, mirror and GPU alike, for the next page it takes.
+                self.unmap_layer(layer);
+                self.record_changed_cells(self.page_cells(page));
+            }
+        }
+    }
+
+    /// Takes the page of `layer` off the mappings and returns it.
+    fn unmap_layer(&mut self, layer: u32) -> IVec2 {
+        let page = self.layer_to_page[layer as usize];
+        if let Ok(pos) = self.page_to_layer.binary_search_by_key(&page_key(page), |(p, _)| *p) {
+            self.page_to_layer.remove(pos);
+        }
+        self.set_page_table(page, NO_LAYER);
+        page
+    }
+
+    /// Sets the cells of `layer`'s page past the map's edge (`begin_map`) unwritten, as a fresh atlas holds them, in
+    /// the mirror and, uploaded, on the GPU: a layer that held another page, or the page for a larger map, holds
+    /// those cells in them. The land writes whole map blocks, and a map's size is whole blocks: the cells are whole
+    /// blocks, none of them written since the layer took the page or the land began the map.
+    fn clear_cells_outside_map(&mut self, layer: u32) {
+        let page_texels = self.params.page_texels;
+        let origin = self.layer_to_page[layer as usize].as_uvec2() * page_texels;
+        let inside = self.map_cells.saturating_sub(origin).min(page_texels);
+        if inside == page_texels { return; }
+        // Without a mirror the layer holds no cell, on the GPU either.
+        let Some(mirror) = self.cpu_mirror[layer as usize].as_mut() else { return; };
+        // The cells east of the edge in the rows within it, and the rows south of it whole.
+        let strips = [(UVec2::new(inside.x, 0), UVec2::new(page_texels.x - inside.x, inside.y)),
+            (UVec2::new(0, inside.y), UVec2::new(page_texels.x, page_texels.y - inside.y))];
+        let mut cleared = Vec::new();
+        for (offset, size) in strips {
+            let mut changed = false;
+            for y in offset.y..offset.y + size.y {
+                let start = (y * page_texels.x + offset.x) as usize;
+                let row = &mut mirror[start..start + size.x as usize];
+                if row.iter().any(|cell| *cell != UNWRITTEN_CELL) {
+                    row.fill(UNWRITTEN_CELL);
+                    changed = true;
+                }
+            }
+            if changed { cleared.push((offset, size)); }
+        }
+        for (offset, size) in cleared {
+            self.record_changed_cells(AtlasCells::from_origin_size(origin + offset, size));
+            self.pending_dirty_write_count = self.pending_dirty_write_count.saturating_add(1);
+            let regions = &mut self.dirty_regions[layer as usize];
+            regions.push(LayerDirtyRegion::from_offset_size(offset, size));
+            coalesce_dirty_regions(regions);
         }
     }
 
@@ -726,6 +819,7 @@ impl TileAtlas {
             written: vec![Vec::new(); max_layers],
             written_revision: 0,
             map: None,
+            map_cells: UVec2::MAX,
             dirty_regions: vec![Vec::new(); max_layers],
             pending_dirty_write_count: 0,
             extract_staging: Vec::new(),
@@ -742,7 +836,7 @@ impl TileAtlas {
     /// Returns the layer index and the optionally evicted page coordinate.
     pub fn ensure_layer_for_page(&mut self, page: IVec2) -> (u32, Option<IVec2>) {
         self.current_tick += 1;
-        let page_u64 = (page.x as u32 as u64) | ((page.y as u32 as u64) << 32);
+        let page_u64 = page_key(page);
 
         // If it's already in the cache, return it
         if let Ok(pos) = self
@@ -756,9 +850,9 @@ impl TileAtlas {
 
         // Need to allocate a new layer
         let mut evicted_page = None;
-        let layer = if (self.page_to_layer.len() as u32) < self.params.max_layers {
+        let layer = if let Some(layer) = self.free_layer() {
             // Unused layer available
-            self.page_to_layer.len() as u32
+            layer
         } else {
             // All layers occupied — request expansion so the next frame has
             // more headroom, then evict the LRU page for this frame.
@@ -778,15 +872,7 @@ impl TileAtlas {
                 .expect("At least one layer must exist");
             let lru_layer = lru_layer as u32;
 
-            let old_page = self.layer_to_page[lru_layer as usize];
-            let old_page_u64 = (old_page.x as u32 as u64) | ((old_page.y as u32 as u64) << 32);
-            if let Ok(pos) = self
-                .page_to_layer
-                .binary_search_by_key(&old_page_u64, |(p, _)| *p)
-            {
-                self.page_to_layer.remove(pos);
-            }
-            evicted_page = Some(old_page);
+            evicted_page = Some(self.unmap_layer(lru_layer));
             lru_layer
         };
 
@@ -804,27 +890,9 @@ impl TileAtlas {
         self.written[layer as usize].clear();
         self.layer_to_page[layer as usize] = page;
         self.layer_access_tick[layer as usize] = self.current_tick;
-
-        if let Some(old_page) = evicted_page {
-            let evicted_page_index =
-                (old_page.y as u32) * self.params.world_pages_x + (old_page.x as u32);
-            if evicted_page_index < 256 {
-                let idx = (evicted_page_index / 4) as usize;
-                let comp = evicted_page_index % 4;
-                let mut arr = self.params.page_to_layer[idx].to_array();
-                arr[comp as usize] = u32::MAX;
-                self.params.page_to_layer[idx] = bevy::math::UVec4::from_array(arr);
-            }
-        }
-
-        let page_index = (page.y as u32) * self.params.world_pages_x + (page.x as u32);
-        if page_index < 256 {
-            let idx = (page_index / 4) as usize;
-            let comp = page_index % 4;
-            let mut arr = self.params.page_to_layer[idx].to_array();
-            arr[comp as usize] = layer;
-            self.params.page_to_layer[idx] = bevy::math::UVec4::from_array(arr);
-        }
+        self.set_page_table(page, layer);
+        // The land writes none of the page's cells past the map's edge, which the layer holds from its last page.
+        self.clear_cells_outside_map(layer);
 
         // Track high utilisation for the shrink heuristic.
         let usage_ratio = self.page_to_layer.len() as f32 / self.params.max_layers.max(1) as f32;
@@ -847,7 +915,7 @@ impl TileAtlas {
 
         if self.cpu_mirror[layer_idx].is_none() {
             self.cpu_mirror[layer_idx] = Some(vec![
-                Rg16u { r: 0, g: 0 };
+                UNWRITTEN_CELL;
                 (page_width * self.params.page_texels.y)
                     as usize
             ]);
@@ -884,6 +952,11 @@ impl TileAtlas {
         coalesce_dirty_regions(regions);
     }
 
+    /// The lowest layer the atlas maps no page to, if any. `begin_map` can unmap any of them.
+    fn free_layer(&self) -> Option<u32> {
+        (0..self.params.max_layers).find(|layer| self.page_to_layer.iter().all(|&(_, mapped)| mapped != *layer))
+    }
+
     /// Number of currently mapped pages.
     pub fn mapped_page_count(&self) -> u32 {
         self.page_to_layer.len() as u32
@@ -900,7 +973,7 @@ impl TileAtlas {
         self.layer_to_page.fill(IVec2::ZERO);
         self.layer_access_tick.fill(0);
         self.current_tick = 0;
-        self.params.page_to_layer = [bevy::math::UVec4::MAX; 64];
+        self.params.page_to_layer = [bevy::math::UVec4::splat(NO_LAYER); PAGE_TABLE_VECTORS];
         self.cpu_mirror.fill(None);
         self.forget_writes();
         for regions in &mut self.dirty_regions {
@@ -1256,10 +1329,10 @@ mod upload_tests {
         write(&mut atlas, layer, UVec2::ZERO, UVec2::splat(PAGE), TILE);
         assert_eq!(atlas.fingerprint(page(1)), whole);
         // The land beginning a map forgets its writes when it is another, as does another land source.
-        atlas.begin_map(0);
+        atlas.begin_map(0, UVec2::MAX);
         assert!(!held(&atlas, block(2, 0)));
         write(&mut atlas, layer, UVec2::ZERO, UVec2::splat(PAGE), TILE);
-        atlas.begin_map(0);
+        atlas.begin_map(0, UVec2::MAX);
         assert!(held(&atlas, block(2, 0)));
         atlas.forget_writes();
         assert!(!held(&atlas, block(2, 0)));
@@ -1297,6 +1370,156 @@ mod upload_tests {
         atlas.clear_all_mappings();
         assert_eq!(changed_after(&atlas, before_clear), None);
         assert_eq!(changed_after(&atlas, atlas.content_revision), Some(Vec::new()));
+    }
+
+    const EDGE_PAGE: u32 = 16;
+    const EDGE_TILE: u16 = 3;
+    const OTHER_EDGE_TILE: u16 = 4;
+
+    /// An atlas of `EDGE_PAGE`-cell pages, `pages_x` a row of its page table, of `layers` layers up to `limit`.
+    fn edge_atlas(pages_x: u32, layers: u32, limit: u32) -> TileAtlas {
+        TileAtlas::new(AtlasParams { page_texels: UVec2::splat(EDGE_PAGE), max_layers: layers, world_pages_x: pages_x,
+            ..Default::default() }, limit)
+    }
+
+    fn edge_cell(tile: u16) -> Rg16u {
+        Rg16u::pack(tile, 0, LAND_SOURCE_EC_ATLAS as u16, false, 0)
+    }
+
+    /// Writes the cells of a map of `map` cells, a map block at a time, as the land does.
+    fn write_map(atlas: &mut TileAtlas, map: UVec2, tile: u16) {
+        let block = [edge_cell(tile); (WRITTEN_BLOCK_SIDE * WRITTEN_BLOCK_SIDE) as usize];
+        for y in (0..map.y).step_by(WRITTEN_BLOCK_SIDE as usize) {
+            for x in (0..map.x).step_by(WRITTEN_BLOCK_SIDE as usize) {
+                let cell = UVec2::new(x, y);
+                let (layer, _) = atlas.ensure_layer_for_page((cell / EDGE_PAGE).as_ivec2());
+                atlas.enqueue_rg16u_block(layer, cell % EDGE_PAGE, UVec2::splat(WRITTEN_BLOCK_SIDE), &block);
+            }
+        }
+    }
+
+    /// Takes the atlas's writes as uploaded.
+    fn upload(atlas: &mut TileAtlas) {
+        atlas.dirty_regions.iter_mut().for_each(Vec::clear);
+        atlas.pending_dirty_write_count = 0;
+    }
+
+    /// Whether the uploads waiting for `layer` hold its page's cell (`x`, `y`).
+    fn uploads_cell(atlas: &TileAtlas, layer: u32, x: u32, y: u32) -> bool {
+        let (x, y) = (x % EDGE_PAGE, y % EDGE_PAGE);
+        atlas.dirty_regions[layer as usize].iter()
+            .any(|region| (region.min_x..region.max_x).contains(&x) && (region.min_y..region.max_y).contains(&y))
+    }
+
+    /// A map smaller than the one the land wrote before reads past its edge as in a fresh atlas: the pages wholly past
+    /// it unmapped, and the cells past it of the pages it crosses unwritten, uploaded and named as changed. Once the land
+    /// wrote the map, every cell reads, and the map fingerprints, as in a fresh atlas.
+    #[test]
+    fn a_smaller_map_reads_past_its_edge_as_in_a_fresh_atlas() {
+        const PAGES_X: u32 = 4;
+        const LAYERS: u32 = 4;
+        // Two pages square, then a page and a half wide and half a page high: whole map blocks.
+        let large = UVec2::splat(2 * EDGE_PAGE);
+        let small = UVec2::new(EDGE_PAGE + EDGE_PAGE / 2, EDGE_PAGE / 2);
+        let mut atlas = edge_atlas(PAGES_X, LAYERS, LAYERS);
+        atlas.begin_map(0, large);
+        write_map(&mut atlas, large, EDGE_TILE);
+        upload(&mut atlas);
+        let before = atlas.content_revision;
+        atlas.begin_map(1, small);
+        // The pages of the second row lie wholly past the edge.
+        assert_eq!(atlas.mapped_page_count(), 2);
+        let past = |x: u32, y: u32| x >= small.x || y >= small.y;
+        let changed = changed_after(&atlas, before).expect("the change log reaches back");
+        for y in 0..large.y {
+            for x in 0..large.x {
+                let read = atlas.read_cell(x, y);
+                if y >= EDGE_PAGE {
+                    assert_eq!(read, None, "({x}, {y})");
+                } else if past(x, y) {
+                    assert_eq!(read, Some(UNWRITTEN_CELL), "({x}, {y})");
+                    let layer = atlas.layer_of(x, y).unwrap();
+                    assert!(uploads_cell(&atlas, layer, x, y), "({x}, {y}) uploaded");
+                } else {
+                    // The other map's cell, until the land writes this one's.
+                    assert_eq!(read, Some(edge_cell(EDGE_TILE)), "({x}, {y})");
+                }
+                if past(x, y) {
+                    let cell = AtlasCells::new(UVec2::new(x, y), UVec2::new(x, y));
+                    assert!(changed.iter().any(|cells| cells.intersects(&cell)), "({x}, {y}) changed");
+                }
+            }
+        }
+        assert!(atlas.has_pending_uploads());
+        write_map(&mut atlas, small, OTHER_EDGE_TILE);
+        let mut fresh = edge_atlas(PAGES_X, LAYERS, LAYERS);
+        fresh.begin_map(1, small);
+        write_map(&mut fresh, small, OTHER_EDGE_TILE);
+        for y in 0..PAGES_X * EDGE_PAGE {
+            for x in 0..PAGES_X * EDGE_PAGE {
+                assert_eq!(atlas.read_cell(x, y), fresh.read_cell(x, y), "({x}, {y})");
+            }
+        }
+        let map = AtlasCells::new(UVec2::ZERO, small - UVec2::ONE);
+        assert!(atlas.fingerprint(map).is_some());
+        assert_eq!(atlas.fingerprint(map), fresh.fingerprint(map));
+        // The same map again changes nothing.
+        let (revision, pending) = (atlas.content_revision, atlas.pending_dirty_write_count);
+        atlas.begin_map(1, small);
+        assert_eq!((atlas.content_revision, atlas.pending_dirty_write_count), (revision, pending));
+    }
+
+    /// A page crossing the map's edge that takes another page's layer holds none of that page's cells past the edge:
+    /// they read unwritten, uploaded, as in a fresh layer; those within it hold the other page's cells until written.
+    #[test]
+    fn a_page_crossing_the_map_edge_holds_nothing_past_it_in_a_taken_layer() {
+        let map = UVec2::new(EDGE_PAGE + EDGE_PAGE / 2, EDGE_PAGE);
+        let mut atlas = edge_atlas(2, 1, 1);
+        atlas.begin_map(0, map);
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        let page = vec![edge_cell(EDGE_TILE); (EDGE_PAGE * EDGE_PAGE) as usize];
+        atlas.enqueue_rg16u_block(layer, UVec2::ZERO, UVec2::splat(EDGE_PAGE), &page);
+        upload(&mut atlas);
+        assert_eq!(atlas.ensure_layer_for_page(IVec2::X), (layer, Some(IVec2::ZERO)));
+        for y in 0..EDGE_PAGE {
+            for x in EDGE_PAGE..2 * EDGE_PAGE {
+                if x >= map.x {
+                    assert_eq!(atlas.read_cell(x, y), Some(UNWRITTEN_CELL), "({x}, {y})");
+                    assert!(uploads_cell(&atlas, layer, x, y), "({x}, {y}) uploaded");
+                } else {
+                    assert_eq!(atlas.read_cell(x, y), Some(edge_cell(EDGE_TILE)), "({x}, {y})");
+                }
+            }
+        }
+    }
+
+    /// The layers of the pages a smaller map unmapped are taken before any page is evicted.
+    #[test]
+    fn layers_a_smaller_map_freed_are_taken_before_any_page_is_evicted() {
+        const LAYERS: u32 = 2;
+        let mut atlas = edge_atlas(2, LAYERS, 2 * LAYERS);
+        atlas.begin_map(0, UVec2::splat(2 * EDGE_PAGE));
+        let (first, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        let (second, _) = atlas.ensure_layer_for_page(IVec2::X);
+        atlas.begin_map(1, UVec2::new(EDGE_PAGE, 2 * EDGE_PAGE));
+        assert_eq!(atlas.ensure_layer_for_page(IVec2::Y), (second, None));
+        assert_eq!(atlas.ensure_layer_for_page(IVec2::ZERO), (first, None));
+        assert_eq!(atlas.requested_expansion, None);
+    }
+
+    /// The page table has no entry for a page past its row, whose entry would be the next row's first page's, nor
+    /// past its last entry: their cells read none, and no other page's cells read theirs.
+    #[test]
+    fn the_page_table_has_no_entry_for_a_page_past_its_row_or_its_end() {
+        const PAGES_X: u32 = 2;
+        let mut atlas = edge_atlas(PAGES_X, 2, 2);
+        for page in [UVec2::new(PAGES_X, 0), UVec2::new(0, PAGE_TABLE_ENTRIES / PAGES_X)] {
+            let (layer, _) = atlas.ensure_layer_for_page(page.as_ivec2());
+            atlas.enqueue_rg16u_block(layer, UVec2::ZERO, UVec2::ONE, &[edge_cell(EDGE_TILE)]);
+            assert_eq!(atlas.read_cell(page.x * EDGE_PAGE, page.y * EDGE_PAGE), None, "{page}");
+        }
+        assert_eq!(atlas.read_cell(0, EDGE_PAGE), None);
+        assert!(atlas.params.page_to_layer.iter().all(|entries| *entries == UVec4::splat(NO_LAYER)));
     }
 
     #[test]
@@ -1395,5 +1618,94 @@ mod black_land_tests {
         assert_eq!(cell_terrain_flags(LIQUID, false, false), LIQUID);
         assert_eq!(cell_terrain_flags(NEVER, false, false), NEVER);
         assert_eq!(cell_terrain_flags(NEVER, false, true), NEVER | MOUTH);
+    }
+}
+
+#[cfg(test)]
+mod page_walk_gpu_tests {
+    use super::*;
+    use crate::render::assets::land::texture_array::{TILE_ATLAS_PAGE_TEXELS, TILE_ATLAS_WORLD_PAGES_X};
+    use crate::util_lib::wesl_compute::run_wesl_compute;
+
+    const LAYERS: u32 = 4;
+    /// The input's first vector holds the parameters, the page table follows, then the tiles.
+    const TABLE_FIRST: usize = 1;
+    const TILES_FIRST: usize = TABLE_FIRST + PAGE_TABLE_VECTORS;
+    /// A layer the result names none with.
+    const NONE: f32 = -1.0;
+    const LAND_BINDINGS_ATLAS: &str = "@group(3) @binding(104) var<uniform> ATLAS:";
+
+    /// The land shaders' page walk (land/atlas.wesl atlas_tile_texel) finds the layer `TileAtlas::layer_of` finds, at
+    /// the same texel: none west or north of the page table, east of its row, whose entries past the row's end would be
+    /// the next row's first pages', nor south of its last row.
+    #[test]
+    #[ignore = "requires a Vulkan adapter; run explicitly for land atlas changes"]
+    fn gpu_the_page_walk_finds_the_layers_the_atlas_maps() {
+        let page = TILE_ATLAS_PAGE_TEXELS as i32;
+        let pages_x = TILE_ATLAS_WORLD_PAGES_X as i32;
+        let rows = (PAGE_TABLE_ENTRIES / TILE_ATLAS_WORLD_PAGES_X) as i32;
+        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(TILE_ATLAS_PAGE_TEXELS),
+            tiles_per_page: UVec2::splat(TILE_ATLAS_PAGE_TEXELS), max_layers: LAYERS,
+            world_pages_x: TILE_ATLAS_WORLD_PAGES_X, ..Default::default() }, LAYERS);
+        // The first page, the second row's first, the first row's last and the table's last.
+        for mapped in [IVec2::ZERO, IVec2::Y, IVec2::new(pages_x - 1, 0), IVec2::new(pages_x - 1, rows - 1)] {
+            atlas.ensure_layer_for_page(mapped);
+        }
+        let east = pages_x * page;
+        let inside = [IVec2::ZERO, IVec2::splat(page - 1), IVec2::new(100, page + 5), IVec2::new(east - page + 7, 3),
+            IVec2::new(east - 1, 0), IVec2::splat(rows * page - 1)];
+        // East of the row, whose entries are the next row's: the second row's first page and the table's last.
+        let east_of_row = [IVec2::new(east, 0), IVec2::new(east + 5, page - 1),
+            IVec2::new(2 * east - 1, (rows - 2) * page)];
+        let outside = [IVec2::new(-1, 0), IVec2::new(0, -1), IVec2::new(-east, 0), IVec2::new(0, rows * page)];
+        let tiles: Vec<IVec2> = inside.into_iter().chain(east_of_row).chain(outside).collect();
+        let mut inputs = vec![[TILE_ATLAS_PAGE_TEXELS as f32, TILE_ATLAS_WORLD_PAGES_X as f32, LAYERS as f32, 0.0]];
+        inputs.extend(atlas.params.page_to_layer.iter()
+            .map(|entries| entries.to_array().map(|layer| if layer == NO_LAYER { NONE } else { layer as f32 })));
+        inputs.extend(tiles.iter().map(|tile| [tile.x as f32, tile.y as f32, 0.0, 0.0]));
+        let land_bindings = include_str!("../../../assets/shaders/world/land/land_bindings.wesl");
+        assert!(land_bindings.contains(LAND_BINDINGS_ATLAS));
+        let land_bindings = land_bindings.replace(LAND_BINDINGS_ATLAS, "var<private> ATLAS:");
+        let texels = run_wesl_compute(&[
+            (include_str!("../../../assets/shaders/world/land/atlas.wesl"), "shaders/world/land/atlas.wesl"),
+            (land_bindings.as_str(), "shaders/world/land/land_bindings.wesl"),
+            (include_str!("../../../assets/shaders/world/common_bindings.wesl"), "shaders/world/common_bindings.wesl"),
+            (include_str!("../../../assets/shaders/world/uo_coords.wesl"), "shaders/world/uo_coords.wesl"),
+        ], &format!(r#"
+import package::shaders::world::land::atlas::atlas_tile_texel;
+import package::shaders::world::land::land_bindings::ATLAS;
+@group(0) @binding(0) var<storage, read> cases: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
+    let params = cases[0];
+    ATLAS.page_texels = vec2<u32>(u32(params.x));
+    ATLAS.tiles_per_page = ATLAS.page_texels;
+    ATLAS.world_pages_x = u32(params.y);
+    ATLAS.max_layers = u32(params.z);
+    for (var vector = 0u; vector < {vectors}u; vector++) {{
+        let layers = cases[{table_first}u + vector];
+        ATLAS.page_to_layer[vector] = select(vec4<u32>(max(layers, vec4<f32>(0.0))), vec4<u32>({no_layer}u),
+            layers < vec4<f32>(0.0));
+    }}
+    let tile = vec2<i32>(cases[{tiles_first}u + index.x].xy);
+    let texel = atlas_tile_texel(tile.x, tile.y);
+    result[index.x] = vec4<f32>(vec2<f32>(texel.xy), select(f32(texel.z), {none:?}, texel.z == {no_layer}u), 0.0);
+}}
+"#, vectors = PAGE_TABLE_VECTORS, table_first = TABLE_FIRST, tiles_first = TILES_FIRST, no_layer = NO_LAYER,
+            none = NONE), &inputs, tiles.len(), tiles.len());
+        for (tile, texel) in tiles.iter().zip(&texels) {
+            let layer = tile.cmpge(IVec2::ZERO).all().then(|| atlas.layer_of(tile.x as u32, tile.y as u32)).flatten();
+            let expected = match layer {
+                Some(layer) => [(tile.x % page) as f32, (tile.y % page) as f32, layer as f32, 0.0],
+                None => [0.0, 0.0, NONE, 0.0],
+            };
+            assert_eq!(*texel, expected, "tile {tile}");
+        }
+        // The tiles east of the row hold no layer although the pages whose entries they would read hold one.
+        for tile in east_of_row {
+            let next_row = tile + IVec2::new(-east, page);
+            assert!(atlas.layer_of(next_row.x as u32, next_row.y as u32).is_some(), "tile {tile}");
+        }
     }
 }
