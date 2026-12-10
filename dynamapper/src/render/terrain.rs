@@ -462,9 +462,6 @@ mod tests {
     }
 }
 
-use bevy::time::common_conditions::on_real_timer;
-use std::time::Duration;
-
 impl Plugin for DrawLandChunkMeshPlugin {
     fn build(&self, app: &mut App) {
         crate::render::picking::terrain_cursor::install(app);
@@ -489,13 +486,14 @@ impl Plugin for DrawLandChunkMeshPlugin {
                 (
                     sys_sync_land_upload_budget.before(SceneRenderLandSystems::RenderLandChunks),
                     // Before the chunk builds: a chunk built earlier in the frame gets its mesh only at the
-                    // commands' sync point, after this run, with the LOD this run is about to replace.
+                    // commands' sync point, after this run, with the LOD this run is about to replace. It runs in
+                    // the frame the zoom changes: the zoom's writers (the wheel and keys in UpdateCamera, the control
+                    // socket's `set zoom` in MovementActions) run before the chunk sync (app.rs).
                     draw_mesh::sys_update_existing_chunk_mesh_lod
                         .in_set(SceneRenderLandSystems::RenderLandChunks)
                         .after(SceneRenderLandSystems::SyncLandChunks)
                         .before(draw_mesh::sys_draw_spawned_land_chunks)
-                        .run_if(in_state(AppState::InGame))
-                        .run_if(on_real_timer(Duration::from_secs_f32(1.0 / 4.0))),
+                        .run_if(draw_mesh::lod_swap_due()),
                     draw_mesh::sys_draw_spawned_land_chunks
                         .in_set(SceneRenderLandSystems::RenderLandChunks)
                         .after(SceneRenderLandSystems::SyncLandChunks)

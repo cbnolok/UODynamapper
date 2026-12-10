@@ -62,9 +62,9 @@ use crate::{
 //      scale 1 ends at zoom 5, so no chunk ever drew it.
 //      `sys_update_existing_chunk_mesh_lod` live-swaps the `Mesh3d` handle on
 //      every existing entity whose handle is not the zoom's LOD — no geometry
-//      rebuild, just a handle reassignment.  It runs before the frame's new
-//      chunks are built and checks every chunk on every run, so once the view
-//      settles no chunk keeps the LOD of the views before.
+//      rebuild, just a handle reassignment.  It runs in every frame whose zoom
+//      changed, before the frame's new chunks are built, and checks every chunk
+//      on every run, so no chunk keeps the LOD of the views before.
 //
 // Analysis:
 //
@@ -79,10 +79,11 @@ use crate::{
 //
 //   Wide meshes (scale ≥ 2) are always 1089 verts because at those zoom levels
 //   the world area already guarantees low screen-space density.  LOD swaps
-//   only fire at scale=1 and only reassign the chunks whose handle differs
-//   (after a zoom boundary crossing of `lod_from_zoom`, or a chunk built from
-//   the LOD before it); the rest of a run is one handle comparison per chunk,
-//   four times a second, so the per-frame overhead is near-zero.
+//   only reassign the scale-1 chunks whose handle differs (after a zoom
+//   boundary crossing of `lod_from_zoom`, or a chunk built from the LOD before
+//   it); the rest of a run is one comparison per chunk, in the frames whose
+//   zoom changed only, so the per-frame overhead is near-zero and an idle
+//   frame runs nothing.
 //
 
 #[derive(Resource, Clone)]
@@ -241,22 +242,25 @@ impl Default for LandMeshScratch {
     }
 }
 
-/// Gives every scale-1 land chunk the mesh of the zoom's LOD (four times a second, before the chunks of the frame are
-/// built: terrain.rs). Every run checks every chunk, not only the runs that change the LOD: a chunk built from the
-/// LOD before a change, or while a wide scale was in force, kept it until the next change, so the LOD drawn depended
-/// on the views before (up to 10 % of a harness capture, and coarse land at zoom 1; 2026-12-08).
+/// When the LOD swap runs (`sys_update_existing_chunk_mesh_lod`): in game, in the frames whose zoom changed, and in
+/// the first frame in game. The zoom's change is read only in game (`and_then`), so a zoom written before, as the
+/// settings' at startup, still counts. An idle frame runs nothing.
+pub(super) fn lod_swap_due() -> impl SystemCondition<()> {
+    in_state(AppState::InGame).and_then(resource_changed::<crate::render::view::camera::RenderZoom>)
+}
+
+/// Gives every scale-1 land chunk the mesh of the zoom's LOD, in the frame the zoom changes, before the chunks of the
+/// frame are built (terrain.rs). Every run checks every chunk, not only the runs that change the LOD: a chunk built
+/// from the LOD before a change, or while a wide scale was in force, kept it until the next change, so the LOD drawn
+/// depended on the views before (up to 10 % of a harness capture, and coarse land at zoom 1; 2026-12-08). The chunk
+/// scale in force does not gate it: a scale-1 chunk kept through a handoff to a wide scale takes the zoom's LOD too,
+/// so the swap's result depends on the zoom alone and a change of the zoom is its only trigger.
 pub fn sys_update_existing_chunk_mesh_lod(
     render_zoom: Res<crate::render::view::camera::RenderZoom>,
     land_mesh_handles_r: Res<LandMeshHandles>,
     mut current_lod: ResMut<LandMeshLod>,
-    current_scale: Res<ChunkScale>,
     mut chunk_mesh_q: Query<(&LCMesh, &mut Mesh3d)>,
 ) {
-    // Scale > 1 uses fixed wide meshes; LOD swaps only matter at scale=1.
-    if current_scale.0 != 1 {
-        return;
-    }
-
     let next_lod = lod_from_zoom(render_zoom.0);
     if *current_lod != next_lod {
         log_system_add_update::<DrawLandChunkMeshPlugin>(fname!());
@@ -1266,7 +1270,8 @@ mod tests {
     /// A run of the LOD swap leaves every scale-1 chunk with the zoom's LOD even when the LOD resource already holds
     /// it: chunks built from an older LOD (in the frame of a change, or while a wide scale was in force) kept it
     /// until the next change, so a capture's land depended on the views before it (2026-12-08). Wide chunks keep
-    /// their scale's mesh.
+    /// their scale's mesh. The chunk scale in force does not matter: at a zoom of a wide scale, a scale-1 chunk kept
+    /// through the handoff takes the zoom's LOD too.
     #[test]
     fn the_lod_swap_gives_every_scale_one_chunk_the_zooms_lod() {
         use crate::render::view::camera::RenderZoom;
@@ -1278,13 +1283,14 @@ mod tests {
             wide64: mesh(), wide128: mesh(), wide256: mesh() };
         let lods = [LandMeshLod::High, LandMeshLod::Medium];
         let chunk = |scale| LCMesh { parent_map_id: 0, gx: 0, gy: 0, scale, last_blocks_loaded_version: None };
-        // Each LOD's zoom at the time of writing; the expected mesh follows lod_from_zoom whatever its thresholds.
-        for zoom in [1.0, 4.0] {
+        // Each LOD's zoom at the time of writing, and a zoom of a wide scale; the expected mesh follows lod_from_zoom
+        // whatever its thresholds.
+        const WIDE_ZOOM: f32 = 12.0;
+        for zoom in [1.0, 4.0, WIDE_ZOOM] {
             let lod = lod_from_zoom(zoom);
             let mut world = World::new();
             world.insert_resource(RenderZoom(zoom));
             world.insert_resource(lod);
-            world.insert_resource(ChunkScale(1));
             let chunks: Vec<Entity> = lods.iter()
                 .map(|&built| world.spawn((chunk(1), Mesh3d(mesh_for_lod(&handles, built)))).id())
                 .collect();
@@ -1299,5 +1305,33 @@ mod tests {
             assert_eq!(world.get::<Mesh3d>(wide).unwrap().0, wide_mesh, "zoom {zoom}");
             assert_eq!(*world.resource::<LandMeshLod>(), lod);
         }
+    }
+
+    /// The LOD swap runs in the frame the zoom changes and in the first frame in game, never in an idle frame, and a
+    /// zoom written before the game starts still reaches it.
+    #[test]
+    fn the_lod_swap_runs_in_the_frames_whose_zoom_changed() {
+        use crate::render::view::camera::RenderZoom;
+        const STARTUP_ZOOM: f32 = 4.5;
+        const NEXT_ZOOM: f32 = 1.0;
+        #[derive(Resource, Default)]
+        struct Runs(u32);
+        let mut world = World::new();
+        world.init_resource::<Runs>();
+        world.insert_resource(State::new(AppState::StartupSetup));
+        world.insert_resource(RenderZoom(STARTUP_ZOOM));
+        let mut schedule = Schedule::default();
+        schedule.add_systems((|mut runs: ResMut<Runs>| runs.0 += 1).run_if(lod_swap_due()));
+        let mut runs_after_frame = |world: &mut World| {
+            schedule.run(world);
+            world.resource::<Runs>().0
+        };
+        assert_eq!(runs_after_frame(&mut world), 0, "a frame before the game");
+        world.insert_resource(State::new(AppState::InGame));
+        assert_eq!(runs_after_frame(&mut world), 1, "the first frame in game, the startup zoom");
+        assert_eq!(runs_after_frame(&mut world), 1, "an idle frame");
+        world.resource_mut::<RenderZoom>().0 = NEXT_ZOOM;
+        assert_eq!(runs_after_frame(&mut world), 2, "the frame of a zoom change");
+        assert_eq!(runs_after_frame(&mut world), 2, "an idle frame");
     }
 }
