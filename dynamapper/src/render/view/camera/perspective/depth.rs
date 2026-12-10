@@ -1,17 +1,17 @@
 //! The perspective camera's depth (art/depth.wesl `view_z_depth`). The draw order's logical points take their view z
 //! from an origin near what the camera shows (`depth_origin`), and the scene maps it linearly onto the depth over the
-//! range the camera can show (`SceneUniform::perspective_depth`): adjacent tie levels stay units in the last place
+//! range the camera can show (`SceneFrame::perspective_depth`): adjacent tie levels stay units in the last place
 //! apart at every zoom, where the camera-relative view z and the infinite projection merged them from zoom 10 on
 //! (docs/agent_notes/wide_z_range_cost/perspective_depth.py). What the hardware rasterises with its real depth (the
 //! player's cube, the gizmos) goes through the lens, whose depth row is fitted to the same map at the player
 //! (`DepthRow`), and every real vertex the camera shows stays inside the lens's depth range.
 use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
 
 use super::super::{PlayerCamera, ORTHO_WIDTH_SCALE_FACTOR};
 use super::IsometricPerspective;
 use crate::render::statics::static_placement::CC_WORLD_Y_PER_PIXEL;
-use crate::render::statics::statics_draw::{ArtGroundMaterial, ArtSpriteMaterial};
-use crate::render::terrain::mesh_material::{cave_lift_z, LandCustomMeshMaterial};
+use crate::render::terrain::mesh_material::{cave_lift_z, write_scene_frame};
 use crate::render::view::footprint::{ExportChunkFootprint, FreeCameraFootprint};
 use crate::world::coords::{scale_uo_z_to_bevy_units, UO_Z_TO_WORLD_SCALE};
 use crate::world::player::Player;
@@ -40,7 +40,7 @@ const CAVE_LIFT_MIN_VIEW_RISE: f32 = 0.1;
 /// client shadow moved back two diagonal steps (1.2 units).
 const LOGICAL_POINT_MARGIN: f32 = 3.0;
 /// The range kept reaches this share of the needed range's width past it on each side, so a walk or a zoom step keeps
-/// it and the scene's materials, and is replaced once the needed range is this many times narrower.
+/// it and the scene's map, and is replaced once the needed range is this many times narrower.
 const RANGE_SLACK: f32 = 1.0 / 8.0;
 const RANGE_MAX_EXCESS: f32 = 1.5;
 /// The bits of an f32 below its exponent.
@@ -115,7 +115,7 @@ fn logical_height_reach(band: MapZBounds) -> f32 {
     ((z + PRIORITY_Z_PAST_BAND) / PRIORITY_Z_STEPS_PER_ROW).max(LOGICAL_HEIGHT_REACH)
 }
 
-/// One frame's depth: the scene's map (`SceneUniform::perspective_depth`, depth = x view z + y) and the lens's row.
+/// One frame's depth: the scene's map (`SceneFrame::perspective_depth`, depth = x view z + y) and the lens's row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DepthFit {
     pub(crate) mapping: Vec2,
@@ -262,8 +262,8 @@ fn footprint_far_depth(footprint: &ExportChunkFootprint, camera: Vec3, axis: Vec
     far + LOGICAL_POINT_MARGIN
 }
 
-/// Keeps the perspective camera's depth on what it can show: the scene's map in every land, art and ground material
-/// (the mobiles', the cave veil's and its backdrop's copies among them), and the lens's row fitted to it, each written
+/// Keeps the perspective camera's depth on what it can show: the scene's map in the scene frame buffer, which every
+/// land, art and ground material binds (`SceneFrame::perspective_depth`), and the lens's row fitted to it, each written
 /// only when it changes. Runs before the camera computes its matrices (`CameraUpdateSystems`), from this frame's
 /// transform; the orthographic camera keeps its projection and leaves the map unread.
 pub(crate) fn sys_fit_perspective_depth(
@@ -273,9 +273,7 @@ pub(crate) fn sys_fit_perspective_depth(
     windows: Query<&Window>,
     free_footprint: Option<Res<FreeCameraFootprint>>,
     (scene_state, map_planes): (Res<crate::render::scene::SceneStateData>, Option<Res<crate::content::MapPlanesRes>>),
-    mut land_materials: ResMut<Assets<LandCustomMeshMaterial>>,
-    mut art_materials: ResMut<Assets<ArtSpriteMaterial>>,
-    mut ground_materials: ResMut<Assets<ArtGroundMaterial>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let Ok((transform, mut projection)) = camera_q.single_mut() else { return };
     let Some(IsometricPerspective(lens, row)) = isometric_perspective(&projection) else {
@@ -311,13 +309,7 @@ pub(crate) fn sys_fit_perspective_depth(
     {
         *row = Some(fit.row);
     }
-    write_perspective_depth(&mut land_materials, fit.mapping, |material| material.extension.scene_uniform.perspective_depth,
-        |material, mapping| material.extension.scene_uniform.perspective_depth = mapping);
-    write_perspective_depth(&mut art_materials, fit.mapping, |material| material.extension.scene_uniform.perspective_depth,
-        |material, mapping| material.extension.scene_uniform.perspective_depth = mapping);
-    write_perspective_depth(&mut ground_materials, fit.mapping,
-        |material| material.extension.scene_uniform.perspective_depth,
-        |material, mapping| material.extension.scene_uniform.perspective_depth = mapping);
+    write_scene_frame(&mut buffers, |frame| frame.perspective_depth = fit.mapping);
 }
 
 /// The perspective camera's lens, None for the orthographic camera.
@@ -325,18 +317,6 @@ fn isometric_perspective(projection: &Projection) -> Option<&IsometricPerspectiv
     match projection {
         Projection::Custom(custom) => custom.get::<IsometricPerspective>(),
         _ => None,
-    }
-}
-
-/// Sets `mapping` in every material of `materials` whose map (`read`) differs, taking only those mutably: a mutable
-/// access sends a material to the GPU again.
-fn write_perspective_depth<M: Asset>(materials: &mut Assets<M>, mapping: Vec2, read: fn(&M) -> Vec2,
-    write: fn(&mut M, Vec2)) {
-    let stale: Vec<_> = materials.iter().filter(|(_, material)| read(material) != mapping).map(|(id, _)| id).collect();
-    for id in stale {
-        if let Some(mut material) = materials.get_mut(id) {
-            write(&mut *material, mapping);
-        }
     }
 }
 
@@ -469,7 +449,7 @@ mod tests {
         }
     }
 
-    /// A walk keeps the range, and with it every material; zooming out past the slack replaces it, and so does
+    /// A walk keeps the range, and with it the scene's map; zooming out past the slack replaces it, and so does
     /// zooming far in.
     #[test]
     fn the_range_is_kept_while_it_holds_the_view() {

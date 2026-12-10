@@ -6,6 +6,7 @@ use bevy::{
         AsBindGroup, CompareFunction, DepthBiasState, RenderPipelineDescriptor, ShaderType,
         SpecializedMeshPipelineError,
     },
+    render::storage::ShaderBuffer,
     shader::{ShaderDefVal, ShaderRef},
 };
 use serde::{self, Deserialize, Serialize};
@@ -101,6 +102,11 @@ pub struct LandMaterialExtension {
     /// Exact sorted ownership layers and normalized masks for resident EC chunks.
     #[texture(118, dimension = "2d_array", sample_type = "u_int", visibility(fragment))]
     pub ec_terrain_stacks: Handle<Image>,
+
+    /// The scene's values of the frame (`SceneFrame`), shared with the art and ground materials:
+    /// `SCENE_FRAME_BUFFER`.
+    #[storage(119, read_only, visibility(vertex, fragment))]
+    pub scene_frame: Handle<ShaderBuffer>,
 }
 
 /// The land controls that choose its shader's code rather than its numbers, compiled into the land pipeline as
@@ -266,24 +272,15 @@ pub struct SceneUniform {
     pub land_max_z: f32,
     pub light_direction: Vec3,
     pub global_lighting: f32,
-    pub render_zoom: f32,
     pub adaptive_zoom_simplification: f32,
     pub ec_reflection_camera_distance: f32,
-    /// How many times wider than the KR client's view the camera shows (`client_view_scale`); above 1 the client
-    /// texture filter emulates mip levels. Takes the former `_pad` slot.
-    pub client_view_scale: f32,
     /// 1 in the cave mouth veil's material (terrain/cave_mouth_veil.rs), which draws only the black opening of the
     /// player's cave's mouth, see-through; 2 in its backdrop's, which draws the opening black at the far plane; 0 in
     /// the land's own, which draws all but it. Only the land shader reads it. Takes a former `_reserved` slot.
     pub cave_mouth_veil: f32,
     /// How far, in z, a cave drawn over the map is lifted toward the camera (`cave_lift_z`, art/depth.wesl
-    /// `cave_lift`): the map's z span. Takes the padding before `perspective_depth`, which the shaders align to 8.
+    /// `cave_lift`): the map's z span.
     pub cave_lift_z: f32,
-    /// The perspective camera's depth of a logical view z (art/depth.wesl `view_z_depth`): x view z + y, the view z
-    /// from its depth origin, mapped over the range it can show (view/camera/perspective/depth.rs
-    /// `sys_fit_perspective_depth`, which keeps it in every land, art and ground material). The orthographic camera
-    /// leaves it unread. Takes the former `_reserved` slot.
-    pub perspective_depth: Vec2,
     /// How far the land takes the tone of what is outside the player's cave (art/depth.wesl `cave_outside_tone`), 0
     /// not at all, 1 fully (caves.rs `CavesRes::land_outside_dimming`). Only the land shader reads it.
     pub land_outside_dimming: f32,
@@ -298,6 +295,72 @@ impl Default for SceneUniform {
     fn default() -> Self {
         Self { cave_lift_z: CAVE_LIFT_CLIENT_FILES_Z, ..bytemuck::Zeroable::zeroed() }
     }
+}
+
+/// The scene's values that change as the camera moves, which the land, art and ground shaders (the mobiles' and the
+/// cave veil's copies among them) read from one storage buffer, `SCENE_FRAME_BUFFER` (world/common_bindings.wesl
+/// `SceneFrame`). Written in place when one changes (`write_scene_frame`), they modify no material: a modification
+/// re-prepares the material's bind group and re-specializes everything it draws, 0.33-1.00 ms of frame for the land's
+/// (dev build, 2026-12-10), which every frame of a zoom paid while they were in `SceneUniform`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SceneFrame {
+    /// The camera's zoom (`RenderZoom`), larger farther out.
+    pub render_zoom: f32,
+    /// How many times wider than the KR client's view the camera shows (`client_view_scale`); above 1 the client
+    /// texture filter emulates mip levels.
+    pub client_view_scale: f32,
+    /// The perspective camera's depth of a logical view z (art/depth.wesl `view_z_depth`): x view z + y, the view z
+    /// from its depth origin, mapped over the range it can show (view/camera/perspective/depth.rs
+    /// `sys_fit_perspective_depth`). The orthographic camera leaves it unread.
+    pub perspective_depth: Vec2,
+}
+
+impl Default for SceneFrame {
+    /// The default zoom's, at the client's view width, until the first frame writes the camera's.
+    fn default() -> Self {
+        Self {
+            render_zoom: crate::render::view::camera::RenderZoom::default().0,
+            client_view_scale: CLIENT_VIEW_SCALE_NEUTRAL,
+            perspective_depth: Vec2::ZERO,
+        }
+    }
+}
+
+/// The buffer of the scene's `SceneFrame`, which every land, art and ground material binds.
+pub const SCENE_FRAME_BUFFER: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("3c7e9b14-5a2d-4f86-b0e1-92d4c6a8f357");
+const SCENE_FRAME_BUFFER_LABEL: &str = "scene_frame";
+
+/// Applies `write` to the scene's `SceneFrame` and writes the buffer when that changed it (the first time, creates
+/// it). The buffer keeps its size, so Bevy writes the GPU's in place (bevy_render storage.rs `prepare_asset`) and
+/// prepares no material that binds it again.
+pub fn write_scene_frame(buffers: &mut Assets<ShaderBuffer>, write: impl FnOnce(&mut SceneFrame)) {
+    let current = buffers.get(&SCENE_FRAME_BUFFER)
+        .and_then(|buffer| buffer.cast_slice::<SceneFrame>()?.first().copied());
+    let mut frame = current.unwrap_or_default();
+    write(&mut frame);
+    if current != Some(frame) {
+        let buffer = ShaderBuffer { label: SCENE_FRAME_BUFFER_LABEL.into(), ..ShaderBuffer::from(vec![frame]) };
+        buffers.insert(&SCENE_FRAME_BUFFER, buffer).expect("a uuid asset id is always valid");
+    }
+}
+
+/// Keeps the zoom and the client view scale of the frame's camera in the scene's `SceneFrame`. Runs after the camera
+/// sizes its projection (`CameraUpdateSystems`), whose orthographic width follows the zoom, so the shaders read the
+/// view scale of the frame they draw, and before the assets' events (`AssetEventSystems`), so the frame extracts the
+/// buffer it wrote. The shaders take every change of the zoom, however small: their thresholds (zooms 8, 10 and 20 in
+/// land/main.wesl and land/sampling.wesl, the art's and the ground's) then switch at the camera's zoom, not 0.1 past
+/// it.
+pub fn sys_write_scene_frame(
+    render_zoom: Res<crate::render::view::camera::RenderZoom>,
+    camera_q: Query<&Projection, With<crate::render::view::camera::PlayerCamera>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let view_scale = camera_q.iter().next().map_or(CLIENT_VIEW_SCALE_NEUTRAL, client_view_scale);
+    write_scene_frame(&mut buffers, |frame| {
+        frame.render_zoom = render_zoom.0;
+        frame.client_view_scale = view_scale;
+    });
 }
 
 #[repr(C, align(16))]
@@ -535,15 +598,15 @@ pub const TEXTURE_FILTER_CLIENT_BILINEAR: u32 = 1;
 /// orthographic half-width, is 13, so the view is about 18.4 tiles across at any window size
 /// (results/uokr_atmosphere.md).
 pub const CLIENT_VIEW_WIDTH_WORLD_UNITS: f32 = 26.0;
-/// Smallest `client_view_scale` change worth re-uploading the material uniforms for.
-pub const CLIENT_VIEW_SCALE_EPSILON: f32 = 0.001;
+/// The client view scale of a view as wide as the client's: the texture filter samples a single level.
+const CLIENT_VIEW_SCALE_NEUTRAL: f32 = 1.0;
 
-/// How many times wider than the KR client's view a camera shows: `SceneUniform::client_view_scale`.
+/// How many times wider than the KR client's view a camera shows: `SceneFrame::client_view_scale`.
 pub fn client_view_scale(projection: &Projection) -> f32 {
     match projection {
         Projection::Orthographic(ortho) => ortho.area.width() / CLIENT_VIEW_WIDTH_WORLD_UNITS,
         // The perspective camera has no single view width; it samples one level everywhere.
-        _ => 1.0,
+        _ => CLIENT_VIEW_SCALE_NEUTRAL,
     }
 }
 

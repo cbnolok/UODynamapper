@@ -117,7 +117,7 @@ fn light_scene_cap_texel(texel: vec4<u32>, top_z: i32) -> vec4<u32> {
 }
 
 // Whether a fragment at `position` with the depth `depth` may be the one the opaque pass drew at its pixel: its
-// depth is the one there. `perspective_depth` is the scene's (SceneUniform).
+// depth is the one there. `perspective_depth` is the scene's (SceneFrame).
 @if(LIGHT_SCENE)
 fn light_scene_drawn(position: vec4<f32>, depth: f32, perspective_depth: vec2<f32>) -> bool {
     let drawn = textureLoad(light_scene_depth, vec2<i32>(position.xy), 0);

@@ -1596,14 +1596,11 @@ pub fn sys_setup_terrain_cache(
                     .unwrap_or_default()
                     .light_direction(),
                     global_lighting: 1.0,
-                    render_zoom: 1.0,
                     adaptive_zoom_simplification: 0.0,
                     ec_reflection_camera_distance:
                         crate::render::view::camera::PlayerCamera::BASE_OFFSET_FROM_PLAYER.length(),
-                    client_view_scale: 1.0,
                     cave_mouth_veil: 0.0,
                     cave_lift_z: crate::render::terrain::mesh_material::CAVE_LIFT_CLIENT_FILES_Z,
-                    perspective_depth: Vec2::ZERO,
                     land_outside_dimming: 0.0,
                     _reserved: 0.0,
                     _reserved_pair: Vec2::ZERO,
@@ -1621,6 +1618,7 @@ pub fn sys_setup_terrain_cache(
                 classic_land_art_lookup: classic_land_art_images.lookup,
                 ec_terrain_bases,
                 ec_terrain_stacks,
+                scene_frame: crate::render::terrain::mesh_material::SCENE_FRAME_BUFFER,
             },
         };
 

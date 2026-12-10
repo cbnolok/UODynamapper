@@ -29,7 +29,7 @@
 
 
 import package::shaders::world::common_bindings::{LandEffectsUniform};
-import package::shaders::world::land::land_bindings::{TileUniform, tex_small, tex_big, land_page_atlas, land_page_lookup, land_page_lookup_texel, LAND_PAGE_LOOKUP_TILE_CAPACITY, LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, tex_small_sampler, scene, classic_land_art_atlas, classic_land_art_lookup, texture_variation, LAND_TEXTURE_VARIATION_MATERIAL_CAPACITY,
+import package::shaders::world::land::land_bindings::{TileUniform, tex_small, tex_big, land_page_atlas, land_page_lookup, land_page_lookup_texel, LAND_PAGE_LOOKUP_TILE_CAPACITY, LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, tex_small_sampler, scene_frame, classic_land_art_atlas, classic_land_art_lookup, texture_variation, LAND_TEXTURE_VARIATION_MATERIAL_CAPACITY,
   LAND_LINEAR_FILTERING, LAND_TEXTURE_FILTER, LAND_TEXTURE_VARIATION, LAND_CC_TRANSITIONS};
 import package::shaders::world::pixel_art_filters::{pixel_art_uv_iq, pixel_art_uv_iq_grad};
 import package::shaders::world::client_filter::{client_filtered_rect_sampled, TEXTURE_FILTER_CLIENT_BILINEAR};
@@ -130,7 +130,7 @@ fn sample_ec_lookup_slot_rgba(uv: vec2<f32>, slot: LandLookupSlot, world: LandGr
     let stretch = select(tile_w / CC_TILE_PX, slot.texture_stretch, slot.texture_stretch > 0.0);
     return client_filtered_rect_sampled(land_page_atlas, tex_small_sampler, layer, vec2<i32>(slot.texture_origin),
       vec2<i32>(slot.texture_extent), uv * tile_dims, true,
-      (world.dx / stretch) * tile_dims, (world.dy / stretch) * tile_dims, scene.client_view_scale);
+      (world.dx / stretch) * tile_dims, (world.dy / stretch) * tile_dims, scene_frame.client_view_scale);
   }
 
   if (use_linear) {
@@ -204,7 +204,7 @@ const LAND_VARIATION_TURN_SALT: vec2<i32> = vec2<i32>(7919, 104729);
 // The skewed triangle grid: a world point st (in hex edges) is (st.x - st.y / sqrt(3), st.y * 2 / sqrt(3)).
 const LAND_VARIATION_SKEW_X: f32 = 0.57735027;
 const LAND_VARIATION_SKEW_Y: f32 = 1.15470054;
-// The zooms (scene.render_zoom, larger is farther out) over which the variation fades out. Its cost grows as the
+// The zooms (scene_frame.render_zoom, larger is farther out) over which the variation fades out. Its cost grows as the
 // view widens (measured on Enhanced grass: +0.5 ms at zoom 1, +2 ms at 6, +4 ms at 11) while the repetition it hides
 // does not fade, so it ends where shade_land's level of detail drops blur and sharpening (zoom 10, main.wesl).
 const LAND_VARIATION_FADE_START_ZOOM: f32 = 8.0;
@@ -277,7 +277,7 @@ fn land_texture_variation(tile: TileUniform) -> LandVariation {
   if (!LAND_TEXTURE_VARIATION || tile.texture_size != LAND_SOURCE_EC_ATLAS) {
     return variation;
   }
-  let fade = 1.0 - smoothstep(LAND_VARIATION_FADE_START_ZOOM, LAND_VARIATION_FADE_END_ZOOM, scene.render_zoom);
+  let fade = 1.0 - smoothstep(LAND_VARIATION_FADE_START_ZOOM, LAND_VARIATION_FADE_END_ZOOM, scene_frame.render_zoom);
   if (fade <= 0.0 || tile.texture_payload >= LAND_PAGE_LOOKUP_TILE_CAPACITY) {
     return variation;
   }
@@ -698,7 +698,7 @@ fn sample_page_tile_albedo_client(uv: vec2<f32>, tile: TileUniform, gradients: L
   let tile_dims = max(vec2<f32>(tile.texture_extent), vec2<f32>(1.0));
   let color = client_filtered_rect_sampled(land_page_atlas, tex_small_sampler, layer, vec2<i32>(tile.texture_origin),
     vec2<i32>(tile.texture_extent), uv * tile_dims, tile.texture_size == 2u,
-    gradients.dx * tile_dims, gradients.dy * tile_dims, scene.client_view_scale).rgb;
+    gradients.dx * tile_dims, gradients.dy * tile_dims, scene_frame.client_view_scale).rgb;
   return select(color, texture_color_rgb(color), tile.texture_size == 2u);
 }
 
@@ -712,11 +712,11 @@ fn sample_tile_albedo_client(uv: vec2<f32>, tile: TileUniform, gradients: LandGr
   if (tile.texture_size == 1u) {
     let dims = vec2<i32>(textureDimensions(tex_big));
     return client_filtered_rect_sampled(tex_big, tex_small_sampler, layer, vec2<i32>(0), dims, uv * vec2<f32>(dims), true,
-      gradients.dx * vec2<f32>(dims), gradients.dy * vec2<f32>(dims), scene.client_view_scale).rgb;
+      gradients.dx * vec2<f32>(dims), gradients.dy * vec2<f32>(dims), scene_frame.client_view_scale).rgb;
   }
   let dims = vec2<i32>(textureDimensions(tex_small));
   return client_filtered_rect_sampled(tex_small, tex_small_sampler, layer, vec2<i32>(0), dims, uv * vec2<f32>(dims), true,
-    gradients.dx * vec2<f32>(dims), gradients.dy * vec2<f32>(dims), scene.client_view_scale).rgb;
+    gradients.dx * vec2<f32>(dims), gradients.dy * vec2<f32>(dims), scene_frame.client_view_scale).rgb;
 }
 
 // Gradient-stable tap: explicit dPdx/dPdy keep LOD consistent across multi-tap

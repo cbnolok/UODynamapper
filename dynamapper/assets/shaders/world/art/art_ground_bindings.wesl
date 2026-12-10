@@ -3,7 +3,7 @@
 //                       storage type for the ground shader.
 // ============================================================================
 
-import package::shaders::world::common_bindings::{SceneUniform, GlobalLightingUniforms, LandEffectsUniform};
+import package::shaders::world::common_bindings::{SceneUniform, SceneFrame, GlobalLightingUniforms, LandEffectsUniform};
 import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
 
 struct GroundTileInstance {
@@ -66,6 +66,9 @@ struct SpriteParams {
 @group(3) @binding(116) var liquid_sampler: sampler;
 @group(3) @binding(117) var client_grunge_texture: texture_2d<f32>;
 @group(3) @binding(118) var client_grunge_sampler: sampler;
+// The scene's values of the frame, one buffer for the land, art and ground materials (mesh_material.rs
+// SCENE_FRAME_BUFFER).
+@group(3) @binding(119) var<storage, read> scene_frame: SceneFrame;
 
 const HEIGHT_SCALE: f32 = UO_Z_TO_WORLD_SCALE;
 const DEPTH_CLASS_BACKGROUND: u32 = 1u;

@@ -259,7 +259,7 @@ const EC_CACHE_WEIGHTS_BITS: u32 = 16u;
 const EC_CACHE_WORD_BITS: u32 = 32u;
 const EC_CACHE_ALPHA_SCALE: f32 = 0.003921569;
 
-// Beyond this zoom (scene.render_zoom, larger is farther out), where a tile spans two pixels or less, every EC land
+// Beyond this zoom (scene_frame.render_zoom, larger is farther out), where a tile spans two pixels or less, every EC land
 // fragment draws its own material alone, a stack of one layer: a level of detail that drops the blends between
 // materials. No fragment reads the cache there, and cache/runtime.rs bakes and publishes no page (EC_STACK_MAX_ZOOM).
 const EC_STACK_MAX_ZOOM: f32 = 20.0;

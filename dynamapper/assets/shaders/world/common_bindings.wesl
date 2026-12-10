@@ -9,11 +9,8 @@ struct SceneUniform {
     land_max_z: f32,
     light_direction: vec3<f32>,
     global_lighting: f32,
-    render_zoom: f32,
     adaptive_zoom_simplification: f32,
     ec_reflection_camera_distance: f32,
-    // How many times wider than the KR client's 26-world-unit view the camera shows (client_filter.wesl).
-    client_view_scale: f32,
     // 1 in the cave mouth veil's material (terrain/cave_mouth_veil.rs), which draws only the black opening of the player's
     // cave's mouth, see-through; 2 in its backdrop's, which draws the opening black at the far plane; 0 in the land's
     // own, which draws all but it. Only land reads it.
@@ -21,15 +18,24 @@ struct SceneUniform {
     // How far, in z, a cave drawn over the map is lifted toward the camera (art/depth.wesl cave_lift): the map's z span
     // (mesh_material.rs cave_lift_z), 256 within the client files' z.
     cave_lift_z: f32,
-    // The perspective camera's depth of a logical view z (art/depth.wesl view_z_depth): x view_z + y
-    // (view/camera/perspective/depth.rs sys_fit_perspective_depth). Unread by the orthographic camera.
-    perspective_depth: vec2<f32>,
     // How far the land takes the tone of what is outside the player's cave (art/depth.wesl cave_outside_tone), 0 not
     // at all, 1 fully (caves.rs). Only land reads it.
     land_outside_dimming: f32,
     // Spare, to the struct's 16-byte end (mesh_material.rs SceneUniform).
     _reserved: f32,
     _reserved_pair: vec2<f32>,
+}
+
+// The scene's values that change as the camera moves, in a storage buffer every land, art and ground material binds
+// (mesh_material.rs SceneFrame): written in place, they modify no material.
+struct SceneFrame {
+    // The camera's zoom, larger farther out.
+    render_zoom: f32,
+    // How many times wider than the KR client's 26-world-unit view the camera shows (client_filter.wesl).
+    client_view_scale: f32,
+    // The perspective camera's depth of a logical view z (art/depth.wesl view_z_depth): x view_z + y
+    // (view/camera/perspective/depth.rs sys_fit_perspective_depth). Unread by the orthographic camera.
+    perspective_depth: vec2<f32>,
 }
 
 // Visual feature toggles and intensity parameters.

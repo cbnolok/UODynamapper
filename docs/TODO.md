@@ -144,19 +144,11 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
 - CPU, Classic at zoom 1: the frame (3.8-3.9 ms) is CPU-bound against 2.2-3.0 ms of GPU, and the night's changes made
   it 0.05-0.1 ms longer while the GPU time fell 9-16 %. Unexplained; the row-band entities (8bb49060) and the stack
   cache's per-frame chunk choice (6f111f5f) are the candidates.
-- CPU, a zoom's material modifications (2026-12-10): a modification of the shared land material re-prepares its bind
-  group and re-specializes every land chunk. One a frame cost 0.37-0.84 ms of render-world prepare, 0.32-0.86 ms of
-  queue and 0.45, 0.64 and 1.00 ms of frame in Classic at zooms 1, 12 and 25, 0.33, 0.60 and 0.71 ms in Enhanced
-  (dev build, idle, one forced a frame, 2 launches).
-  Every frame of a zoom modifies it, for the zoom (5f89e99f) and, in the orthographic camera, the client view
-  scale, and the five art and ground materials for the view scale and every 0.1 of zoom (`sys_update_art_materials`).
-  Bevy 0.20 writes a `ShaderBuffer` of the same size in place without re-preparing the materials that bind it
-  (bevy_render storage.rs `prepare_asset`), so the zoom and the view scale in a storage binding of their own,
-  written when they change, would cost a frame of a zoom one queue write and keep it exact. Open: `SceneUniform`
-  (world/common_bindings.wesl) is the land's and the art's, and the perspective depth that
-  `sys_fit_perspective_depth` keeps in every land, art and ground material could go the same way; the art's zoom
-  thresholds (art/ground.wesl `SHORELINE_FILTER_ZOOM`, the reflection's fade from zoom 10 to 20) still switch up to
-  0.1 past the camera's zoom.
+- CPU, a zoom's material modifications: since the scene frame buffer (2026-12-10,
+  [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#the-scenes-frame-values)), a zoom from 1 to 12 and back
+  still modifies the land or the art materials in 6-15 of its 999 frames. They come at a few zooms on the way out,
+  from writers other than the zoom's; not traced. `SceneUniform.camera_position` (world/common_bindings.wesl) is read
+  by no shader; the art writes it with its other uniforms.
 - CPU: batch the 40,000-50,000 client light sprites at zoom 50, one entity each today (item 6 of the profile, about
   3.8 ms of CPU a frame in Enhanced by day). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to
   large code.

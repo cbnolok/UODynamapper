@@ -25,7 +25,7 @@ import package::shaders::world::land::land_bindings::{
   tex_small_sampler, tex_small, tex_big, tile_meta_atlas,
   land_page_atlas, land_page_lookup,
   visual_grunge_texture,
-  ATLAS, scene, effects, global_light, land_light,
+  ATLAS, scene, scene_frame, effects, global_light, land_light,
   TERRAIN_SHADING_CLIENT_PER_VERTEX, TERRAIN_FLAG_BUMP_ENVIRONMENT,
   LAND_SHADING_MODE, LAND_TEXTURE_FILTER, LAND_CC_TRANSITIONS, LAND_EC_TRANSITIONS, LAND_LINEAR_FILTERING, LAND_BLUR,
   LAND_NORMAL_MAPS, LAND_SHARPENING, LAND_GRUNGE, LAND_CHEAP_PATH
@@ -479,12 +479,12 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
   var bound_depth = LAND_NEAREST_DEPTH;
   if (i32(round(in.uv_b.x)) == LAND_FULL_DETAIL_QUAD_CELLS) {
     bound_depth = view_z_depth(land_depth_bound_view_z(vec2<i32>(wx, wz)) + LAND_DEPTH_BOUND_VIEW_Z_MARGIN,
-      scene.perspective_depth);
+      scene_frame.perspective_depth);
   }
   out.position.z = select(bound_depth * out.position.w, out.position.z, out.position.z > out.position.w);
   // Terrain albedo uses world coordinates; use the otherwise unused UV varying
   // for the original vertex-generated liquid reflection coordinates.
-  out.uv = ec_liquid_camera_reflection_uv(final_world_pos.xyz, scene.ec_reflection_camera_distance, scene.render_zoom);
+  out.uv = ec_liquid_camera_reflection_uv(final_world_pos.xyz, scene.ec_reflection_camera_distance, scene_frame.render_zoom);
   out.instance_index = in.instance_index;
 
   // The normal is Classic's vertex Lambert's (below) and the fragment's surface normal's base. Where the fragment
@@ -545,8 +545,8 @@ fn land_surface_normal(in: LandVertexOutput) -> vec3<f32> {
   }
   var normal_mode = effects.normal_mode;
   var enable_bent = land_light.enable_bent;
-  if (scene.render_zoom > 10.0) { normal_mode = 0u; } // geometric normals only (skip bicubic 4×4 kernel)
-  if (scene.render_zoom > 20.0) { enable_bent = 0u; } // skip bent normals (4 extra height reads)
+  if (scene_frame.render_zoom > 10.0) { normal_mode = 0u; } // geometric normals only (skip bicubic 4×4 kernel)
+  if (scene_frame.render_zoom > 20.0) { enable_bent = 0u; } // skip bent normals (4 extra height reads)
   var Nw = normalize(in.world_normal);
   if (normal_mode == 1u) {
     let smooth_local = get_bicubic_normal(in.world_position.xyz);
@@ -641,7 +641,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   // ---- Zoom-based shader LOD: disable expensive features when zoomed out ----
   // zoom > 10 : disable blur + sharpening + bicubic normals (saves ~30 tex reads)
   // zoom > 20 : disable bent normals (saves ~4 tex reads)
-  let zoom = scene.render_zoom;
+  let zoom = scene_frame.render_zoom;
   var enable_gloom   = global_light.enable_gloom;
   var enable_blur    = LAND_BLUR;
   var disable_sharpen = false;
@@ -1111,7 +1111,7 @@ fn compose_land_uncached(in: LandVertexOutput, tile: TileUniform, world_gradient
     surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, ec_transitions: bool) -> vec4<f32> {
   var stack: EcTerrainStack;
   var cache: EcTerrainCache;
-  if (scene.render_zoom > EC_STACK_MAX_ZOOM) {
+  if (scene_frame.render_zoom > EC_STACK_MAX_ZOOM) {
     // Far out a tile spans two pixels or less: its own material alone, a stack of one layer (a level of detail: the
     // blends between materials go).
     ec_terrain_single_stack(&stack, tile.texture_payload);
@@ -1485,7 +1485,7 @@ fn fragment(mesh_in: LandVertexOutput) -> LandFragmentOutput {
     average_z = land_cell_average_z(cell);
   }
   out.depth = view_z_depth(cell_priority_view_z(in.world_position.xz, f32(average_z) + LAND_PRIORITY_Z_OFFSET)
-    + in.world_position.w, scene.perspective_depth);
+    + in.world_position.w, scene_frame.perspective_depth);
   out.color = land_color(in);
   if (veil) {
     out.color.a = cave_mouth_veil_opacity(in.world_position.xyz, cell);
@@ -1532,7 +1532,7 @@ fn land_color(in: LandVertexOutput) -> vec4<f32> {
   if (ec_transitions && tile.texture_size == 2u && !terrain_never_blends(tile)
       && ec_coverage_params(tile.texture_payload).w != 0u) {
     // Beyond EC_STACK_MAX_ZOOM no fragment reads the cache: the uncached call draws one material a tile.
-    if (scene.render_zoom <= EC_STACK_MAX_ZOOM) {
+    if (scene_frame.render_zoom <= EC_STACK_MAX_ZOOM) {
       cache = ec_terrain_cache(in.world_position.xz);
     }
     composed = cache.count > 0u;

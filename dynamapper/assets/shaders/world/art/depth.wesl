@@ -53,7 +53,7 @@ fn logical_view_z_from(world_xz: vec2<f32>, logical_height: f32, camera_position
 // world units away at zoom 20), and its infinite projection, near / -z, keeps only the depth's relative precision, under
 // a level from zoom 25: adjacent levels took one depth in 19 % of the pairs at zoom 20 and 66 % at zoom 50. So the
 // perspective camera takes the logical point's view z from an origin near what it shows (perspective_depth_origin) and
-// maps it linearly over the range it can show (SceneUniform::perspective_depth, view/camera/perspective/depth.rs
+// maps it linearly over the range it can show (SceneFrame::perspective_depth, view/camera/perspective/depth.rs
 // sys_fit_perspective_depth): in a 1900 x 1000 window a level is then 27 units in the last place of the depth at zoom
 // 0.25, 5 at zoom 20 and 2.3 at zoom 50 (docs/agent_notes/wide_z_range_cost/perspective_depth.py). The orthographic
 // camera keeps its projection.
@@ -87,7 +87,7 @@ fn logical_view_z(world_xz: vec2<f32>, logical_height: f32) -> f32 {
 }
 
 // The depth of view z `view_z` (logical_view_z) in the active camera: through its projection in the orthographic
-// camera, by the scene's `perspective_depth` (SceneUniform) in the perspective one.
+// camera, by the scene's `perspective_depth` (SceneFrame) in the perspective one.
 fn view_z_depth(view_z: f32, perspective_depth: vec2<f32>) -> f32 {
     if (perspective_view()) {
         return linear_view_z_depth(view_z, perspective_depth);

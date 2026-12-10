@@ -3,7 +3,7 @@
 //                  compile-time constants shared by all land shader modules.
 // ============================================================================
 
-import package::shaders::world::common_bindings::{SceneUniform, GlobalLightingUniforms, LandEffectsUniform};
+import package::shaders::world::common_bindings::{SceneUniform, SceneFrame, GlobalLightingUniforms, LandEffectsUniform};
 
 // Virtual metadata record extracted from the tile_meta_atlas.
 struct TileUniform {
@@ -151,6 +151,9 @@ const TERRAIN_FLAG_BUMP_ENVIRONMENT: u32 = 0x8u;
 // First and last retained pass payloads per 32x32 chunk; 65535 means not prepared.
 @group(3) @binding(117) var ec_terrain_bases: texture_2d<u32>;
 @group(3) @binding(118) var ec_terrain_stacks: texture_2d_array<u32>;
+// The scene's values of the frame, one buffer for the land, art and ground materials (mesh_material.rs
+// SCENE_FRAME_BUFFER).
+@group(3) @binding(119) var<storage, read> scene_frame: SceneFrame;
 
 // ============================================================================
 // Grid / chunk constants

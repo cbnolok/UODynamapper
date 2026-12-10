@@ -27,8 +27,8 @@ import package::shaders::world::ec_liquid::{ec_liquid_texture_uv, ec_liquid_worl
 
 import package::shaders::world::art::art_bindings::{
     SpriteInstance, SpriteParams, SceneUniform, LandEffectsUniform, GlobalLightingUniforms,
-    art_atlas_sampler, art_atlas, art_atlas_enhanced, instances, mobile_instances, sprite_params, scene, effects,
-    global_light,
+    art_atlas_sampler, art_atlas, art_atlas_enhanced, instances, mobile_instances, sprite_params, scene, scene_frame,
+    effects, global_light,
     hue_sampler, hue_texture, visual_grunge_texture, client_grunge_texture, client_grunge_sampler,
     item_surface_atlas, item_surface_lookup, item_surface_sampler,
     INV_SQRT_2, BILLBOARD_RIGHT_XZ, FLAT_QUAD_FORWARD_XZ, HEIGHT_SCALE, DEPTH_CLASS_REGULAR,
@@ -269,7 +269,7 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> ArtVertex
     if (inst.flat_quad >= 2u && (inst.is_wet_flags & 1u) != 0u) {
         // Fixed-function reflection is generated at vertices. Ordinary sprites
         // and Classic flat art do not need this additional coordinate work.
-        out.reflection_uv = ec_liquid_camera_reflection_uv(projected_world_pos, scene.ec_reflection_camera_distance, scene.render_zoom);
+        out.reflection_uv = ec_liquid_camera_reflection_uv(projected_world_pos, scene.ec_reflection_camera_distance, scene_frame.render_zoom);
     }
     @if(STATIC_PICK)
     out.position = pick_clip(out.position);
@@ -380,7 +380,7 @@ fn mobile_offset_tap(offset: vec2<f32>, page: ArtPage, uv: vec2<f32>, uv_min: ve
     let tap_uv = uv + offset / atlas_size;
     if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
         return sprite_page_client_filtered(page, tap_uv, uv_min, uv_max, false, uv_dx, uv_dy,
-            scene.client_view_scale, instance_index);
+            scene_frame.client_view_scale, instance_index);
     }
     return sprite_page_tap(page, pixel_art_atlas_nearest_uv(tap_uv, uv_min, uv_max, atlas_size), instance_index);
 }
@@ -496,7 +496,7 @@ fn mobile_far_cross_alpha(tap: u32, page: ArtPage, uv: vec2<f32>, uv_min: vec2<f
     }
     if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
         return sprite_page_client_filtered(page, tap_uv, uv_min, uv_max, false, uv_dx, uv_dy,
-            scene.client_view_scale, instance_index).a;
+            scene_frame.client_view_scale, instance_index).a;
     }
     return sprite_page_tap(page, pixel_art_atlas_nearest_uv(tap_uv, uv_min, uv_max, atlas_size), instance_index).a;
 }
@@ -531,7 +531,7 @@ fn mobile_cross_alpha_bilinear(atlas: texture_2d_array<f32>, layer: i32, uv: vec
 fn mobile_outline_cross_alpha(page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, uv_max: vec2<f32>, uv_dx: vec2<f32>,
     uv_dy: vec2<f32>, atlas_size: vec2<f32>, instance_index: u32) -> vec4<f32> {
     if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
-        if (client_sprite_mip_box(uv_dx * atlas_size, uv_dy * atlas_size, scene.client_view_scale).enabled) {
+        if (client_sprite_mip_box(uv_dx * atlas_size, uv_dy * atlas_size, scene_frame.client_view_scale).enabled) {
             return mobile_cross_alpha_taps(page, uv, uv_min, uv_max, uv_dx, uv_dy, atlas_size, instance_index);
         }
         if (page.enhanced) {
@@ -559,7 +559,7 @@ fn mobile_outline_cross_alpha(page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, u
 
 fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     var out: ArtFragmentOutput;
-    out.depth = view_z_depth(in.logical_view_z, scene.perspective_depth);
+    out.depth = view_z_depth(in.logical_view_z, scene_frame.perspective_depth);
 
     @if(!MOBILE_FRAMES)
     let inst = instances[in.instance_index];
@@ -588,7 +588,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(
                 vec2<f32>(inst.tile_x + row_shift, inst.tile_y),
                 wall_cap_priority_z(inst.priority_z_units, top_z), WALL_CAP_TIE_LEVEL), inst.is_wet_flags,
-                scene.cave_lift_z), scene.perspective_depth);
+                scene.cave_lift_z), scene_frame.perspective_depth);
         }
     }
     @if(MOBILE_FRAMES) {
@@ -600,7 +600,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
                 mobile_instances[in.instance_index].ground);
             out.depth = view_z_depth(cave_lifted_view_z(mobile_fragment_view_z(in.world_pos,
                 sprite_logical_view_z(inst), ground, ceiling.present != 0u, ceiling.z * HEIGHT_SCALE, ceiling.z),
-                inst.is_wet_flags, scene.cave_lift_z), scene.perspective_depth);
+                inst.is_wet_flags, scene.cave_lift_z), scene_frame.perspective_depth);
         }
     }
     var uv = in.uv;
@@ -616,7 +616,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         // S = S (1 - a), and the client night composite darkens by clamp(S + 1 - s). The client filters the shadow
         // bilinear whatever the caster's filter (client_shadow.wesl), so its leaning edges stay smooth.
         let shadow_alpha = sprite_page_client_filtered(page, uv, inst.uv_min, inst.uv_max, false,
-            sprite_uv_dx, sprite_uv_dy, scene.client_view_scale, in.instance_index).a;
+            sprite_uv_dx, sprite_uv_dy, scene_frame.client_view_scale, in.instance_index).a;
         if (shadow_alpha <= 0.0) {
             discard;
         }
@@ -628,7 +628,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         // Lying on the land of the cell it falls on, half a priority z over its base.
         out.depth = view_z_depth(cave_lifted_view_z(cell_priority_view_z(in.shadow_ground_xz,
             inst.base_world_y / HEIGHT_SCALE + PROJECTED_SHADOW_PRIORITY_Z_OFFSET), inst.is_wet_flags,
-            scene.cave_lift_z), scene.perspective_depth);
+            scene.cave_lift_z), scene_frame.perspective_depth);
         if (effects.enable_art_projected_shadows == 0u || effects.art_projected_shadow_strength <= 0.0001 || sprite_params.render_mode == 1u) {
             discard;
         }
@@ -698,7 +698,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     // The light scene keeps the fragment the opaque pass drew at its pixel (light_scene.wesl). One unfiltered tap
     // breaks a depth tie with an empty texel; an item surface's coverage is its surface's, so its depth decides.
     @if(LIGHT_SCENE) {
-        if (!light_scene_drawn(in.position, out.depth, scene.perspective_depth)) {
+        if (!light_scene_drawn(in.position, out.depth, scene_frame.perspective_depth)) {
             discard;
         }
         if (inst.flat_quad < 2u && sprite_page_tap(page,
@@ -781,7 +781,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     } else {
         if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
             color = sprite_page_client_filtered(page, uv, inst.uv_min, inst.uv_max,
-                surface_repeats, sprite_uv_dx, sprite_uv_dy, scene.client_view_scale, in.instance_index);
+                surface_repeats, sprite_uv_dx, sprite_uv_dy, scene_frame.client_view_scale, in.instance_index);
         } else {
             color = sprite_page_tap(page, sample_uv, in.instance_index);
         }

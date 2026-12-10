@@ -1088,6 +1088,47 @@ The frame gains where the main thread bounded it. Enhanced at zoom 25 takes 16.1
 thread 11.5-11.6 ms instead of 15.3-15.4) and 17.6 instead of 23.2-23.4 in dev. Classic takes 0.2-0.3 ms less at
 zooms 12 and 25 in release. Zoom 1, and Enhanced at zoom 12, are within the launches' spread. GPU times are unchanged.
 
+### The scene's frame values
+
+A modification of a material re-prepares its bind group and re-specializes everything it draws (0.33-1.00 ms of
+frame for the land's, dev build, 675bc3cd). Every frame of a zoom modified the land material, for the zoom and, in
+the orthographic camera, the client view scale, and the five art and ground materials, for the view scale and every
+0.1 of zoom; the perspective camera's depth map (`sys_fit_perspective_depth`) modified all of them when it moved.
+The zoom, the client view scale and the perspective depth map are now one `SceneFrame` in a storage buffer
+(`SCENE_FRAME_BUFFER`, binding 119 of the land, art and ground materials), written only when one changes. Bevy 0.20
+writes a `ShaderBuffer` of the same size in place, so no material that binds it is prepared again (bevy_render
+storage.rs `prepare_asset`). `sys_write_scene_frame` runs after the camera sizes its projection
+(`CameraUpdateSystems`) and before `AssetEventSystems`.
+
+The zoom 1 → 12 → 1 animation (999 frames), before → after. The figures are ms, and the material modifications a
+frame are those of the land, the art and the ground:
+
+| | modifications | median frame | main thread | prepare | queue |
+|---|---|---|---|---|---|
+| Classic, orthographic, release | 3.0, 6.0, 2.0 → 0.006, 0.006, 0 | 6.99-7.12 → 5.88-5.92 | 9.39-9.44 → 8.48-8.59 | 8.45-8.54 → 7.22-7.23 | 3.67-3.69 → 2.63-2.74 |
+| Enhanced, orthographic, release | 3.0, 6.0, 2.0 → 0.009, 0.012, 0 | 8.99-9.00 → 9.05-9.09 | 10.44-10.47 → 9.85-9.98 | 9.45-9.52 → 8.71-8.81 | 4.96-5.12 → 3.46-3.47 |
+| Classic, perspective, release | 3.15, 2.38, 0.79 → 0.006, 0.006, 0 | 6.81-6.89 → 5.79-5.94 | 8.95-9.22 → 8.45-8.96 | 8.08-8.32 → 7.22-7.51 | 3.52-3.61 → 2.62-2.81 |
+| Enhanced, perspective, release | 3.15, 2.39, 0.79 → 0.009, 0.012, 0 | 9.31-9.33 → 9.29-9.37 | 10.38-10.57 → 10.13-10.28 | 9.41-9.57 → 8.93-9.18 | 5.06-5.07 → 3.78-3.81 |
+| Classic, orthographic, dev | 3.0, 6.0, 2.0 → 0.006, 0.006, 0 | 9.05-9.12 → 7.42-7.49 | 13.55-13.75 → 12.19-12.36 | 12.28-12.45 → 10.23-10.39 | 4.90-4.95 → 3.17-3.23 |
+| Enhanced, orthographic, dev | 3.0, 6.0, 2.0 → 0.015, 0.012, 0 | 10.50-10.52 → 9.39-9.42 | 14.79-14.86 → 13.67-13.76 | 13.38-13.45 → 11.88-12.02 | 6.54-6.65 → 3.59-3.70 |
+
+- Enhanced's zoom is bound by its GPU (about 10 ms), so its frame keeps its length.
+- The few modifications left (6-15 in the 999 frames, none in the idle views) come at a few zooms on the way out (in
+  Classic: the art's at 1.85 and 2.87, the land's at 9.0-10.3). Their writers are not the zoom's.
+- GPU times and the idle views at zooms 1, 12 and 25 are within the launches' spread.
+
+The orthographic land took the view scale a frame late: in 998 of the 999 frames its value differed from the
+camera's, and now in none. The art took the zoom only once it had moved 0.1. The orthographic camera hid that, since
+each view scale change wrote the zoom too. The perspective camera's view scale stays put, so a zoom from 19.98 to
+20.03 drew the EC item water with the zoom before its threshold (ec_item_liquid.wesl `SHORELINE_FILTER_ZOOM`):
+5,297-5,489 pixels (0.52-0.54 % of a 1280 x 800 view of Britain's shore, up to 105 levels) in Enhanced, KR-like and
+UOD-Painterly, until the zoom moved on. Reached from 19.98, the view now matches the one reached from zoom 1 in every
+style and both cameras. At 10.03 the two paths still differ as they did before:
+- in the perspective camera, by the same pixel in every EC style, and by 16 in KR-like (11 before);
+- in KR-like's orthographic view, by up to 28 pixels of 1 level, a count that varies between launches.
+
+The harness's quick tier against gpubake-final-q gives 117 identical, 26 within and 0 changed.
+
 ## Method
 
 **Per-pass timings.** With `log_render_breakdown`, the diagnostics dump now has a `Render passes` line

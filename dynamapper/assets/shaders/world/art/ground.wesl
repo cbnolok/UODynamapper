@@ -24,7 +24,8 @@ import package::shaders::world::art::atlas_pages::{art_page, art_page_varying, a
 
 import package::shaders::world::art::art_ground_bindings::{
     GroundTileInstance, SpriteParams, SceneUniform, LandEffectsUniform, GlobalLightingUniforms,
-    art_atlas_sampler, art_atlas, art_atlas_enhanced, instances, sprite_params, scene, effects, global_light,
+    art_atlas_sampler, art_atlas, art_atlas_enhanced, instances, sprite_params, scene, scene_frame, effects,
+    global_light,
     hue_sampler, hue_texture, land_page_atlas, land_page_lookup, visual_grunge_texture,
     item_liquid_atlas, item_liquid_lookup, liquid_sampler, client_grunge_texture, client_grunge_sampler,
     HEIGHT_SCALE, DEPTH_CLASS_FOLIAGE, DEPTH_CLASS_ROOF, PASS_MODE_OPAQUE,
@@ -78,7 +79,7 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> GroundVer
     out.is_wet = inst.is_wet_flags & 1u;
     out.world_pos = world_pos;
     out.instance_index = instance_index;
-    out.reflection_uv = ec_liquid_camera_reflection_uv(world_pos, scene.ec_reflection_camera_distance, scene.render_zoom);
+    out.reflection_uv = ec_liquid_camera_reflection_uv(world_pos, scene.ec_reflection_camera_distance, scene_frame.render_zoom);
     out.local_light_rgba = art_local_light_at_corner(inst.local_light_corners, corner);
     out.client_grunge_uv = vec2<f32>(0.0);
     if (effects.enable_client_grunge == 1u && client_grunges(inst.is_wet_flags)) {
@@ -99,11 +100,11 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
     let inst = instances[in.instance_index];
     // A cave drawn over the map shows in front of the land around it.
     out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(vec2<f32>(inst.tile_x, inst.tile_y),
-        inst.priority_z_units, 0.0), inst.is_wet_flags, scene.cave_lift_z), scene.perspective_depth);
+        inst.priority_z_units, 0.0), inst.is_wet_flags, scene.cave_lift_z), scene_frame.perspective_depth);
     // The light scene keeps the fragment the opaque pass drew at its pixel (light_scene.wesl): a ground static lies
     // flat, a floor with no halves, and fills its diamond, so its depth decides.
     @if(LIGHT_SCENE) {
-        if (!light_scene_drawn(in.position, out.depth, scene.perspective_depth)) {
+        if (!light_scene_drawn(in.position, out.depth, scene_frame.perspective_depth)) {
             discard;
         }
         out.color = vec4<f32>(light_scene_texel(in.world_pos, inst.client_grunge_anchor,
@@ -118,7 +119,7 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
     let ground_uv_dy = dpdy(in.uv);
     let world_dx = dpdx(in.world_pos.xz);
     let world_dy = dpdy(in.world_pos.xz);
-    let wide_view = scene.render_zoom >= SHORELINE_FILTER_ZOOM;
+    let wide_view = scene_frame.render_zoom >= SHORELINE_FILTER_ZOOM;
     let liquid_footprint = select(vec2<f32>(0.0), abs(world_dx) + abs(world_dy), wide_view);
     let animate_liquid = effects.enable_water_animation == 1u && !wide_view;
     let use_ec_water_material = (inst.material_flags & GROUND_FLAG_EC_WATER_MATERIAL) != 0u;
@@ -146,7 +147,7 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
         if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
             // A world-stretched texture repeats, so the client's taps wrap.
             color = art_page_client_filtered(art_atlas, art_atlas_enhanced, page, uv, inst.uv_min, inst.uv_max,
-                inst.texture_stretch > 0.0, ground_uv_dx, ground_uv_dy, scene.client_view_scale);
+                inst.texture_stretch > 0.0, ground_uv_dx, ground_uv_dy, scene_frame.client_view_scale);
         } else {
             let sample_uv = pixel_art_atlas_nearest_uv(uv, inst.uv_min, inst.uv_max, atlas_size);
             color = art_page_sample(art_atlas, art_atlas_enhanced, art_atlas_sampler, page, sample_uv);

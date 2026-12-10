@@ -3,7 +3,7 @@
 //                compile-time constants shared by all art shader modules.
 // ============================================================================
 
-import package::shaders::world::common_bindings::{SceneUniform, GlobalLightingUniforms, LandEffectsUniform};
+import package::shaders::world::common_bindings::{SceneUniform, SceneFrame, GlobalLightingUniforms, LandEffectsUniform};
 import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
 
 struct SpriteInstance {
@@ -152,6 +152,9 @@ struct SpriteParams {
 // (render/mobiles/draw.rs `sys_draw_mobiles`); the statics' materials bind a word.
 @if(MOBILE_FRAMES)
 @group(3) @binding(116) var<storage, read> mobile_ground_words: array<u32>;
+// The scene's values of the frame, one buffer for the land, art and ground materials (mesh_material.rs
+// SCENE_FRAME_BUFFER).
+@group(3) @binding(119) var<storage, read> scene_frame: SceneFrame;
 
 // Constants
 const INV_SQRT_2: f32 = 0.70710678118;

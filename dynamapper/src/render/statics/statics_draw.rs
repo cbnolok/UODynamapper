@@ -146,6 +146,9 @@ pub struct ArtSpriteMaterialExtension {
     /// `MOBILE_FRAMES_SHADER_DEF`: a word in the statics' materials.
     #[storage(116, read_only, visibility(fragment))]
     pub mobile_ground_words: Handle<ShaderBuffer>,
+    /// The scene's values of the frame, the land's (`terrain::mesh_material::SCENE_FRAME_BUFFER`).
+    #[storage(119, read_only, visibility(vertex, fragment))]
+    pub scene_frame: Handle<ShaderBuffer>,
     /// Whether `instances` are the mobiles' (`MobileSpriteInstance`, render/mobiles/draw.rs), whose frames crossfade:
     /// the pipeline compiles the shader with `MOBILE_FRAMES_SHADER_DEF`. Not a binding.
     pub mobile_frames: bool,
@@ -187,6 +190,9 @@ pub struct ArtGroundMaterialExtension {
     #[texture(117, visibility(fragment))]
     #[sampler(118, visibility(fragment))]
     pub client_grunge_texture: Handle<Image>,
+    /// The scene's values of the frame, the land's (`terrain::mesh_material::SCENE_FRAME_BUFFER`).
+    #[storage(119, read_only, visibility(vertex, fragment))]
+    pub scene_frame: Handle<ShaderBuffer>,
 }
 
 #[derive(Resource, Clone)]
@@ -1091,6 +1097,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
             mobile_ground_words: ground_words_handle.clone(),
+            scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             mobile_frames: false,
         },
     });
@@ -1124,6 +1131,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
             mobile_ground_words: ground_words_handle.clone(),
+            scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             mobile_frames: false,
         },
     });
@@ -1152,6 +1160,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
             mobile_ground_words: ground_words_handle.clone(),
+            scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             mobile_frames: false,
         },
     });
@@ -1218,6 +1227,7 @@ pub fn sys_setup_art_page_atlas(
             item_liquid_atlas: item_liquid_images.atlas.clone(),
             item_liquid_lookup: item_liquid_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
+            scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
         },
     });
 
@@ -1251,6 +1261,7 @@ pub fn sys_setup_art_page_atlas(
             item_liquid_atlas: item_liquid_images.atlas.clone(),
             item_liquid_lookup: item_liquid_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
+            scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
         },
     });
 
@@ -1796,26 +1807,18 @@ pub fn sys_update_art_materials(
     sprite_assets: Option<Res<ArtSpriteRenderAssets>>,
     ground_assets: Option<Res<ArtGroundRenderAssets>>,
     shared_land_material: Option<Res<terrain::draw_mesh::SharedLandMaterial>>,
-    render_zoom: Res<crate::render::view::camera::RenderZoom>,
     player_q: Query<&Transform, With<crate::world::player::Player>>,
     uniform_state: Res<crate::render::uniform_state::UniformState>,
-    camera_q: Query<&Projection, With<crate::render::view::camera::PlayerCamera>>,
     mut last_global_lighting: Local<f32>,
-    mut last_render_zoom: Local<f32>,
     mut last_uniform_snapshot: Local<Option<UniformSnapshot>>,
-    mut last_client_view_scale: Local<f32>,
 ) {
+    // The zoom and the client view scale are the scene frame buffer's (`terrain::mesh_material::SceneFrame`),
+    // written in place as the camera moves: a zoom modifies none of these materials.
     let current_global_lighting = uniform_state.global_lighting;
-    let current_render_zoom = render_zoom.0;
     let current_uniform_snapshot = uniform_state.snapshot();
-    let current_client_view_scale =
-        camera_q.iter().next().map_or(1.0, terrain::mesh_material::client_view_scale);
 
     let lighting_meaningfully_changed =
         (current_global_lighting - *last_global_lighting).abs() > 0.01;
-    let zoom_changed = (current_render_zoom - *last_render_zoom).abs() > 0.1;
-    let client_view_scale_changed = (current_client_view_scale - *last_client_view_scale).abs()
-        > terrain::mesh_material::CLIENT_VIEW_SCALE_EPSILON;
     let uniforms_changed = last_uniform_snapshot
         .is_none_or(|snapshot| art_uniforms_differ(&snapshot, &current_uniform_snapshot));
     let land_page_bindings =
@@ -1846,7 +1849,7 @@ pub fn sys_update_art_materials(
         }
     }
 
-    if !uniforms_changed && !zoom_changed && !client_view_scale_changed {
+    if !uniforms_changed {
         return;
     }
 
@@ -1862,9 +1865,7 @@ pub fn sys_update_art_materials(
                 &mut mat,
                 &uniform_state,
                 current_global_lighting,
-                current_render_zoom,
                 camera_pos,
-                current_client_view_scale,
             );
         }
         if let Some(mut mat) = materials.get_mut(&assets.transparent_material) {
@@ -1872,9 +1873,7 @@ pub fn sys_update_art_materials(
                 &mut mat,
                 &uniform_state,
                 current_global_lighting,
-                current_render_zoom,
                 camera_pos,
-                current_client_view_scale,
             );
         }
         if let Some(mut mat) = materials.get_mut(&assets.shadow_material) {
@@ -1882,9 +1881,7 @@ pub fn sys_update_art_materials(
                 &mut mat,
                 &uniform_state,
                 current_global_lighting,
-                current_render_zoom,
                 camera_pos,
-                current_client_view_scale,
             );
         }
     }
@@ -1895,9 +1892,7 @@ pub fn sys_update_art_materials(
                 &mut mat,
                 &uniform_state,
                 current_global_lighting,
-                current_render_zoom,
                 camera_pos,
-                current_client_view_scale,
             );
         }
         if let Some(mut mat) = ground_materials.get_mut(&assets.transparent_material) {
@@ -1905,9 +1900,7 @@ pub fn sys_update_art_materials(
                 &mut mat,
                 &uniform_state,
                 current_global_lighting,
-                current_render_zoom,
                 camera_pos,
-                current_client_view_scale,
             );
         }
     }
@@ -1915,13 +1908,7 @@ pub fn sys_update_art_materials(
     if lighting_meaningfully_changed || uniforms_changed {
         *last_global_lighting = current_global_lighting;
     }
-    if zoom_changed {
-        *last_render_zoom = current_render_zoom;
-    }
-    if uniforms_changed {
-        *last_uniform_snapshot = Some(current_uniform_snapshot);
-    }
-    *last_client_view_scale = current_client_view_scale;
+    *last_uniform_snapshot = Some(current_uniform_snapshot);
 }
 
 /// Whether the art materials' uniforms read anything that differs between `a` and `b`. The land lighting counts: its
@@ -1938,13 +1925,9 @@ fn update_art_material_uniforms(
     mat: &mut ArtSpriteMaterial,
     uniform_state: &UniformState,
     global_lighting: f32,
-    render_zoom: f32,
     camera_pos: Vec3,
-    client_view_scale: f32,
 ) {
     mat.extension.scene_uniform.global_lighting = global_lighting;
-    mat.extension.scene_uniform.client_view_scale = client_view_scale;
-    mat.extension.scene_uniform.render_zoom = render_zoom;
     mat.extension.scene_uniform.camera_position = camera_pos;
     mat.extension.scene_uniform.ec_reflection_camera_distance =
         crate::render::view::camera::PlayerCamera::BASE_OFFSET_FROM_PLAYER.length();
@@ -1961,13 +1944,9 @@ fn update_art_material_uniforms_ground(
     mat: &mut ArtGroundMaterial,
     uniform_state: &UniformState,
     global_lighting: f32,
-    render_zoom: f32,
     camera_pos: Vec3,
-    client_view_scale: f32,
 ) {
     mat.extension.scene_uniform.global_lighting = global_lighting;
-    mat.extension.scene_uniform.client_view_scale = client_view_scale;
-    mat.extension.scene_uniform.render_zoom = render_zoom;
     mat.extension.scene_uniform.camera_position = camera_pos;
     mat.extension.scene_uniform.ec_reflection_camera_distance =
         crate::render::view::camera::PlayerCamera::BASE_OFFSET_FROM_PLAYER.length();
@@ -2013,6 +1992,7 @@ mod tests {
                 item_liquid_atlas: Handle::default(),
                 item_liquid_lookup: Handle::default(),
                 client_grunge_texture: Handle::default(),
+                scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             },
         }
     }
@@ -2209,49 +2189,12 @@ mod tests {
 
     #[test]
     fn the_shadow_material_draws_the_client_shadow_only_where_it_is_on() {
-        let mut u = UniformState {
-            effects: terrain::mesh_material::LandEffectsUniform::default(),
-            lighting: terrain::mesh_material::GlobalLightingUniforms::default(),
-            land_lighting: terrain::mesh_material::LandLightingUniforms::default(),
-            global_lighting: 1.0,
-            client_lighting: None,
-            client_shadows: None,
-            local_lights: None,
-            land_texture_variation: None,
-            light_cover: crate::render::lighting::light_cover::LightCover::ClassicUo,
-            player_floor_rule: None,
-            mobile_sharpening: terrain::mesh_material::MOBILE_SHARPENING_OFF,
-            sun: terrain::mesh_material::SunAngles::default(),
-            dirty: false,
-            saved_snapshot: None,
-            active_preset: String::new(),
-        };
+        let mut u = UniformState::for_tests();
         assert_eq!(shadow_pass_mode(&u), PASS_MODE_SHADOW);
         u.client_shadows = Some(false);
         assert_eq!(shadow_pass_mode(&u), PASS_MODE_SHADOW);
         u.client_shadows = Some(true);
         assert_eq!(shadow_pass_mode(&u), PASS_MODE_CLIENT_SHADOW);
-    }
-
-    /// A uniform state of the defaults, no style's.
-    fn default_uniform_state() -> UniformState {
-        UniformState {
-            effects: terrain::mesh_material::LandEffectsUniform::default(),
-            lighting: terrain::mesh_material::GlobalLightingUniforms::default(),
-            land_lighting: terrain::mesh_material::LandLightingUniforms::default(),
-            global_lighting: 1.0,
-            client_lighting: None,
-            client_shadows: None,
-            local_lights: None,
-            land_texture_variation: None,
-            light_cover: crate::render::lighting::light_cover::LightCover::ClassicUo,
-            player_floor_rule: None,
-            mobile_sharpening: terrain::mesh_material::MOBILE_SHARPENING_OFF,
-            sun: terrain::mesh_material::SunAngles::default(),
-            dirty: false,
-            saved_snapshot: None,
-            active_preset: String::new(),
-        }
     }
 
     /// The shadow batches stay where the shadow material draws: KR-like's client shadows and UOD-Painterly's
@@ -2267,7 +2210,7 @@ mod tests {
         let discard = format!("art_projected_shadow_strength <= {ART_PROJECTED_SHADOW_MIN_STRENGTH}");
         assert!(crate::util_lib::wesl_source::wesl_fn_body(ART_MAIN_WESL, "shade_fragment").contains(&discard));
 
-        let base = default_uniform_state();
+        let base = UniformState::for_tests();
         for (name, text) in [("shader_presets.toml", FACTORY_PRESETS), ("land.toml", LAND_SETTINGS)] {
             let presets: terrain::mesh_material::LandShaderModePresets =
                 uocf::utils::config_toml::parse_strict(name, text).expect("bundled presets");
@@ -2301,23 +2244,7 @@ mod tests {
 
     #[test]
     fn a_new_sun_strength_reaches_the_art_materials() {
-        let u = UniformState {
-            effects: terrain::mesh_material::LandEffectsUniform::default(),
-            lighting: terrain::mesh_material::GlobalLightingUniforms::default(),
-            land_lighting: terrain::mesh_material::LandLightingUniforms::default(),
-            global_lighting: 1.0,
-            client_lighting: None,
-            client_shadows: None,
-            local_lights: None,
-            land_texture_variation: None,
-            mobile_sharpening: terrain::mesh_material::MOBILE_SHARPENING_OFF,
-            light_cover: crate::render::lighting::light_cover::LightCover::ClassicUo,
-            player_floor_rule: None,
-            sun: terrain::mesh_material::SunAngles::default(),
-            dirty: false,
-            saved_snapshot: None,
-            active_preset: String::new(),
-        };
+        let u = UniformState::for_tests();
         let before = u.snapshot();
         assert!(!art_uniforms_differ(&before, &u.snapshot()));
         let mut stronger_sun = u.snapshot();
@@ -2392,7 +2319,7 @@ mod tests {
         let batches = [StaticBatchBand { key, band: 0, start: 0, count: 1, bounds: caster },
             StaticBatchBand { key: StaticChunkBatchKey { gx: 1, ..key }, band: 0, start: 1, count: 1,
                 bounds: StaticBatchBounds { quads: quad, ..Default::default() } }];
-        let mut state = default_uniform_state();
+        let mut state = UniformState::for_tests();
         state.effects.art_projected_shadow_length = 0.5;
         let projected = static_batch_boxes(&batches, |bounds| static_shadow_batch_box(bounds, &state));
         assert_eq!(projected.len(), 1, "the batch of no caster has no shadow entity");

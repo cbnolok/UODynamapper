@@ -1450,33 +1450,16 @@ mod tests {
     /// The collection scans the statics again only when what it collects from changes, not on every frame.
     #[test]
     fn static_lights_are_collected_again_only_when_an_input_changes() {
-        use crate::render::terrain::mesh_material::{
-            GlobalLightingUniforms, LandEffectsUniform, LandLightingUniforms, SunAngles,
-        };
-        use crate::render::lighting::light_cover::LightCover;
         let mut settings = crate::settings::bundled_settings();
         settings.world_rendering.enable_static_lights = true;
         let uniform_state = UniformState {
-            effects: LandEffectsUniform::default(),
-            lighting: GlobalLightingUniforms::default(),
-            land_lighting: LandLightingUniforms::default(),
-            global_lighting: 1.0,
-            client_lighting: None,
-            client_shadows: None,
             local_lights: Some(ClientLocalLights {
                 source: ClientLocalLightSource::LightSprites,
                 light_sprites_intensity: 1.0,
                 light_mul_intensity: 1.0,
                 centre_on_items: true,
             }),
-            land_texture_variation: None,
-            light_cover: LightCover::ClassicUo,
-            player_floor_rule: None,
-            mobile_sharpening: crate::render::terrain::mesh_material::MOBILE_SHARPENING_OFF,
-            sun: SunAngles::default(),
-            dirty: false,
-            saved_snapshot: None,
-            active_preset: String::new(),
+            ..UniformState::for_tests()
         };
         let mut app = App::new();
         app.insert_resource(settings)

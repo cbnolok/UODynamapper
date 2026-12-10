@@ -193,12 +193,10 @@ pub fn sys_push_land_uniforms_if_dirty(
 pub fn sys_update_shared_land_material(
     mut materials: ResMut<Assets<LandCustomMeshMaterial>>,
     shared_mat: Option<Res<draw_mesh::SharedLandMaterial>>,
-    render_zoom: Res<crate::render::view::camera::RenderZoom>,
     tile_atlas: Res<tile_atlas::TileAtlas>,
     uniform_state: Res<crate::render::uniform_state::UniformState>,
     static_lights: Option<Res<crate::render::lighting::static_lights::RenderStaticLightInstances>>,
     player_q: Query<&Transform, With<crate::world::player::Player>>,
-    camera_q: Query<&Projection, With<crate::render::view::camera::PlayerCamera>>,
     view_cuts: (
         Res<crate::world::z_view::ZViewLimit>,
         Res<crate::world::caves::CavesRes>,
@@ -208,7 +206,6 @@ pub fn sys_update_shared_land_material(
     mut last_atlas_params: Local<Option<tile_atlas::AtlasParams>>,
     mut last_global_lighting: Local<f32>,
     mut static_light_state: Local<LandStaticLightState>,
-    mut last_client_view_scale: Local<f32>,
     mut last_land_max_z: Local<Option<f32>>,
     mut last_land_outside_dimming: Local<f32>,
 ) {
@@ -223,21 +220,13 @@ pub fn sys_update_shared_land_material(
     // marked the material as changed every frame, causing Bevy to re-extract
     // all of the thousands of chunk bind groups.
 
+    // The zoom and the client view scale are the scene frame buffer's (`mesh_material::sys_write_scene_frame`),
+    // written in place as the camera moves: a zoom modifies no material.
     let current_global_lighting = uniform_state.global_lighting;
-    let current_render_zoom = render_zoom.0;
 
     let atlas_changed = *last_atlas_params != Some(tile_atlas.params);
     let lighting_meaningfully_changed =
         (current_global_lighting - *last_global_lighting).abs() > 0.01;
-    // The shader takes every change of the zoom, however small: its thresholds (zooms 8, 10 and 20 in land/main.wesl
-    // and land/sampling.wesl) then switch at the camera's zoom, not 0.1 past it. In the orthographic views the client
-    // view scale follows the zoom, so a smooth zoom modified the material in every frame already.
-    let zoom_changed = materials.get(&shared_mat.0)
-        .is_some_and(|mat| mat.extension.scene_uniform.render_zoom != current_render_zoom);
-    let current_client_view_scale =
-        camera_q.iter().next().map_or(1.0, mesh_material::client_view_scale);
-    let client_view_scale_changed = (current_client_view_scale - *last_client_view_scale).abs()
-        > mesh_material::CLIENT_VIEW_SCALE_EPSILON;
     let static_light_focus_xz = player_q
         .iter()
         .next()
@@ -271,9 +260,7 @@ pub fn sys_update_shared_land_material(
     // re-extraction of the material bind group for all chunk entities.
     if atlas_changed
         || lighting_meaningfully_changed
-        || zoom_changed
         || static_lights_changed
-        || client_view_scale_changed
         || land_max_z_changed
         || land_outside_dimming_changed
         || cave_lift_z_changed
@@ -283,9 +270,6 @@ pub fn sys_update_shared_land_material(
                 mat.extension.scene_uniform.global_lighting = current_global_lighting;
                 *last_global_lighting = current_global_lighting;
             }
-            if zoom_changed {
-                mat.extension.scene_uniform.render_zoom = current_render_zoom;
-            }
             if atlas_changed {
                 mat.extension.atlas_params = tile_atlas.params;
                 *last_atlas_params = Some(tile_atlas.params);
@@ -293,10 +277,6 @@ pub fn sys_update_shared_land_material(
             if let Some((uniform, signature)) = static_light_update {
                 mat.extension.static_light_uniform = uniform;
                 *static_light_state = LandStaticLightState { inputs: Some(static_light_inputs), signature };
-            }
-            if client_view_scale_changed {
-                mat.extension.scene_uniform.client_view_scale = current_client_view_scale;
-                *last_client_view_scale = current_client_view_scale;
             }
             if land_max_z_changed {
                 mat.extension.scene_uniform.land_max_z = current_land_max_z;
@@ -607,7 +587,6 @@ mod tests {
         world.insert_resource(crate::world::z_view::ZViewLimit::default());
         world.insert_resource(crate::world::caves::CavesRes::default());
         world.insert_resource(crate::render::scene::SceneStateData { map_id: 0 });
-        world.insert_resource(crate::render::view::camera::RenderZoom::default());
         // Two rows of lights, more than the uniform holds, far apart: the player near one row catches that row's.
         const ROW_GAP: u32 = 1000;
         let near = |row: u32| (0..2 * LAND_STATIC_LIGHT_MAX as u32).map(move |i| test_light(i, row * ROW_GAP, 1.0));
@@ -660,36 +639,47 @@ mod tests {
                 classic_land_art_lookup: Handle::default(),
                 ec_terrain_bases: Handle::default(),
                 ec_terrain_stacks: Handle::default(),
+                scene_frame: mesh_material::SCENE_FRAME_BUFFER,
             },
         }
     }
 
-    /// The land material takes every change of the zoom in the run that sees it, however small: from 9.98 to 10.03
-    /// the zoom crosses the land shader's zoom-10 thresholds (land/main.wesl), and a material that took only changes
-    /// past 0.1 drew 10.03 with 9.98's blur, sharpening and water animation until the zoom moved on (2026-12-10).
+    /// The scene frame takes every change of the zoom in the run that sees it, however small, and the land material
+    /// none: from 9.98 to 10.03 the zoom crosses the land shader's zoom-10 thresholds (land/main.wesl), and a material
+    /// that took only changes past 0.1 drew 10.03 with 9.98's blur, sharpening and water animation until the zoom moved
+    /// on (2026-12-10); a material that took every one was prepared again and its chunks re-specialized in every frame
+    /// of a zoom.
     #[test]
-    fn the_land_material_takes_every_zoom_change() {
+    fn the_scene_frame_takes_every_zoom_change_and_the_land_material_none() {
         use crate::render::view::camera::RenderZoom;
+        use bevy::render::storage::ShaderBuffer;
         const ZOOMS: [f32; 4] = [1.0, 9.98, 10.03, 10.031];
         let mut world = World::new();
         let mut materials = Assets::<LandCustomMeshMaterial>::default();
         let material = materials.add(test_land_material());
         world.insert_resource(materials);
+        world.insert_resource(Assets::<ShaderBuffer>::default());
         world.insert_resource(draw_mesh::SharedLandMaterial(material.clone()));
         world.insert_resource(tile_atlas::TileAtlas::new(Default::default(), 0));
         world.insert_resource(crate::render::uniform_state::UniformState::for_tests());
         world.insert_resource(crate::world::z_view::ZViewLimit::default());
         world.insert_resource(crate::world::caves::CavesRes::default());
         world.insert_resource(crate::render::scene::SceneStateData { map_id: 0 });
-        // One system across the runs, as in the app: it keeps its state from run to run.
+        // The systems across the runs, as in the app: they keep their state from run to run.
         let mut schedule = Schedule::default();
-        schedule.add_systems(sys_update_shared_land_material);
+        schedule.add_systems((sys_update_shared_land_material, mesh_material::sys_write_scene_frame));
+        // The first run sets the material's uniforms; from then on only the zoom changes.
+        world.insert_resource(RenderZoom(ZOOMS[0]));
+        schedule.run(&mut world);
+        let settled = world.resource_ref::<Assets<LandCustomMeshMaterial>>().last_changed();
         for zoom in ZOOMS {
             world.insert_resource(RenderZoom(zoom));
             schedule.run(&mut world);
-            let pushed = world.resource::<Assets<LandCustomMeshMaterial>>().get(&material).unwrap()
-                .extension.scene_uniform.render_zoom;
-            assert_eq!(pushed, zoom, "zoom {zoom}");
+            let frame = world.resource::<Assets<ShaderBuffer>>().get(&mesh_material::SCENE_FRAME_BUFFER)
+                .and_then(|buffer| buffer.cast_slice::<mesh_material::SceneFrame>()?.first().copied());
+            assert_eq!(frame.map(|frame| frame.render_zoom), Some(zoom), "zoom {zoom}");
+            assert_eq!(world.resource_ref::<Assets<LandCustomMeshMaterial>>().last_changed(), settled,
+                "zoom {zoom} modified the land material");
         }
     }
 }
@@ -732,8 +722,9 @@ impl Plugin for DrawLandChunkMeshPlugin {
                         .in_set(SceneRenderLandSystems::RenderLandChunks)
                         .after(SceneRenderLandSystems::SyncLandChunks)
                         .run_if(in_state(AppState::InGame)),
-                    // After the zoom's writers (UpdateCamera, and MovementActions before it): the shader takes a zoom
-                    // in the frame it changes.
+                    // After the movement (UpdateCamera, and MovementActions before it): the static lights are
+                    // picked around the frame's player. The zoom goes to the shaders through the scene frame buffer
+                    // (`mesh_material::sys_write_scene_frame`, below).
                     sys_update_shared_land_material
                         .after(MovementSystems::UpdateCamera)
                         .run_if(in_state(AppState::InGame)),
@@ -748,6 +739,14 @@ impl Plugin for DrawLandChunkMeshPlugin {
                         .after(cave_mouth_veil::sys_sync_cave_mouth_veil_material)
                         .run_if(in_state(AppState::InGame)),
                 ),
+            )
+            // After the camera sizes its projection (the client view scale of the frame it draws) and before the
+            // assets' events (the frame extracts the buffer it wrote).
+            .add_systems(
+                PostUpdate,
+                mesh_material::sys_write_scene_frame
+                    .after(bevy::camera::CameraUpdateSystems)
+                    .before(bevy::asset::AssetEventSystems),
             )
             .add_systems(First, tile_atlas::sys_clear_atlas_uploads)
             .add_systems(Startup, setup_base_mesh::setup_land_mesh);
