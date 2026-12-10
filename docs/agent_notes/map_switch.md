@@ -83,7 +83,10 @@ there, against 57 ms on a return within the same map, whose atlas pages are stil
 (0.63-1.18 s, 82 ms after), 0.69-0.83 s and 139 ms in Enhanced (0.70-0.98 s, 138 ms after).
 
 Each stop matches a fresh launch at the same place and zoom (the harness's tolerance, 4 levels on 0.01 % of the
-pixels): 25 of 56 captures identical, 31 within, at most 22 pixels changed, as two fresh launches differ (8-19).
+pixels): 25 of 56 captures identical, 31 within, at most 22 pixels changed, as two fresh launches differ (8-19);
+on 22cb1a24 (after the LOD swap's move to zoom changes) 23 identical and 33 within, at most 19 pixels, the switch
+times within 0.1 s and the worst frames within 7 ms of those above. The harness's quick tier against
+`gpubake-final-q`: 119 identical, 24 within, 0 changed.
 Before the land chunk writes' fix 7 captures changed: Ilshenar from Malas and Zento from Ilshenar at zoom 12, in every
 style, 82 to 207 pixels.
 
