@@ -220,9 +220,16 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
     shaders' 350 instructions more, registers and waves unchanged, from the alpha codes' decode and the pages'
     addressing (`coverage.wesl` `ec_cache_alpha`, `ec_cache_texel`), not split. Untried: a corner's layers kept
     within one row of their page, so the location names their first texel's coordinates and a layer adds its
-    index; the alphas as floats again, two texels a layer, at twice the pages.
-  - The CPU bakes two chunks a frame (`BAKES_PER_FRAME`), so a far view fills at the frame rate: 1.8-4.8 s at
-    zooms 12 and 19, while the chunks not yet baked miss.
+    index; the alphas as floats again, two texels a layer, at twice the pages. The builder the bake shares
+    (`ec_terrain_corner_stack`, 2026-12-10) took about 980 instructions off those shaders, none of a hit's: zooms 1
+    and 4.9 take the same GPU time as with the CPU bake.
+  - The GPU bakes the stacks (land/coverage_bake.wesl), 16 chunks a frame. The main thread still reads a chunk's
+    34 x 34 halo from the map and checks it against the atlas before asking for its bake, about 30 µs a chunk, 0.5-0.6
+    ms a filling frame ([ec_terrain_stack_cache.md](agent_notes/ec_terrain_stack_cache.md#measured)), not profiled
+    further: `raw_halo` looks up each cell's lookup row (`LandRowMap::row`), then `resident_matches` and `halo_key`
+    each read the halo from the atlas.
+  - The first frame after a zoom change checks every entry the atlas changed cells of, 4.9-5.5 ms at zoom 19 in
+    Britain (5.4-6.2 before the GPU bake).
   - Not measured at 3840 x 2160, whose zoom 19 view shows 3,255 chunks against the default budget's 4,096 pages.
 - The ground statics' sea (art/ground.wesl) projects GROUND_ART_Y_BIAS above its height (static_placement.rs, a
   comment from rasterized depth; its depth is now its cell's): where its edge lies on the land's, over a seabed, the

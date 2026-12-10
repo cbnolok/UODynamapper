@@ -571,13 +571,33 @@ pub struct TileAtlas {
 
 impl TileAtlas {
     pub(crate) fn read_cell(&self, x: u32, y: u32) -> Option<Rg16u> {
+        self.page_row(x, y).and_then(|cells| cells.first().copied())
+    }
+
+    /// The cells `x..x + count` of row `y`, each as `read_cell` reads it: a page lookup for each page the row crosses,
+    /// not for each cell.
+    pub(crate) fn read_row(&self, x: u32, y: u32, count: u32) -> impl Iterator<Item = Option<Rg16u>> + '_ {
+        let width = self.params.page_texels.x.max(1);
+        let end = x + count;
+        std::iter::successors(Some(x), move |&start| Some((start / width + 1) * width))
+            .take_while(move |&start| start < end)
+            .flat_map(move |start| {
+                let run = ((start / width + 1) * width).min(end) - start;
+                let cells = self.page_row(start, y).unwrap_or_default();
+                (0..run as usize).map(move |index| cells.get(index).copied())
+            })
+    }
+
+    /// The mirrored cells of row `y` from `x` to the end of its page; none when the atlas maps no layer there.
+    fn page_row(&self, x: u32, y: u32) -> Option<&[Rg16u]> {
         let p = &self.params;
         if p.page_texels.x == 0 || p.page_texels.y == 0 { return None; }
         let index = (y / p.page_texels.y) * p.world_pages_x + x / p.page_texels.x;
         if index >= 256 { return None; }
         let layer = p.page_to_layer[(index / 4) as usize][(index % 4) as usize];
         let data = self.cpu_mirror.get(layer as usize)?.as_ref()?;
-        data.get(((y % p.page_texels.y) * p.page_texels.x + x % p.page_texels.x) as usize).copied()
+        let row = ((y % p.page_texels.y) * p.page_texels.x) as usize;
+        data.get(row + (x % p.page_texels.x) as usize..data.len().min(row + p.page_texels.x as usize))
     }
 
     /// The cells whose `read_cell` may have changed after `content_revision` was `revision`, so a consumer that read cells
@@ -1093,6 +1113,30 @@ mod upload_tests {
                 assert_eq!(LandCells::read_cell(&snapshot, x, y), expected, "({x}, {y})");
             }
         }
+    }
+
+    /// A row reads each cell as `read_cell` does: across pages, mapped or not, and past the world's pages.
+    #[test]
+    fn a_row_reads_its_cells_as_the_atlas() {
+        const PAGE: u32 = 16;
+        const PAGES_X: u32 = 3;
+        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(PAGE), max_layers: 2,
+            world_pages_x: PAGES_X, ..Default::default() }, 2);
+        let (first, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        let (second, _) = atlas.ensure_layer_for_page(IVec2::new(2, 0));
+        let texels = |base: u16| (0..PAGE * PAGE).map(|i| Rg16u::pack(base + i as u16, 0, 2, false, 0))
+            .collect::<Vec<_>>();
+        atlas.enqueue_rg16u_block(first, UVec2::ZERO, UVec2::splat(PAGE), &texels(0));
+        atlas.enqueue_rg16u_block(second, UVec2::ZERO, UVec2::splat(PAGE), &texels(1000));
+        for y in [0, 5, PAGE - 1, PAGE] {
+            for (x, count) in [(0, PAGES_X * PAGE + 7), (3, 1), (PAGE - 1, 2), (PAGE + 4, PAGE), (2 * PAGE - 3, 34),
+                (0, 0)] {
+                let row: Vec<_> = atlas.read_row(x, y, count).collect();
+                let cells: Vec<_> = (x..x + count).map(|x| atlas.read_cell(x, y)).collect();
+                assert_eq!(row, cells, "row {y} from {x}, {count} cells");
+            }
+        }
+        assert!(atlas.read_row(0, 0, 2 * PAGE).take(PAGE as usize).all(|cell| cell.is_some()));
     }
 
     #[test]

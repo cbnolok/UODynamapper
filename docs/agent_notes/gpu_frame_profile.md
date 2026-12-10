@@ -779,6 +779,36 @@ the cache filled; dev's `BAKES_PER_FRAME` of 2 kept:
   ms more than before, for the 9-11 dense chunks near the centre that overflowed their page and missed. Enhanced
   took 10.49 ms at zoom 12 and 10.99 at 19 with it, against 9.51 and 10.34 with the further pages.
 
+### Baking on the GPU
+
+2026-12-10, f3112c60 (the CPU bake, two chunks a frame) against the GPU bake: a compute pass runs the land's own
+builder of a corner's stack (land/coverage_bake.wesl, coverage.wesl `ec_terrain_corner_stack`), 16 chunks a frame, a
+256-thread workgroup a chunk. Total GPU ms of all passes (frame ms), before → after, means of two interleaved launches
+each, 1900 x 1000, after the cache filled:
+
+| Style | city-britain (1) | zoomout-britain (4.9) | zoom12-britain (12) | zoom19-britain (19) |
+|---|---:|---:|---:|---:|
+| Classic | 2.75 → 2.76 (4.19 → 4.22) | 3.96 → 3.96 (4.82 → 4.79) | 5.21 → 5.23 (5.83 → 5.85) | 5.79 → 5.79 (6.62 → 6.63) |
+| Enhanced | 4.83 → 4.83 (5.33 → 5.32) | 9.55 → 9.55 (10.15 → 10.10) | 10.12 → 10.07 (10.80 → 10.83) | 10.88 → 10.84 (11.82 → 11.77) |
+| KR-like | 7.58 → 7.56 (8.19 → 8.16) | 15.34 → 15.37 (16.01 → 16.04) | 17.28 → 17.92 (18.39 → 18.57) | 19.71 → 19.78 (20.57 → 20.52) |
+| UOD-Painterly | 14.48 → 14.50 (15.17 → 15.18) | 27.41 → 27.44 (28.12 → 28.12) | 19.87 → 19.77 (20.56 → 20.44) | 21.02 → 20.92 (21.71 → 21.64) |
+
+- **The same frame once filled**: the cache holds the same chunks in as many pages (43-44, 140-142, 477-479 and
+  979-981), and no bake runs. Both builds ran 0.0-2.4 ms slower than the same code did in 2026-12-09's table (the
+  most in UOD-Painterly), so compare these runs with each other only. KR-like's zoom 12 is noise: a rerun gave 18.02
+  before, 17.46 with the shared builder alone (4abcff4c) and 17.78 after; its transparent pass took 4.87-4.88 or
+  5.16-5.20 ms from one launch to the next, in all three builds.
+- **The bake pass** takes 0.37-0.55 ms a frame while a view fills, 0.023-0.034 ms a chunk, and fills a view in 1.3-3.4
+  s instead of 4.1-9.2 ([ec_terrain_stack_cache.md](ec_terrain_stack_cache.md#measured), with the main thread's
+  cost). A workgroup of 256 threads a chunk: 128 took 1.5-1.7 times as long and 64 2.2-3.0 times (Enhanced, 16
+  chunks a dispatch).
+- **VRAM**, 2980-3460 MiB with the desktop's (before 2992-3681) in the EC styles; GTT 463-481 MiB (before 464-539,
+  one launch's 539): no spill.
+- **Exact.** Of the 32 captures (the four views in the four styles, two launches each), 30 are identical to one of
+  before's; the other two, KR-like's zoom 4.9 and UOD-Painterly's zoom 12, differ from both by 1 level on 2 and 6
+  pixels, as from the other launch of their own build. Two launches of one build differ by up to 72 levels on 8
+  pixels (UOD-Painterly's zoom 19), before and after alike.
+
 ## UOD-Painterly's land
 
 2026-12-07, on dev f4e7fbf4, the cuts checked again on 1e950060. The question: UOD-Painterly's land costs 2.0-2.7

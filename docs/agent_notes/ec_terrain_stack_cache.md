@@ -1,11 +1,14 @@
 # EC terrain ownership cache
 
-`texture_cache/land/coverage/cache` precomputes the existing fragment shader's
+`render/terrain/coverage/cache` precomputes the existing fragment shader's
 sorted material stack and four normalized ownership-mask values at each bilinear
 corner of a native 32×32 map chunk. This moves reconstruction out of the fragment loop;
 it does not replace the recovered ownership rules or the terrain shading policy.
-The uncached implementation remains in `land/coverage.wesl` for missing,
-unsettled and uncached neighborhoods. `land/main.wesl` keeps its shading calls.
+One WGSL builder makes a corner's stack, `ec_terrain_corner_stack` in
+`land/coverage.wesl`: the fragment runs it for missing, unsettled and uncached
+neighborhoods, and the GPU bake (`land/coverage_bake.wesl`, `cache/bake.rs`)
+runs it for every corner of a chunk the cache holds. There is no CPU copy of
+it. `land/main.wesl` keeps its shading calls.
 
 The fragment reader streams cached layers through the compact `EcTerrainCache`
 view and `ec_cache_layer`. The cached view contains no fallback arrays. Chunk,
@@ -41,8 +44,10 @@ Filtered native comparisons require the continuous footprint described in
 
 ## Exact inputs and representation
 
-The builder uses raw map cells, original per-material parameters, effective EC
-image availability, resident wet/reviewed-liquid flags, and the existing chunk's first/last retained passes. It
+The builder reads the resident metadata atlas (`atlas_read_meta`: each cell's
+raw payload, wet and reviewed-liquid flags), original per-material parameters
+and effective EC image extents (the land page lookup's role 6 and slots), and
+the chunk's first/last retained passes (the bases' limits). It
 preserves canonical base aliases, first row-major non-base aliases, stable signed
 key ordering, the 49-pass key limit, positive-exponent exterior-edge membership,
 and the original cardinal/diagonal mask bytes. Point and bilinear filtering stay
@@ -60,7 +65,7 @@ bits, and the Vulkan test the decode of all 256 bytes under every code.
 A 34×34 raw halo supplies native chunk-border ownership.
 
 A chunk's stacks fill pages, 64×64 RGBA32Uint texels (64 KiB) each, of binding
-118 (`cache.rs` `build_stack_pages`). In its first page, the one the bases name,
+118, which the bake writes through a storage view. In its first page, the one the bases name,
 texel `y*32+x` holds corner (x, y)'s header: its layer count, the 2×2 cells' raw
 IDs as two pairs, and the location of its layers. Texel 1024 is the guard,
 `[chunk x, chunk y, map, 1]`. The layers follow from texel 1025, one texel each,
@@ -73,10 +78,20 @@ layer texels have no room for go on into the next pages, from their first texel;
 a corner's layers lie in one page. Most chunks take one page. A checkerboard of
 16 materials, every 4×4 scan holding all of them, takes the most: 16,400 layer
 texels, five pages. A header's location packs its first layer's texel (12 bits)
-and its page (16). The bake writes page ordinals there, and the cache rewrites
-them to the pages it takes (`place_pages`), any of them, in any layer. The
-shader takes the location from the header and adds the owning corner of the
+and its page (16): one of the pages the cache gave the bake, any, in any layer.
+The shader takes the location from the header and adds the owning corner of the
 bilinear 2×2 (2 bits) to it, in one u32; a unit test proves the fields fit.
+
+The bake is one compute pipeline, a workgroup of 256 threads a chunk, four
+corners a thread. It counts each corner's layers, lays them out as above (one
+thread), then builds each corner's stack again with its grime masks and
+writes its layers, its header and the guard. A corner the pages it was given
+have no room for gets a count of 0, which the fragment reads as a miss, and the
+bake writes back how many pages all its corners need. The layout of a corner is
+the same whatever the number of pages: a bake into more pages leaves the corners
+of the first ones as they were, and names the new pages only in the headers of
+the corners it adds. 128 and 64 threads took 1.5-1.7 and 2.2-3.0 times as long
+a chunk (Enhanced, 16 chunks a dispatch); 256 is also wgpu's default limit.
 
 Binding 118 is a 2D array of 1024×1024-texel layers (16 MiB, 256 pages each),
 as many as the view needs within the budget (below). CC-only sessions retain a
@@ -103,23 +118,71 @@ movement: `desired_chunks` projects each native chunk's ground into it and takes
 the chunks it shows, nearest the viewport-center ray's ground intersection first,
 then the ring around them, which it shows next when it moves, at most as many as
 the budget holds. They are listed again only when the camera, the viewport or the
-map changes. At most two bakes complete per frame (`BAKES_PER_FRAME`). The builder
-reads already cached native map blocks; it performs no file I/O. A missing
+map changes. The cache asks for at most 16 bakes a frame (`BAKES_PER_FRAME`).
+It reads already cached native map blocks; it performs no file I/O. A missing
 in-world halo block defers baking. Existing entries need no rebake after CPU
 block eviction because loaded map contents and source parameters are immutable.
 
-An entry is published only after its entire raw halo agrees with the resident
-metadata atlas and all writes for that metadata revision have been submitted.
-Mapping changes invalidate residency just as pixel changes do. Map changes clear
-entries; changed chunk pass limits invalidate the corresponding LUT entry.
-No image or material mutation occurs while the cache is idle.
+A chunk is baked only once the metadata atlas holds its whole halo as the map
+does (`resident_matches`: an EC cell of each payload the EC land page atlas
+draws, none of any other) and the render world has submitted every write of
+that metadata revision; the bake then reads the atlas on the GPU, as the land
+draws it. The entry keeps a 64-bit hash of what the bake read of the 34×34
+cells (`halo_key`: an EC cell's payload, wet bit, reviewed-liquid and
+never-blends flags, nothing of any other cell), no snapshot of them. When the
+atlas changes cells of its halo, the chunk is unpublished until the hash
+matches again or a new bake runs; a chunk the view doesn't want is unpublished
+without reading its halo (a teleport leaves all of them so), and baked again if
+the view wants it back. Both read the halo a row at a time
+(`TileAtlas::read_row`), a page lookup for each page a row crosses. Heights and
+the other flags do not change the stacks. Mapping changes invalidate residency just as pixel changes do. Map
+changes clear entries; changed chunk pass limits unpublish the chunk and bake it
+again. No image or material mutation occurs while the cache is idle.
 
-Baking also waits for submitted metadata and a matching full halo, then snapshots
-its liquid flags. A later revision that changes these flags requires a rebake
-before publication. Height flags do not affect grime
-decisions. Evicted or mismatched sources unpublish the entry while retaining its
-immutable data for reuse after residency returns. A deferred bake cannot publish
-an old entry with different pass limits.
+### A bake's round trip
+
+- **Asked.** `sys_prepare` gives the chunk its pages and queues a job (chunk,
+  map, limits, pages) under a new sequence number in a channel it shares with
+  the render world, with the atlas revision, parameters and textures it checked.
+  A frame's batch replaces one the render world has not taken, whose bakes are
+  reported dropped and asked again.
+- **Extracted**, unless the atlas changed since; then it is dropped.
+- **Run** in the render graph's `Begin` set: after the frame's metadata uploads
+  (`RenderSystems::Queue`) and asset preparation (the bases written, the cache
+  texture grown with its layers copied), before any pass. One dispatch, a
+  workgroup a chunk. A job with a page in a layer the texture does not hold yet
+  is dropped. A bake is reported run when recorded; the pages it needs are
+  copied out, mapped once the frame's commands are submitted, and reported when
+  the GPU has run it.
+- **Pages.** A chunk is given as many pages as its last bake needed, one if
+  new. When a bake needs more, the cache adds them (within the budget) and bakes
+  the chunk again; it stays published meanwhile with the bake it has, whose
+  headers name none of the new pages. When it needs fewer, the cache frees the
+  others: that bake has run, and its headers name none of them. A chunk the
+  budget cannot grow keeps its bake, its last corners missing, until the view's
+  chunks change. Reserving the worst case, five pages a chunk, would take five
+  times the texture for the 1-29 % more pages than chunks Britain's views need;
+  the round trip costs a frame or two of misses in the chunks that take more
+  (the 9-10 dense ones near Britain's centre, at every zoom).
+- **Published** (the bases name its first page) once a bake of its current
+  limits and halo has run, and unpublished in the same `sys_prepare` that gives
+  any of its pages to another chunk.
+
+Why a page the bases name always holds its chunk's current bake: the bases and
+the bakes reach the GPU in frame order. The render world writes the bases in
+`PrepareAssets` of the frame that extracts them, before that frame's bakes and
+its land draw, and after the previous frames' commands were submitted. A chunk
+unpublished in a frame is therefore unpublished on the GPU before any bake that
+frame asks into its pages, and the draws that read it published came before. A
+chunk is published in a frame after its bake was recorded, so the bases that
+name its page reach the GPU after that bake. A bake still in flight into pages
+its chunk lost runs before the new owner's bake, which overwrites them before
+the owner is published. Each report names the sequence number of its bake, and
+an entry its last one, so reports on earlier bakes change nothing. The bake
+reads the atlas revision the cache checked: a batch is dropped at extraction
+if the atlas changed, and asked for only once that revision's writes are
+submitted. The land page lookup and its parameters change only with the land
+source, which clears the cache and unpublishes every chunk.
 
 The first bake grows the one-texel sentinel to the layers the view needs, and
 later growths and shrinks resize it again. Each resize changes the GPU
@@ -156,23 +219,22 @@ at zoom 19, and a 1900×1000 one 795.
   that stay. A budget lowered below the layers drops them at once. Beyond zoom 20
   the view needs no page, so the cache shrinks to one layer after the hold.
   Each resize logs `EC terrain stack cache: A to B layers (N MiB)`.
-- **Overflow.** A chunk the budget has too few pages for takes none and is
+- **Overflow.** A chunk the budget has too few pages for takes one, and the
+  corners it has no room for miss; with none left, it takes none and is
   remembered as baked without them, its fragments rebuilding their stacks as a
-  miss does. It is baked again when the view's chunks change, or its pass limits
-  or its cells' flags; not every frame.
+  miss does. It is grown or baked again when the view's chunks change, or its
+  pass limits or its halo; not every frame.
 - **Bookkeeping.** The entries by chunk, each page's chunk, the free and the
   evictable pages (ordered sets), the entries to check against the atlas and
   those whose publication may have changed. An idle frame touches none of them:
   its cost does not grow with the budget. A view change costs a pass over its
   chunks, an atlas change one over the chunks whose halo it touched.
-- **Uploads.** The render world writes a bake's pages together
-  (`sys_render_upload`), and the bakes in order. A bake waits for the texture
-  grown to its pages' layers, and the later ones wait with it. A bake with a
-  page in a layer a shrink drops goes with it.
+- **Bakes.** A bake whose pages lie in layers the texture does not hold yet
+  (its growth prepared a frame later) is dropped and asked for again. A bake
+  with a page in a layer a shrink drops goes with it.
 
-The cache's bookkeeping does not depend on how a chunk is baked: a bake hands it
-its pages' texels, whose count it allocates, with page ordinals in the headers'
-locations, which `place_pages` rewrites.
+The cache allocates and the GPU lays out: a bake writes the pages it is given,
+and reads back how many it needs.
 
 The metadata uploader stages in `First`, before `Update` writes newer data.
 Therefore a staged batch carries its own revision and image identity: extraction
@@ -204,33 +266,73 @@ GPU times are in [gpu_frame_profile.md](gpu_frame_profile.md#packed-pages)):
   and 76 MB; the pages take 16, 16, 32 and 64 MiB.
 - An idle frame's `sys_prepare` takes 4.6 µs (median; 6.3 at the 95th
   percentile) at zoom 12 and 4.9 µs (5.8) at zoom 19, once the cache has filled.
-- Filling follows the frame rate, two bakes a frame: the chunks stop changing
-  1.8 s after the view arrives at zoom 12 and 3.0 s at zoom 19.
 - From zoom 19 to zoom 4 the texture keeps its 4 layers until about 5 s later,
   then drops to one, with the 247 chunks whose pages lie in it.
 - One page a chunk, with the rest uncached, left 9-11 dense chunks near
   Britain's centre uncached at every zoom, and cost 4.0-4.6 ms of GPU at zoom 4.9.
 
+2026-12-10, the GPU bake against the CPU's (f3112c60, two chunks a frame), in
+the three EC styles, from zoom 1 in Britain to zoom 12, then 19, then a teleport
+to the mountains (2542, 488) at zoom 12 and to the snow at zoom 19; timed with a
+temporary probe on `sys_prepare` (median of each, ranges over the styles):
+
+| Fill | Settled, s | Baking frames | `sys_prepare` a baking frame, µs | Its sum, ms | Its slowest, ms |
+|---|---:|---:|---:|---:|---:|
+| Britain, zoom 12 | 4.4-6.3 → 1.5-1.7 | 217 → 28 | 805-830 → 470-495 | 178-185 → 14 | 1.5-1.7 → 0.8 |
+| Britain, zoom 19 | 7.1-9.2 → 3.1-3.4 | 251 → 32 | 757-825 → 520-530 | 197-215 → 22 | 5.4-6.2 → 4.9-5.5 |
+| Mountains, zoom 12 | 4.1-5.9 → 1.3-1.4 | 234 → 30 | 856-867 → 480-491 | 213-220 → 15-16 | 12.3-16.0 → 0.8 |
+| Snow, zoom 19 | 5.9-7.3 → 1.4-1.5 | 489 → 62 | 637-671 → 548-565 | 325-345 → 36-38 | 1.1-1.2 → 0.8-0.9 |
+
+- Settled: from the view's change to the last frame that asked for a bake. In
+  Britain at zoom 19 the view's loading takes a frame every 80-95 ms (median)
+  for its first 3 s in both builds, so its 32 baking frames take 3 s. Over the
+  same span from each change, the frames came as often as before or more.
+- A baking frame asks for 16 bakes (two before), about 30 µs each on the main
+  thread: reading the chunk's halo from the map and checking it against the
+  atlas. The bake pass takes 0.37-0.55 ms of GPU a frame, 0.023-0.034 ms a
+  chunk.
+- The slowest frame is the first after the view's change, which checks the
+  entries the atlas changed cells of: at zoom 19 in Britain every entry the view
+  still wants.
+- An idle frame's `sys_prepare` takes 4.6-7.1 µs (4.0-6.0 before), but 91-97
+  µs while the shrink hold scans the view's chunks every frame: after the
+  mountains' fill, which now ends within the hold.
+- The status command's longest frame in the fill: 37-103 ms (41-163 before),
+  the view's change itself.
+- Bakes a frame (Enhanced): two took 0.12-0.18 ms of GPU a chunk, 8
+  0.036-0.058, 16 0.023-0.034 and 32 0.017-0.023; 32 settled 0.03-0.06 s sooner
+  than 16, for twice the main thread's frame.
+
 ## Regression coverage
 
-The explicit Vulkan test compares ordered shading records and bit-identical alpha
-against the production uncached shader at 9,216 positions. It independently compares
-the mask-based grime weight with the original eight metadata lookups, bit for bit,
-for every layer. Its fixture includes native edges, aliases,
-signed keys, point masks, liquid masks, missing images, unsupported materials,
-excluded passes and the maximum 17-layer footprint. Its first page lies in the
-texture's second layer, off its first row and column, and the rows of a
-16-material checkerboard spill into two more pages, in both layers, read back
-from there. Removing the uncached lookup
-records proves that it actually exercises cache hits. Poisoned cache entries
-with wrong chunk, map or raw-owner guards prove fallback behavior. A last pass
-decodes every alpha byte under each code against the original normalization.
+The explicit Vulkan test runs the production bake on three chunks and compares
+what a fragment reads from its pages, ordered shading records and bit-identical
+alpha, with the production uncached shader at 9,216 positions a chunk. It
+independently compares the mask-based grime weight with the original eight
+metadata lookups, bit for bit, for every layer. Chunk (1, 1) holds native edges,
+aliases, signed keys, point masks, liquid masks, a never-blending cell, missing
+images, unsupported materials, excluded passes, the maximum 17-layer footprint
+and rows of a 16-material checkerboard; chunk (0, 0) lies on the map's west and
+north edges, its payloads, wet bits and flags scattered; chunk (2, 2) is a
+checkerboard of 16 materials whose halo crosses the atlas's east and south
+edges, the five pages' worst case. The first run gives each chunk one page: the
+corners beyond it miss, and the bake reads back the pages each needs. The second
+gives them those: every sample over an EC cell hits, and the first page's
+headers and layers are those of the first run. The first pages lie in the
+texture's second layer, off its first row and column, the others in both layers.
+Removing the uncached lookup records proves that it actually exercises cache
+hits. Poisoned cache entries with wrong chunk, map or raw-owner guards prove
+fallback behavior. A last pass decodes every alpha byte under each code against
+the original normalization. A bake without grime masks fails it.
 
-CPU regressions cover raw-alias/liquid/missing-source grime decisions, wet and
-reviewed-liquid invalidation, full-halo residency, source-mode changes, atlas eviction,
-staged-versus-current revisions and atlas replacement with a pending backlog; the
-pages' layout and order, the most pages a chunk takes, and the shader's
-constants; the budget's layers, the allocator's order, a chunk's pages taken and
-evicted together, the budget's overflow, the shrink after the hold, and the
-chunks an atlas change marks.
+CPU regressions cover the halo's residency and the inputs its key follows (wet,
+reviewed liquid, never blending; not heights), source-mode changes, atlas
+eviction, staged-versus-current revisions and atlas replacement with a pending
+backlog; the pages' layout, the most pages a chunk takes and the bake's and the
+fragment's constants against the cache's; the budget's layers, the allocator's
+order, a chunk's pages taken and evicted together, the budget's overflow, the
+shrink after the hold, the chunks an atlas change marks; and a bake's reports:
+published once it ran, grown to the pages it needs while it stays published,
+the pages it doesn't need freed, a dropped bake asked again, reports on earlier
+bakes ignored.
 For native images and measured gains, see `renderer_release_performance.md`.
