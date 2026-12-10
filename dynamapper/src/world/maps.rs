@@ -69,6 +69,8 @@ pub struct MapPlane {
     /// The z band the renderer covers on the map (`runtime_z_band`).
     z_band: MapZBounds,
     package: Arc<UddpReader>,
+    /// Each block's place in `cached_blocks_arena`, `u32::MAX` for none, by block index; it and `cached_blocks_bitmask`
+    /// are allocated by the first block loaded and freed when the last goes, so a map not visited costs little.
     cached_block_indices: Vec<u32>,
     cached_blocks_arena: Vec<CachedBlock>,
     cached_blocks_free_list: Vec<u32>,
@@ -115,19 +117,15 @@ impl MapPlane {
             ));
         }
 
-        let native_block_count = size_blocks.width * size_blocks.height;
-        let cached_block_indices = vec![u32::MAX; native_block_count as usize];
-        let cached_blocks_bitmask = vec![0; ((native_block_count as usize) + 63) / 64];
-
         Ok(Self {
             index: map_index,
             size_blocks,
             z_band: runtime_z_band(package_metadata.z_bounds()),
             package,
-            cached_block_indices,
+            cached_block_indices: Vec::new(),
             cached_blocks_arena: Vec::new(),
             cached_blocks_free_list: Vec::new(),
-            cached_blocks_bitmask,
+            cached_blocks_bitmask: Vec::new(),
             blocks_loaded_version: 0,
         })
     }
@@ -183,6 +181,13 @@ impl MapPlane {
                 *used |= part;
             }
         }
+        // The scan mapped in the whole package, which would stay in the process's resident memory for the session:
+        // the land loads map in again the pages they read.
+        if let Err(error) = self.package.release_mapped_pages() {
+            crate::console_logger::one(crate::console_logger::LogSev::Warn,
+                crate::console_logger::LogAbout::RenderWorldLand,
+                &format!("Map {}: cannot release the package pages the land id scan read: {error}.", self.index));
+        }
         Ok(used)
     }
 
@@ -191,7 +196,7 @@ impl MapPlane {
             return None;
         }
         let idx = (pos.x * self.size_blocks.height) + pos.y;
-        let arena_idx = self.cached_block_indices[idx as usize];
+        let arena_idx = self.cached_block_indices.get(idx as usize).copied().unwrap_or(u32::MAX);
         if arena_idx != u32::MAX {
             let cached = &mut self.cached_blocks_arena[arena_idx as usize];
             cached.last_accessed = Instant::now();
@@ -206,7 +211,7 @@ impl MapPlane {
             return None;
         }
         let idx = (pos.x * self.size_blocks.height) + pos.y;
-        let arena_idx = self.cached_block_indices[idx as usize];
+        let arena_idx = self.cached_block_indices.get(idx as usize).copied().unwrap_or(u32::MAX);
         if arena_idx != u32::MAX {
             Some(&self.cached_blocks_arena[arena_idx as usize].block)
         } else {
@@ -251,6 +256,8 @@ impl MapPlane {
         if evicted > 0 && self.cached_blocks_free_list.len() == self.cached_blocks_arena.len() {
             self.cached_blocks_arena = Vec::new();
             self.cached_blocks_free_list = Vec::new();
+            self.cached_block_indices = Vec::new();
+            self.cached_blocks_bitmask = Vec::new();
         }
 
         evicted
@@ -270,6 +277,11 @@ impl MapPlane {
     pub fn insert_preloaded_blocks(&mut self, blocks: Vec<MapBlock>) {
         let now = Instant::now();
         let height = self.size_blocks.height;
+        if self.cached_block_indices.is_empty() && !blocks.is_empty() {
+            let block_count = (self.size_blocks.width * height) as usize;
+            self.cached_block_indices = vec![u32::MAX; block_count];
+            self.cached_blocks_bitmask = vec![0; block_count.div_ceil(64)];
+        }
         for block in blocks {
             let pos = &block.internal_coords;
             let idx = (pos.x * height) + pos.y;
@@ -551,14 +563,14 @@ mod tests {
             virtual_path: None, path_hash64: None, id: None, data: bytemuck::cast_slice(&texels),
         }).unwrap();
         let package = Arc::new(UddpReader::open(builder.build().unwrap()).unwrap());
-        let block_count = (side * side) as usize;
         let mut plane = MapPlane {
             index: 3, size_blocks: MapSizeBlocks { width: side, height: side }, z_band: MapZBounds::CLIENT_FILES,
-            package: Arc::clone(&package), cached_block_indices: vec![u32::MAX; block_count],
+            package: Arc::clone(&package), cached_block_indices: Vec::new(),
             cached_blocks_arena: Vec::new(), cached_blocks_free_list: Vec::new(),
-            cached_blocks_bitmask: vec![0; block_count.div_ceil(64)], blocks_loaded_version: 0,
+            cached_blocks_bitmask: Vec::new(), blocks_loaded_version: 0,
         };
         let positions = [(0, 0), (1, 2), (side - 1, side - 1)].map(|(x, y)| MapBlockRelPos { x, y });
+        assert!(plane.block(positions[0]).is_none() && !plane.is_block_cached(&positions[0]), "a plane not visited");
         plane.insert_preloaded_blocks(load_blocks_from_package(&package, &positions, side).unwrap());
         assert_eq!(plane.evict_idle_blocks(Duration::MAX), 0);
         assert_eq!(plane.cached_blocks_arena.len(), positions.len(), "a plane still holding blocks keeps them");
@@ -566,6 +578,7 @@ mod tests {
         std::thread::sleep(IDLE);
         assert_eq!(plane.evict_idle_blocks(Duration::ZERO), positions.len());
         assert_eq!((plane.cached_blocks_arena.capacity(), plane.cached_blocks_free_list.capacity()), (0, 0));
+        assert_eq!((plane.cached_block_indices.capacity(), plane.cached_blocks_bitmask.capacity()), (0, 0));
         assert!(positions.iter().all(|position| !plane.is_block_cached(position) && plane.block(*position).is_none()));
 
         plane.insert_preloaded_blocks(load_blocks_from_package(&package, &positions[1..], side).unwrap());
