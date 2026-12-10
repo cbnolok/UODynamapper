@@ -157,11 +157,6 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   `sys_fit_perspective_depth` keeps in every land, art and ground material could go the same way; the art's zoom
   thresholds (art/ground.wesl `SHORELINE_FILTER_ZOOM`, the reflection's fade from zoom 10 to 20) still switch up to
   0.1 past the camera's zoom.
-- CPU, the land material system (`sys_update_shared_land_material`) selects the land's static lights in every frame,
-  sorting all of them and scoring both lights of every comparison: 87, 226 and 426 µs a frame in Classic at zooms 1,
-  12 and 25, 135, 1,980 and 7,110-7,190 µs in Enhanced (dev build, idle, 1-3 launches), over a third of Enhanced's
-  20 ms main thread at zoom 25. Exact: build it only when `RenderStaticLightInstances` (rescanned only on change) or the
-  player's position changes, and score each light once.
 - CPU: batch the 40,000-50,000 client light sprites at zoom 50, one entity each today (item 6 of the profile, about
   3.8 ms of CPU a frame in Enhanced by day). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to
   large code.

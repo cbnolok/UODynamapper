@@ -1063,6 +1063,31 @@ city): 0 pixels changed.
 **What is left.**
 - The wash, mottle and decals above, if registers come free.
 
+## The materials' CPU work a frame
+
+2026-12-10, on dev 22cb1a24, against copies of it with the changes; Classic and Enhanced, Britain, orthographic
+1900 x 1000, interleaved launches (2 of each in dev and in release builds). A temporary probe timed the land and art
+material systems and counted the materials' asset events a frame; the frame is the probe's frame delta.
+
+### The land's static lights
+
+`sys_update_shared_land_material` chose the land's static lights (`LAND_STATIC_LIGHT_MAX`) in every frame: it sorted
+all of them, scoring both lights of every comparison. It now chooses them only when what the choice reads changes,
+the lights (`RenderStaticLightInstances`, written only when they are scanned again) or the player's position, and
+scores each light once, sorting only the chosen (`select_land_static_lights`). The uniform is bit for bit the old
+sort's, ties included (`the_land_static_light_selection_is_the_full_sorts`).
+
+| System, µs a frame (base → now) | zoom 1 | zoom 12 | zoom 25 |
+|---|---|---|---|
+| Classic, dev | 85-87 → 2.4 | 224-227 → 2.3 | 420-426 → 2.3-2.4 |
+| Enhanced, dev | 135-137 → 2.1 | 1,913-1,920 → 2.9 | 7,149-7,169 → 5.9-6.0 |
+| Classic, release | 63 → 1.3 | 206-211 → 1.9 | 311-314 → 1.8 |
+| Enhanced, release | 108-112 → 1.5 | 1,670-1,694 → 1.7-1.8 | 5,229-5,275 → 4.1-4.2 |
+
+The frame gains where the main thread bounded it. Enhanced at zoom 25 takes 16.1 ms instead of 17.7 in release (main
+thread 11.5-11.6 ms instead of 15.3-15.4) and 17.6 instead of 23.2-23.4 in dev. Classic takes 0.2-0.3 ms less at
+zooms 12 and 25 in release. Zoom 1, and Enhanced at zoom 12, are within the launches' spread. GPU times are unchanged.
+
 ## Method
 
 **Per-pass timings.** With `log_render_breakdown`, the diagnostics dump now has a `Render passes` line
