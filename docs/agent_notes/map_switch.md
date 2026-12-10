@@ -41,6 +41,10 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
   map, and a scan in flight for the old map finishes before the new map's starts.
 - **Z view, mobiles' ground and ceiling**: their inputs hold the map; `z_view::PackageLand` reopens on another map.
 - **Picking and the terrain cursor**: filter the land chunks by the player's map.
+- **Multis** (`PlacedMultisRes`): placed per map (`anchored_in(map_id, ..)`), read by the statics collection and the
+  light cover with the chunk's map.
+- **Export readiness** (`export/readiness.rs`): counts only the land chunks and the static art of the job's facet,
+  which is also its startup map (`export/job.rs`).
 - **Land ids in use** (`land.rs` `used_land_ids`): read once at startup over every open map, so the secondary
   EC-layout pages and the rerouting summary count every map's land.
 - **Session position** (`settings.rs`): `last_p`, its map included, is saved on change, and the next launch starts
