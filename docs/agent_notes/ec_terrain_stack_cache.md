@@ -230,8 +230,15 @@ cache misses magenta detects the problem; chunk-count telemetry alone cannot.
 The graphics setting `ec_terrain_cache_mib` (default 256, `DEFAULT_BUDGET_MIB`;
 the Preferences' Texture section has a slider) bounds the texture: whole 16 MiB
 layers, at least one, at most 255 and the device's `max_texture_array_layers`.
-The default's 16 layers hold 4,096 pages; a 3840×2160 view shows 3,255 chunks
-at zoom 19, and a 1900×1000 one 795.
+The default's 16 layers hold 4,096 pages. A chunk takes 1.000 to 1.037 pages
+(a 1900×1000 view at zoom 19, Enhanced, 16 places on the six maps, Trinsic the
+most), so the default holds what a 3840×2160 view wants at zoom 19: 3,597
+chunks (`desired_chunks` at Britain, 3,255 shown and the ring next to them), at
+most about 3,730 pages. At zoom 20 it wants 3,968 chunks, about 4,010 to 4,120
+pages: in the densest places the last chunks of the ring, off screen, overflow,
+and the 3,608 shown fit. A 1900×1000 view wants 969 at zoom 19 (795 shown) and
+1,080 at zoom 20 (896). Estimated, not run at 3840×2160: windows here are at
+most 1900 wide.
 
 - **Growth.** The view needs the layers that hold a page for each of its chunks
   and the further pages of those baked; a bake that finds too few pages grows

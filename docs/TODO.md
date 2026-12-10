@@ -221,7 +221,10 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
     starts a pass over the view's chunks, a fingerprint of up to 36 block hashes for each one not baked. A pass over
     only the chunks whose halo a written block completes would follow the changes instead. The land's writes hash each
     block they hold for the first time or change (`TileAtlas::mark_written`), not timed apart.
-  - Not measured at 3840 x 2160, whose zoom 19 view shows 3,255 chunks against the default budget's 4,096 pages.
+  - At 3840 x 2160 and zoom 20 the view wants 3,968 chunks, up to about 4,120 pages in the densest places, against
+    the default budget's 4,096: the last chunks of the ring, off screen, overflow; zoom 19 fits (3,597 chunks, at most
+    about 3,730 pages). Estimated from `desired_chunks` and the pages a chunk takes at 1900 x 1000
+    ([ec_terrain_stack_cache.md](agent_notes/ec_terrain_stack_cache.md#budget-growth-and-shrink)), not run at 4K.
 - The ground statics' sea (art/ground.wesl) projects GROUND_ART_Y_BIAS above its height (static_placement.rs, a
   comment from rasterized depth; its depth is now its cell's): where its edge lies on the land's, over a seabed, the
   seabed's sand shows in a line a pixel wide along it, in the open sea at every zoom (1670,2047 at
