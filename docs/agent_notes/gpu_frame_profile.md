@@ -802,6 +802,9 @@ each, 1900 x 1000, after the cache filled:
   s instead of 4.1-9.2 ([ec_terrain_stack_cache.md](ec_terrain_stack_cache.md#measured), with the main thread's
   cost). A workgroup of 256 threads a chunk: 128 took 1.5-1.7 times as long and 64 2.2-3.0 times (Enhanced, 16
   chunks a dispatch).
+- **Shaders** (RADV's statistics): the land pixel shaders are those of the shared builder alone (4abcff4c), each
+  variant's instructions, registers, waves and scratch the same. The bake's compute shader takes 8,375 instructions,
+  64 VGPRs, 16 waves, 35,328 bytes of scratch and 8 KiB of LDS.
 - **VRAM**, 2980-3460 MiB with the desktop's (before 2992-3681) in the EC styles; GTT 463-481 MiB (before 464-539,
   one launch's 539): no spill.
 - **Exact.** Of the 32 captures (the four views in the four styles, two launches each), 30 are identical to one of
