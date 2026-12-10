@@ -1094,6 +1094,70 @@ The frame gains where the main thread bounded it. Enhanced at zoom 25 takes 16.1
 thread 11.5-11.6 ms instead of 15.3-15.4) and 17.6 instead of 23.2-23.4 in dev. Classic takes 0.2-0.3 ms less at
 zooms 12 and 25 in release. Zoom 1, and Enhanced at zoom 12, are within the launches' spread. GPU times are unchanged.
 
+#### While the player moves
+
+2026-12-10, release, dev 0540b28b against 63a363a7 (the full sort), with the probe counting the selections and the
+writer of each material modification. Britain, from 1496,1628 (z 10): a walk 36 cells east as a human (body 400) and
+a run back; the cell advanced at every step of every pass (none held longer than 0.57 s walking, 0.38 s running).
+Classic and Enhanced, zooms 1, 12 and 25, orthographic 1900 x 1000, 2 interleaved launches of each build.
+
+- The land chooses among 463, 1,203 and 2,147 lights in Classic at zooms 1, 12 and 25, and among 750, 8,353 and
+  27,025 in Enhanced, KR-like and UOD-Painterly alike (one launch of each, dev build); 485 and 772 at zoom 1 by the
+  route's east end.
+- The body slides between cells, so the player's position, and the selection with it, changes in every frame of a
+  step.
+
+| Land material system, µs a frame (63a363a7 → dev) | zoom 1 | zoom 12 | zoom 25 |
+|---|---|---|---|
+| Classic, idle | 62-63 → 1.1 | 198-202 → 1.1-1.3 | 308-310 → 1.2 |
+| Classic, walking | 68-69 → 16.3-16.5 | 182 → 28.0-28.2 | 332-333 → 52.5-53.0 |
+| Classic, running | 72-73 → 16.8 | 183-184 → 27.5-28.5 | 335 → 52.2-52.8 |
+| Enhanced, idle | 102-105 → 1.0-1.1 | 1,719-1,784 → 1.7-1.8 | 5,190-5,200 → 3.4-3.7 |
+| Enhanced, walking | 124-125 → 21.7-22.8 | 1,437-1,439 → 218-249 | 5,080-5,102 → 672-678 |
+| Enhanced, running | 130-131 → 23.3-24.1 | 1,433-1,462 → 217-237 | 5,084-5,086 → 658-670 |
+
+- Walking, Enhanced at zoom 25 takes 12.3-12.4 ms a frame (median) instead of 15.8-15.9, its main thread 17.0 ms
+  instead of 23.9 (means, with the chunks streaming in); running, 12.3-12.5 instead of 16.0, main thread 17.5-17.7
+  instead of 24.6. Classic at zoom 25 takes 5.47 ms instead of 5.68-5.70 walking, 5.54-5.57 instead of 5.71-5.77
+  running. Zoom 1 is within 0.2 ms, and Classic at zoom 12 within the launches' spread.
+- Enhanced at zoom 12 takes 0.3-1.2 ms longer a frame (median) on dev, idle as well as moving, and as long with no
+  selection at all (below), while its GPU passes take 8.9-9.2 ms in both builds. The lights are not the cause; the
+  scene frame buffer (77b0f5e4) and the land art lookup (0540b28b) are the other commits between the builds. Open.
+- The pushed selection changes 2.0-2.5 times a step in Classic and 2.7-4.3 times in Enhanced, alike in both builds.
+  Each change modifies the land's material (its bind group prepared again, its chunks re-specialized) and, a frame
+  later, the veil's two copies of it.
+
+A scratch copy of dev with switches measured the ways out, one launch each (`mode`: as dev; no selection while the
+player moves, the floor; the selection made from the player's cell, so once a step; the chosen lights pushed in tile
+order rather than by score; both). Walking at zoom 25:
+
+| Mode | land system, µs a frame | land modifications a step | frame median, ms | main thread mean, ms |
+|---|---|---|---|---|
+| Classic, as dev | 52.6 | 2.2 | 5.54 | 7.90 |
+| Classic, no selection | 1.8 | 0 | 5.47 | 7.74 |
+| Classic, from the cell | 3.2 | 0.78 | 5.33 | 7.63 |
+| Classic, in tile order | 54.8 | 0.25 | 5.50 | 7.82 |
+| Classic, both | 3.4 | 0.22 | 5.49 | 7.79 |
+| Enhanced, as dev | 668 | 3.4 | 12.29 | 16.96 |
+| Enhanced, no selection | 3.9 | 0 | 11.62 | 16.79 |
+| Enhanced, from the cell | 37 | 0.94 | 11.75 | 16.71 |
+| Enhanced, in tile order | 680 | 0.31 | 12.09 | 16.83 |
+| Enhanced, both | 39 | 0.28 | 11.82 | 16.81 |
+
+- Running gives the same picture: Enhanced at zoom 25, 12.57 ms as dev, 11.59 with no selection, 11.70-11.77 from
+  the cell. At zooms 1 and 12 the modes scatter by up to 0.3 ms, not in the order of their selection's cost.
+- So the selection while moving costs Enhanced at zoom 25 about 0.7 ms of median frame: the scoring takes 0.66 ms of
+  main thread a frame (27,025 lights, about 25 ns each), and the modifications' share is about 0.2 ms (as dev → in
+  tile order). In Classic both are within the spread. Single launches differ by about 0.1 ms here.
+- In tile order the material changes only when the chosen set does, about ten times less often than its order. The
+  land shader sums the lights, so the order changes only the sum's rounding.
+- From the cell, the scoring runs once a step, but each run still takes Enhanced 0.7 ms at zoom 25. The lights chosen
+  within a step would be the nearest cell's, not the sliding body's.
+
+Not measured, both exact: a spatial index of the lights (per chunk, scoring only those near enough to beat the 16th)
+would bring every zoom's selection near zoom 1's (16-24 µs for 463-772 lights); the static light uniform in a storage
+buffer written in place, as the scene frame is, would leave the material untouched while the player moves.
+
 ### The scene's frame values
 
 A modification of a material re-prepares its bind group and re-specializes everything it draws (0.33-1.00 ms of
@@ -1120,7 +1184,8 @@ frame are those of the land, the art and the ground:
 
 - Enhanced's zoom is bound by its GPU (about 10 ms), so its frame keeps its length.
 - The few modifications left (6-15 in the 999 frames, none in the idle views) come at a few zooms on the way out (in
-  Classic: the art's at 1.85 and 2.87, the land's at 9.0-10.3). Their writers are not the zoom's.
+  Classic: the art's at 1.85 and 2.87, the land's at 9.0-10.3). Their writers are not the zoom's
+  ([what still modifies a material](#what-still-modifies-a-material)).
 - GPU times and the idle views at zooms 1, 12 and 25 are within the launches' spread.
 - RADV compiler statistics:
   - The binding costs the land pixel shaders -33 to +58 instructions (Classic 23,279 → 23,246, Enhanced 23,988 →
@@ -1140,6 +1205,25 @@ style and both cameras. At 10.03 the two paths still differ as they did before:
 - in KR-like's orthographic view, by up to 28 pixels of 1 level, a count that varies between launches.
 
 The harness's quick tier against gpubake-final-q gives 117 identical, 26 within and 0 changed.
+
+### What still modifies a material
+
+2026-12-10, dev 0540b28b, release, Britain (1496,1628, z 10), 1900 x 1000; Classic and Enhanced, both cameras. A
+temporary probe set a bit for each writer that took a land, art or ground material mutably, and logged the bits with
+each frame. In the zoom 1 → 12 → 1 animation (two cycles), every modification is on the first way out, none on the
+way back or in the second cycle, and each follows a change of the data the material binds:
+
+| Zoom | Material | Writer | Why |
+|---|---|---|---|
+| 1.85, 2.87 (Enhanced also 1.87, 3.27) | art | `sys_apply_pending_art_page_atlas_resizes` → `bind_sprite_art_atlases` | an art page atlas grows into a new image |
+| 7.6-8.2, Enhanced only | land | `coverage/cache/runtime.rs` `sync_texture` | the EC stack cache grows its texture |
+| 9.02, 10.16 | land | `sys_update_shared_land_material` (`atlas_changed`) | the tile atlas maps another page of the map (`AtlasParams::page_to_layer`) |
+| a frame after each of the land's | land: the veil and its backdrop | `sys_sync_cave_mouth_veil_material` | they are copies of the land's material |
+
+None writes an unchanged value or takes a material without changing it. A new image needs a new bind group, so the
+atlas and the cache must modify their materials, unless they were made at their largest at the start. The page table
+alone could leave the land's material untouched, in a storage buffer written in place as the scene frame is, together
+with the veil's two copies; that saves two re-specializations of the land a session in this view.
 
 ## Method
 

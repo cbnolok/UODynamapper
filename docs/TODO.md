@@ -146,9 +146,23 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   cache's per-frame chunk choice (6f111f5f) are the candidates.
 - CPU, a zoom's material modifications: since the scene frame buffer (2026-12-10,
   [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#the-scenes-frame-values)), a zoom from 1 to 12 and back
-  still modifies the land or the art materials in 6-15 of its 999 frames. They come at a few zooms on the way out,
-  from writers other than the zoom's; not traced. `SceneUniform.camera_position` (world/common_bindings.wesl) is read
-  by no shader; the art writes it with its other uniforms.
+  still modifies the land or the art materials in 6-15 of its 999 frames, all on the first way out. Traced
+  ([what still modifies a material](agent_notes/gpu_frame_profile.md#what-still-modifies-a-material)): the art atlases
+  and the EC stack cache growing into new images, and the tile atlas's page table as it maps another page, each land
+  one copied a frame later into the cave mouth veil's two materials; none is needless. Open, small: the page table in
+  a storage buffer written in place would spare the land's. `SceneUniform.camera_position`
+  (world/common_bindings.wesl) is read by no shader; the art writes it with its other uniforms.
+- CPU, the land's static lights while the player moves
+  ([measured 2026-12-10](agent_notes/gpu_frame_profile.md#while-the-player-moves)): the body slides between cells, so
+  the selection runs every frame of a step, 16-53 µs a frame in Classic and 22-678 µs in Enhanced (750-27,025 lights
+  at zooms 1-25), and modifies the land's material 2-4 times a step. Only Enhanced at zoom 25 shows in the frame,
+  about 0.7 ms of median. Options, none implemented: push the chosen lights in tile order, so the material changes
+  only with the set (ten times less often, about 0.2 ms; exact but for the sum's rounding); select from the player's
+  cell, once a step (Enhanced at zoom 25 0.67 → 0.04 ms a frame, a 0.7 ms run each step; the lights of the nearest
+  cell); a spatial index scoring only the lights that can beat the 16th (exact, every zoom near zoom 1's 16-24 µs;
+  not measured); the static light uniform in a storage buffer written in place (no modification at all; not
+  measured). Also open: Enhanced at zoom 12 takes 0.3-1.2 ms longer a frame on dev 0540b28b than on 63a363a7, idle
+  and moving, GPU passes equal; not the lights (77b0f5e4 or 0540b28b).
 - CPU: batch the 40,000-50,000 client light sprites at zoom 50, one entity each today (item 6 of the profile, about
   3.8 ms of CPU a frame in Enhanced by day). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to
   large code.
