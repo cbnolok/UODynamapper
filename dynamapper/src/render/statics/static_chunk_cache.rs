@@ -256,6 +256,16 @@ impl StaticChunkRenderCache {
                 <= STATIC_CHUNK_CACHE_HYSTERESIS_TICKS
         });
     }
+
+    /// Drops the chunks out of view past the hysteresis by the last collection's tick, as a collection that rebuilds
+    /// the batches does (`prune_stale`): a view that stays still never rebuilds them, and would keep the chunks it left
+    /// last, a whole view's after a teleport. The chunks in view are marked at every collection, so they stay. Returns
+    /// how many it dropped.
+    pub(super) fn prune_idle(&mut self) -> usize {
+        let cached = self.chunks.len();
+        self.prune_stale(self.current_tick);
+        cached - self.chunks.len()
+    }
 }
 
 pub(super) fn static_atlas_retry_signature(

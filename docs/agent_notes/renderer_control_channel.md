@@ -225,8 +225,10 @@ For draw-order checks of other bodies at chosen cells (`input/dev_control.rs`,
   a standing mobile of `body` on the mount body `mount` (0 for none), facing 0
   (north, UO y - 1) clockwise to 7 (north-west), drawn with the player's art
   source, sharpening and upscale settings. The reply gives its entity bits. It
-  carries no map: it shows on whatever map the player is on, so spawn it after
-  the teleport. A body of 0 or a facing past 7 is refused.
+  stands on the map the player is on, so spawn it after the teleport: it is
+  drawn there only, and despawned once out of view for 60 s
+  (`IDLE_WORLD_DATA_TIMEOUT`, [map_switch.md](map_switch.md)), as on a
+  teleport away. A body of 0 or a facing past 7 is refused.
   Optional `"clip_secs": 0.35` holds it that many seconds into its standing clip
   (0 when left out; negative or infinite is refused). A spawned mobile is held
   (`MobileHeldClip`): its clock never runs, so every capture shows one frame, and

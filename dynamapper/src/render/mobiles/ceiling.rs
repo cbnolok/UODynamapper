@@ -20,6 +20,7 @@ use crate::world::z_view::{ceiling_over, Ceiling, PackageLand, ZViewCells, ZView
     PLAYER_VIEW_HEADROOM, Z_VIEW_REGION_RADIUS};
 use uocf::enhanced::tileart::TaeFlag;
 use super::draw::mobile_depth_cell;
+use super::MobileOnMap;
 
 /// How far around a mobile's cell the map is read first, in cells: its own and the cell (x+1, y+1), the two the
 /// ceiling is found on. A roof found there is followed to its lowest z over the player's region
@@ -74,7 +75,7 @@ pub fn sys_update_mobile_ceilings(
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
     multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>),
     map_planes: Option<Res<MapPlanesRes>>,
-    mut mobiles_q: Query<(&Transform, &mut MobileCeilingCache)>,
+    mut mobiles_q: Query<(&Transform, &mut MobileCeilingCache, Option<&MobileOnMap>)>,
     visible_land: Res<VisibleLandChunkTargets>,
     mut land: Local<PackageLand>,
 ) {
@@ -85,7 +86,11 @@ pub fn sys_update_mobile_ceilings(
     let data_changed = statics_res.is_changed() || tilemeta.is_changed()
         || multis.0.as_ref().is_some_and(|definitions| definitions.is_changed()) || multis.1.is_changed();
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
-    for (transform, mut cache) in &mut mobiles_q {
+    for (transform, mut cache, on_map) in &mut mobiles_q {
+        // A mobile of another map is not drawn: its ceiling is found once back on its map.
+        if !MobileOnMap::on(on_map, map_id) {
+            continue;
+        }
         let (x, y) = mobile_depth_cell(transform.translation.x, transform.translation.z);
         let inputs = MobileCeilingInputs { map_id, x: x as i32, y: y as i32,
             z: scale_bevy_units_to_uo_z(transform.translation.y).round() as i32, show_hidden_multi_parts };

@@ -2,8 +2,10 @@ use bevy::prelude::*;
 use bytemuck::try_cast_slice;
 use color_eyre::eyre;
 use parking_lot::Mutex;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use uocf::classic::statics::{PackedStaticTile, StaticTile};
 use uocf::world_z::{is_world_z, WORLD_Z_MAX, WORLD_Z_MIN};
 use udd_assets::map_metadata::read_statics_package_metadata;
@@ -14,9 +16,26 @@ use crate::content::land_routes::{AreaRoutes, MapRouteAreas};
 
 const PACKAGE_CHUNK_BLOCK_DIM: u32 = 4;
 const PACKAGE_CHUNK_TILE_DIM: u8 = 32;
+/// The blocks of a package chunk.
+const PACKAGE_CHUNK_BLOCKS: usize = (PACKAGE_CHUNK_BLOCK_DIM * PACKAGE_CHUNK_BLOCK_DIM) as usize;
 
 #[derive(Resource)]
 pub struct StaticsStoreRes(pub Vec<Option<Mutex<LazyStaticsStore>>>);
+
+/// The statics of a package chunk read into a store, block after block.
+struct LoadedStaticsChunk {
+    tiles: Box<[PackedStaticTile]>,
+    /// Where the statics of each block start in `tiles`, by block slot (`block_slot`), and where the last block's end.
+    block_starts: [u32; PACKAGE_CHUNK_BLOCKS + 1],
+    /// When a block of the chunk was last read, or the chunk touched (`LazyStaticsStore::touch_blocks`).
+    last_accessed: Instant,
+}
+
+impl LoadedStaticsChunk {
+    fn block(&self, slot: usize) -> &[PackedStaticTile] {
+        &self.tiles[self.block_starts[slot] as usize..self.block_starts[slot + 1] as usize]
+    }
+}
 
 pub struct LazyStaticsStore {
     package: Arc<UddpReader>,
@@ -24,8 +43,11 @@ pub struct LazyStaticsStore {
     block_width: u32,
     block_height: u32,
     package_chunk_height: u32,
-    loaded_package_chunks: Vec<bool>,
-    cached_blocks: Vec<Option<Box<[PackedStaticTile]>>>,
+    /// The package chunks read, by package chunk index (`package_chunk_index`), until idle long enough (`evict_idle`):
+    /// a pointer each, so a map not visited costs little.
+    chunks: Vec<Option<Box<LoadedStaticsChunk>>>,
+    /// How many of `chunks` are read.
+    loaded_chunks: usize,
     /// The item each static graphic draws (the route file's `item` routes) inside the route profile's areas and
     /// outside them, applied as a chunk loads by each static's position; `None` draws every graphic as it is.
     item_routes: Option<Arc<AreaRoutes<Vec<u16>>>>,
@@ -44,7 +66,6 @@ impl LazyStaticsStore {
         let block_height = height / 8;
         let package_chunk_width = block_width.div_ceil(PACKAGE_CHUNK_BLOCK_DIM);
         let package_chunk_height = block_height.div_ceil(PACKAGE_CHUNK_BLOCK_DIM);
-        let num_blocks = (block_width * block_height) as usize;
         let num_package_chunks = (package_chunk_width * package_chunk_height) as usize;
         let metadata = read_statics_package_metadata(&package).map_err(|error| eyre::eyre!("{error}"))?;
         eyre::ensure!(
@@ -57,16 +78,14 @@ impl LazyStaticsStore {
             "statics package has {} chunks, map {map_id} needs {num_package_chunks}",
             metadata.chunk_count
         );
-        let cached_blocks = std::iter::repeat_with(|| None).take(num_blocks).collect();
-
         Ok(Self {
             package,
             map_id,
             block_width,
             block_height,
             package_chunk_height,
-            loaded_package_chunks: vec![false; num_package_chunks],
-            cached_blocks,
+            chunks: std::iter::repeat_with(|| None).take(num_package_chunks).collect(),
+            loaded_chunks: 0,
             item_routes: None,
             item_route_areas: MapRouteAreas::default(),
             item_routes_revision: 0,
@@ -82,8 +101,8 @@ impl LazyStaticsStore {
         self.item_route_areas = item_routes.as_ref().map(|routes| routes.areas.on_map(self.map_id)).unwrap_or_default();
         self.item_routes = item_routes;
         self.item_routes_revision += 1;
-        self.loaded_package_chunks.fill(false);
-        self.cached_blocks.fill(None);
+        self.chunks.fill_with(|| None);
+        self.loaded_chunks = 0;
     }
 
     /// A store of the same package read through the same item routes, with no block read yet: a reader on another
@@ -95,8 +114,8 @@ impl LazyStaticsStore {
             block_width: self.block_width,
             block_height: self.block_height,
             package_chunk_height: self.package_chunk_height,
-            loaded_package_chunks: vec![false; self.loaded_package_chunks.len()],
-            cached_blocks: std::iter::repeat_with(|| None).take(self.cached_blocks.len()).collect(),
+            chunks: std::iter::repeat_with(|| None).take(self.chunks.len()).collect(),
+            loaded_chunks: 0,
             item_routes: self.item_routes.clone(),
             item_route_areas: self.item_route_areas.clone(),
             item_routes_revision: self.item_routes_revision,
@@ -112,40 +131,74 @@ impl LazyStaticsStore {
         self.package.clone()
     }
 
-    fn block_index(&self, block_x: u32, block_y: u32) -> Option<usize> {
-        if block_x >= self.block_width || block_y >= self.block_height {
-            return None;
-        }
-
-        Some((block_x * self.block_height + block_y) as usize)
-    }
-
     fn package_chunk_index(&self, block_x: u32, block_y: u32) -> u32 {
         (block_x / PACKAGE_CHUNK_BLOCK_DIM) * self.package_chunk_height
             + (block_y / PACKAGE_CHUNK_BLOCK_DIM)
     }
 
     pub fn block_tiles(&mut self, block_x: u32, block_y: u32) -> eyre::Result<&[PackedStaticTile]> {
-        let Some(block_index) = self.block_index(block_x, block_y) else {
+        if block_x >= self.block_width || block_y >= self.block_height {
             return Ok(&[]);
-        };
-
-        if self.cached_blocks[block_index].is_none() {
-            let package_chunk_index = self.package_chunk_index(block_x, block_y) as usize;
-            if !self.loaded_package_chunks[package_chunk_index] {
-                self.load_package_chunk(block_x, block_y)?;
-            }
         }
+        let chunk_index = self.package_chunk_index(block_x, block_y) as usize;
+        if self.chunks[chunk_index].is_none() {
+            self.chunks[chunk_index] = Some(Box::new(self.load_package_chunk(block_x, block_y)?));
+            self.loaded_chunks += 1;
+        }
+        let chunk = self.chunks[chunk_index].as_deref_mut().expect("the chunk read above");
+        chunk.last_accessed = Instant::now();
+        Ok(chunk.block(block_slot(block_x % PACKAGE_CHUNK_BLOCK_DIM, block_y % PACKAGE_CHUNK_BLOCK_DIM)))
+    }
 
-        match self.cached_blocks[block_index].as_deref() {
-            Some(tiles) => Ok(tiles),
-            None => Ok(&[]),
+    /// Marks as read now the package chunks read that hold blocks of `blocks_x` x `blocks_y` (block units, which may
+    /// reach past the map's edges): the view's, which `evict_idle` then keeps however long ago they were read.
+    pub fn touch_blocks(&mut self, blocks_x: RangeInclusive<i32>, blocks_y: RangeInclusive<i32>) {
+        if self.loaded_chunks == 0 {
+            return;
+        }
+        // The package chunks of the blocks within the map.
+        let chunks_of = |blocks: RangeInclusive<i32>, map_blocks: u32| {
+            let first = (*blocks.start()).max(0);
+            let last = (*blocks.end()).min(map_blocks as i32 - 1);
+            (first <= last).then(|| first as u32 / PACKAGE_CHUNK_BLOCK_DIM..=last as u32 / PACKAGE_CHUNK_BLOCK_DIM)
+        };
+        let (Some(chunks_x), Some(chunks_y)) =
+            (chunks_of(blocks_x, self.block_width), chunks_of(blocks_y, self.block_height)) else { return };
+        let now = Instant::now();
+        for chunk_x in chunks_x {
+            for chunk_y in chunks_y.clone() {
+                let index = (chunk_x * self.package_chunk_height + chunk_y) as usize;
+                if let Some(chunk) = self.chunks[index].as_deref_mut() {
+                    chunk.last_accessed = now;
+                }
+            }
         }
     }
 
-    fn load_package_chunk(&mut self, block_x: u32, block_y: u32) -> eyre::Result<()> {
-        let chunk_origin_x = (block_x / PACKAGE_CHUNK_BLOCK_DIM) * PACKAGE_CHUNK_BLOCK_DIM;
-        let chunk_origin_y = (block_y / PACKAGE_CHUNK_BLOCK_DIM) * PACKAGE_CHUNK_BLOCK_DIM;
+    /// Drops the package chunks no block of which was read, nor touched, for longer than `timeout`; they are read
+    /// again when next asked for. Returns how many it dropped.
+    pub fn evict_idle(&mut self, timeout: Duration) -> usize {
+        if self.loaded_chunks == 0 {
+            return 0;
+        }
+        let now = Instant::now();
+        let mut evicted = 0;
+        for slot in &mut self.chunks {
+            if slot.as_ref().is_some_and(|chunk| now.duration_since(chunk.last_accessed) > timeout) {
+                *slot = None;
+                evicted += 1;
+            }
+        }
+        self.loaded_chunks -= evicted;
+        evicted
+    }
+
+    /// How many package chunks the store holds.
+    pub fn loaded_chunks(&self) -> usize {
+        self.loaded_chunks
+    }
+
+    fn load_package_chunk(&self, block_x: u32, block_y: u32) -> eyre::Result<LoadedStaticsChunk> {
         // The chunk's first tile, which the statics' offsets count from.
         let chunk_tile_x = (block_x / PACKAGE_CHUNK_BLOCK_DIM) * u32::from(PACKAGE_CHUNK_TILE_DIM);
         let chunk_tile_y = (block_y / PACKAGE_CHUNK_BLOCK_DIM) * u32::from(PACKAGE_CHUNK_TILE_DIM);
@@ -158,9 +211,7 @@ impl LazyStaticsStore {
         let static_tiles: &[StaticTile] = try_cast_slice(&raw_bytes)
             .map_err(|_| eyre::eyre!("invalid statics chunk size {}", raw_bytes.len()))?;
 
-        let mut per_block_tiles = (0..(PACKAGE_CHUNK_BLOCK_DIM * PACKAGE_CHUNK_BLOCK_DIM))
-            .map(|_| Vec::new())
-            .collect::<Vec<Vec<PackedStaticTile>>>();
+        let mut per_block_tiles: [Vec<PackedStaticTile>; PACKAGE_CHUNK_BLOCKS] = Default::default();
 
         for tile in statics_within_world_z(package_chunk_index, static_tiles.iter().copied()) {
             if tile.x_offset >= PACKAGE_CHUNK_TILE_DIM || tile.y_offset >= PACKAGE_CHUNK_TILE_DIM {
@@ -171,33 +222,25 @@ impl LazyStaticsStore {
                 ));
             }
 
-            let local_block_x = (tile.x_offset / 8) as u32;
-            let local_block_y = (tile.y_offset / 8) as u32;
-            let block_slot = (local_block_x * PACKAGE_CHUNK_BLOCK_DIM + local_block_y) as usize;
+            let slot = block_slot(u32::from(tile.x_offset / 8), u32::from(tile.y_offset / 8));
             let graphic = route_static_graphic(self.item_routes.as_deref(), &self.item_route_areas, tile.graphic,
                 chunk_tile_x + u32::from(tile.x_offset), chunk_tile_y + u32::from(tile.y_offset));
-            per_block_tiles[block_slot].push(PackedStaticTile::new(graphic, tile.x_offset, tile.y_offset, tile.z, tile.hue));
+            per_block_tiles[slot].push(PackedStaticTile::new(graphic, tile.x_offset, tile.y_offset, tile.z, tile.hue));
         }
 
-        for local_block_x in 0..PACKAGE_CHUNK_BLOCK_DIM {
-            for local_block_y in 0..PACKAGE_CHUNK_BLOCK_DIM {
-                let native_block_x = chunk_origin_x + local_block_x;
-                let native_block_y = chunk_origin_y + local_block_y;
-                if native_block_x >= self.block_width || native_block_y >= self.block_height {
-                    continue;
-                }
-                let block_slot = (local_block_x * PACKAGE_CHUNK_BLOCK_DIM + local_block_y) as usize;
-                let native_block_index = self
-                    .block_index(native_block_x, native_block_y)
-                    .expect("validated native block index");
-                self.cached_blocks[native_block_index] =
-                    Some(std::mem::take(&mut per_block_tiles[block_slot]).into_boxed_slice());
-            }
+        let mut tiles = Vec::with_capacity(per_block_tiles.iter().map(Vec::len).sum());
+        let mut block_starts = [0; PACKAGE_CHUNK_BLOCKS + 1];
+        for (slot, block) in per_block_tiles.iter().enumerate() {
+            tiles.extend_from_slice(block);
+            block_starts[slot + 1] = tiles.len() as u32;
         }
-
-        self.loaded_package_chunks[package_chunk_index as usize] = true;
-        Ok(())
+        Ok(LoadedStaticsChunk { tiles: tiles.into_boxed_slice(), block_starts, last_accessed: Instant::now() })
     }
+}
+
+/// The slot in its package chunk of the block (`local_x`, `local_y`) of the chunk.
+fn block_slot(local_x: u32, local_y: u32) -> usize {
+    (local_x * PACKAGE_CHUNK_BLOCK_DIM + local_y) as usize
 }
 
 /// The statics of the package chunk `chunk_index`, unrouted, with offsets from the chunk's first cell. The map
@@ -244,6 +287,67 @@ mod tests {
     fn routes_of(text: &str, profile: &str) -> AreaRoutes<Vec<u16>> {
         crate::content::land_routes::LandRoutesFile::decode("LandRoutes.kdl", text)
             .unwrap_or_else(|error| panic!("{error:#}")).item_routes_by_area(Some(profile)).unwrap()
+    }
+
+    /// A store of `side` x `side` package chunks, each with a static on every block (its first cell) whose graphic is
+    /// the chunk's index.
+    fn store_of_chunks(side: u32) -> LazyStaticsStore {
+        use udd_container::{AddFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder};
+        let mut builder = UddpBuilder::new(LookupMode::DenseId);
+        let block_cells = PACKAGE_CHUNK_TILE_DIM / PACKAGE_CHUNK_BLOCK_DIM as u8;
+        for chunk in 0..side * side {
+            let tiles = (0..PACKAGE_CHUNK_BLOCK_DIM as u8).flat_map(|x| (0..PACKAGE_CHUNK_BLOCK_DIM as u8).map(move |y|
+                StaticTile { graphic: chunk as u16, x_offset: x * block_cells, y_offset: y * block_cells, z: 0,
+                    hue: 0 }))
+                .collect::<Vec<_>>();
+            builder.add_file(AddFileRequest {
+                data_type: DataType::Static as u8, compression: CompressionFlag::None, width: 0, height: 0,
+                virtual_path: None, path_hash64: None, id: None, data: bytemuck::cast_slice(&tiles),
+            }).unwrap();
+        }
+        LazyStaticsStore {
+            package: Arc::new(UddpReader::open(builder.build().unwrap()).unwrap()), map_id: 0,
+            block_width: side * PACKAGE_CHUNK_BLOCK_DIM, block_height: side * PACKAGE_CHUNK_BLOCK_DIM,
+            package_chunk_height: side, chunks: std::iter::repeat_with(|| None).take((side * side) as usize).collect(),
+            loaded_chunks: 0, item_routes: None, item_route_areas: MapRouteAreas::default(), item_routes_revision: 0,
+        }
+    }
+
+    fn graphics(store: &mut LazyStaticsStore, block_x: u32, block_y: u32) -> Vec<u16> {
+        store.block_tiles(block_x, block_y).unwrap().iter().map(|tile| tile.graphic).collect()
+    }
+
+    /// The package chunks idle past the timeout are dropped, but those touched as the view's, and read again when
+    /// asked for; a touch past the map's edges reaches the chunks within it.
+    #[test]
+    fn idle_statics_chunks_are_dropped_and_read_again() {
+        // How far the chunks are aged: the test never takes half of it between a touch and the eviction.
+        const AGE: Duration = Duration::from_secs(120);
+        let mut store = store_of_chunks(2);
+        let last_block = 2 * PACKAGE_CHUNK_BLOCK_DIM - 1;
+        assert_eq!((graphics(&mut store, 0, 0), graphics(&mut store, last_block, 1)), (vec![0], vec![2]));
+        assert_eq!(graphics(&mut store, 1, last_block), vec![1]);
+        assert_eq!(store.block_tiles(last_block + 1, 0).unwrap().len(), 0, "past the map's edge");
+        assert_eq!((store.evict_idle(AGE), store.loaded_chunks()), (0, 3));
+
+        let age = |store: &mut LazyStaticsStore| store.chunks.iter_mut().flatten()
+            .for_each(|chunk| chunk.last_accessed -= AGE);
+        age(&mut store);
+        // The view: the first chunk's blocks and a ring past the map's west and north edges.
+        store.touch_blocks(-1..=1, -1..=1);
+        // Wholly past the map's edges: nothing.
+        store.touch_blocks(-3..=-1, 0..=1);
+        store.touch_blocks(0..=1, last_block as i32 + 1..=last_block as i32 + 3);
+        assert_eq!((store.evict_idle(AGE / 2), store.loaded_chunks()), (2, 1));
+        assert!(store.chunks[0].is_some() && store.chunks.iter().skip(1).all(Option::is_none));
+        assert_eq!(graphics(&mut store, last_block, 1), vec![2]);
+        assert_eq!(store.loaded_chunks(), 2);
+
+        // A touch reaching past the map's east edge touches the chunk within it.
+        age(&mut store);
+        store.touch_blocks(last_block as i32..=last_block as i32 + 1, 0..=0);
+        assert_eq!((store.evict_idle(AGE / 2), store.loaded_chunks()), (1, 1));
+        assert!(store.chunks[2].is_some());
     }
 
     /// A static whose z lies outside the world's range is left out of its chunk, the others kept in their order.

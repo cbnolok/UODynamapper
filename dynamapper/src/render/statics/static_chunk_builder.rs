@@ -4,17 +4,22 @@
 //! once built; a chunk whose settings or land changed draws as it was until built again.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use parking_lot::Mutex;
 use crate::app::background::{background_pool, Lane, Priority};
+use crate::console_logger::{self, LogAbout, LogSev};
 use crate::content::{TexArtCcPackageRes, TexArtEcPackageRes, TexAuxEcPackageRes, TexLandEcPackageRes, TileMetaPackageRes};
 use crate::render::assets::art::ArtPageGeometry;
 use crate::render::assets::tile_atlas::{LandSnapshot, TileAtlas};
+use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::render::terrain::coverage::{EcTerrainBases, EcTerrainParams};
 use crate::world::caves::{CaveMap, PlayerCave};
 use crate::world::multis::{MultiPart, PlacedMulti};
-use crate::world::statics::LazyStaticsStore;
+use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
+use crate::world::IDLE_WORLD_DATA_TIMEOUT;
 use crate::world::z_view::PackageLand;
 use super::static_batches::StaticChunkBatchKey;
 use super::static_chunk_cache::{CachedStaticChunk, StaticChunkRenderCache};
@@ -98,6 +103,55 @@ impl StaticChunkWorker {
             &mut self.surface_resolution_cache);
         StaticChunkBuilt { key, generation, land_revision, chunk }
     }
+
+    /// Drops the package chunks its stores hold idle past `timeout`, but those of the blocks in view (`view`, on the
+    /// map `map_id`), which a build may read again; returns how many it dropped.
+    fn evict_idle(&mut self, map_id: u32, view: &[BlockRanges], timeout: Duration) -> usize {
+        if let Some(store) = self.stores.get_mut(&map_id) {
+            for (blocks_x, blocks_y) in view {
+                store.touch_blocks(blocks_x.clone(), blocks_y.clone());
+            }
+        }
+        self.stores.values_mut().map(|store| store.evict_idle(timeout)).sum()
+    }
+}
+
+/// Map blocks, as x and y ranges in block units (`VisibleLandChunkTargets::read_blocks`).
+pub(super) type BlockRanges = (RangeInclusive<i32>, RangeInclusive<i32>);
+
+/// Drops the statics idle past `IDLE_WORLD_DATA_TIMEOUT` on every map, but those in view, as the map blocks are: the
+/// package chunks the world's stores (`StaticsStoreRes`) and the builds' stores read, and the chunks built that the
+/// view left (`StaticChunkRenderCache::prune_idle`). The view's statics are marked read first, as a still view may not
+/// read them for longer than the timeout; the others are read again when wanted, the same as before.
+pub(super) fn sys_evict_idle_statics(
+    statics_res: Res<StaticsStoreRes>,
+    scene_state: Res<SceneStateData>,
+    visible_land: Res<VisibleLandChunkTargets>,
+    mut builder: ResMut<StaticChunkBuilder>,
+    mut cache: ResMut<StaticChunkRenderCache>,
+) {
+    let started = Instant::now();
+    let map_id = scene_state.map_id;
+    let view = visible_land.read_blocks(map_id);
+    let mut evicted = 0;
+    // Locked, not taken mutably: a change of the resource tells its readers that the statics changed.
+    for (store_map, store) in statics_res.0.iter().enumerate() {
+        let Some(store) = store else { continue };
+        let mut store = store.lock();
+        if store_map as u32 == map_id {
+            for (blocks_x, blocks_y) in &view {
+                store.touch_blocks(blocks_x.clone(), blocks_y.clone());
+            }
+        }
+        evicted += store.evict_idle(IDLE_WORLD_DATA_TIMEOUT);
+    }
+    let pruned = cache.prune_idle();
+    if evicted + pruned > 0 {
+        console_logger::one(LogSev::Info, LogAbout::Performance, &format!(
+            "Evicted {evicted} idle statics chunks from the statics stores and {pruned} static chunks out of view from \
+            the render cache in {} µs.", started.elapsed().as_micros()));
+    }
+    builder.evict_idle(map_id, view, IDLE_WORLD_DATA_TIMEOUT);
 }
 
 /// A build's chunk, or the panic it ended in, which `receive` raises on the main thread.
@@ -211,6 +265,25 @@ impl StaticChunkBuilder {
                 #[cfg(test)]
                 StaticChunkRunner::Inline { worker, built } => built.push(worker.get_mut().build(job)),
             }
+        }
+    }
+
+    /// Drops the package chunks the builds' stores hold idle past `timeout`, but those in view (`view`, on the map
+    /// `map_id`): on the lane when it has no build to run, logging how many and how long it took.
+    pub(super) fn evict_idle(&mut self, map_id: u32, view: Vec<BlockRanges>, timeout: Duration) {
+        let evict = move |worker: &mut StaticChunkWorker| {
+            let started = Instant::now();
+            let evicted = worker.evict_idle(map_id, &view, timeout);
+            if evicted > 0 {
+                console_logger::one(LogSev::Info, LogAbout::Performance, &format!(
+                    "Evicted {evicted} idle statics chunks from the static chunk builds' stores in {} µs.",
+                    started.elapsed().as_micros()));
+            }
+        };
+        match &mut self.runner {
+            StaticChunkRunner::Lane { lane, .. } => lane.submit(background_pool(), Priority::Idle, evict),
+            #[cfg(test)]
+            StaticChunkRunner::Inline { worker, .. } => evict(worker.get_mut()),
         }
     }
 

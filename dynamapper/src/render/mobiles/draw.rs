@@ -31,7 +31,7 @@ use super::rife_in_betweens::MobileInBetweens;
 use super::sharpening::{MobileFrameFilter, MobileSharpening};
 use super::upscales::{atlas_pages_wanted, upscale_key, MobileUpscale, MobileUpscaleGate, MobileUpscaleSwitches,
     MobileUpscales, UpscalePriority, UpscaleSwitch};
-use super::MobileClipChoice;
+use super::{MobileClipChoice, MobileOnMap};
 use super::pace::MobileCycleClock;
 use super::ceiling::MobileCeilingCache;
 use super::ground::{MobileGroundCache, MobileGroundHeader};
@@ -286,7 +286,7 @@ pub fn sys_draw_mobiles(
     mut commands: Commands,
     time: Res<Time>,
     mut mobiles_q: Query<(&Transform, &MobileMotion, &MobileAppearance, &MobileClipChoice, &mut MobileCycleClock,
-        &mut MobileShownLayers, &MobileCeilingCache, &MobileGroundCache, Has<MobileHeldClip>)>,
+        &mut MobileShownLayers, &MobileCeilingCache, &MobileGroundCache, Has<MobileHeldClip>, Option<&MobileOnMap>)>,
     draw_assets: Option<ResMut<MobileDrawAssets>>,
     atlas: Option<ResMut<MobileFrameAtlas<AtlasEntry>>>,
     mut clips: ResMut<MobileClips>,
@@ -321,7 +321,12 @@ pub fn sys_draw_mobiles(
     let mut instances = Vec::with_capacity(MAX_MOBILE_INSTANCES as usize);
     let mut ground_words = Vec::new();
     let (mut mobiles, mut waiting_layers) = (0, 0);
-    for (transform, motion, appearance, choice, mut clock, mut shown, ceiling, ground, held) in mobiles_q.iter_mut() {
+    for (transform, motion, appearance, choice, mut clock, mut shown, ceiling, ground, held, on_map)
+        in mobiles_q.iter_mut() {
+        // A mobile of another map is not drawn, nor counted.
+        if !MobileOnMap::on(on_map, scene_state.map_id) {
+            continue;
+        }
         mobiles += 1;
         let (Some(source), Some(actions)) = (choice.source, choice.actions) else { continue };
         let mut frames = Vec::with_capacity(2);

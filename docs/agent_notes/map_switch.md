@@ -14,9 +14,10 @@ The per-map state, audited on 2026-12-10, and how it follows a change of map
 every land chunk at once and spawns the new map's, then sets `SceneStateData::map_id`):
 
 - **Map blocks** (`MapPlane`, one per map): each map keeps its own. The idle eviction (`sys_evict_idle_land_cache`,
-  every 5 s, blocks unread for `IDLE_MAP_BLOCK_TIMEOUT`, 60 s) runs on every plane; it ran on the active map alone,
-  so a map left behind kept its blocks for the session. A plane whose blocks all idle out frees its arena
-  (`evict_idle_blocks`), which otherwise keeps the most blocks it ever held.
+  every `IDLE_WORLD_DATA_CHECK_INTERVAL`, 5 s, blocks unread for `IDLE_WORLD_DATA_TIMEOUT`, 60 s, both in `world.rs`)
+  runs on every plane; it ran on the active map alone, so a map left behind kept its blocks for the session. A plane
+  whose blocks all idle out frees its arena and its block tables (`evict_idle_blocks`); the tables are allocated by
+  the first block loaded, so a map not visited holds none.
 - **Background block loads** (`render/terrain/chunk_loader.rs`): a request and its results name their map, and
   `draw_mesh.rs` inserts each result into that map's plane. They went into the current map's plane: a teleport to
   another map while a load was in flight put the old map's blocks at the same block coordinates of the new map, which
@@ -27,29 +28,48 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
   so their cells were packed as no-draw (the background showed through, black at night) until the chunk was written
   again by a zoom or a land source change. It showed where the two views overlapped by index: Zento reached from
   Ilshenar, 82 to 109 pixels of holes at zoom 12, and from Malas, not from Felucca. The bitset is now cleared whole.
-- **Statics** (`LazyStaticsStore`, one per map): never evicted, as before; a map's store holds the package chunks
-  read so far, at most the map's statics (decompressed, about the client's statics MUL size: 20 MB for maps 0 and 1,
-  1 to 3 MB for the others). Repeated switches do not grow it past the places visited.
+- **Statics** (`LazyStaticsStore`, one per map, and the forks the static chunk builds keep per map): a store holds
+  the package chunks read (4 x 4 blocks each, the statics decompressed), by a pointer per package chunk; it held a
+  16-byte slot per block before, 7 MB for map 0 and about 25 MB over maps 0 to 5 and the builds' fork of map 1, held
+  even on maps never visited. Since 2026-12-10 the package chunks unread for `IDLE_WORLD_DATA_TIMEOUT` are dropped,
+  on every map and in the forks (`sys_evict_idle_statics`, every `IDLE_WORLD_DATA_CHECK_INTERVAL`), but those of the
+  blocks in view, which it marks read first (`LazyStaticsStore::touch_blocks`); a chunk dropped is read again from
+  the package when wanted. The eviction takes the stores' resource without marking it changed, as the lights, the
+  caves and the mobiles' ground rescan on a change.
 - **Tile metadata atlas** (`TileAtlas::begin_map`): forgets its block writes and clears or unmaps the cells past the
   new map's edge ([tile_metadata_atlas.md](tile_metadata_atlas.md)).
 - **EC terrain bases and stack cache** (`EcTerrainBases::begin_map`): drop their entries on a change of map; the
   bases texture is sized for the largest open map (`land.rs`), so every open map fits it.
-- **Static chunk cache** (`StaticChunkRenderCache`): keyed by map; the old map's chunks are pruned after
-  `STATIC_CHUNK_CACHE_HYSTERESIS_TICKS`.
+- **Static chunk cache** (`StaticChunkRenderCache`): keyed by map; the chunks out of view are pruned after
+  `STATIC_CHUNK_CACHE_HYSTERESIS_TICKS` by the collections that rebuild the batches. A view that stays still rebuilds
+  none and kept the chunks it left last (after a teleport, the whole view left) until the next move; the idle
+  eviction now prunes them by the same rule (`prune_idle`).
 - **Static lights, client light sprites, light cover**: their scan keys hold the map, so a switch rescans.
 - **Caves**: the map's caves are found per map (`CavesRes::found`), the player's cave finder is rebuilt for the new
   map, and a scan in flight for the old map finishes before the new map's starts.
 - **Z view, mobiles' ground and ceiling**: their inputs hold the map; `z_view::PackageLand` reopens on another map.
 - **Picking and the terrain cursor**: filter the land chunks by the player's map.
 - **Multis** (`PlacedMultisRes`): placed per map (`anchored_in(map_id, ..)`), read by the statics collection and the
-  light cover with the chunk's map.
+  light cover with the chunk's map. None are placed yet (the resource has no source), so the idle eviction has none
+  to drop; the definitions are by multi id, not by place.
 - **Export readiness** (`export/readiness.rs`): counts only the land chunks and the static art of the job's facet,
   which is also its startup map (`export/job.rs`).
 - **Land ids in use** (`land.rs` `used_land_ids`): read once at startup over every open map, so the secondary
-  EC-layout pages and the rerouting summary count every map's land.
+  EC-layout pages and the rerouting summary count every map's land. The scan maps in every map package whole; it
+  releases those pages after (`UddpReader::release_mapped_pages`, `madvise(MADV_DONTNEED)` on the read-only shared
+  mapping), so they no longer stay in the process's resident memory for the session.
 - **Session position** (`settings.rs`): `last_p`, its map included, is saved on change, and the next launch starts
   on that map.
-- **Test mobiles** (`spawn_mobile`): not tied to a map by design; they show on the map the player is on.
+- **Mobiles**: the player's has no map and goes where the player goes. The others (so far the test mobiles,
+  `spawn_mobile`) stand on the map the player was on when spawned (`MobileOnMap`): drawn there only, their ground and
+  ceiling read there only, and despawned once out of view for `IDLE_WORLD_DATA_TIMEOUT`, on every map
+  (`sys_despawn_mobiles_out_of_view`; in view, the mobile's cell lies in a land chunk in view on its map). There are
+  no dynamic items yet.
+- **Lights**: the static lights are collected from the static chunks in view and the client light sprites keep only
+  the view's blocks, so both are bounded by the view; the light materials are keyed by light, not by place.
+- **Caves** (`CavesRes::found`): a map's caves are found by a scan of the whole map, once, and kept for the session
+  as the blocks holding cave cells; finding them again would cost that scan on every return, so they are left as
+  they are.
 
 ## Measurements
 
@@ -57,16 +77,21 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
 
 **Startup**, three launches each, Enhanced at the Minoc mine on map 1, zoom 1 (before: the startup map alone):
 
-| | before | every map open |
-|---|---|---|
-| ready (first settled frame) | 4.08 / 4.13 / 4.21 s | 4.18 / 4.29 / 4.31 s |
-| VmRSS once ready | 844-860 MiB | 891-896 MiB |
-| of it anonymous / file-backed | 607-622 / 237 MiB | 627-632 / 263-264 MiB |
-| land ids in use, read at startup | 1,539 ids in 37-38 ms | 1,841 ids in 100-101 ms |
+| | before | every map open | and lean tables |
+|---|---|---|---|
+| ready (first settled frame) | 4.08 / 4.13 / 4.21 s | 4.18 / 4.29 / 4.31 s | 4.30 / 4.30 / 4.30 s |
+| VmRSS once ready | 844-860 MiB | 891-896 MiB | 822-840 MiB |
+| of it anonymous / file-backed | 607-622 / 237 MiB | 627-632 / 263-264 MiB | 595-613 / 226 MiB |
+| map packages resident | 15.1 MiB | 39.5 MiB | 0.6 MiB |
+| land ids in use, read at startup | 1,539 ids in 37-38 ms | 1,841 ids in 100-101 ms | 1,841 ids in 102-103 ms |
 
-Opening a plane reads its packages' headers; the cost is the land-id scan, which reads every open map's package
-(about 60 ms more, the pages it touches staying file-backed: about 27 MiB), and the other planes' block indexes and
-statics stores (about 20 MiB anonymous). Nothing was expensive enough to defer.
+Opening a plane reads its packages' headers; the cost was the land-id scan, which reads every open map's package
+(about 60 ms more, the pages it touched staying file-backed: 25 MiB more), and the other planes' block tables and
+statics stores (about 14 MiB anonymous: a statics slot of 16 bytes and a land index of 4 bytes per block, 9 MiB for
+each of maps 0 and 1). Since 2026-12-10 (the third column, measured again with the first two on the same day: 846-859
+and 887-899 MiB) the scan gives back the pages it read, a plane allocates its block tables with its first block, and a
+statics store holds a pointer per package chunk (8 bytes per 16 blocks, `world/statics.rs`): the startup takes less
+than with the startup map alone. The scan still takes 100 ms.
 
 **Switches**, one launch per style and zoom over Felucca's Minoc mine, Malas's Luna, Ilshenar, Zento, Ter Mur's Royal
 City, Felucca again and Trammel's Minoc mine, at night with the player's floor only (caves and roofs). The time is
@@ -102,6 +127,29 @@ land drawn in Felucca, did not show: its loads had finished before the second te
 **Memory**, Classic at zoom 12, the route three times over (21 switches): VmRSS 1,229 MiB at the start, 1,501 at most
 in the first round, 1,436-1,483 in the second and third; 75 s after the last switch the idle eviction had freed every
 other map's blocks (10,660 to 16,900 blocks a map). The allocator keeps the freed pages, so RSS stays at 1,481 MiB.
+
+**Idle eviction** (2026-12-10, release, 1280 x 800): Classic at night at the Minoc mine on map 1 with three test
+mobiles, two in view and one at Britain; still for 68 s, then 72 s at Malas's Luna, then back, at zooms 1 and 12.
+
+- Still, nothing in view goes: the captures before and after are identical, the two mobiles in view stay, and the one
+  at Britain is despawned 60-65 s after it was spawned.
+- 60-65 s after the teleport the Minoc view's data goes: at zoom 12 16,770 map blocks, 905 package chunks of statics
+  from the world's store and 935 from the builds' (zoom 1: 780, 41 and 54). The render cache drops the static chunks
+  the view left (64 at zoom 12, 42 at zoom 1) within 5 s of the teleport; it kept them before until the next move.
+- Back at Minoc the test mobiles are gone, and every style matches a fresh launch there: identical at zoom 1, within
+  the tolerance at zoom 12 (2-9 pixels; two fresh launches differ by 8-19).
+- An eviction takes 32-339 µs on the main thread (the statics stores 32-271, the render cache's prune 139-339) and
+  33-428 µs on the builds' lane, at `Priority::Idle`; no frame of the runs is longer than the still view's (17-22 ms),
+  the eviction's included.
+- RSS does not fall: the freed blocks and chunks go back to the allocator, which keeps their pages. `smaps_rollup`'s
+  Anonymous stays at 934.9 MiB from 5 s after the teleport to the return at zoom 12, with no LazyFree, and stays as
+  flat with `MIMALLOC_PURGE_DELAY=0`. At zoom 12 the anonymous memory is 15 MiB less than on 0540b28b at Minoc and
+  25 MiB less at Luna (one launch each; two launches of 0540b28b differ by 68 MiB).
+
+A walk on Trammel's open ground (2111, 790, zoom 1; `walk_check.py` east, north, west and south) stalls nowhere and has
+no static chunk build pending at any 1 s poll, its worst frame 20 ms. Meanwhile the eviction drops the blocks the walk
+left (104-224 at a time) and 7-8 package chunks of the builds' store, and 68 s still after the walk the view is
+identical. The harness's quick tier against `gpubake-final-q`: 116 identical, 27 within, 0 changed.
 
 **Session position.** A launch from the run that ended on Trammel's Minoc mine (started on Felucca) starts there:
 `last_p` holds `m = 1` and the first status reports `[2557, 499, 0, 1]`.

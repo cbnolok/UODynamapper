@@ -1131,7 +1131,7 @@ impl Plugin for LandTextureCachePlugin {
             Update,
             (sys_pin_active_textures, sys_evict_idle_land_cache)
                 .chain()
-                .run_if(on_timer(Duration::from_secs(5))),
+                .run_if(on_timer(crate::world::IDLE_WORLD_DATA_CHECK_INTERVAL)),
         );
         app.add_systems(Update, sys_apply_texture_array_expansion);
         app.add_systems(Update, sys_apply_tile_atlas_expansion);
@@ -1145,7 +1145,8 @@ const CHUNK_BORDER_BLOCKS: i32 = 1;
 /// The map blocks, in block units, that the land chunk at (`gx`, `gy`) in chunk units, `scale` chunks a side, reads: its
 /// own `CHUNK_STORAGE_BLOCKS_DIM` blocks per chunk and the `CHUNK_BORDER_BLOCKS` ring around them. May reach past the
 /// map's edges.
-fn chunk_read_blocks(gx: u32, gy: u32, scale: u32) -> (std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>) {
+pub(crate) fn chunk_read_blocks(gx: u32, gy: u32, scale: u32)
+    -> (std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>) {
     let blocks_per_chunk = CHUNK_STORAGE_BLOCKS_DIM as i32;
     let span = scale as i32 * blocks_per_chunk;
     let range = |origin: u32| {
@@ -1205,9 +1206,6 @@ fn sys_pin_active_textures(
         .sum();
 }
 
-/// How long a map block stays loaded unread: `sys_pin_active_textures` reads the blocks in view every time it runs.
-const IDLE_MAP_BLOCK_TIMEOUT: Duration = Duration::from_secs(60);
-
 fn sys_evict_idle_land_cache(
     mut cache_r: ResMut<cache::LandTextureCache>,
     mut map_planes_r: ResMut<crate::content::MapPlanesRes>,
@@ -1229,9 +1227,10 @@ fn sys_evict_idle_land_cache(
     }
 
     // 3. Evict idle map blocks from every map plane (CPU RAM): a map left by a teleport keeps no block in view, so its
-    // blocks all idle out.
+    // blocks all idle out. A block stays loaded unread for `IDLE_WORLD_DATA_TIMEOUT`: `sys_pin_active_textures` reads
+    // the blocks in view every time it runs.
     for plane in map_planes_r.0.iter_mut().flatten() {
-        let evicted_blocks = plane.evict_idle_blocks(IDLE_MAP_BLOCK_TIMEOUT);
+        let evicted_blocks = plane.evict_idle_blocks(crate::world::IDLE_WORLD_DATA_TIMEOUT);
         if evicted_blocks > 0 {
             console_logger::one(
                 LogSev::Info,

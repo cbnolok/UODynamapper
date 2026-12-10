@@ -18,17 +18,21 @@ pub mod sharpening;
 pub mod upscales;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use bevy::render::{ExtractSchedule, RenderApp};
+use bevy::time::common_conditions::on_timer;
 use udd_assets::animation::mobile_anim_cc::{self as anim_cc, MobileAnimCcPackage};
 use udd_assets::animation::mobile_anim_ec::{self as anim_ec, MobileAnimEcPackage};
 use crate::app::app_states::AppState;
 use crate::app::system_sets::{MovementSystems, SceneRenderArtSystems};
 use crate::prelude::*;
+use crate::render::scene::VisibleLandChunkTargets;
 use crate::render::statics::static_source::StaticArtSourceState;
 use crate::settings::{ClientTextureSource, Settings};
 use crate::world::mobile_motion::{MobileMotion, Movement, STEP_SECS_MOUNTED_WALK};
 use crate::world::player::Player;
+use crate::world::{IDLE_WORLD_DATA_CHECK_INTERVAL, IDLE_WORLD_DATA_TIMEOUT};
 use clips::{AnimPackages, AnimSource, Clip, MobileClips};
 use draw::{MobileActions, MobileAppearance, MobileShownLayers};
 use pace::{step_side_tiles, GroundStride, MobileCycleClock, MobileStrides, MobileWalkPace};
@@ -79,6 +83,57 @@ impl MobileCycle {
     }
 }
 
+/// The map a mobile of the world stands on, and when it was last in view: it is drawn on that map only, and
+/// despawned once out of view for `IDLE_WORLD_DATA_TIMEOUT` (`sys_despawn_mobiles_out_of_view`). The player's mobile
+/// has none: it is on whatever map the player is.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct MobileOnMap {
+    pub map_id: u32,
+    last_in_view: Instant,
+}
+
+impl MobileOnMap {
+    pub fn new(map_id: u32) -> Self {
+        Self { map_id, last_in_view: Instant::now() }
+    }
+
+    /// Whether a mobile on `on_map` is on the map `map_id`: one with no map is on every map.
+    pub fn on(on_map: Option<&Self>, map_id: u32) -> bool {
+        on_map.is_none_or(|on_map| on_map.map_id == map_id)
+    }
+
+    /// Notes whether the mobile is `in_view` at `now`; true when it has been out of view longer than `timeout`.
+    fn idles_out(&mut self, in_view: bool, now: Instant, timeout: Duration) -> bool {
+        if in_view {
+            self.last_in_view = now;
+        }
+        now.duration_since(self.last_in_view) > timeout
+    }
+}
+
+/// Despawns the mobiles of the world out of view for `IDLE_WORLD_DATA_TIMEOUT`, on every map: in view, a mobile's
+/// cell lies in the land in view on its map (`VisibleLandChunkTargets::covers_cell`).
+fn sys_despawn_mobiles_out_of_view(
+    mut commands: Commands,
+    visible_land: Res<VisibleLandChunkTargets>,
+    mut mobiles_q: Query<(Entity, &Transform, &mut MobileOnMap)>,
+) {
+    let now = Instant::now();
+    let mut despawned = 0;
+    for (entity, transform, mut on_map) in &mut mobiles_q {
+        let (x, y) = draw::mobile_depth_cell(transform.translation.x, transform.translation.z);
+        let in_view = visible_land.covers_cell(on_map.map_id, x as u32, y as u32);
+        if on_map.idles_out(in_view, now, IDLE_WORLD_DATA_TIMEOUT) {
+            commands.entity(entity).despawn();
+            despawned += 1;
+        }
+    }
+    if despawned > 0 {
+        console_logger::one(LogSev::Info, LogAbout::Performance,
+            &format!("Despawned {despawned} mobiles out of view for {} s.", IDLE_WORLD_DATA_TIMEOUT.as_secs()));
+    }
+}
+
 /// Steps per cycle of an Enhanced rider and mount on the move, chosen by eye. The client plays the rider (12 fps) and
 /// the mount (9 fps) on clocks of their own, so the rider drifts off the mount's stride, and at the mounted step
 /// times the hooves slide; ClassicUO's 2 and 4 steps looked too fast with the Enhanced frames.
@@ -120,7 +175,11 @@ impl Plugin for MobileSpritesPlugin {
             ).chain()
                 .after(SceneRenderArtSystems::RenderStaticSprites)
                 .after(MovementSystems::MovementActions)
-                .run_if(in_state(AppState::InGame)));
+                .run_if(in_state(AppState::InGame)))
+            .add_systems(Update, sys_despawn_mobiles_out_of_view
+                .before(sys_choose_mobile_clips)
+                .run_if(in_state(AppState::InGame))
+                .run_if(on_timer(IDLE_WORLD_DATA_CHECK_INTERVAL)));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app.init_resource::<frame_atlas::RenderMobileFrameUploads>()
             .init_resource::<rife_in_betweens::render::RenderInBetweens>()
@@ -357,5 +416,29 @@ mod tests {
         let flying = (0, STYGIAN_FLYING_EXTRA_OFFSET_Y + anim_ec::MOBILE_LAYER_SHIFT_Y);
         let (_, down) = layer_screen_offset_px(flying);
         assert!(down < 0.0, "the stygian's flying walk is lifted off its cell, not sunk {down} px into it");
+    }
+
+    /// A mobile idles out once out of view longer than the timeout since it was last in view; one with no map is on
+    /// every map; the land in view covers the cells of its chunks, on their map only.
+    #[test]
+    fn a_mobile_out_of_view_idles_out_after_the_timeout() {
+        use crate::render::scene::VisibleLandChunkTarget;
+        const TIMEOUT: Duration = Duration::from_secs(60);
+        const PAST: Duration = Duration::from_millis(1);
+        let start = Instant::now();
+        let mut mobile = MobileOnMap { map_id: 2, last_in_view: start };
+        assert!(!mobile.idles_out(false, start + TIMEOUT, TIMEOUT), "out of view as long as the timeout");
+        assert!(!mobile.idles_out(true, start + 2 * TIMEOUT, TIMEOUT), "back in view");
+        assert!(!mobile.idles_out(false, start + 3 * TIMEOUT, TIMEOUT));
+        assert!(mobile.idles_out(false, start + 3 * TIMEOUT + PAST, TIMEOUT));
+        assert!(MobileOnMap::on(Some(&mobile), 2) && !MobileOnMap::on(Some(&mobile), 1) && MobileOnMap::on(None, 1));
+
+        let chunk = crate::render::terrain::TILE_NUM_PER_CHUNK_DIM;
+        let view = VisibleLandChunkTargets {
+            targets: vec![VisibleLandChunkTarget { map_id: 2, gx: 3, gy: 4, scale: 2 }],
+        };
+        assert!(view.covers_cell(2, 3 * chunk, 4 * chunk) && view.covers_cell(2, 5 * chunk - 1, 6 * chunk - 1));
+        assert!(!view.covers_cell(2, 5 * chunk, 4 * chunk) && !view.covers_cell(2, 3 * chunk - 1, 4 * chunk));
+        assert!(!view.covers_cell(1, 3 * chunk, 4 * chunk), "another map");
     }
 }

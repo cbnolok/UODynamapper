@@ -44,7 +44,7 @@ use super::clips::{AnimPackages, AnimSource};
 use super::draw::{mobile_depth_cell, MobileAppearance};
 use super::placement::CELL_CENTRE_ABOVE_NEAR_VERTEX_PX;
 use super::upscales::package_of;
-use super::{MobileAnimPackages, MobileClipChoice};
+use super::{MobileAnimPackages, MobileClipChoice, MobileOnMap};
 
 /// The cells the ground reads at least, from the mobile's along x and y: from `MOBILE_GROUND_FIRST_CELL_OFFSET` behind
 /// it to `MOBILE_GROUND_LAST_CELL_OFFSET` in front, as far as a frame's pixels 120 below its anchor and 120 to either
@@ -361,7 +361,8 @@ pub fn sys_update_mobile_grounds(
     map_planes: Option<Res<MapPlanesRes>>,
     (caves, z_view, art_source): (Res<CavesRes>, Res<ZViewLimit>, Option<Res<StaticArtSourceState>>),
     packages: Res<MobileAnimPackages>,
-    mut mobiles_q: Query<(&Transform, &MobileAppearance, &MobileClipChoice, &mut MobileGroundCache)>,
+    mut mobiles_q: Query<(&Transform, &MobileAppearance, &MobileClipChoice, &mut MobileGroundCache,
+        Option<&MobileOnMap>)>,
     visible_land: Res<VisibleLandChunkTargets>,
     (mut land, mut reaches): (Local<PackageLand>, Local<BodyFrameReaches>),
 ) {
@@ -377,7 +378,11 @@ pub fn sys_update_mobile_grounds(
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
     let floors_overhang = art_source.is_some_and(|state| state.active_source == Some(ClientTextureSource::Ec));
     let land_max_z = z_view.0.land_max_z();
-    for (transform, appearance, choice, mut cache) in &mut mobiles_q {
+    for (transform, appearance, choice, mut cache, on_map) in &mut mobiles_q {
+        // A mobile of another map is not drawn: its ground is read once back on its map.
+        if !MobileOnMap::on(on_map, map_id) {
+            continue;
+        }
         let (x, y) = mobile_depth_cell(transform.translation.x, transform.translation.z);
         let window = MobileGroundWindow::reaching(mobile_frame_reach(&mut reaches, &packages.0, appearance, choice));
         let inputs = MobileGroundInputs { map_id, x: x as i32, y: y as i32,

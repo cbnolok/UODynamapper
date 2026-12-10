@@ -15,7 +15,7 @@ use crate::render::scene::RecomputeVisibleChunksEvent;
 use crate::world::player::Player;
 use crate::world::maps::WorldGeoData;
 use crate::world::mobile_motion::{MobileMotion, DIRECTION_COUNT};
-use crate::render::mobiles::{MobileClipChoice, ceiling::MobileCeilingCache, ground::MobileGroundCache,
+use crate::render::mobiles::{MobileClipChoice, MobileOnMap, ceiling::MobileCeilingCache, ground::MobileGroundCache,
     draw::{MobileAppearance, MobileDrawProgress, MobileHeldClip, MobileShownLayers}, pace::MobileCycleClock};
 use crate::prelude::*;
 use bevy::{input::{InputSystems, keyboard::KeyCode}, prelude::*, render::view::screenshot::{Screenshot, save_to_disk}, window::PrimaryWindow};
@@ -51,8 +51,9 @@ enum ControlCommand {
     /// collected again from the land loaded now: a correct cache reports the same `status.art.digest` after it.
     ReloadLand {},
     /// A mobile standing at a cell, facing 0 (north) to 7 (north-west), for tests of the mobiles' drawing: `body`, on
-    /// the mount body `mount` (0 for none), held `clip_secs` into its standing clip (0 when left out). It shows on the
-    /// map the player is on; `clear_mobiles` removes them all.
+    /// the mount body `mount` (0 for none), held `clip_secs` into its standing clip (0 when left out). It stands on the
+    /// map the player is on, drawn there only, and is despawned once out of view for `IDLE_WORLD_DATA_TIMEOUT`, as
+    /// the mobiles of the world are (`MobileOnMap`); `clear_mobiles` removes them all.
     SpawnMobile { x: u16, y: u16, z: i16, body: u16, mount: u16, facing: u8, clip_secs: Option<f32> },
     ClearMobiles {},
 }
@@ -362,7 +363,10 @@ fn poll_control(
                     Ok(switched(&mut switch, true, frame_rate.total_frames(), json!({"reload_land": true})))
                 }
                 ControlCommand::SpawnMobile { x, y, z, body, mount, facing, clip_secs } => {
-                    let entity = commands.spawn(dev_mobile(x, y, z, body, mount, facing, clip_secs)?).id();
+                    let (player, _) = player_query.single().map_err(|error| error.to_string())?;
+                    let map = player.current_pos.ok_or("spawn_mobile needs the player placed on a map")?.m;
+                    let entity = commands.spawn((dev_mobile(x, y, z, body, mount, facing, clip_secs)?,
+                        MobileOnMap::new(u32::from(map)))).id();
                     Ok(json!({"ok": true, "spawned": entity.to_bits(), "position": [x, y, z]}))
                 }
                 ControlCommand::ClearMobiles {} => {

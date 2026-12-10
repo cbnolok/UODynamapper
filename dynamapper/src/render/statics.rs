@@ -107,6 +107,10 @@ impl Plugin for DrawStaticSpritesPlugin {
                    .after(SceneRenderArtSystems::CollectVisibleStatics),
                statics_draw::sys_update_art_materials,
            ).chain().run_if(in_state(AppState::InGame)));
+        app.add_systems(Update, static_chunk_builder::sys_evict_idle_statics
+            .after(SceneRenderArtSystems::CollectVisibleStatics)
+            .run_if(in_state(AppState::InGame))
+            .run_if(bevy::time::common_conditions::on_timer(crate::world::IDLE_WORLD_DATA_CHECK_INTERVAL)));
         app.add_systems(Update, (
                client_light_sprites::sys_collect_client_light_sprites
                    .after(SceneRenderLandSystems::RenderLandChunks),
