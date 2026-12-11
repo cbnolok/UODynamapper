@@ -649,7 +649,7 @@ pub struct LandLightingUniforms {
 pub const LAND_STATIC_LIGHT_MAX: usize = 16;
 
 #[repr(C, align(16))]
-#[derive(Clone, Copy, PartialEq, ShaderType)]
+#[derive(Clone, Copy, PartialEq, ShaderType, bytemuck::Pod, bytemuck::Zeroable)]
 #[allow(dead_code)]
 pub struct LandStaticLightUniform {
     /// xyz = world position, w = radius in world tiles.

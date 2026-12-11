@@ -4,12 +4,14 @@ pub mod coverage;
 pub mod draw_mesh;
 pub mod mesh_material;
 pub mod setup_base_mesh;
+pub mod static_light_selection;
 pub mod style_pipelines;
 
 use crate::app::system_sets::*;
 use crate::prelude::*;
 use bevy::prelude::*;
-use mesh_material::{LandCustomMeshMaterial, LandStaticLightUniform, LAND_STATIC_LIGHT_MAX};
+use mesh_material::{LandCustomMeshMaterial, LandStaticLightUniform};
+use static_light_selection::LandStaticLightIndex;
 use crate::render::assets::tile_atlas::{self, LandUploadBudget, LandUploadTelemetry};
 
 /// Native map storage block size in tiles.
@@ -231,17 +233,22 @@ pub fn sys_update_shared_land_material(
         .iter()
         .next()
         .map(|t| Vec2::new(t.translation.x, t.translation.z));
-    // The selection is made again only when what it reads changed, and pushed only when it came out otherwise.
+    // The selection is made again only when what it reads changed, and pushed only when it came out otherwise: the
+    // uniform holds the chosen lights in tile order, so its bytes change only when they do.
     let static_light_inputs = LandStaticLightInputs {
         lights_changed: static_lights.as_ref().map(|lights| lights.last_changed()),
         focus_xz: static_light_focus_xz,
     };
     let static_light_update = (static_light_state.inputs != Some(static_light_inputs))
         .then(|| {
-            let uniform = build_land_static_light_uniform(static_lights.as_deref(), static_light_focus_xz);
-            (uniform, land_static_light_signature(&uniform))
+            let lights = static_lights.as_deref().map_or(&[][..], |lights| &lights.0);
+            static_light_state.uniform(lights, static_light_inputs)
         })
-        .filter(|(_, signature)| *signature != static_light_state.signature);
+        .filter(|uniform| {
+            materials.get(&shared_mat.0).is_none_or(|mat| {
+                bytemuck::bytes_of(&mat.extension.static_light_uniform) != bytemuck::bytes_of(uniform)
+            })
+        });
     if static_light_update.is_none() {
         static_light_state.inputs = Some(static_light_inputs);
     }
@@ -274,9 +281,9 @@ pub fn sys_update_shared_land_material(
                 mat.extension.atlas_params = tile_atlas.params;
                 *last_atlas_params = Some(tile_atlas.params);
             }
-            if let Some((uniform, signature)) = static_light_update {
+            if let Some(uniform) = static_light_update {
                 mat.extension.static_light_uniform = uniform;
-                *static_light_state = LandStaticLightState { inputs: Some(static_light_inputs), signature };
+                static_light_state.inputs = Some(static_light_inputs);
             }
             if land_max_z_changed {
                 mat.extension.scene_uniform.land_max_z = current_land_max_z;
@@ -302,279 +309,40 @@ struct LandStaticLightInputs {
     focus_xz: Option<Vec2>,
 }
 
-/// The land material's static lights: the inputs of the selection it holds, and that selection's signature.
+/// The land material's static lights: the inputs of the selection it holds, and the index of the lights the
+/// selections are made from.
 #[derive(Default)]
 pub struct LandStaticLightState {
     inputs: Option<LandStaticLightInputs>,
-    signature: u64,
+    /// The index of the lights as they were when they last changed (`index_lights_changed`), made again only then.
+    index: LandStaticLightIndex,
+    index_lights_changed: Option<bevy::ecs::change_detection::Tick>,
 }
 
-fn build_land_static_light_uniform(
-    static_lights: Option<&crate::render::lighting::static_lights::RenderStaticLightInstances>,
-    focus_xz: Option<Vec2>,
-) -> LandStaticLightUniform {
-    let mut uniform = LandStaticLightUniform::default();
-    let Some(static_lights) = static_lights else {
-        return uniform;
-    };
-
-    let selected_lights = select_land_static_lights(&static_lights.0, focus_xz);
-    let light_count = selected_lights.len();
-    for ((dst, color_dst), light) in uniform
-        .lights
-        .iter_mut()
-        .zip(uniform.colors.iter_mut())
-        .zip(selected_lights)
-    {
-        let radius = land_static_light_radius(light);
-        *dst = Vec4::new(light.world_x, light.world_y, light.world_z, radius);
-        *color_dst = Vec4::new(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2], 0.0);
-    }
-    uniform.params = UVec4::new(light_count as u32, 0, 0, 0);
-    uniform
-}
-
-/// The `LAND_STATIC_LIGHT_MAX` lights of `lights` the land catches, best first: the highest selection scores, ties in
-/// tile order (`land_static_light_order`), then in the lights' order. Each light is scored once, and only the chosen
-/// are sorted.
-fn select_land_static_lights(
-    lights: &[crate::render::lighting::static_lights::StaticLightInstance],
-    focus_xz: Option<Vec2>,
-) -> Vec<&crate::render::lighting::static_lights::StaticLightInstance> {
-    let mut ranked = lights
-        .iter()
-        .enumerate()
-        .map(|(index, light)| (land_static_light_selection_score(light, focus_xz), index))
-        .collect::<Vec<_>>();
-    // The index last makes the order total: the chosen are those a stable sort of all would put first.
-    let order = |a: &(f32, usize), b: &(f32, usize)| {
-        land_static_light_order((&lights[a.1], a.0), (&lights[b.1], b.0)).then_with(|| a.1.cmp(&b.1))
-    };
-    if ranked.len() > LAND_STATIC_LIGHT_MAX {
-        ranked.select_nth_unstable_by(LAND_STATIC_LIGHT_MAX - 1, order);
-        ranked.truncate(LAND_STATIC_LIGHT_MAX);
-    }
-    ranked.sort_unstable_by(order);
-    ranked.into_iter().map(|(_, index)| &lights[index]).collect()
-}
-
-/// The land's preference between two static lights with their selection scores: the higher score first, then the
-/// lower tile y, x and z, graphic, light and hue.
-fn land_static_light_order(
-    (a, a_score): (&crate::render::lighting::static_lights::StaticLightInstance, f32),
-    (b, b_score): (&crate::render::lighting::static_lights::StaticLightInstance, f32),
-) -> std::cmp::Ordering {
-    b_score
-        .total_cmp(&a_score)
-        .then_with(|| a.key.tile_y.cmp(&b.key.tile_y))
-        .then_with(|| a.key.tile_x.cmp(&b.key.tile_x))
-        .then_with(|| a.key.z.cmp(&b.key.z))
-        .then_with(|| a.key.graphic.cmp(&b.key.graphic))
-        .then_with(|| a.key.light_id.cmp(&b.key.light_id))
-        .then_with(|| a.key.hue_id.cmp(&b.key.hue_id))
-}
-
-fn land_static_light_radius(
-    light: &crate::render::lighting::static_lights::StaticLightInstance,
-) -> f32 {
-    light.width_world.max(light.height_world).max(1.0) * 0.62 + 1.25
-}
-
-fn land_static_light_selection_score(
-    light: &crate::render::lighting::static_lights::StaticLightInstance,
-    focus_xz: Option<Vec2>,
-) -> f32 {
-    let radius = land_static_light_radius(light);
-    let strength = radius * radius;
-    let Some(focus_xz) = focus_xz else {
-        return strength;
-    };
-
-    let dx = light.world_x - focus_xz.x;
-    let dz = light.world_z - focus_xz.y;
-    let distance_sq = dx * dx + dz * dz;
-    strength / (1.0 + distance_sq / strength.max(1.0))
-}
-
-fn land_static_light_signature(uniform: &LandStaticLightUniform) -> u64 {
-    let mut signature = uniform.params.x as u64;
-    for light in uniform.lights.iter().take(uniform.params.x as usize) {
-        for value in [
-            (light.x * 100.0).round() as i32,
-            (light.y * 100.0).round() as i32,
-            (light.z * 100.0).round() as i32,
-            (light.w * 100.0).round() as i32,
-        ] {
-            signature ^= value as u32 as u64;
-            signature = signature.wrapping_mul(0x100000001b3);
+impl LandStaticLightState {
+    /// The land's static light uniform of `lights` around the focus of `inputs`, the lights' index made again first
+    /// if they changed.
+    fn uniform(
+        &mut self,
+        lights: &[crate::render::lighting::static_lights::StaticLightInstance],
+        inputs: LandStaticLightInputs,
+    ) -> LandStaticLightUniform {
+        if self.index_lights_changed != inputs.lights_changed {
+            self.index = LandStaticLightIndex::new(lights);
+            self.index_lights_changed = inputs.lights_changed;
         }
+        static_light_selection::build_land_static_light_uniform(lights, &self.index, inputs.focus_xz)
     }
-    for color in uniform.colors.iter().take(uniform.params.x as usize) {
-        for value in [
-            (color.x * 255.0).round() as i32,
-            (color.y * 255.0).round() as i32,
-            (color.z * 255.0).round() as i32,
-        ] {
-            signature ^= value as u32 as u64;
-            signature = signature.wrapping_mul(0x100000001b3);
-        }
-    }
-    signature
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::lighting::static_lights::{
-        RenderStaticLightInstances, StaticLightInstance, StaticLightKey,
-    };
-
-    fn test_light(tile_x: u32, tile_y: u32, width_world: f32) -> StaticLightInstance {
-        StaticLightInstance {
-            key: StaticLightKey {
-                map_id: 0,
-                tile_x,
-                tile_y,
-                z: 0,
-                graphic: tile_x as u16,
-                light_id: tile_x,
-                hue_id: 0,
-            },
-            light_id: tile_x,
-            hue_id: 0,
-            color_rgb: [1.0, 0.72, 0.42],
-            world_x: tile_x as f32,
-            world_z: tile_y as f32,
-            world_y: 0.0,
-            width_world,
-            height_world: width_world,
-            ceiling: None,
-            cave_outside: false,
-        }
-    }
-
-    #[test]
-    fn land_static_light_uniform_prefers_near_focus_lights() {
-        let mut lights = vec![test_light(1000, 1000, 1.0)];
-        for i in 0..LAND_STATIC_LIGHT_MAX {
-            lights.push(test_light(i as u32, 0, 1.0));
-        }
-
-        let uniform = build_land_static_light_uniform(
-            Some(&RenderStaticLightInstances(lights)),
-            Some(Vec2::ZERO),
-        );
-
-        assert_eq!(uniform.params.x, LAND_STATIC_LIGHT_MAX as u32);
-        assert!(
-            uniform
-                .lights
-                .iter()
-                .take(uniform.params.x as usize)
-                .all(|light| light.x < 1000.0)
-        );
-    }
-
-    #[test]
-    fn land_static_light_uniform_without_focus_prefers_stronger_lights() {
-        let mut lights = (0..LAND_STATIC_LIGHT_MAX)
-            .map(|i| test_light(i as u32, 0, 1.0))
-            .collect::<Vec<_>>();
-        lights.push(test_light(1000, 1000, 8.0));
-
-        let uniform = build_land_static_light_uniform(
-            Some(&RenderStaticLightInstances(lights)),
-            None,
-        );
-
-        assert_eq!(uniform.params.x, LAND_STATIC_LIGHT_MAX as u32);
-        assert!(
-            uniform
-                .lights
-                .iter()
-                .take(uniform.params.x as usize)
-                .any(|light| light.x == 1000.0)
-        );
-    }
-
-    /// The selection as it was made until 2026-12-10, the reference of the one made now: every light sorted (a stable
-    /// sort), both lights scored in each comparison.
-    fn reference_land_static_light_uniform(lights: &[StaticLightInstance], focus_xz: Option<Vec2>)
-        -> LandStaticLightUniform {
-        let mut uniform = LandStaticLightUniform::default();
-        let mut selected_lights = lights.iter().collect::<Vec<_>>();
-        selected_lights.sort_by(|a, b| {
-            let a_score = land_static_light_selection_score(a, focus_xz);
-            let b_score = land_static_light_selection_score(b, focus_xz);
-            b_score
-                .total_cmp(&a_score)
-                .then_with(|| a.key.tile_y.cmp(&b.key.tile_y))
-                .then_with(|| a.key.tile_x.cmp(&b.key.tile_x))
-                .then_with(|| a.key.z.cmp(&b.key.z))
-                .then_with(|| a.key.graphic.cmp(&b.key.graphic))
-                .then_with(|| a.key.light_id.cmp(&b.key.light_id))
-                .then_with(|| a.key.hue_id.cmp(&b.key.hue_id))
-        });
-        let light_count = selected_lights.len().min(LAND_STATIC_LIGHT_MAX);
-        for ((dst, color_dst), light) in uniform.lights.iter_mut().zip(uniform.colors.iter_mut())
-            .zip(selected_lights.into_iter().take(light_count)) {
-            *dst = Vec4::new(light.world_x, light.world_y, light.world_z, land_static_light_radius(light));
-            *color_dst = Vec4::new(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2], 0.0);
-        }
-        uniform.params = UVec4::new(light_count as u32, 0, 0, 0);
-        uniform
-    }
-
-    /// The uniform's bits, which `PartialEq` would not tell apart for a NaN or a signed zero.
-    fn uniform_bits(uniform: &LandStaticLightUniform) -> Vec<u32> {
-        uniform.lights.iter().chain(&uniform.colors).flat_map(|v| v.to_array().map(f32::to_bits))
-            .chain(uniform.params.to_array()).collect()
-    }
-
-    /// The selection takes the lights a full sort put first, in its order, bit for bit: lights in few cells, with few
-    /// sizes, graphics, lights and hues, so that scores and keys tie, and lights alike in all the order reads (their
-    /// map and colour aside), which keep the order they came in; with and without a focus, fewer lights than the
-    /// uniform holds, as many, and many more, one placed at NaN.
-    #[test]
-    fn the_land_static_light_selection_is_the_full_sorts() {
-        const CELLS: u32 = 6;
-        const WIDTHS: [f32; 4] = [1.0, 2.0, 2.0, 8.0];
-        const COUNTS: [usize; 8] = [0, 1, LAND_STATIC_LIGHT_MAX - 1, LAND_STATIC_LIGHT_MAX, LAND_STATIC_LIGHT_MAX + 1,
-            3 * LAND_STATIC_LIGHT_MAX, 500, 5000];
-        const FOCI: [Option<Vec2>; 4] = [None, Some(Vec2::ZERO), Some(Vec2::new(2.5, 3.5)), Some(Vec2::new(3.0, 3.0))];
-        // A fixed sequence (xorshift), so that a failure repeats.
-        let mut state = 0x2545_f491_4f6c_dd1d_u64;
-        let mut next = |bound: u32| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state % u64::from(bound)) as u32
-        };
-        for count in COUNTS {
-            let mut lights = (0..count).map(|i| {
-                let mut light = test_light(next(CELLS), 0, WIDTHS[next(WIDTHS.len() as u32) as usize]);
-                light.key.tile_y = next(CELLS);
-                light.world_z = light.key.tile_y as f32;
-                light.key.graphic = next(2) as u16;
-                light.key.light_id = next(2);
-                light.key.hue_id = next(2) as u16;
-                light.key.map_id = next(2);
-                light.color_rgb = [i as f32, 0.0, 0.0];
-                light
-            }).collect::<Vec<_>>();
-            if count > LAND_STATIC_LIGHT_MAX {
-                lights[count / 2].world_x = f32::NAN;
-            }
-            for focus in FOCI {
-                assert_eq!(uniform_bits(&build_land_static_light_uniform(Some(&RenderStaticLightInstances(
-                    lights.clone())), focus)), uniform_bits(&reference_land_static_light_uniform(&lights, focus)),
-                    "{count} lights, focus {focus:?}");
-            }
-        }
-    }
+    use crate::render::lighting::static_lights::{RenderStaticLightInstances, StaticLightInstance};
+    use static_light_selection::tests::{reference_land_static_light_uniform, test_light, uniform_bytes};
 
     /// The land material takes a new selection when the lights are scanned again or the player moves, and only the
-    /// selection of what the frame has.
+    /// selection of what the frame has; it is not modified while the chosen lights stay, whatever their order.
     #[test]
     fn the_land_static_lights_follow_the_lights_and_the_player() {
         let mut world = World::new();
@@ -589,7 +357,12 @@ mod tests {
         world.insert_resource(crate::render::scene::SceneStateData { map_id: 0 });
         // Two rows of lights, more than the uniform holds, far apart: the player near one row catches that row's.
         const ROW_GAP: u32 = 1000;
-        let near = |row: u32| (0..2 * LAND_STATIC_LIGHT_MAX as u32).map(move |i| test_light(i, row * ROW_GAP, 1.0));
+        const LIGHTS_IN_ROW: u32 = 2 * mesh_material::LAND_STATIC_LIGHT_MAX as u32;
+        // Either side of the middle of the row's first `LAND_STATIC_LIGHT_MAX` lights: the player catches those there
+        // as at the row's start, nearest first in other orders.
+        const MIDDLE: f32 = (mesh_material::LAND_STATIC_LIGHT_MAX - 1) as f32 / 2.0;
+        const OFF_MIDDLE: f32 = 0.1;
+        let near = |row: u32| (0..LIGHTS_IN_ROW).map(move |i| test_light(i, row * ROW_GAP, 1.0));
         let lights = near(0).chain(near(1)).collect::<Vec<_>>();
         world.insert_resource(RenderStaticLightInstances(lights.clone()));
         let player = world.spawn((crate::world::player::Player { current_pos: None, prev_rendered_pos: None },
@@ -600,11 +373,19 @@ mod tests {
             schedule.run(world);
             let pushed = world.resource::<Assets<LandCustomMeshMaterial>>().get(&material).unwrap()
                 .extension.static_light_uniform;
-            assert_eq!(uniform_bits(&pushed), uniform_bits(&reference_land_static_light_uniform(lights, Some(focus))),
-                "{case}");
+            assert_eq!(uniform_bytes(&pushed), uniform_bytes(&reference_land_static_light_uniform(lights,
+                Some(focus))), "{case}");
         };
+        let modified = |world: &World| world.resource_ref::<Assets<LandCustomMeshMaterial>>().last_changed();
         check(&mut world, Vec2::ZERO, &lights, "first frame");
         check(&mut world, Vec2::ZERO, &lights, "nothing changed");
+        let settled = modified(&world);
+        for offset in [-OFF_MIDDLE, OFF_MIDDLE] {
+            let focus = Vec2::new(MIDDLE + offset, 0.0);
+            world.entity_mut(player).insert(Transform::from_xyz(focus.x, 0.0, focus.y));
+            check(&mut world, focus, &lights, "the player moved, the chosen lights in another order");
+            assert_eq!(modified(&world), settled, "the chosen lights stayed at {focus}, and the material was modified");
+        }
         let far = Vec2::new(0.0, ROW_GAP as f32);
         world.entity_mut(player).insert(Transform::from_xyz(far.x, 0.0, far.y));
         check(&mut world, far, &lights, "the player moved");
