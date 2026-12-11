@@ -1232,6 +1232,7 @@ fn sys_evict_idle_land_cache(
     for plane in map_planes_r.0.iter_mut().flatten() {
         let evicted_blocks = plane.evict_idle_blocks(crate::world::IDLE_WORLD_DATA_TIMEOUT);
         if evicted_blocks > 0 {
+            crate::app::allocator::note_world_data_freed();
             console_logger::one(
                 LogSev::Info,
                 LogAbout::Performance,

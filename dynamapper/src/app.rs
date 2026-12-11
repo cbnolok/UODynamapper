@@ -1,3 +1,4 @@
+pub mod allocator;
 pub mod app_states;
 pub mod background;
 mod bevy_log_filter;
@@ -430,6 +431,13 @@ pub fn run_bevy_app() -> ExitCode {
     app.add_systems(
         Startup,
         sys_log_plugin_registry_tree.in_set(StartupSystems::Done),
+    );
+
+    // Before the idle evictions of world data (Update), so that it gives back what the check before freed.
+    app.add_systems(
+        PreUpdate,
+        allocator::sys_return_freed_world_data
+            .run_if(bevy::time::common_conditions::on_timer(crate::world::IDLE_WORLD_DATA_CHECK_INTERVAL)),
     );
 
     // One-shot startup log: report whether Bevy uses GPU preprocessing / indirect draw.

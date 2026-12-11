@@ -126,7 +126,8 @@ land drawn in Felucca, did not show: its loads had finished before the second te
 
 **Memory**, Classic at zoom 12, the route three times over (21 switches): VmRSS 1,229 MiB at the start, 1,501 at most
 in the first round, 1,436-1,483 in the second and third; 75 s after the last switch the idle eviction had freed every
-other map's blocks (10,660 to 16,900 blocks a map). The allocator keeps the freed pages, so RSS stays at 1,481 MiB.
+other map's blocks (10,660 to 16,900 blocks a map). The allocator kept the freed pages, so RSS stayed at 1,481 MiB
+(glibc's allocator, see the idle eviction below).
 
 **Idle eviction** (2026-12-10, release, 1280 x 800): Classic at night at the Minoc mine on map 1 with three test
 mobiles, two in view and one at Britain; still for 68 s, then 72 s at Malas's Luna, then back, at zooms 1 and 12.
@@ -141,15 +142,57 @@ mobiles, two in view and one at Britain; still for 68 s, then 72 s at Malas's Lu
 - An eviction takes 32-339 µs on the main thread (the statics stores 32-271, the render cache's prune 139-339) and
   33-428 µs on the builds' lane, at `Priority::Idle`; no frame of the runs is longer than the still view's (17-22 ms),
   the eviction's included.
-- RSS does not fall: the freed blocks and chunks go back to the allocator, which keeps their pages. `smaps_rollup`'s
-  Anonymous stays at 934.9 MiB from 5 s after the teleport to the return at zoom 12, with no LazyFree, and stays as
-  flat with `MIMALLOC_PURGE_DELAY=0`. At zoom 12 the anonymous memory is 15 MiB less than on 0540b28b at Minoc and
-  25 MiB less at Luna (one launch each; two launches of 0540b28b differ by 68 MiB).
+- RSS did not fall: the freed blocks and chunks went back to the allocator, which kept their pages. `smaps_rollup`'s
+  Anonymous stayed at 934.9 MiB from 5 s after the teleport to the return at zoom 12, with no LazyFree, and stayed as
+  flat with `MIMALLOC_PURGE_DELAY=0`: these runs, and the map switches' above, were of builds with the default
+  features, whose `bevy_development_opts` leave out mimalloc (`main.rs`), so the allocator was glibc's. At zoom 12 the
+  anonymous memory is 15 MiB less than on 0540b28b at Minoc and 25 MiB less at Luna (one launch each; two launches of
+  0540b28b differ by 68 MiB). Since 2026-12-11 the allocator gives the pages back (below).
 
 A walk on Trammel's open ground (2111, 790, zoom 1; `walk_check.py` east, north, west and south) stalls nowhere and has
 no static chunk build pending at any 1 s poll, its worst frame 20 ms. Meanwhile the eviction drops the blocks the walk
 left (104-224 at a time) and 7-8 package chunks of the builds' store, and 68 s still after the walk the view is
 identical. The harness's quick tier against `gpubake-final-q`: 116 identical, 27 within, 0 changed.
+
+**Giving the freed memory back** (2026-12-11; release builds with the shipped features, `--no-default-features
+--features linux_wayland,linux_x11`, so mimalloc 3.1.5 of libmimalloc-sys 0.1.44; the idle eviction's route above).
+
+- Why it stayed: mimalloc returns a page whose blocks are all free to its arena and purges it (`madvise`) once the
+  purge delay (1 s) has passed, checked when another page is freed. The schedule holds one expiry for the process,
+  set only when an arena had none pending; a check that finds the arenas not yet due clears it while the arena's own
+  stays set, and from then on no free schedules a purge: the pages stay resident until a forced collect
+  (`mi_collect(true)`; `arena.c` `mi_arena_schedule_purge`, `mi_arenas_try_purge`). A scratch program that frees
+  200 MiB in rounds while another thread allocates and frees every 5 ms kept all of it for 12 s; the forced collect
+  gave it back at once. mimalloc 3.7.0 notes "fix lost arena purges"; crates.io has no crate with it yet
+  (libmimalloc-sys 0.1.49).
+- The world data an eviction frees is small next to it: at zoom 12 the live memory falls 14 MiB for 16,770 blocks and
+  1,840 package chunks. Most of what comes back is what the startup and the switch freed and the allocator kept.
+- Now an eviction that freed something notes it (`app/allocator.rs`), and the check after it, 5 s later and after
+  the static chunk builds' own eviction job, spawns one job at `Priority::Idle` that calls `mi_collect(true)`, or
+  glibc's `malloc_trim(0)` in builds with `bevy_development_opts`; the main thread swaps a flag. The forced collect
+  purges every arena from any thread: after it, collects on the main thread, the four pool threads and Bevy's three
+  task pools gave back 0-1.7 MiB each.
+
+RssAnon (MiB), one launch each:
+
+| | zoom 1 before | zoom 1 after | zoom 12 before | zoom 12 after |
+|---|---|---|---|---|
+| Minoc, still 67 s | 751 | 755, then 719 | 984 | 957, then 902 |
+| Luna, from 5 s after the teleport to the return | 801 | 746-738 | 961 | 913, then 824-814 |
+| back at Minoc, the four styles drawn | 967 | 940 | 1,155 | 1,146 |
+
+The collects take 6.0-6.5 ms after the first eviction (the startup's leftovers: 36 MiB at zoom 1, 55 at zoom 12),
+7.7 ms 5 s after the teleport at zoom 12 (89 MiB) and 0.1-1.9 ms otherwise (the Minoc view's data: 2-8 MiB). No frame
+near one is longer than the still view's: at Luna 21.6-22.7 ms (still 21-28), at zoom 1 19.4-20.0 ms (still 19-32;
+one collect fell among the return's style switches); at Minoc, zoom 12, a 49.6 ms frame within 2 s of the first,
+where the still view has 47-51 ms frames without collects (other agents ran meanwhile). The return re-faults nothing
+measurable: ready in 0.72 s, 71 ms at worst (before 0.64 s, 85 ms; six other launches 0.66-0.81 s, 58-74 ms), at
+zoom 1 0.25 s and 21 ms (0.26 s, 20 ms). Every
+style back at Minoc matches a fresh launch: identical at zoom 1, within at zoom 12 (0-19 pixels; before, 5-17). The
+walk above: the worst frame 20 ms, no build pending, collects of
+0.06-4.6 ms, the view identical 68 s after. A build with `bevy_development_opts` (glibc) at zoom 12 keeps 787-795 MiB
+at Luna instead of 917, its trims taking 1.8-8.4 ms, no frame near one longer than the still view's. The harness's
+quick tier against `gpubake-final-q`: 119 identical, 24 within, 0 changed.
 
 **Session position.** A launch from the run that ended on Trammel's Minoc mine (started on Felucca) starts there:
 `last_p` holds `m = 1` and the first status reports `[2557, 499, 0, 1]`.

@@ -147,6 +147,7 @@ pub(super) fn sys_evict_idle_statics(
     }
     let pruned = cache.prune_idle();
     if evicted + pruned > 0 {
+        crate::app::allocator::note_world_data_freed();
         console_logger::one(LogSev::Info, LogAbout::Performance, &format!(
             "Evicted {evicted} idle statics chunks from the statics stores and {pruned} static chunks out of view from \
             the render cache in {} µs.", started.elapsed().as_micros()));
@@ -275,6 +276,7 @@ impl StaticChunkBuilder {
             let started = Instant::now();
             let evicted = worker.evict_idle(map_id, &view, timeout);
             if evicted > 0 {
+                crate::app::allocator::note_world_data_freed();
                 console_logger::one(LogSev::Info, LogAbout::Performance, &format!(
                     "Evicted {evicted} idle statics chunks from the static chunk builds' stores in {} µs.",
                     started.elapsed().as_micros()));
