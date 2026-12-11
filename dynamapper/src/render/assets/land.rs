@@ -5,6 +5,7 @@ pub mod route_file;
 pub(crate) mod aux_layers;
 mod aux_atlas;
 pub(crate) mod liquid_bump_mean;
+pub(crate) mod page_atlas;
 #[cfg(test)]
 mod liquid_sampling_tests;
 
@@ -38,11 +39,6 @@ impl_tracked_plugin!(LandTextureCachePlugin);
 const _: () = assert!(texture_array::TEXARRAY_SMALL_INITIAL_TILE_LAYERS <= texture_array::TEXARRAY_SMALL_MAX_TILE_LAYERS);
 const _: () = assert!(texture_array::TEXARRAY_BIG_INITIAL_TILE_LAYERS <= texture_array::TEXARRAY_BIG_MAX_TILE_LAYERS);
 
-struct LandPageAtlasImages {
-    page_atlas: Handle<Image>,
-    lookup: Handle<Image>,
-}
-
 /// Compact Classic land-art tiles used for flat wet terrain.
 ///
 /// Classic land art is a 44×44 isometric diamond in `art.mul`, whereas the
@@ -63,11 +59,11 @@ const TILEMETA_FLAG_WET: u64 = 0x80;
 
 enum LandShaderAtlasSource<'a> {
     /// The Classic texmaps, and what the Classic source holds for each land id.
-    Cc(&'a TexLandCcPackage, &'a cache::ClassicLandIndex),
+    Cc(&'a std::sync::Arc<TexLandCcPackage>, &'a cache::ClassicLandIndex),
     /// The EC-layout package of the land source, and the other one for the ids it lacks or a route names (routing.rs).
     /// `primary_ids` holds, per lookup row, the land id of `primary` the row is written from: the id a route names,
     /// else the row's own.
-    Ec { primary: &'a TexLandEcPackage, primary_ids: Vec<u32>, secondary: Option<SecondaryEnhancedLand<'a>> },
+    Ec { primary: &'a std::sync::Arc<TexLandEcPackage>, primary_ids: Vec<u32>, secondary: Option<SecondaryEnhancedLand<'a>> },
 }
 
 /// The other EC-layout land package's share of the land page atlas: the ids drawn from it, with the land id of the
@@ -76,7 +72,7 @@ enum LandShaderAtlasSource<'a> {
 /// the atlas package's pages, in ascending order.
 struct SecondaryEnhancedLand<'a> {
     source: crate::settings::LandTextureSource,
-    package: &'a TexLandEcPackage,
+    package: &'a std::sync::Arc<TexLandEcPackage>,
     ids: Vec<Option<u32>>,
     /// Each page of the package the drawn slots lie on, ascending, with its atlas page.
     pages: Vec<(u32, u32)>,
@@ -87,7 +83,7 @@ struct SecondaryEnhancedLand<'a> {
 impl<'a> SecondaryEnhancedLand<'a> {
     /// `atlas`: the atlas package, of `atlas_page_count` pages; `ids`: each lookup row drawn from `package`, and the
     /// land id of the package it draws.
-    fn new(source: crate::settings::LandTextureSource, package: &'a TexLandEcPackage, atlas: &TexLandEcPackage,
+    fn new(source: crate::settings::LandTextureSource, package: &'a std::sync::Arc<TexLandEcPackage>, atlas: &TexLandEcPackage,
         atlas_page_count: u32, ids: impl Iterator<Item = (u32, u32)>) -> Self {
         let mut drawn = vec![None; LAND_PAGE_LOOKUP_TILE_CAPACITY as usize];
         let mut pages = std::collections::BTreeSet::new();
@@ -153,7 +149,7 @@ const LAND_PAGE_LOOKUP_ROLE_COVERAGE_PARAMS: u32 = 6;
 /// `LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS` in land/land_bindings.wesl.
 const LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS: u32 = 7;
 /// The mean of a material's bump (`LAND_PAGE_LOOKUP_ROLE_NORMAL`), as f32 bits, on the EC atlas' rows, whose edge
-/// colours role is free: the calm water's bump (`write_liquid_bump_means`). Mirrored as `LIQUID_LOOKUP_ROLE_BUMP_MEAN`
+/// colours role is free: the calm water's bump (`liquid_bump_mean_values`). Mirrored as `LIQUID_LOOKUP_ROLE_BUMP_MEAN`
 /// in ec_liquid.wesl.
 const LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN: u32 = LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS;
 /// The strip of a Classic texmap's side averaged into its edge colour: this fraction of the texmap's width or height,
@@ -171,49 +167,6 @@ const LAND_PAGE_LOOKUP_PAGE_INDEX_MASK: u32 = 0x7FFF;
 /// and 4 (`write_enhanced_land_lookup`): the land shader moves it into the tile's terrain flags and reads those two
 /// roles for these materials alone. Mirrored as `LAND_PAGE_LOOKUP_FLAG_BUMP_ENVIRONMENT` in land/land_bindings.wesl.
 const LAND_PAGE_LOOKUP_FLAG_BUMP_ENVIRONMENT: u32 = 0x8000;
-
-fn create_blank_land_page_atlas_images(images: &mut Assets<Image>) -> LandPageAtlasImages {
-    use bevy::render::render_resource::{
-        Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
-        TextureViewDimension,
-    };
-
-    let mut atlas = Image::new(
-        Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        vec![0u8; 4],
-        TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    );
-    atlas.sampler = bevy::image::ImageSampler::linear();
-    atlas.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING;
-    atlas.texture_view_descriptor = Some(TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::D2Array),
-        ..Default::default()
-    });
-
-    let mut lookup = Image::new(
-        Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        vec![0u8; 16],
-        TextureFormat::Rgba32Uint,
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    );
-    lookup.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING;
-
-    LandPageAtlasImages {
-        page_atlas: images.add(atlas),
-        lookup: images.add(lookup),
-    }
-}
 
 fn classic_land_art_payload_id(tile: &TileMetaLandTile) -> Option<u32> {
     if tile.flags & TILEMETA_FLAG_WET == 0 {
@@ -743,34 +696,18 @@ fn read_land_lookup_entry(bytes: &[u8], tile_id: u32, role: u32) -> [u32; 4] {
     })
 }
 
-/// Writes the bump mean (`LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN`) of each of the first `rows` EC rows with a bump, from the
-/// atlas layers `layer` gives: once a bump, for the rows that share it. A mean that cannot be read stays zero, with a
-/// warning.
-fn write_liquid_bump_means<'a>(
-    lookup_bytes: &mut [u8],
-    rows: u32,
-    layer: impl Fn(u32) -> eyre::Result<liquid_bump_mean::LayerTexels<'a>>,
-) {
-    let mut means = std::collections::HashMap::new();
-    for row in 0..rows {
+/// The bump means (`LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN`) of the first `rows` EC rows with a bump, each with the page of its
+/// bump: read from the page's texels as it is decoded (page_atlas.rs), once a bump for the rows that share it.
+fn liquid_bump_mean_values(lookup_bytes: &[u8], rows: u32) -> impl Iterator<Item = (u32, page_atlas::PageTexelValue)> + '_ {
+    (0..rows).filter_map(|row| {
         let normal = read_land_lookup_entry(lookup_bytes, row, LAND_PAGE_LOOKUP_ROLE_NORMAL);
-        if !lookup_slot_has_extent(normal) {
-            continue;
-        }
         let [page_and_stretch, x, y, extent] = normal;
-        let slot = [page_and_stretch & LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, x, y, extent];
-        let mean = *means.entry(slot).or_insert_with(|| {
-            let [page, x, y, extent] = slot;
-            let extent = UVec2::new(extent & u32::from(u16::MAX), extent >> u16::BITS);
-            layer(page).and_then(|layer| liquid_bump_mean::liquid_bump_mean(layer, UVec2::new(x, y), extent))
-                .unwrap_or_else(|error| {
-                    console_logger::one(LogSev::Warn, LogAbout::RenderWorldLand,
-                        &format!("No bump mean for land row {row}: {error:#}; its calm water takes no bump."));
-                    [0.0; 4]
-                })
-        });
-        write_land_lookup_entry(lookup_bytes, row, LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN, mean.map(f32::to_bits));
-    }
+        lookup_slot_has_extent(normal).then(|| (page_and_stretch & LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, page_atlas::PageTexelValue {
+            entry: LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN * LAND_PAGE_LOOKUP_TILE_CAPACITY + row,
+            rect: [x, y, extent & u32::from(u16::MAX), extent >> u16::BITS],
+            kind: page_atlas::PageTexelValueKind::BumpMean,
+        }))
+    })
 }
 
 /// Writes the lookup rows of land id `row` from the land id `tile_id` of an EC-layout package: its own, or the one a
@@ -881,17 +818,17 @@ fn enhanced_land_tile_pages(package: &TexLandEcPackage, tile_id: u32) -> impl It
         .map(|slot| slot.page_index)
 }
 
-fn create_land_shader_images(
-    images: &mut Assets<Image>,
-    source: Option<LandShaderAtlasSource<'_>>,
-) -> eyre::Result<LandPageAtlasImages> {
-    use bevy::render::render_resource::{
-        Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
-        TextureViewDimension,
-    };
+/// The land page atlas of `source` (page_atlas.rs): the atlas package's pages, then the other EC-layout package's
+/// appended ones, each read when first drawn, and the lookup that addresses them; without a source, an atlas of no
+/// page.
+fn create_land_page_atlas(images: &mut Assets<Image>, source: Option<LandShaderAtlasSource<'_>>) -> page_atlas::LandPageAtlas {
+    use bevy::render::render_resource::TextureFormat;
+    use page_atlas::{LandPageSource, PageTexelValue, PageTexelValueKind};
 
+    let mut lookup_bytes = vec![0u8; page_atlas::LOOKUP_BYTES];
     let Some(source) = source else {
-        return Ok(create_blank_land_page_atlas_images(images));
+        return page_atlas::LandPageAtlas::new(images, UVec2::ONE, PagePixelFormat::Rgba8888,
+            TextureFormat::Rgba8UnormSrgb, Vec::new(), lookup_bytes);
     };
 
     let (primary_page_count, mut atlas_width, mut atlas_height) = match &source {
@@ -915,7 +852,6 @@ fn create_land_shader_images(
         atlas_width = atlas_width.max(secondary.package.atlas_width());
         atlas_height = atlas_height.max(secondary.package.atlas_height());
     }
-    let page_count = primary_page_count + secondary.map_or(0, |secondary| secondary.appended.len() as u32);
 
     // Enhanced BC7 pages are uploaded as their blocks (linear, like the Enhanced RGBA pages); the rest as RGBA8888.
     // Pages of two EC-layout packages keep their blocks only when both are BC7 at one extent; otherwise every page
@@ -929,89 +865,26 @@ fn create_land_shader_images(
             }),
         LandShaderAtlasSource::Cc(..) => false,
     };
-    let mut atlas_bytes = Vec::new();
-    for page_index in 0..primary_page_count {
-        let layer = match &source {
-            LandShaderAtlasSource::Cc(package, _) => decode_tex_land_cc_page_rgba(package, page_index)?,
-            LandShaderAtlasSource::Ec { primary, .. } if bc7_pages => read_tex_land_ec_page_bc7_layer(primary, page_index)?,
-            LandShaderAtlasSource::Ec { primary, .. } => {
-                decode_tex_land_ec_page_rgba(primary, page_index, atlas_width, atlas_height)?
-            }
-        };
-        atlas_bytes.extend_from_slice(&layer);
-    }
-    for &page_index in secondary.map_or(&[][..], |secondary| &secondary.appended) {
-        let package = secondary.expect("secondary pages").package;
-        let layer = if bc7_pages {
-            read_tex_land_ec_page_bc7_layer(package, page_index)?
-        } else {
-            decode_tex_land_ec_page_rgba(package, page_index, atlas_width, atlas_height)?
-        };
-        atlas_bytes.extend_from_slice(&layer);
-    }
-
-    if let Some(secondary) = secondary {
-        let layer_bytes = atlas_bytes.len() / page_count as usize;
-        console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
-            "The land page atlas holds {} page(s) of {} for the {} land row(s) drawn from it: {} shared with the atlas \
-             package, {} appended ({:.1} MiB).",
-            secondary.pages.len(), secondary.source.land_label(), secondary.ids.iter().flatten().count(),
-            secondary.pages.len() - secondary.appended.len(), secondary.appended.len(),
-            (secondary.appended.len() * layer_bytes) as f64 / BYTES_PER_MIB));
-    }
-
-    // Read before the layers move into the atlas image.
-    let cc_edge_colors: Vec<(u32, [u32; 4])> = match &source {
-        LandShaderAtlasSource::Cc(package, classic) => {
-            let layer_bytes = (atlas_width * atlas_height) as usize * 4;
-            (0..routing::LAND_ROUTE_TILE_COUNT as u32).filter_map(|id| {
-                let slot = package.present_slot(id)?;
-                let layer = atlas_bytes.get(slot.page_index as usize * layer_bytes..)?;
-                let mut colors = cc_texmap_edge_colors(layer, atlas_width as usize, slot.x as usize, slot.y as usize,
-                    slot.width as usize, slot.height as usize);
-                if !classic.texmap_is_built(id) {
-                    colors[0] |= CC_TEXMAP_BLENDS;
-                }
-                Some((id, colors))
-            }).collect()
-        }
-        LandShaderAtlasSource::Ec { .. } => Vec::new(),
+    let enhanced_page = |package: &std::sync::Arc<TexLandEcPackage>, page| if bc7_pages {
+        LandPageSource::EnhancedBc7(std::sync::Arc::clone(package), page)
+    } else {
+        LandPageSource::EnhancedRgba(std::sync::Arc::clone(package), page)
     };
+    let mut pages: Vec<(LandPageSource, Vec<PageTexelValue>)> = (0..primary_page_count).map(|page| (match &source {
+        LandShaderAtlasSource::Cc(package, _) => LandPageSource::Classic(std::sync::Arc::clone(package), page),
+        LandShaderAtlasSource::Ec { primary, .. } => enhanced_page(primary, page),
+    }, Vec::new())).collect();
+    if let Some(secondary) = secondary {
+        pages.extend(secondary.appended.iter().map(|&page| (enhanced_page(secondary.package, page), Vec::new())));
+    }
 
-    let mut atlas = Image::new(
-        Extent3d {
-            width: atlas_width,
-            height: atlas_height,
-            depth_or_array_layers: page_count,
-        },
-        TextureDimension::D2,
-        atlas_bytes,
-        match &source {
-            LandShaderAtlasSource::Ec { .. } if bc7_pages => TextureFormat::Bc7RgbaUnorm,
-            LandShaderAtlasSource::Ec { .. } => TextureFormat::Rgba8Unorm,
-            LandShaderAtlasSource::Cc(..) => TextureFormat::Rgba8UnormSrgb,
-        },
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    );
-    atlas.sampler = bevy::image::ImageSampler::linear();
-    atlas.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING;
-    atlas.texture_view_descriptor = Some(TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::D2Array),
-        ..Default::default()
-    });
-
-    let max_cc_tile_id = LAND_PAGE_LOOKUP_TILE_CAPACITY;
-    let lookup_width = LAND_PAGE_LOOKUP_WIDTH;
-    let lookup_entry_count = max_cc_tile_id * LAND_PAGE_LOOKUP_ROLE_COUNT;
-    let lookup_height = (lookup_entry_count + lookup_width - 1) / lookup_width;
-    let mut lookup_bytes = vec![0u8; (lookup_width * lookup_height * 16) as usize];
     // The rows written: the Classic texmap ids, or the EC-layout land ids and the area rows resolved.
     let written_rows = match &source {
         LandShaderAtlasSource::Cc(..) => routing::LAND_ROUTE_TILE_COUNT as u32,
         LandShaderAtlasSource::Ec { primary_ids, .. } => primary_ids.len() as u32,
-    };
+    }.min(LAND_PAGE_LOOKUP_TILE_CAPACITY);
 
-    for tile_id in 0..written_rows.min(max_cc_tile_id) {
+    for tile_id in 0..written_rows {
         match &source {
             LandShaderAtlasSource::Cc(package, _) => {
                 if let Some(slot) = package.present_slot(tile_id) {
@@ -1039,33 +912,43 @@ fn create_land_shader_images(
             }
         };
     }
-    for (id, colors) in cc_edge_colors {
-        write_land_lookup_entry(&mut lookup_bytes, id, LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS, colors);
-    }
-    // The calm water's bump means, from the EC pages as the atlas image holds them.
-    if let (LandShaderAtlasSource::Ec { .. }, Some(atlas_bytes)) = (&source, atlas.data.as_deref()) {
-        write_liquid_bump_means(&mut lookup_bytes, written_rows.min(max_cc_tile_id), |page| {
-            liquid_bump_mean::LayerTexels::of_array(atlas_bytes, atlas_width, atlas_height, bc7_pages, page)
-        });
+    // The values read from the pages' texels: the Classic texmaps' edge colours, the calm water's bump means.
+    let page_values: Vec<(u32, PageTexelValue)> = match &source {
+        LandShaderAtlasSource::Cc(package, classic) => (0..routing::LAND_ROUTE_TILE_COUNT as u32).filter_map(|id| {
+            let slot = package.present_slot(id)?;
+            Some((slot.page_index, PageTexelValue {
+                entry: LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS * LAND_PAGE_LOOKUP_TILE_CAPACITY + id,
+                rect: [slot.x as u32, slot.y as u32, slot.width as u32, slot.height as u32],
+                kind: PageTexelValueKind::ClassicEdgeColors { blends: !classic.texmap_is_built(id) },
+            }))
+        }).collect(),
+        LandShaderAtlasSource::Ec { .. } => liquid_bump_mean_values(&lookup_bytes, written_rows).collect(),
+    };
+    for (page, value) in page_values {
+        if let Some((_, values)) = pages.get_mut(page as usize) {
+            values.push(value);
+        }
     }
 
-    let mut lookup = Image::new(
-        Extent3d {
-            width: lookup_width,
-            height: lookup_height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        lookup_bytes,
-        TextureFormat::Rgba32Uint,
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    );
-    lookup.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING;
-
-    Ok(LandPageAtlasImages {
-        page_atlas: images.add(atlas),
-        lookup: images.add(lookup),
-    })
+    let (pixel_format, texture_format) = match &source {
+        LandShaderAtlasSource::Ec { .. } if bc7_pages => (PagePixelFormat::Bc7, TextureFormat::Bc7RgbaUnorm),
+        LandShaderAtlasSource::Ec { .. } => (PagePixelFormat::Rgba8888, TextureFormat::Rgba8Unorm),
+        LandShaderAtlasSource::Cc(..) => (PagePixelFormat::Rgba8888, TextureFormat::Rgba8UnormSrgb),
+    };
+    let atlas = page_atlas::LandPageAtlas::new(images, UVec2::new(atlas_width, atlas_height), pixel_format,
+        texture_format, pages, lookup_bytes);
+    if let Some(secondary) = secondary {
+        console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
+            "The land page atlas holds {} page(s) of {} for the {} land row(s) drawn from it: {} shared with the atlas \
+             package, {} appended ({:.1} MiB once loaded).",
+            secondary.pages.len(), secondary.source.land_label(), secondary.ids.iter().flatten().count(),
+            secondary.pages.len() - secondary.appended.len(), secondary.appended.len(),
+            (secondary.appended.len() * atlas.layer_bytes()) as f64 / BYTES_PER_MIB));
+    }
+    console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
+        "The land page atlas has {} page(s) of {:.1} MiB, loaded as the land drawn needs them; {} stay for the \
+         liquids.", atlas.page_count(), atlas.layer_bytes() as f64 / BYTES_PER_MIB, atlas.pinned_page_count()));
+    atlas
 }
 
 fn land_shader_source_from_cache<'a>(
@@ -1074,10 +957,10 @@ fn land_shader_source_from_cache<'a>(
     // The atlas holds the first loaded source of the preferred source's chain (routing.rs).
     match cache.routes().atlas() {
         crate::settings::LandTextureSource::Cc => {
-            cache.tex_land_cc.as_deref().map(|package| LandShaderAtlasSource::Cc(package, cache.classic_land()))
+            cache.tex_land_cc.as_ref().map(|package| LandShaderAtlasSource::Cc(package, cache.classic_land()))
         }
         crate::settings::LandTextureSource::Ec | crate::settings::LandTextureSource::Kr => {
-            let primary = cache.atlas_enhanced_land()?.as_ref();
+            let primary = cache.atlas_enhanced_land()?;
             // A row drawn from the atlas package is written from the land id its route names.
             let atlas = routing::LandTileRoute::Enhanced(cache.routes().atlas());
             let primary_ids = (0..cache.routes().row_count() as u32).map(|row| {
@@ -1135,6 +1018,14 @@ impl Plugin for LandTextureCachePlugin {
         app.add_systems(First, cache::sys_clear_texture_array_uploads);
         app.add_systems(Update, cache::sys_drain_texture_upload_tasks);
         app.add_systems(Update, sys_apply_land_texture_source_changes);
+        app.add_systems(Update, (
+            sys_stage_land_pages,
+            sys_advance_land_page_switch
+                .run_if(|cache: Res<cache::LandTextureCache>| cache.incoming_land_pages.is_some()),
+        ).chain()
+            .after(sys_apply_land_texture_source_changes)
+            .before(SceneRenderLandSystems::RenderLandChunks)
+            .run_if(resource_exists::<cache::LandTextureCache>));
         app.add_systems(Update, sys_show_land_source_notice
             .after(sys_apply_land_texture_source_changes)
             .run_if(in_state(crate::app::app_states::AppState::InGame))
@@ -1147,6 +1038,11 @@ impl Plugin for LandTextureCachePlugin {
             return;
         };
         render_app.init_resource::<cache::RenderTextureArrayUploads>();
+        // The land page atlases' layer copies, page uploads and lookup rows (page_atlas.rs).
+        render_app.init_resource::<page_atlas::RenderLandPageWork>();
+        render_app.add_systems(bevy::render::ExtractSchedule, page_atlas::sys_extract_land_page_work);
+        render_app.add_systems(bevy::render::Render,
+            page_atlas::sys_render_land_page_work.in_set(bevy::render::RenderSystems::Queue));
         render_app.add_systems(
             bevy::render::ExtractSchedule,
             cache::sys_extract_texture_array_uploads,
@@ -1195,23 +1091,15 @@ pub(crate) fn chunk_read_blocks(gx: u32, gy: u32, scale: u32)
     (range(gx), range(gy))
 }
 
-/// Pins the land textures of the visible chunks' map blocks, which it touches as well: a block in view is never idle,
-/// so `sys_evict_idle_land_cache` keeps it.
-fn sys_pin_active_textures(
-    mut cache_r: ResMut<cache::LandTextureCache>,
-    mut map_planes_r: ResMut<crate::content::MapPlanesRes>,
-    scene_state_r: Res<crate::render::scene::SceneStateData>,
-    chunk_q: Query<&crate::render::terrain::LCMesh>,
-) {
-    cache_r.clear_pinned_textures();
-
-    let plane = map_planes_r
-        .0
-        .get_mut(scene_state_r.map_id as usize)
-        .and_then(|opt| opt.as_mut())
-        .expect("Uncached Map in sys_pin_active_textures");
-
-    for mesh in chunk_q.iter() {
+/// The lookup rows the cells of the map blocks the land chunks `chunks` read draw (`LandRowMap`), as a bitset by row.
+/// Reading a block touches it: a block in view is never idle.
+fn view_lookup_rows<'a>(
+    plane: &mut crate::world::maps::MapPlane,
+    land_rows: &routing::LandRowMap,
+    chunks: impl Iterator<Item = &'a crate::render::terrain::LCMesh>,
+) -> Vec<u64> {
+    let mut rows = vec![0u64; routing::LAND_ROUTE_ROW_COUNT.div_ceil(u64::BITS as usize)];
+    for mesh in chunks {
         let (blocks_x, blocks_y) = chunk_read_blocks(mesh.gx, mesh.gy, mesh.scale);
         for bx in blocks_x {
             for bz in blocks_y.clone() {
@@ -1225,17 +1113,62 @@ fn sys_pin_active_textures(
                         y: bz as u32,
                     };
                     if let Some(block) = plane.block(pos) {
-                        for cell in &block.cells {
-                            let cell_id = cell.id as usize;
-                            let word = cell_id >> 6;
-                            if word < cache_r.pinned_visible_bits.len() {
-                                cache_r.pinned_visible_bits[word] |= 1u64 << (cell_id & 63);
+                        for (index, cell) in block.cells.iter().enumerate() {
+                            let (x, y) = crate::render::terrain::draw_mesh::cell_tile(pos.x, pos.y, index);
+                            let row = land_rows.row(cell.id, x, y) as usize;
+                            if let Some(word) = rows.get_mut(row / u64::BITS as usize) {
+                                *word |= 1u64 << (row % u64::BITS as usize);
                             }
                         }
                     }
                 }
             }
         }
+    }
+    rows
+}
+
+/// The rows set in a bitset by row.
+fn bitset_rows(rows: &[u64]) -> impl Iterator<Item = u32> + '_ {
+    rows.iter().enumerate().flat_map(|(word_index, &word)| {
+        let mut bits = word;
+        std::iter::from_fn(move || (bits != 0).then(|| {
+            let bit = bits.trailing_zeros();
+            bits &= bits - 1;
+            word_index as u32 * u64::BITS + bit
+        }))
+    })
+}
+
+/// Pins the land textures of the visible chunks' map blocks, which it touches as well: a block in view is never idle,
+/// so `sys_evict_idle_land_cache` keeps it, nor is a land page atlas page the blocks draw.
+fn sys_pin_active_textures(
+    mut cache_r: ResMut<cache::LandTextureCache>,
+    mut map_planes_r: ResMut<crate::content::MapPlanesRes>,
+    scene_state_r: Res<crate::render::scene::SceneStateData>,
+    chunk_q: Query<&crate::render::terrain::LCMesh>,
+    time: Res<Time<Real>>,
+) {
+    cache_r.clear_pinned_textures();
+
+    let plane = map_planes_r
+        .0
+        .get_mut(scene_state_r.map_id as usize)
+        .and_then(|opt| opt.as_mut())
+        .expect("Uncached Map in sys_pin_active_textures");
+
+    let rows = view_lookup_rows(plane, &cache_r.land_rows(scene_state_r.map_id), chunk_q.iter());
+    // Textures are pinned by land id.
+    for row in bitset_rows(&rows) {
+        let land_id = routing::land_id_of_row(row) as usize;
+        if let Some(word) = cache_r.pinned_visible_bits.get_mut(land_id >> 6) {
+            *word |= 1u64 << (land_id & 63);
+        }
+    }
+    let page_rows: Vec<u32> = bitset_rows(&rows).filter_map(|row| cache_r.land_page_row(row)).collect();
+    let now = time.last_update().unwrap_or_else(Instant::now);
+    if let Some(atlas) = cache_r.land_pages.as_mut() {
+        atlas.touch_rows(page_rows, now);
     }
 
     cache_r.visible_hint_count = cache_r
@@ -1263,6 +1196,17 @@ fn sys_evict_idle_land_cache(
                 evicted_gpu_layers
             ),
         );
+    }
+
+    // 2. Give back the land page atlas layers of the pages no land in view drew for `IDLE_WORLD_DATA_TIMEOUT` (VRAM):
+    // the atlas does not shrink, a page mapping again takes a free layer.
+    if let Some(atlas) = cache_r.land_pages.as_mut() {
+        let evicted_pages = atlas.evict_idle(now, crate::world::IDLE_WORLD_DATA_TIMEOUT);
+        if evicted_pages > 0 {
+            console_logger::one(LogSev::Info, LogAbout::Performance, &format!(
+                "Gave back {evicted_pages} idle land atlas page(s): {} of {} resident in {} layer(s).",
+                atlas.resident_page_count(), atlas.page_count(), atlas.layer_count()));
+        }
     }
 
     // 3. Evict idle map blocks from every map plane (CPU RAM): a map left by a teleport keeps no block in view, so its
@@ -1338,18 +1282,12 @@ fn sys_evict_idle_land_cache(
 }
 
 fn sys_apply_land_texture_source_changes(
-    mut commands: Commands,
     settings: Res<crate::settings::Settings>,
     route_file: Res<route_file::RouteFileRes>,
     texmap_2d_r: Res<crate::content::TexMap2DRes>,
     mut cache_r: ResMut<cache::LandTextureCache>,
     mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<LandCustomMeshMaterial>>,
-    shared_mat: Res<crate::render::terrain::draw_mesh::SharedLandMaterial>,
-    mut terrain_bases: ResMut<coverage::EcTerrainBases>,
-    mut tile_atlas: ResMut<crate::render::assets::tile_atlas::TileAtlas>,
     time: Res<Time<Real>>,
-    chunks: Query<Entity, With<crate::render::terrain::LCMesh>>,
 ) {
     let desired_source = settings.graphics.land_texture_source;
     let routes_changed = cache_r.land_routes_revision != route_file.revision();
@@ -1374,17 +1312,10 @@ fn sys_apply_land_texture_source_changes(
     // them here creates visible patchwork while those textures stream back in.
     let _ = (&texmap_2d_r, &time);
 
-    let shader_images = create_land_shader_images(&mut images, land_shader_source_from_cache(&cache_r))
-        .expect("Failed to rebuild land atlas shader images for source switch");
-    if let Some(mut mat) = materials.get_mut(&shared_mat.0) {
-        mat.extension.land_page_atlas = shader_images.page_atlas;
-        mat.extension.land_page_lookup = shader_images.lookup;
-    }
-    // Enhanced and Kingdom Reborn land differ in their terrain definitions, so the per-chunk base ownership and the
-    // cached stacks are rebuilt from the packages now drawn. A Classic atlas does not read them.
-    terrain_bases.set_sources(coverage::EcTerrainSources::from_cache(&cache_r));
-    // The chunks are written again below, with the new routes: until then the atlas holds their cells as routed before.
-    tile_atlas.forget_writes();
+    // The new atlas loads the pages the land in view draws before it replaces the bound one
+    // (`sys_advance_land_page_switch`): until then the land keeps the old atlas, and its chunks as they are.
+    let incoming = create_land_page_atlas(&mut images, land_shader_source_from_cache(&cache_r));
+    cache_r.incoming_land_pages = Some(incoming);
 
     if source_changed {
         console_logger::one(
@@ -1413,11 +1344,76 @@ fn sys_apply_land_texture_source_changes(
         }
     }
     // ── END TEMPORARY EC package diagnostic ─────────────────────────────────
+}
 
-    for entity in chunks.iter() {
+/// Binds the land page atlas of a source switch once it holds the pages the land in view and the liquids draw, then
+/// has every chunk written again with the new routes. Until then the land keeps the old atlas and its chunks, and the
+/// chunk builds wait (`LandTextureCache::request_land_pages`).
+fn sys_advance_land_page_switch(
+    mut commands: Commands,
+    mut cache_r: ResMut<cache::LandTextureCache>,
+    mut map_planes_r: ResMut<crate::content::MapPlanesRes>,
+    scene_state_r: Res<crate::render::scene::SceneStateData>,
+    chunks: Query<(Entity, &crate::render::terrain::LCMesh)>,
+    mut materials: ResMut<Assets<LandCustomMeshMaterial>>,
+    shared_mat: Res<crate::render::terrain::draw_mesh::SharedLandMaterial>,
+    mut terrain_bases: ResMut<coverage::EcTerrainBases>,
+    mut tile_atlas: ResMut<crate::render::assets::tile_atlas::TileAtlas>,
+    time: Res<Time<Real>>,
+) {
+    if cache_r.incoming_land_pages.is_none() {
+        return;
+    }
+    let Some(plane) = map_planes_r.0.get_mut(scene_state_r.map_id as usize).and_then(Option::as_mut) else {
+        return;
+    };
+    let rows = view_lookup_rows(plane, &cache_r.land_rows(scene_state_r.map_id), chunks.iter().map(|(_, chunk)| chunk));
+    let page_rows: Vec<u32> = bitset_rows(&rows).filter_map(|row| cache_r.land_page_row(row)).collect();
+    let now = time.last_update().unwrap_or_else(Instant::now);
+    let incoming = cache_r.incoming_land_pages.as_mut().expect("a switch in progress");
+    if !incoming.request_rows(page_rows, now) {
+        return;
+    }
+    let atlas = cache_r.incoming_land_pages.take().expect("a switch in progress");
+    if let Some(mut mat) = materials.get_mut(&shared_mat.0) {
+        mat.extension.land_page_atlas = atlas.page_atlas();
+        mat.extension.land_page_lookup = atlas.lookup();
+    }
+    cache_r.land_pages = Some(atlas);
+    // Enhanced and Kingdom Reborn land differ in their terrain definitions, so the per-chunk base ownership and the
+    // cached stacks are rebuilt from the packages now drawn. A Classic atlas does not read them.
+    terrain_bases.set_sources(coverage::EcTerrainSources::from_cache(&cache_r));
+    // The chunks are written again below, with the new routes: until then the atlas holds their cells as routed before.
+    tile_atlas.forget_writes();
+    // The swap can come frames after the switch, while the chunk sync despawns a teleport's old chunks: one it
+    // despawns this frame, before these commands apply, needs no bake.
+    for (entity, _) in chunks.iter() {
         commands
             .entity(entity)
-            .insert(crate::render::terrain::draw_mesh::PendingTextureBake);
+            .try_insert(crate::render::terrain::draw_mesh::PendingTextureBake);
+    }
+}
+
+/// Grows the land page atlases that asked to (binding the grown image of the bound one), and hands their page uploads,
+/// layer copies and lookup rows to the extraction. Every frame, before the land chunks ask for pages: a page uploaded
+/// by the last frame's extraction is resident to them.
+fn sys_stage_land_pages(
+    mut cache_r: ResMut<cache::LandTextureCache>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<LandCustomMeshMaterial>>,
+    shared_mat: Option<Res<crate::render::terrain::draw_mesh::SharedLandMaterial>>,
+) {
+    let cache = &mut *cache_r;
+    if let Some(atlas) = cache.land_pages.as_mut() {
+        if let Some(handle) = atlas.take_growth(&mut images)
+            && let Some(mut mat) = shared_mat.as_ref().and_then(|shared_mat| materials.get_mut(&shared_mat.0)) {
+            mat.extension.land_page_atlas = handle;
+        }
+        atlas.stage();
+    }
+    if let Some(atlas) = cache.incoming_land_pages.as_mut() {
+        let _ = atlas.take_growth(&mut images);
+        atlas.stage();
     }
 }
 
@@ -1515,8 +1511,9 @@ pub fn sys_setup_terrain_cache(
     use crate::render::assets::tile_atlas::{AtlasParams, TileAtlas, TileAtlasImageHandle};
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 
-    let shader_images = create_land_shader_images(&mut images, land_shader_source_from_cache(&land_texture_cache))
-        .expect("Failed to build land atlas shader images");
+    let land_pages = create_land_page_atlas(&mut images, land_shader_source_from_cache(&land_texture_cache));
+    let (land_page_atlas, land_page_lookup) = (land_pages.page_atlas(), land_pages.lookup());
+    land_texture_cache.land_pages = Some(land_pages);
 
     let classic_land_art_images = create_classic_land_art_images(
         &mut images,
@@ -1618,8 +1615,8 @@ pub fn sys_setup_terrain_cache(
             extension: LandMaterialExtension {
                 texarray_small: handle_small,
                 texarray_big: handle_big,
-                land_page_atlas: shader_images.page_atlas,
-                land_page_lookup: shader_images.lookup,
+                land_page_atlas,
+                land_page_lookup,
                 tile_meta_atlas: atlas_image_handle,
                 atlas_params: params,
                 scene_uniform: SceneUniform {
@@ -1937,7 +1934,7 @@ mod tests {
     /// layer its slot names, whatever the slot's stretch; a row without one keeps zero.
     #[test]
     fn ec_rows_hold_their_bump_means() {
-        use liquid_bump_mean::{noise_bytes, shader_taps_mean, LayerTexels};
+        use liquid_bump_mean::{noise_bytes, shader_taps_mean};
         const EDGE: u32 = 32;
         const LAYERS: u32 = 2;
         const RGBA_BYTES: u32 = 4;
@@ -1951,7 +1948,17 @@ mod tests {
         write_land_lookup_entry(&mut lookup, 0, LAND_PAGE_LOOKUP_ROLE_NORMAL, slot(0, 8.0, first.0, first.1));
         write_land_lookup_entry(&mut lookup, 1, LAND_PAGE_LOOKUP_ROLE_NORMAL, slot(0, 2.0, first.0, first.1));
         write_land_lookup_entry(&mut lookup, 3, LAND_PAGE_LOOKUP_ROLE_NORMAL, slot(1, 8.0, second.0, second.1));
-        write_liquid_bump_means(&mut lookup, 4, |page| LayerTexels::of_array(&atlas, EDGE, EDGE, false, page));
+        // Each page's values from its texels alone, as the page atlas reads them when it decodes the page.
+        let values: Vec<_> = liquid_bump_mean_values(&lookup, 4).collect();
+        for page in 0..LAYERS {
+            let page_values: Vec<_> = values.iter().filter(|(value_page, _)| *value_page == page).map(|(_, value)| *value)
+                .collect();
+            let layer = &atlas[page as usize * layer_bytes..(page as usize + 1) * layer_bytes];
+            for (entry, record) in page_atlas::read_texel_values(&page_values, layer, UVec2::splat(EDGE), false) {
+                write_land_lookup_entry(&mut lookup, entry % LAND_PAGE_LOOKUP_TILE_CAPACITY,
+                    entry / LAND_PAGE_LOOKUP_TILE_CAPACITY, record);
+            }
+        }
         let expected = |layer: usize, (origin, extent): (UVec2, UVec2)| shader_taps_mean(
             &atlas[layer * layer_bytes..(layer + 1) * layer_bytes], EDGE, origin, extent).map(f32::to_bits);
         let mean = |row| read_land_lookup_entry(&lookup, row, LAND_PAGE_LOOKUP_ROLE_BUMP_MEAN);

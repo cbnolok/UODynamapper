@@ -174,7 +174,8 @@ fn poll_control(
     view: (Query<(Entity, &Window), With<PrimaryWindow>>,
         Query<&Text, With<crate::ui::overlays::cursor::OverlayCursorInspectText>>,
         Query<(Option<&Mesh3d>, Has<PendingTextureBake>), With<LCMesh>>,
-        Option<Res<LandMeshHandles>>, Option<Res<crate::diagnostics::WorldmapRuntimeDiagnostics>>),
+        Option<Res<LandMeshHandles>>, Option<Res<crate::diagnostics::WorldmapRuntimeDiagnostics>>,
+        Option<Res<crate::render::assets::land::cache::LandTextureCache>>),
     mut input: ResMut<ControlInput>,
     pointer: Res<InjectedPointer>,
     locals: (Local<Option<(PathBuf, f64)>>, Local<ControlSwitch>),
@@ -196,7 +197,7 @@ fn poll_control(
 ) {
     let (static_lights, art_stats, sprite_atlas, ground_atlas, picking, terrain_cursor, light_sprites, z_view,
         caves, static_instances, mobiles) = render_state;
-    let (windows, inspect_text, land_chunks, land_meshes, chunk_sync) = view;
+    let (windows, inspect_text, land_chunks, land_meshes, chunk_sync, land_cache) = view;
     let (mut capture_pending, mut switch) = locals;
     if capture_pending.as_ref().is_some_and(|(path, started)|
         path.exists() || time.elapsed_secs_f64() - started > CAPTURE_PENDING_SECONDS) {
@@ -252,7 +253,17 @@ fn poll_control(
                                     "overflowed_chunks": overflowed})
                             }),
                             "unbuilt_chunks": unbuilt_chunks, "pending_bakes": pending_bakes,
-                            "stale_mesh_chunks": stale_mesh_chunks, "chunk_sync_pending": chunk_sync_pending})
+                            "stale_mesh_chunks": stale_mesh_chunks, "chunk_sync_pending": chunk_sync_pending,
+                            // The land page atlas bound (page_atlas.rs): its pages, those resident and its layers;
+                            // pending counts its pages still loading and a source switch's atlas, which replaces it
+                            // once the view's pages are resident.
+                            "land_pages": land_cache.as_ref().and_then(|cache| cache.land_pages.as_ref()
+                                .map(|pages| json!({"pages": pages.page_count(),
+                                    "resident": pages.resident_page_count(), "layers": pages.layer_count(),
+                                    "layer_bytes": pages.layer_bytes(),
+                                    "pending": pages.pending_page_count() + cache.incoming_land_pages.as_ref()
+                                        .map_or(0, |incoming| incoming.pending_page_count().max(1))}))),
+                        })
                     });
                     let uniforms = control_settings.uniforms();
                     let settings = control_settings.settings();

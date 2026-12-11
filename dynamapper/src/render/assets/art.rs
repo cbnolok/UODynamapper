@@ -71,6 +71,8 @@ pub enum ArtPageKey {
     KrEnhanced(u32),
     KrTerrain(u32),
     Missing,
+    /// A page of the land page atlas (land/page_atlas.rs), by its index there: that atlas reads it, never `bind_page`.
+    LandAtlas(u32),
 }
 
 /// The packages the pages of `ArtPageKey` are read from (`ArtPageAtlas::bind_page`).
@@ -146,6 +148,7 @@ fn art_page_request(page: ArtPageKey, sources: ArtPageSources<'_>) -> Option<Art
                     .ok_or_else(|| eyre::eyre!("missing-texture payload is unavailable")))),
             })
         }
+        ArtPageKey::LandAtlas(_) => None,
     }
 }
 
@@ -162,7 +165,7 @@ pub const ART_LAYER_ENHANCED_ATLAS_BIT: u32 = 1 << 31;
 /// The atlas of a set that holds `page`. The missing texture's small page joins the Classic pages.
 pub fn art_atlas_slot(page: ArtPageKey) -> usize {
     match page {
-        ArtPageKey::Classic(_) | ArtPageKey::Missing => CLASSIC_ATLAS_SLOT,
+        ArtPageKey::Classic(_) | ArtPageKey::Missing | ArtPageKey::LandAtlas(_) => CLASSIC_ATLAS_SLOT,
         ArtPageKey::Enhanced(_) | ArtPageKey::Terrain(_) | ArtPageKey::KrEnhanced(_) | ArtPageKey::KrTerrain(_) => {
             ENHANCED_ATLAS_SLOT
         }
@@ -448,7 +451,7 @@ impl ArtPageAtlas {
     /// Hands this frame's uploads and layer copies to the extraction, in place of the last frame's: the uploads in
     /// the order they came, up to `MAX_PAGE_UPLOAD_BYTES_PER_FRAME` (always the first), the rest waiting for the next
     /// frames. An upload whose layer went to another page meanwhile is dropped.
-    fn stage_for_extract(&mut self) {
+    pub(crate) fn stage_for_extract(&mut self) {
         self.receive_decoded_pages();
         self.extract_staging.clear();
         let layer_to_page = &self.layer_to_page;
@@ -613,7 +616,7 @@ impl ArtPageAtlas {
             request.pixel_format, request.read)
     }
 
-    fn page_layer<F>(
+    pub(crate) fn page_layer<F>(
         &mut self,
         page_index: ArtPageKey,
         atlas_width: u32,
@@ -679,6 +682,19 @@ impl ArtPageAtlas {
     /// The pages being decoded or waiting to be uploaded.
     pub fn pending_page_count(&self) -> usize {
         self.decoding.len() + self.pending_uploads.len() + self.extract_staging.len()
+    }
+
+    /// The layer `page` was given, uploaded or not.
+    pub(crate) fn mapped_layer(&self, page: ArtPageKey) -> Option<u32> {
+        self.page_to_layer.get(&page).copied()
+    }
+
+    /// Gives back `page`'s layer, for another page to take; its upload, if one waits, is dropped (`stage_for_extract`).
+    pub(crate) fn release_page(&mut self, page: ArtPageKey) {
+        if let Some(layer) = self.page_to_layer.remove(&page) {
+            self.layer_to_page[layer as usize] = None;
+            self.mapping_revision = self.mapping_revision.saturating_add(1);
+        }
     }
 }
 
@@ -962,9 +978,22 @@ pub struct RenderArtPageWork {
 }
 
 impl RenderArtPageWork {
-    fn extend_from(&mut self, atlas: &ArtPageAtlas) {
+    pub(crate) fn extend_from(&mut self, atlas: &ArtPageAtlas) {
         self.uploads.extend(atlas.extract_staging.iter().cloned());
         self.layer_copies.extend(atlas.extract_layer_copies.iter().cloned());
+    }
+
+    /// The layer copies, then the page uploads into `atlas_handle` once they are done.
+    pub(crate) fn run(
+        &mut self,
+        atlas_handle: Option<&Handle<Image>>,
+        gpu_images: &RenderAssets<GpuImage>,
+        render_device: &RenderDevice,
+        render_queue: &RenderQueue,
+    ) {
+        if copy_grown_art_layers(&mut self.layer_copies, gpu_images, render_device, render_queue) {
+            render_art_page_uploads(&mut self.uploads, atlas_handle, gpu_images, render_queue);
+        }
     }
 
     /// The share of each atlas of `set`, by slot.
@@ -1044,10 +1073,7 @@ fn render_art_page_work(
     render_queue: &RenderQueue,
 ) {
     for (slot, work) in works.iter_mut().enumerate() {
-        if copy_grown_art_layers(&mut work.layer_copies, gpu_images, render_device, render_queue) {
-            render_art_page_uploads(&mut work.uploads, atlas_handles.map(|handles| &handles[slot]), gpu_images,
-                render_queue);
-        }
+        work.run(atlas_handles.map(|handles| &handles[slot]), gpu_images, render_device, render_queue);
     }
 }
 

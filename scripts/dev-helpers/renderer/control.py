@@ -32,11 +32,11 @@ def switch_settled(status):
 def land_settled(status):
     """Whether the land draws the view's chunks alone, each with the view's mesh: none waits for its mesh, none of
     another chunk scale or LOD stands (a scale handoff, or a LOD the swap of the zoom's frame has not reached) and
-    the chunk sync has nothing queued. A binary from before stale_mesh_chunks and chunk_sync_pending reports them as
-    none."""
+    the chunk sync has nothing queued, and the land page atlas loads no page (nor a source switch's atlas). A binary
+    from before stale_mesh_chunks, chunk_sync_pending and land_pages reports them as none."""
     terrain = status.get('terrain') or {}
     return (not terrain.get('unbuilt_chunks') and not terrain.get('stale_mesh_chunks')
-            and not terrain.get('chunk_sync_pending'))
+            and not terrain.get('chunk_sync_pending') and not (terrain.get('land_pages') or {}).get('pending'))
 
 
 def mobiles_settled(status):

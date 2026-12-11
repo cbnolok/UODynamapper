@@ -275,6 +275,19 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
 - Statics of a map left by a teleport stay loaded (`LazyStaticsStore` has no eviction, unlike the map blocks since
   2026-12-10): bounded by the places visited, at most a map's statics, but a long session over every map holds them
   all ([map_switch.md](agent_notes/map_switch.md)). An idle eviction like the map blocks' would bound it to the view.
+- The land page atlas (`render/assets/land/page_atlas.rs`, 2026-12-11) never shrinks: it grows, at least doubling,
+  and the idle eviction gives its layers back for other pages but keeps them, so it stays the size of the widest view
+  since launch. Under Enhanced the first zoom 12 view (Britain, 23 of 35 pages) grows it to every page, 35 MiB as
+  before; Classic stopped at 16 of 27 layers, 64 MiB instead of 108 ([map_switch.md](agent_notes/map_switch.md)). A
+  shrink would rebuild the image with the resident pages, the copy and material rebind a growth costs; a growth to the
+  pages wanted plus a margin, rather than doubling, would keep Enhanced below its whole package at more rebuilds.
+- The land atlas pages of the water rows stay resident (10 of Enhanced's 35, none of Classic's): the liquid statics
+  read them wherever they lie, and no statics build asks for its pages. Asking from those builds, as the land chunks
+  do, would free those the view does not draw (at most 10 MiB): 10 of the 23 pages resident at Britain's zoom 12
+  under Enhanced are water pages, and 23 outgrow the 20 layers of the startup view.
+- A land atlas page that cannot be read logs a warning and leaves the layer it took as it was: its land draws
+  transparent, or the page that held the layer before. A visible placeholder (the art atlases' have none either)
+  would show it.
 - The regression harness's live mode still groups its captures per map, one launch each; a launch could now teleport
   across maps, at the cost of comparing switched captures with labels recorded from launches on each map.
 - Keep any EC extra-pass exploration behind explicit feature gates and diagnostics.

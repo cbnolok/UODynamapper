@@ -771,6 +771,14 @@ pub fn sys_draw_spawned_land_chunks(
         }
     }
 
+    // The land page atlas holds the pages of the rows drawn, else the chunks wait for them (page_atlas.rs).
+    let page_rows: Vec<u32> = ids.iter().filter_map(|&id| cache_r.land_page_row(u32::from(id))).collect();
+    if !cache_r.request_land_pages(page_rows, now) {
+        blocks_to_draw.clear();
+        scratch.blocks_to_draw = blocks_to_draw;
+        return;
+    }
+
     // `ids` contains textures dynamically required. Pinned tracking continues async.
     {
         use crate::render::assets::tile_atlas::{
@@ -1214,7 +1222,7 @@ fn draw_land_chunk(
 /// rendered before distant edges.
 /// The map tile of the cell `index` of the block `block_x`, `block_y`: its cells run row by row.
 #[inline]
-fn cell_tile(block_x: u32, block_y: u32, index: usize) -> (u32, u32) {
+pub(crate) fn cell_tile(block_x: u32, block_y: u32, index: usize) -> (u32, u32) {
     let (local_x, local_y) = (index as u32 % MAP_STORAGE_BLOCK_TILE_DIM, index as u32 / MAP_STORAGE_BLOCK_TILE_DIM);
     (block_x * MAP_STORAGE_BLOCK_TILE_DIM + local_x, block_y * MAP_STORAGE_BLOCK_TILE_DIM + local_y)
 }

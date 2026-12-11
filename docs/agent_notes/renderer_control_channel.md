@@ -196,6 +196,10 @@ stack cache publishes, and `stack_cache` its texture's `layers` (16 MiB each),
 the `chunks` in its pages, the `pages` they take and its `overflowed_chunks`,
 which its budget had too few pages for
 ([ec_terrain_stack_cache.md](ec_terrain_stack_cache.md));
+`status.terrain.land_pages` the land page atlas bound (`land/page_atlas.rs`): its
+`pages`, those `resident`, its `layers` of `layer_bytes` each, and `pending`, its
+pages still being read or uploaded, plus at least one while a land source
+switch's atlas loads the view's pages before it replaces the bound one;
 `status.render.uniforms_dirty` style
 values not yet pushed to the materials, and `status.render.fog_clouds` the
 fog's cloud settings (its fourth value is the drift, which the harness freezes).

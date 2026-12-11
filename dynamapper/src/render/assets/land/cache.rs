@@ -138,6 +138,11 @@ pub struct LandTextureCache {
     /// The in-window notices of a missing selected land package and of land routes not drawn as written, shown once
     /// the world is on screen.
     pub pending_land_notices: Vec<String>,
+    /// The land page atlas the land material binds, its pages loaded as the land drawn needs them (page_atlas.rs).
+    pub land_pages: Option<super::page_atlas::LandPageAtlas>,
+    /// The atlas of a source switch, loading the pages of the land in view before it replaces `land_pages`
+    /// (land.rs `sys_advance_land_page_switch`).
+    pub incoming_land_pages: Option<super::page_atlas::LandPageAtlas>,
 }
 
 /// What the Classic source holds for each land id. Classic land draws its texmap: the tiledata texture id, or the
@@ -361,6 +366,8 @@ impl LandTextureCache {
             missing_land_ids: MissingLandIds::default(),
             udd_folder: std::path::PathBuf::new(),
             pending_land_notices: Vec::new(),
+            land_pages: None,
+            incoming_land_pages: None,
         }
     }
 
@@ -397,6 +404,37 @@ impl LandTextureCache {
             LandTileRoute::Enhanced(source) => Some((self.enhanced_land_for(source)?, target.id)),
             _ => None,
         }
+    }
+
+    /// The land page lookup row that lookup row `row` draws from: `row` under an EC-layout route, its texmap's under a
+    /// Classic texmap route and the Classic atlas; `None` for a row drawn from elsewhere (the texmap arrays, the Classic
+    /// land art) or not drawn, as `draw_mesh` packs it.
+    pub fn land_page_row(&self, row: u32) -> Option<u32> {
+        match self.routes.route(row) {
+            LandTileRoute::Enhanced(_) => Some(row),
+            LandTileRoute::ClassicTexmap if !self.routes.atlas().uses_enhanced_land() => {
+                let target = self.classic_target(row);
+                if target == crate::render::assets::tile_atlas::LAND_NODRAW_ID {
+                    return None;
+                }
+                self.classic_land.texmap_id(target)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the land page atlas holds the pages lookup rows `rows` draw (`land_page_row`), which it starts loading
+    /// otherwise; never during a source switch, whose chunks wait for the new atlas.
+    pub fn request_land_pages(&mut self, rows: impl IntoIterator<Item = u32>, now: std::time::Instant) -> bool {
+        if self.incoming_land_pages.is_some() {
+            return false;
+        }
+        self.land_pages.as_mut().is_none_or(|atlas| atlas.request_rows(rows, now))
+    }
+
+    /// The land page atlases: the one bound and the one a source switch loads.
+    pub fn land_page_atlases(&self) -> Vec<&super::page_atlas::LandPageAtlas> {
+        self.land_pages.iter().chain(&self.incoming_land_pages).collect()
     }
 
     /// The land id whose Classic texmap or art `land_id` (a lookup row) draws: its route's target.

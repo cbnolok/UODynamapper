@@ -58,6 +58,48 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
   100 ms) chose the secondary EC-layout pages and the ids the rerouting summary counts; both now follow the routes
   alone (every id drawn from the other package), and a secondary page the atlas package holds as well, a base page of
   the Kingdom Reborn land, takes the atlas package's layer (`land.rs` `shared_atlas_page`).
+- **Land page atlas** (`render/assets/land/page_atlas.rs`, since 2026-12-11): not per map, but bounded by the view.
+  Its layers hold only the pages the land in view and the liquids draw: a land chunk build asks for the pages of the
+  lookup rows its cells draw (`LandTextureCache::request_land_pages`, `draw_mesh.rs`) and waits, unbuilt, until they
+  are resident, so no chunk draws a page not yet uploaded. A page is read and decoded off the frame (the art atlases'
+  `ArtPageAtlas`, keyed `ArtPageKey::LandAtlas`), uploaded into a free layer and named in the lookup the land and
+  liquid shaders read: the page fields of the lookup on the GPU hold layers, rewritten as a page maps, so the shaders
+  did not change. The values read from a page's texels (the Classic edge colours, the calm water's bump means) are
+  computed as it is decoded. The pages of the water rows stay resident, for the liquid statics wherever they lie.
+  The atlas grows, at least doubling, when the pages wanted outnumber its free layers (a new image, the resident
+  layers copied, the land material rebound) and never shrinks; `sys_evict_idle_land_cache` gives back the layers of
+  the pages no land in view drew for `IDLE_WORLD_DATA_TIMEOUT`, for other pages to take. A land source switch builds
+  the new source's atlas beside the bound one and binds it once it holds the view's pages; meanwhile the land keeps
+  the old atlas and its chunks, and new chunks wait. A page that cannot be read logs a warning and leaves its layer as
+  it was (zeroed when new): that land draws transparent or stale.
+
+  Measured on 2026-12-11 (release builds with the default features, so glibc malloc and Bevy's development options,
+  not the shipped mimalloc build; one launch per style and build, against a93e1011) over a tour: the Minoc mine
+  at zoom 1 (the startup), Britain at zoom 1 and 12, a 54-cell run on Trammel's open ground at zoom 12, Luna (map
+  3) at zoom 12, the Minoc mine at zoom 1, then 75 s still:
+  - Classic (27 pages of 4 MiB, none for the liquids): 8 pages in 8 layers at the startup (32 MiB instead of 108),
+    16 layers (64 MiB) from Britain on, 13 pages at most; the process's VRAM (fdinfo) 465 MiB instead of 509 at the
+    startup, 44 lower after each teleport. After the still minute, 8 pages resident.
+  - Enhanced, UOD-Painterly and Classic with the Enhanced land (35 pages of 1 MiB, 10 of them the water's): 18 pages
+    in 20 layers at the startup (20 MiB instead of 35), every page from Britain's zoom 12 on (23 wanted), 18
+    resident again after the still minute. KR-like (38 pages, 3 of them the Kingdom Reborn land's): 21 in 21 layers
+    at the startup, all 38 from Britain's zoom 1 on (24 wanted). The process's VRAM moves in steps of about 64 MiB
+    there, larger than the atlas's 15 MiB: equal to dev's at the startup but for UOD-Painterly's (606 against 542)
+    and KR-like's (478 against 542), equal from Britain's zoom 12 on.
+  - The startup ready in 3.82-4.11 s against dev's 4.26-4.31 (dev still scanned the land ids), VmRSS 750-823 MiB
+    against 769-913 (Classic 823 against 913; dev read and uploaded its 108 MiB of pages at the startup).
+  - The run: no poll (every 50 ms) with a chunk unbuilt or a page loading, the worst frame 32-34 ms as dev's.
+  - After a teleport or zoom that needs pages (the same moves polled every 4 ms, two launches each of Classic and
+    Enhanced), the pages load over 2-3 frames and the land settles 2-3 frames later than dev's: Britain at zoom 1 in
+    3-4 frames (50-67 ms) against 1 (17-18 ms), its zoom 12 in 4-5 (91-154 ms, Enhanced's growth to every page
+    included) against 2 (64-109 ms), Luna in 3-4 (50-113 ms) against 1-2 (27-61 ms); meanwhile its new chunks are
+    not drawn. Back at the Minoc mine, its pages resident, in 1 frame as dev's.
+  - The frame (`frame_benchmark.py`, Classic and Enhanced, still and walking, 3 launches each): within -0.7 % and
+    +1.5 % of dev's, the launches' ranges overlapping, GPU busy the same, no frame over 33 ms. No shader changed, so
+    the land shaders' instruction counts are dev's.
+  - Captures identical to dev's at every stop under Classic and Classic with the Enhanced land; under the other
+    styles, at zoom 12, up to 58 pixels differ by 1-2 levels (the noise of zoom 12 captures). The run's capture
+    differs where the two runs stopped a cell apart.
 - **Session position** (`settings.rs`): `last_p`, its map included, is saved on change, and the next launch starts
   on that map.
 - **Mobiles**: the player's has no map and goes where the player goes. The others (so far the test mobiles,
