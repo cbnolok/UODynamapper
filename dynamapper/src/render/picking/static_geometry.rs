@@ -1,6 +1,6 @@
 //! Highlight geometry uses the same source routing, anchors and bounds as static collection.
 //! These are visual bounds only; logical XYZ and movement metadata stay on the tile.
-use crate::render::statics::{static_batches, static_placement, static_source};
+use crate::render::statics::{static_batches, static_placement, static_source, RADAR_DOT_MIN_ZOOM};
 use crate::render::statics::static_source::{
     KrStaticPackages, StaticArtSourceState, StaticLandStyle, StaticSurfaceLikeResolutionCache, StaticVisualKind,
 };
@@ -62,7 +62,7 @@ impl<'w> StaticPickingResources<'w> {
         let scale = camera.target_scaling_factor()?;
         let viewport = camera.physical_viewport_rect()?;
         let pixel = (cursor * scale).floor().as_uvec2();
-        if !viewport.contains(pixel) || self.zoom.0 >= 20.0 {
+        if !viewport.contains(pixel) || self.zoom.0 >= RADAR_DOT_MIN_ZOOM {
             self.gpu_pick.bypass_change_detection().cancel(&mut self.gpu_request);
             return None;
         }
@@ -104,7 +104,7 @@ impl<'w> StaticPickingResources<'w> {
 
     pub(crate) fn resolve(&mut self, graphic: u16, x: f32, y: f32, z: i16) -> Option<StaticArtGeometry> {
         // Dot mode uses a separate radar representation, not these textured quads.
-        if self.zoom.0 >= 20.0 { return None; }
+        if self.zoom.0 >= RADAR_DOT_MIN_ZOOM { return None; }
         let source = self.source.active_source?;
         let packages = StaticPickPackages {
             cc: self.cc.as_ref().map(|package| package.0.as_ref()),

@@ -1668,7 +1668,7 @@ pub fn sys_update_sprite_instance_buffer(
         return;
     }
 
-    let render_mode = if zoom.0 >= 20.0 { 1 } else { 0 };
+    let render_mode = if zoom.0 >= super::RADAR_DOT_MIN_ZOOM { 1 } else { 0 };
     let (map_width_tiles, map_height_tiles) = world_geo
         .maps
         .get(&scene_state.map_id)

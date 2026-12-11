@@ -1191,13 +1191,22 @@ fn client_shadow_flags(tilemeta: Option<&udd_assets::tilemeta::TileMetaItemTile>
     CLIENT_SHADOW_FLAG_CASTS | wall
 }
 
+/// Whether a static has a radar dot. As on the clients' radars and in the map tools, a NoDraw or HoverOver item (the
+/// markers of spawn points, glows and hover spots, which ClassicUO's `CanBeDrawn` lists by id) has none, nor has one
+/// whose radar colour is black, the colour the radar files give the art they leave out.
+fn has_radar_dot(meta: &udd_assets::tilemeta::TileMetaItemTile) -> bool {
+    use uocf::enhanced::tileart::TaeFlag;
+    const NO_RADAR_DOT_FLAGS: u64 = TaeFlag::NoDraw.bits() | TaeFlag::HoverOver.bits();
+    meta.flags & NO_RADAR_DOT_FLAGS == 0 && meta.radar_color[..3] != [0; 3]
+}
+
 fn emit_dot_static_tile(
     info: StaticTileRenderInfo<'_>,
     frame: StaticCollectFrameConfig,
     resources: StaticCollectResources<'_>,
     build: &mut StaticChunkBuildState,
 ) {
-    let Some(meta) = info.tilemeta else {
+    let Some(meta) = info.tilemeta.filter(|meta| has_radar_dot(meta)) else {
         return;
     };
 
@@ -1968,7 +1977,7 @@ pub fn sys_collect_visible_statics(
     )
     .or(source_state.active_source);
 
-    let is_dot_mode = zoom.0 >= 20.0;
+    let is_dot_mode = zoom.0 >= super::RADAR_DOT_MIN_ZOOM;
     // Height conversion factor from UO units to our world Y units.
     // The old arbitrary value was roughly 1 unit = 0.1 world units.
     // The land shader uses the same calibrated UO_Z_TO_WORLD_SCALE.
@@ -2155,6 +2164,19 @@ mod tests {
         // A package built without the overrides has one set of tables.
         let plain = TileMetaPackageRes::new(std::sync::Arc::new(tilemeta_package(&items, None))).unwrap();
         assert!(std::sync::Arc::ptr_eq(plain.for_art(Some(ClientTextureSource::Cc)), &plain.0));
+    }
+
+    /// A NoDraw or HoverOver item, or one with a black radar colour, has no radar dot (0x21BB "nodraw" lacks the flag).
+    #[test]
+    fn markers_and_black_radar_colours_have_no_radar_dot() {
+        use uocf::enhanced::tileart::TaeFlag;
+        const GREY: [u8; 4] = [128, 128, 128, 255];
+        let item = |flags: u64, radar_color| udd_assets::tilemeta::TileMetaItemTile { flags, radar_color,
+            ..Zeroable::zeroed() };
+        assert!(has_radar_dot(&item(0, GREY)));
+        assert!(!has_radar_dot(&item(TaeFlag::NoDraw.bits(), GREY)));
+        assert!(!has_radar_dot(&item(TaeFlag::HoverOver.bits(), GREY)));
+        assert!(!has_radar_dot(&item(0, [0, 0, 0, 255])));
     }
 
     /// Pins an open item (STYLE_RULES §7), not a rule: the z-view and the caves read the overridden Enhanced tables

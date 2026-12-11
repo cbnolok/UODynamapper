@@ -25,6 +25,9 @@ mod depth_tests;
 #[cfg(test)]
 mod projected_shadow_tests;
 
+/// From this zoom out the statics are drawn as radar dots rather than as their art, and the cursor picks none.
+pub const RADAR_DOT_MIN_ZOOM: f32 = 20.0;
+
 pub struct DrawStaticSpritesPlugin {
     pub registered_by: &'static str,
 }
