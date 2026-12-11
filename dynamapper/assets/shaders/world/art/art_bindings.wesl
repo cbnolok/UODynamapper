@@ -42,6 +42,9 @@ struct SpriteInstance {
     // The static local lights at the quad's corners (unit quad corner (x, z) at index x + 2 z), RGBA8 packed for
     // unpack4x8unorm; the vertex shader picks its corner's and the rasterizer interpolates them.
     local_light_corners: array<u32, 4>,
+    // The record of the art's statistics in art_stats (art/art_stats.wesl), or ART_STATS_NONE.
+    art_stats: u32,
+    _pad_art_stats: array<u32, 3>,
     color_rgba: vec4<f32>,
 }
 
@@ -152,6 +155,8 @@ struct SpriteParams {
 // (render/mobiles/draw.rs `sys_draw_mobiles`); the statics' materials bind a word.
 @if(MOBILE_FRAMES)
 @group(3) @binding(116) var<storage, read> mobile_ground_words: array<u32>;
+// The art sprites' statistics, a record each (art/art_stats.wesl, art.rs ART_STATS_BUFFER).
+@group(3) @binding(117) var<storage, read> art_stats_records: array<vec4<u32>>;
 // The scene's values of the frame, one buffer for the land, art and ground materials (mesh_material.rs
 // SCENE_FRAME_BUFFER).
 @group(3) @binding(119) var<storage, read> scene_frame: SceneFrame;

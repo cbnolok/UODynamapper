@@ -477,7 +477,7 @@ pub fn sys_render_land_page_work(
     use bevy::render::render_resource::{Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect};
 
     for work in work.0.values_mut() {
-        work.layers.run(Some(&work.atlas), &gpu_images, &render_device, &render_queue);
+        work.layers.run(Some(&work.atlas), &gpu_images, &render_device, &render_queue, None);
         let Some(lookup) = gpu_images.get(&work.lookup) else { continue };
         let row_bytes = LAND_PAGE_LOOKUP_WIDTH * LOOKUP_RECORD_BYTES as u32;
         for (first, bytes) in work.lookup_rows.drain(..) {

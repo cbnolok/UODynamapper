@@ -13,6 +13,7 @@ use bevy::render::storage::ShaderBuffer;
 use bytemuck::{Pod, Zeroable};
 use crate::render::statics::static_batches::{cave_instance_flags, SpriteInstance, CLIENT_SHADOW_FLAG_CASTS,
     STATIC_HUE_FLAG_EC_SPRITE};
+use crate::render::assets::art::ART_STATS_NONE;
 use crate::render::lighting::static_lights::RenderStaticLightInstances;
 use crate::render::scene::SceneStateData;
 use crate::render::statics::statics_collect::static_art_billboard_local_light_corners;
@@ -508,6 +509,8 @@ fn mobile_instance(
         client_grunge_anchor: [world_x, world_z],
         local_light_corners: local_lights.map_or([0; 4], |(lights, map_id)| static_art_billboard_local_light_corners(
             true, lights, map_id, world_x, world_z, translation.y, bounds, false)),
+        art_stats: ART_STATS_NONE,
+        _pad_art_stats: [0; 3],
         color_rgba: OPAQUE_COLOR,
     };
     MobileSpriteInstance { sprite, crossfade: frames.crossfade, ceiling, ground, frame_filter: filter }
@@ -553,11 +556,11 @@ mod tests {
 
     #[test]
     fn the_shader_reads_a_mobile_instance_as_wgsl_lays_it_out() {
-        // A SpriteInstance (144 bytes, aligned to its vec4), a FrameCrossfade (48), a MobileCeiling (16), a
+        // A SpriteInstance (160 bytes, aligned to its vec4), a FrameCrossfade (48), a MobileCeiling (16), a
         // MobileGroundHeader (32: ground.rs) and a MobileFrameFilter (48), on a 16-byte stride.
-        const WGSL_SPRITE_INSTANCE_SIZE: usize = 144;
+        const WGSL_SPRITE_INSTANCE_SIZE: usize = 160;
         const WGSL_MOBILE_CEILING_SIZE: usize = 16;
-        const WGSL_MOBILE_SPRITE_INSTANCE_SIZE: usize = 288;
+        const WGSL_MOBILE_SPRITE_INSTANCE_SIZE: usize = 304;
         assert_eq!(std::mem::size_of::<SpriteInstance>(), WGSL_SPRITE_INSTANCE_SIZE);
         assert_eq!(std::mem::size_of::<MobileCeiling>(), WGSL_MOBILE_CEILING_SIZE);
         assert_eq!(std::mem::size_of::<MobileSpriteInstance>(), WGSL_MOBILE_SPRITE_INSTANCE_SIZE);

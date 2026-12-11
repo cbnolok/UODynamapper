@@ -16,8 +16,12 @@ use crate::app::background::{background_pool, Priority};
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::GpuImage;
 use bevy::render::Extract;
+use uot_gpu_compute::sprite_stats::{SpriteStats, SpriteStatsJob, SPRITE_STATS_RECORD_BYTES};
+use uot_gpu_compute::SourceRect;
+use crate::render::shader_compiles::begin_shader_compile;
 
 
 #[derive(Clone, Copy, Debug)]
@@ -32,6 +36,50 @@ pub struct ResolvedArtSprite {
     pub offset_y: i16,
     pub source_pixel_ratio: f32,
     pub legacy_art: bool,
+    /// The record of the sprite's statistics in `ART_STATS_BUFFER` (`art_stats_record`), or `ART_STATS_NONE`.
+    pub stats: u32,
+}
+
+/// The statistics of the art sprites (`uot_gpu_compute::sprite_stats`: the mean colour of a sprite's opaque texels,
+/// their box and the share of it they cover), a record per art id of each package whose sprites the statics draw,
+/// measured on the GPU as each page is uploaded (`render_art_page_uploads`); the art shaders read them
+/// (art/art_stats.wesl). The Classic art ids run past the land's (`static_source::CLASSIC_STATIC_ART_ID_OFFSET`), the
+/// Enhanced and Kingdom Reborn ones are item ids.
+pub const ART_STATS_BUFFER: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("8d2f6a41-73c5-4e9b-a1d8-5b0e37c92f64");
+const ART_STATS_BUFFER_LABEL: &str = "art_stats";
+const CLASSIC_ART_STATS_BASE: u32 = 0;
+const CLASSIC_ART_STATS_RECORDS: u32 = 0x14000;
+const ENHANCED_ART_STATS_BASE: u32 = CLASSIC_ART_STATS_BASE + CLASSIC_ART_STATS_RECORDS;
+const ITEM_ART_STATS_RECORDS: u32 = 0x10000;
+const KR_ENHANCED_ART_STATS_BASE: u32 = ENHANCED_ART_STATS_BASE + ITEM_ART_STATS_RECORDS;
+const ART_STATS_RECORDS: u32 = KR_ENHANCED_ART_STATS_BASE + ITEM_ART_STATS_RECORDS;
+/// The record of a sprite without statistics (the land's, the missing texture's, a mobile's, a cell's radar dot);
+/// `ART_STATS_NONE` in art/art_stats.wesl.
+pub const ART_STATS_NONE: u32 = u32::MAX;
+/// The alpha from which the art pass draws a texel opaque (`SpriteParams::alpha_cutoff`), which the statistics measure
+/// over.
+pub const ART_ALPHA_CUTOFF: f32 = 0.5;
+
+/// The record of the statistics of `art_id`, a sprite on `page`, or `ART_STATS_NONE`.
+pub fn art_stats_record(page: ArtPageKey, art_id: u32) -> u32 {
+    let (base, records) = match page {
+        ArtPageKey::Classic(_) => (CLASSIC_ART_STATS_BASE, CLASSIC_ART_STATS_RECORDS),
+        ArtPageKey::Enhanced(_) => (ENHANCED_ART_STATS_BASE, ITEM_ART_STATS_RECORDS),
+        ArtPageKey::KrEnhanced(_) => (KR_ENHANCED_ART_STATS_BASE, ITEM_ART_STATS_RECORDS),
+        ArtPageKey::Terrain(_) | ArtPageKey::KrTerrain(_) | ArtPageKey::Missing | ArtPageKey::LandAtlas(_) => {
+            return ART_STATS_NONE;
+        }
+    };
+    if art_id < records { base + art_id } else { ART_STATS_NONE }
+}
+
+/// The buffer of the art sprites' statistics, zeroed until their pages are uploaded.
+pub fn art_stats_buffer() -> ShaderBuffer {
+    ShaderBuffer {
+        label: ART_STATS_BUFFER_LABEL.into(),
+        ..ShaderBuffer::with_size(u64::from(ART_STATS_RECORDS) * SPRITE_STATS_RECORD_BYTES,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD)
+    }
 }
 
 /// The page bytes uploaded in one frame, past the first page: an Enhanced page (32 MiB), whose copy into the queue
@@ -48,6 +96,8 @@ pub struct ArtPageUpload {
     pub upload_layout: TextureUploadLayout,
     pub upload_width: u32,
     pub upload_height: u32,
+    /// The sprites on the page to measure once it is uploaded (`ART_STATS_BUFFER`).
+    pub stats_jobs: Arc<[SpriteStatsJob]>,
 }
 
 /// The resident layers of an atlas that grew, copied on the GPU from the image it replaced (`ArtPageAtlas::apply_resize`).
@@ -86,7 +136,8 @@ pub struct ArtPageSources<'a> {
     pub missing: Option<&'a Arc<TexAuxEcPackage>>,
 }
 
-/// What uploading a page takes: its package's page size, the part of it used, its format and its read.
+/// What uploading a page takes: its package's page size, the part of it used, its format, its read and the statistics
+/// jobs of its sprites.
 struct ArtPageRequest {
     atlas_width: u32,
     atlas_height: u32,
@@ -94,6 +145,41 @@ struct ArtPageRequest {
     used_height: u32,
     pixel_format: PagePixelFormat,
     read: Box<dyn FnOnce() -> eyre::Result<Vec<u8>> + Send>,
+    sprite_jobs: PageSpriteJobs,
+}
+
+/// The statistics jobs of a page's sprites on the layer it is given, read off the frame with the page.
+type PageSpriteJobs = Box<dyn FnOnce(u32) -> Vec<SpriteStatsJob> + Send>;
+
+/// The statistics jobs of the sprites on `page`, page `index` of `package`.
+fn classic_sprite_jobs(package: &Arc<TexArtCcPackage>, page: ArtPageKey, index: u32) -> PageSpriteJobs {
+    let package = Arc::clone(package);
+    // A slot's art id is its place, where `present_slot` finds it.
+    Box::new(move |layer| package.slots().iter().zip(0..)
+        .filter(|(slot, _)| slot.is_present() && slot.page_index == index)
+        .filter_map(|(slot, art_id)| sprite_stats_job(page, layer, art_id, [slot.x, slot.y, slot.width, slot.height]))
+        .collect())
+}
+
+/// The statistics jobs of the sprites on `page`, page `index` of `package`.
+fn enhanced_sprite_jobs(package: &Arc<TexArtEcPackage>, page: ArtPageKey, index: u32) -> PageSpriteJobs {
+    let package = Arc::clone(package);
+    // A slot's art id is its place, where `present_slot` finds it.
+    Box::new(move |layer| package.slots().iter().zip(0..)
+        .filter(|(slot, _)| slot.is_present() && slot.page_index == index)
+        .filter_map(|(slot, art_id)| sprite_stats_job(page, layer, art_id, [slot.x, slot.y, slot.width, slot.height]))
+        .collect())
+}
+
+/// The statistics job of `art_id`, at `rect` (x, y, width, height) on `page` in `layer`; `None` without a record.
+fn sprite_stats_job(page: ArtPageKey, layer: u32, art_id: u32, rect: [u16; 4]) -> Option<SpriteStatsJob> {
+    let record = art_stats_record(page, art_id);
+    let [x, y, width, height] = rect.map(u32::from);
+    (record != ART_STATS_NONE).then(|| SpriteStatsJob::new(SourceRect { layer, x, y, width, height }, record))
+}
+
+fn no_sprite_jobs() -> PageSpriteJobs {
+    Box::new(|_| Vec::new())
 }
 
 fn art_page_request(page: ArtPageKey, sources: ArtPageSources<'_>) -> Option<ArtPageRequest> {
@@ -108,6 +194,7 @@ fn art_page_request(page: ArtPageKey, sources: ArtPageSources<'_>) -> Option<Art
                 used_height: record.used_height,
                 pixel_format: record.pixel_format,
                 read: Box::new(read_page_off_frame(package, index, |package, page| package.read_page_bytes(page))),
+                sprite_jobs: classic_sprite_jobs(package, page, index),
             })
         }
         ArtPageKey::Enhanced(index) | ArtPageKey::KrEnhanced(index) => {
@@ -120,6 +207,7 @@ fn art_page_request(page: ArtPageKey, sources: ArtPageSources<'_>) -> Option<Art
                 used_height: record.used_height,
                 pixel_format: record.pixel_format,
                 read: Box::new(read_page_off_frame(package, index, |package, page| package.read_page_bytes(page))),
+                sprite_jobs: enhanced_sprite_jobs(package, page, index),
             })
         }
         ArtPageKey::Terrain(index) | ArtPageKey::KrTerrain(index) => {
@@ -132,6 +220,7 @@ fn art_page_request(page: ArtPageKey, sources: ArtPageSources<'_>) -> Option<Art
                 used_height: record.used_height,
                 pixel_format: record.pixel_format,
                 read: Box::new(read_page_off_frame(package, index, |package, page| package.read_page_bytes(page))),
+                sprite_jobs: no_sprite_jobs(),
             })
         }
         ArtPageKey::Missing => {
@@ -146,6 +235,7 @@ fn art_page_request(page: ArtPageKey, sources: ArtPageSources<'_>) -> Option<Art
                 pixel_format: PagePixelFormat::Rgba8888,
                 read: Box::new(read_page_off_frame(aux, slot.payload_texture_id, |aux, id| aux.load_rgba(id)?
                     .ok_or_else(|| eyre::eyre!("missing-texture payload is unavailable")))),
+                sprite_jobs: no_sprite_jobs(),
             })
         }
         ArtPageKey::LandAtlas(_) => None,
@@ -321,21 +411,9 @@ impl ArtPageAtlas {
         self.requested_resize_to.take()
     }
 
-    /// Reads and decodes the page off the frame, on the background pool: it waits in `decoding` until
-    /// `receive_decoded_pages` takes it, so a sprite on it resolves only once it is uploaded.
-    pub fn queue_page_upload<F>(
-        &mut self,
-        page_index: ArtPageKey,
-        layer: u32,
-        atlas_width: u32,
-        atlas_height: u32,
-        used_width: u32,
-        used_height: u32,
-        pixel_format: PagePixelFormat,
-        read_page_bytes: F,
-    ) where
-        F: FnOnce() -> eyre::Result<Vec<u8>> + Send + 'static,
-    {
+    /// Reads and decodes the page off the frame, on the background pool, with the statistics jobs of its sprites: it
+    /// waits in `decoding` until `receive_decoded_pages` takes it, so a sprite on it resolves only once it is uploaded.
+    fn queue_page_upload(&mut self, page_index: ArtPageKey, layer: u32, request: ArtPageRequest) {
         if self.page_upload_pending(page_index) {
             return;
         }
@@ -343,7 +421,9 @@ impl ArtPageAtlas {
         self.decoding.insert(page_index);
         let (sender, generation, atlas_pixel_format) = (self.decoded_sender.clone(), self.decode_generation, self.pixel_format);
         background_pool().spawn(Priority::Visible, "art page", move || {
-            let upload = read_page_bytes().ok().and_then(|page_data| prepare_compatible_page_upload(
+            let ArtPageRequest { atlas_width, atlas_height, used_width, used_height, pixel_format, read, sprite_jobs } =
+                request;
+            let upload = read().ok().and_then(|page_data| prepare_compatible_page_upload(
                 page_data,
                 atlas_width,
                 atlas_height,
@@ -358,6 +438,7 @@ impl ArtPageAtlas {
                 upload_layout,
                 upload_width,
                 upload_height,
+                stats_jobs: sprite_jobs(layer).into(),
             });
             let _ = sender.send(DecodedArtPage { generation, page_index, upload });
         }).detach();
@@ -498,6 +579,7 @@ impl ArtPageGeometry {
             tex_art_cc.atlas_height(),
         )?;
         resolved.legacy_art = true;
+        resolved.stats = art_stats_record(resolved.page, art_id);
         Some(resolved)
     }
 
@@ -521,6 +603,7 @@ impl ArtPageGeometry {
         )?;
         let geometry = tex_art_ec.sprite_geometry(art_id)?;
         resolved.source_pixel_ratio = geometry.legacy_pixel_ratio();
+        resolved.stats = art_stats_record(resolved.page, art_id);
         Some(resolved)
     }
 
@@ -587,6 +670,7 @@ impl ArtPageGeometry {
             offset_y,
             source_pixel_ratio: 1.0,
             legacy_art: false,
+            stats: ART_STATS_NONE,
         })
     }
 }
@@ -612,10 +696,11 @@ impl ArtPageAtlas {
             || (request.pixel_format != self.pixel_format && page != ArtPageKey::Missing) {
             return None;
         }
-        self.page_layer(page, request.atlas_width, request.atlas_height, request.used_width, request.used_height,
-            request.pixel_format, request.read)
+        self.request_page_layer(page, request)
     }
 
+    /// The layer of `page_index`, a page without sprites to measure (the land page atlas's), read by `read_page_bytes`
+    /// (`request_page_layer`).
     pub(crate) fn page_layer<F>(
         &mut self,
         page_index: ArtPageKey,
@@ -629,6 +714,11 @@ impl ArtPageAtlas {
     where
         F: FnOnce() -> eyre::Result<Vec<u8>> + Send + 'static,
     {
+        self.request_page_layer(page_index, ArtPageRequest { atlas_width, atlas_height, used_width, used_height,
+            pixel_format, read: Box::new(read_page_bytes), sprite_jobs: no_sprite_jobs() })
+    }
+
+    fn request_page_layer(&mut self, page_index: ArtPageKey, request: ArtPageRequest) -> Option<u32> {
         let page_upload_pending = self.page_upload_pending(page_index);
 
         self.current_tick += 1;
@@ -657,16 +747,7 @@ impl ArtPageAtlas {
             lru_layer
         };
 
-        self.queue_page_upload(
-            page_index,
-            layer,
-            atlas_width,
-            atlas_height,
-            used_width,
-            used_height,
-            pixel_format,
-            read_page_bytes,
-        );
+        self.queue_page_upload(page_index, layer, request);
 
         self.page_to_layer.insert(page_index, layer);
         self.layer_to_page[layer as usize] = Some(page_index);
@@ -840,6 +921,7 @@ mod tests {
             },
             upload_width: 1,
             upload_height: 1,
+            stats_jobs: Arc::new([]),
         });
 
         let (old, grown) = (atlas.gpu_handle.clone(), bevy::asset::uuid_handle!("6d1a2f0e-58c4-4b7e-9f3a-0c2b7e91d4a5"));
@@ -868,6 +950,7 @@ mod tests {
             upload_layout: TextureUploadLayout { bytes_per_row: 4, rows_per_image: 1, format: wgpu::TextureFormat::Rgba8UnormSrgb },
             upload_width: 1,
             upload_height: 1,
+            stats_jobs: Arc::new([]),
         };
         let half = MAX_PAGE_UPLOAD_BYTES_PER_FRAME / 2;
         for layer in 0..4 {
@@ -912,6 +995,21 @@ mod tests {
             (ArtPageKey::Enhanced(3), ENHANCED_ATLAS_SLOT), (ArtPageKey::Terrain(3), ENHANCED_ATLAS_SLOT),
             (ArtPageKey::KrEnhanced(3), ENHANCED_ATLAS_SLOT), (ArtPageKey::KrTerrain(3), ENHANCED_ATLAS_SLOT)] {
             assert_eq!(art_atlas_slot(page), slot, "{page:?}");
+        }
+    }
+
+    /// Each page source's art ids have records of their own in the buffer; the land and the missing texture have none.
+    #[test]
+    fn art_stats_records_are_disjoint_by_source() {
+        let classic_last = art_stats_record(ArtPageKey::Classic(0), CLASSIC_ART_STATS_RECORDS - 1);
+        let enhanced_first = art_stats_record(ArtPageKey::Enhanced(1), 0);
+        let kr_first = art_stats_record(ArtPageKey::KrEnhanced(2), 0);
+        let kr_last = art_stats_record(ArtPageKey::KrEnhanced(2), ITEM_ART_STATS_RECORDS - 1);
+        assert!(classic_last < enhanced_first && enhanced_first + ITEM_ART_STATS_RECORDS == kr_first
+            && kr_last < ART_STATS_RECORDS);
+        for (page, art_id) in [(ArtPageKey::Terrain(0), 1), (ArtPageKey::KrTerrain(0), 1), (ArtPageKey::Missing, 0),
+            (ArtPageKey::Enhanced(0), ITEM_ART_STATS_RECORDS)] {
+            assert_eq!(art_stats_record(page, art_id), ART_STATS_NONE, "{page:?} {art_id}");
         }
     }
 
@@ -983,16 +1081,18 @@ impl RenderArtPageWork {
         self.layer_copies.extend(atlas.extract_layer_copies.iter().cloned());
     }
 
-    /// The layer copies, then the page uploads into `atlas_handle` once they are done.
+    /// The layer copies, then the page uploads into `atlas_handle` once they are done, their sprites measured into
+    /// `stats` when given.
     pub(crate) fn run(
         &mut self,
         atlas_handle: Option<&Handle<Image>>,
         gpu_images: &RenderAssets<GpuImage>,
         render_device: &RenderDevice,
         render_queue: &RenderQueue,
+        stats: Option<&mut SpriteStatsTarget<'_>>,
     ) {
         if copy_grown_art_layers(&mut self.layer_copies, gpu_images, render_device, render_queue) {
-            render_art_page_uploads(&mut self.uploads, atlas_handle, gpu_images, render_queue);
+            render_art_page_uploads(&mut self.uploads, atlas_handle, gpu_images, render_device, render_queue, stats);
         }
     }
 
@@ -1042,15 +1142,31 @@ pub struct SpriteArtPageAtlasHandles(pub [Handle<Image>; ART_ATLAS_SLOTS]);
 #[extract_app(bevy::render::RenderApp)]
 pub struct GroundArtPageAtlasHandles(pub [Handle<Image>; ART_ATLAS_SLOTS]);
 
+/// The pass that measures the sprites of the pages uploaded into `ART_STATS_BUFFER`, compiled with the first page that
+/// has sprites.
+#[derive(Resource, Default)]
+pub struct RenderArtSpriteStats(Option<SpriteStats>);
+
+/// Where the sprites of the pages uploaded are measured: the pass and the statistics' buffer.
+pub(crate) struct SpriteStatsTarget<'a> {
+    pass: &'a mut RenderArtSpriteStats,
+    records: &'a wgpu::Buffer,
+}
+
 pub fn sys_render_upload_sprite_art_pages(
     mut uploads: ResMut<RenderSpriteArtPageUploads>,
     atlas_handles: Option<Res<SpriteArtPageAtlasHandles>>,
     gpu_images: Res<RenderAssets<GpuImage>>,
+    gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    mut stats: ResMut<RenderArtSpriteStats>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
 ) {
+    // The pages wait for the statistics' buffer, so that every sprite drawn has its statistics.
+    let Some(records) = gpu_buffers.get(&ART_STATS_BUFFER) else { return };
+    let stats = SpriteStatsTarget { pass: &mut stats, records: &records.buffer };
     render_art_page_work(&mut uploads.0, atlas_handles.as_ref().map(|handles| &handles.0), &gpu_images,
-        &render_device, &render_queue);
+        &render_device, &render_queue, Some(stats));
 }
 
 pub fn sys_render_upload_ground_art_pages(
@@ -1061,19 +1177,21 @@ pub fn sys_render_upload_ground_art_pages(
     render_queue: Res<RenderQueue>,
 ) {
     render_art_page_work(&mut uploads.0, atlas_handles.as_ref().map(|handles| &handles.0), &gpu_images,
-        &render_device, &render_queue);
+        &render_device, &render_queue, None);
 }
 
-/// Each atlas's layer copies, then its page uploads once they are done.
+/// Each atlas's layer copies, then its page uploads once they are done, their sprites measured into `stats` (the
+/// sprite atlases'; the ground's have none).
 fn render_art_page_work(
     works: &mut [RenderArtPageWork; ART_ATLAS_SLOTS],
     atlas_handles: Option<&[Handle<Image>; ART_ATLAS_SLOTS]>,
     gpu_images: &RenderAssets<GpuImage>,
     render_device: &RenderDevice,
     render_queue: &RenderQueue,
+    mut stats: Option<SpriteStatsTarget<'_>>,
 ) {
     for (slot, work) in works.iter_mut().enumerate() {
-        work.run(atlas_handles.map(|handles| &handles[slot]), gpu_images, render_device, render_queue);
+        work.run(atlas_handles.map(|handles| &handles[slot]), gpu_images, render_device, render_queue, stats.as_mut());
     }
 }
 
@@ -1112,11 +1230,14 @@ fn copy_grown_art_layers(
     copies.is_empty()
 }
 
+/// Writes the pages into the atlas, then measures their sprites (`SpriteStatsJob`) from it into `stats`.
 fn render_art_page_uploads(
     uploads: &mut Vec<ArtPageUpload>,
     atlas_handle: Option<&Handle<Image>>,
     gpu_images: &RenderAssets<GpuImage>,
+    render_device: &RenderDevice,
     render_queue: &RenderQueue,
+    stats: Option<&mut SpriteStatsTarget<'_>>,
 ) {
     if uploads.is_empty() {
         return;
@@ -1152,6 +1273,21 @@ fn render_art_page_uploads(
         };
 
         render_queue.write_texture(destination, &upload.bytes, data_layout, extent);
+    }
+
+    let jobs: Vec<SpriteStatsJob> = uploads.iter().flat_map(|upload| upload.stats_jobs.iter().copied()).collect();
+    if let Some(stats) = stats && !jobs.is_empty() {
+        let device = render_device.wgpu_device();
+        let pass = stats.pass.0.get_or_insert_with(|| {
+            let _compile = begin_shader_compile("art sprite statistics");
+            SpriteStats::new(device, ART_ALPHA_CUTOFF)
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("art_sprite_stats"),
+        });
+        // The writes above land before the commands submitted after them.
+        pass.record(device, &mut encoder, &gpu_image.texture_view, &jobs, stats.records);
+        render_queue.submit([encoder.finish()]);
     }
 
     if submitted > 0 {

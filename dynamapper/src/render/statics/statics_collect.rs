@@ -13,7 +13,9 @@ use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
 use crate::render::scene::SceneStateData;
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 use super::static_chunk_builder::{ChunkMultis, StaticBuildShared, StaticChunkBuilder, StaticChunkJob};
-use crate::render::assets::art::{ArtPageAtlasSet, GroundArtPageAtlas, ResolvedArtSprite, SpriteArtPageAtlas};
+use crate::render::assets::art::{
+    ART_STATS_NONE, ArtPageAtlasSet, GroundArtPageAtlas, ResolvedArtSprite, SpriteArtPageAtlas,
+};
 use crate::render::assets::art::{ArtPageGeometry, ArtPageKey, ArtPageSources};
 use crate::render::assets::ec_item_surface::KR_ITEM_RECORD_BASE;
 use crate::content::{
@@ -27,10 +29,11 @@ use bevy::prelude::*;
 use bevy::platform::collections::HashSet;
 use std::collections::HashMap;
 use super::static_placement::{
-    ART_QUAD_CORNERS, CC_FLAT_QUAD_FORWARD_XZ, FLAT_QUAD_CC_FLAT, FLAT_QUAD_EC_CAMERA, FLAT_QUAD_EC_SURFACE,
+    ART_QUAD_CORNERS, CC_FLAT_QUAD_FORWARD_XZ, FLAT_QUAD_BILLBOARD, FLAT_QUAD_CC_FLAT, FLAT_QUAD_EC_CAMERA,
+    FLAT_QUAD_EC_SURFACE,
     GROUND_ART_Y_BIAS, GroundQuadBounds, STATIC_BILLBOARD_RIGHT_XZ, StaticBillboardBounds, StaticDepthClass,
     apply_static_world_anchor_translation, assign_sprite_tie_levels, cc_ground_diamond, cc_static_uses_flat_geometry,
-    cc_surface_like_flat_quad_center_offsets, cell_depth_anchor, depth_class_y_bias, ec_static_camera_quad,
+    cc_surface_like_flat_quad_center_offsets, cell_depth_anchor, depth_class_y_bias, ec_static_camera_quad, floor_tile,
     resolve_cc_surface_like_flat_quad_bounds, resolve_priority_z_units, resolve_static_billboard_bounds,
     resolve_static_depth_class, resolve_surface_like_ground_quad_bounds, sprite_depth_anchor, static_depth_key,
     surface_like_static_world_anchor,
@@ -70,7 +73,9 @@ const RADAR_DOT_SIZE: f32 = 1.0;
 /// How far an upright radar dot reaches above its one-unit card, in z: the rise of a roof from one cell to the next.
 /// The dot of the cell in front of another stands one card lower on screen, and a roof falling toward the camera
 /// takes it this much lower again, so without the reach the rows of a roof's dots left slits that showed the floors,
-/// walls and land under the roof as stripes from zoom 20 out (Minoc, 2542,488).
+/// walls and land under the roof as stripes from zoom 20 out (Minoc, 2542,488). A roof whose art is measured now
+/// keeps its art's opaque box instead (art_stats.wesl); the reach still closes up the dots a floor tile and the other
+/// cell dots give, whose rows without it stop a pixel short and show the walls under a floor's edge.
 const RADAR_DOT_ROOF_STEP_Z: f32 = 3.0;
 /// The parts `parts` of the multi `multi` as the renderer draws them, around its anchor, with its hue.
 fn collect_multi_render_tiles(multi: &PlacedMulti, parts: &[MultiPart], output: &mut Vec<StaticRenderTile>) {
@@ -967,12 +972,7 @@ fn emit_static_render_tile(
     let enhanced_package = resources.tilemeta_package();
     let graphic = u32::from(render_tile.graphic);
     let enhanced_tilemeta = enhanced_package.and_then(|meta| meta.item_tile(graphic));
-    // Resolve the same art and material as at street level for liquid statics. Avoid
-    // resolving the full art inventory for ordinary radar statics.
-    let visual_kind = frame.art_source.filter(|_| !frame.is_dot_mode
-        || enhanced_tilemeta.is_some_and(|meta| meta.is_wet())
-        || enhanced_package.is_some_and(|package| package.uses_water_shader(graphic))
-        || resources.kingdom_reborn.is_some_and(|kr| kr.tilemeta.uses_water_shader(graphic))).map(|source| {
+    let visual_kind = frame.art_source.map(|source| {
         let kind = resolve_static_visual_kind_cached(source, frame.land_style, render_tile.graphic, enhanced_package,
             enhanced_tilemeta, resources.tex_art_cc_package(), resources.tex_art_ec_package(),
             resources.tex_land_ec_package(), surface_resolution_cache);
@@ -980,7 +980,12 @@ fn emit_static_render_tile(
             enhanced_tilemeta, resources.tex_art_ec_package(), resources.tex_land_ec_package(), kr,
             surface_resolution_cache))
             .unwrap_or(kind)
-    }).filter(|kind| !frame.is_dot_mode || match kind {
+    });
+    // In dot mode a liquid keeps its art and material, as at street level; another static is a radar dot, or is not
+    // drawn when it has none (`radar_dot_color`).
+    let liquid = |kind: &StaticVisualKind| (enhanced_tilemeta.is_some_and(|meta| meta.is_wet())
+        || enhanced_package.is_some_and(|package| package.uses_water_shader(graphic))
+        || resources.kingdom_reborn.is_some_and(|kr| kr.tilemeta.uses_water_shader(graphic))) && match kind {
         StaticVisualKind::TexLandEc { resolution } => resolution.liquid_payload.is_some(),
         StaticVisualKind::CcRegular { .. } | StaticVisualKind::EcSurface { .. } => {
             let (package, meta) = drawn_tile_data(Some(*kind), render_tile.graphic, enhanced_package,
@@ -988,7 +993,15 @@ fn emit_static_render_tile(
             static_visual_renders_wet(*kind, meta, package, graphic)
         }
         _ => false,
-    });
+    };
+    let radar_dot = if frame.is_dot_mode && !visual_kind.as_ref().is_some_and(liquid) {
+        let Some(color) = radar_dot_color(enhanced_tilemeta) else {
+            return;
+        };
+        Some(color)
+    } else {
+        None
+    };
     // From here on the static is drawn by the tile data of the art it is drawn from (`drawn_tile_data`).
     let (tilemeta_package, tilemeta) =
         drawn_tile_data(visual_kind, render_tile.graphic, enhanced_package,
@@ -1073,13 +1086,14 @@ fn emit_static_render_tile(
             frame,
             resources,
             visual_kind,
+            radar_dot,
             sprite_atlas,
             ground_atlas,
             build,
         );
     }
-    if frame.is_dot_mode && before == (build.sprite_instances.len(), build.ground_instances.len()) {
-        emit_dot_static_tile(info, frame, resources, build);
+    if let Some(color) = radar_dot && before == (build.sprite_instances.len(), build.ground_instances.len()) {
+        emit_dot_static_tile(info, frame, resources, color, build);
     }
     // Every instance has its pick tile and its cut, the dots' too.
     if before != (build.sprite_instances.len(), build.ground_instances.len()) {
@@ -1200,16 +1214,26 @@ fn has_radar_dot(meta: &udd_assets::tilemeta::TileMetaItemTile) -> bool {
     meta.flags & NO_RADAR_DOT_FLAGS == 0 && meta.radar_color[..3] != [0; 3]
 }
 
+/// The colour of a static's radar dot (`SpriteInstance::color_rgba`), from its Enhanced tile data (`meta`) whatever
+/// art draws it; `None` when it has no dot (`has_radar_dot`).
+fn radar_dot_color(meta: Option<&udd_assets::tilemeta::TileMetaItemTile>) -> Option<[f32; 4]> {
+    let color = meta.filter(|meta| has_radar_dot(meta))?.radar_color;
+    Some([
+        color[0] as f32 / 255.0,
+        color[1] as f32 / 255.0,
+        color[2] as f32 / 255.0,
+        1.0,
+    ])
+}
+
+/// The radar dot of a static whose art does not stand upright (`emit_art_radar_dot`), or that has no art: its cell's.
 fn emit_dot_static_tile(
     info: StaticTileRenderInfo<'_>,
     frame: StaticCollectFrameConfig,
     resources: StaticCollectResources<'_>,
+    color_rgba: [f32; 4],
     build: &mut StaticChunkBuildState,
 ) {
-    let Some(meta) = info.tilemeta.filter(|meta| has_radar_dot(meta)) else {
-        return;
-    };
-
     let local_light_corners = static_art_point_local_light_corners(
         frame.static_art_local_lights,
         resources.static_lights,
@@ -1223,7 +1247,6 @@ fn emit_dot_static_tile(
     let bias = depth_class_y_bias(info.depth_class);
     let encoded_depth_class = info.depth_class.encoded();
     let world_y = info.base_world_y + bias;
-    let color = meta.radar_color;
     // Use the same cell depth as the terrain, so radar dots sort by height within the cell.
     // Liquid statics cover the cell itself, like the terrain underneath them.
     let (tile_x, tile_y) = cell_depth_anchor(info.world_x, info.world_z);
@@ -1260,20 +1283,55 @@ fn emit_dot_static_tile(
         client_shadow_height: 0.0,
         client_grunge_anchor: [0.0; 2],
         local_light_corners,
-        color_rgba: [
-            color[0] as f32 / 255.0,
-            color[1] as f32 / 255.0,
-            color[2] as f32 / 255.0,
-            1.0,
-        ],
+        art_stats: ART_STATS_NONE,
+        _pad_art_stats: [0; 3],
+        color_rgba,
     });
 }
 
+/// The radar dot of a static drawn with the upright art `resolved`: in the art's card, at the art's depth, as at street
+/// level, so the dots of a roof hide what lies under it. The vertex shader shrinks the card to the part the art's
+/// opaque texels fill (art/art_stats.wesl). Untextured (`uv_max` zero), unhued, casting no shadow.
+fn emit_art_radar_dot(
+    info: StaticTileRenderInfo<'_>,
+    resolved: ResolvedArtSprite,
+    (anchored_world_x, anchored_world_z, world_y): (f32, f32, f32),
+    encoded_depth_class: u32,
+    priority_z_units: f32,
+    color_rgba: [f32; 4],
+    build: &mut StaticChunkBuildState,
+) {
+    let bounds = resolve_static_billboard_bounds(resolved.source_pixel_ratio, resolved.offset_x, resolved.offset_y,
+        resolved.logical_width, resolved.logical_height);
+    let (tile_x, tile_y) = sprite_depth_anchor(FLAT_QUAD_BILLBOARD, anchored_world_x, anchored_world_z);
+    let layer = art_page_slot(&mut build.sprite_pages, resolved.page);
+    build.sprite_instances.push(SpriteInstance {
+        world_x: anchored_world_x,
+        world_z: anchored_world_z,
+        world_y,
+        layer,
+        depth_class: encoded_depth_class,
+        base_world_y: info.base_world_y,
+        local_min: [bounds.local_min_x, bounds.local_min_y],
+        local_max: [bounds.local_max_x, bounds.local_max_y],
+        tile_x,
+        tile_y,
+        priority_z_units,
+        is_wet_flags: info.is_wet_flags,
+        art_stats: resolved.stats,
+        color_rgba,
+        ..bytemuck::Zeroable::zeroed()
+    });
+}
+
+/// The static's art (`visual_kind`), or in dot mode its radar dot of colour `radar_dot` (`emit_art_radar_dot`) when
+/// its art stands upright; else nothing, which leaves its dot to its cell (`emit_dot_static_tile`).
 fn emit_art_static_tile(
     info: StaticTileRenderInfo<'_>,
     frame: StaticCollectFrameConfig,
     resources: StaticCollectResources<'_>,
     visual_kind: StaticVisualKind,
+    radar_dot: Option<[f32; 4]>,
     sprite_atlas: &ArtPageGeometry,
     ground_atlas: &ArtPageGeometry,
     build: &mut StaticChunkBuildState,
@@ -1319,7 +1377,16 @@ fn emit_art_static_tile(
         surface_like_static_world_anchor(visual_kind, info.world_x, info.world_z)
     };
 
-    if let Some(resolved) = resolved_sprite {
+    if let Some(color) = radar_dot {
+        // A ground art, an item surface, a flat or a wet one, and the missing art, measured by none, dot their cells; so
+        // does a floor tile, whose dots then tile its floor as at street level (its art's own would not meet).
+        let upright = !cc_surface_like_flat && info.is_wet_flags & 1 == 0
+            && !matches!(visual_kind, StaticVisualKind::EcSurface { .. }) && !floor_tile(info.tilemeta);
+        if let Some(resolved) = resolved_sprite.filter(|resolved| upright && resolved.stats != ART_STATS_NONE) {
+            emit_art_radar_dot(info, resolved, (anchored_world_x, anchored_world_z, world_y), encoded_depth_class,
+                priority_z_units, color, build);
+        }
+    } else if let Some(resolved) = resolved_sprite {
         let (hue_id, hue_flags) = static_hue_payload(info.tile.hue);
         if matches!(visual_kind, StaticVisualKind::TexLandEc { .. }) {
             emit_ground_static_instance(
@@ -1597,6 +1664,8 @@ fn emit_billboard_static_instance(
         client_shadow_height: info.client_shadow_height,
         client_grunge_anchor: client_grunge_anchor(info.tile),
         local_light_corners,
+        art_stats: resolved.stats,
+        _pad_art_stats: [0; 3],
         color_rgba: [1.0, 1.0, 1.0, static_sprite_opacity(info.tilemeta, resolved.legacy_art && !ec_surface)],
     });
 }
@@ -1684,6 +1753,8 @@ fn emit_cc_surface_like_flat_static_instance(
         client_shadow_height: info.client_shadow_height,
         client_grunge_anchor: client_grunge_anchor(info.tile),
         local_light_corners,
+        art_stats: resolved.stats,
+        _pad_art_stats: [0; 3],
         color_rgba: [1.0, 1.0, 1.0, static_sprite_opacity(info.tilemeta, resolved.legacy_art)],
     });
 }
@@ -2823,14 +2894,20 @@ mod tests {
         assert!(cc_ground_diamond(Some(&tile), 44.0, 44.0));
         assert!(!cc_ground_diamond(Some(&tile), 44.0, 88.0));
         assert!(!cc_ground_diamond(Some(&tile), 43.0, 44.0));
+        // A floor tile of any art size (the radar dots', `emit_art_static_tile`).
+        assert!(floor_tile(Some(&tile)));
         for excluded in [TILE_FLAG_ROOF, TILE_FLAG_BRIDGE, TILE_FLAG_FOLIAGE, TILE_FLAG_WET] {
             tile.flags = TILE_FLAG_BACKGROUND | TILE_FLAG_SURFACE | excluded;
             assert!(!cc_ground_diamond(Some(&tile), 44.0, 44.0));
+            assert!(!floor_tile(Some(&tile)));
         }
         tile.flags = TILE_FLAG_BACKGROUND | TILE_FLAG_SURFACE;
         tile.height = 1;
         assert!(!cc_ground_diamond(Some(&tile), 44.0, 44.0));
+        // A dock's planks stand 1 high.
+        assert!(floor_tile(Some(&tile)));
         assert!(!cc_ground_diamond(None, 44.0, 44.0));
+        assert!(!floor_tile(None));
     }
 
     #[test]
@@ -3400,7 +3477,7 @@ mod tests {
 
     #[test]
     fn sprite_instance_stride_stays_16_byte_aligned() {
-        assert_eq!(std::mem::size_of::<SpriteInstance>(), 144);
+        assert_eq!(std::mem::size_of::<SpriteInstance>(), 160);
     }
 
     #[test]

@@ -288,14 +288,20 @@ pub(super) fn cc_static_tile_renders_flat(
     tilemeta.is_some_and(|meta| meta.flags & TILE_FLAG_WET != 0)
 }
 
+/// A floor tile: a dry Background Surface, neither roof, foliage nor bridge (a floor, a dock's planks, a ship's deck),
+/// whose tiles lie side by side over their cells.
+pub(super) fn floor_tile(tilemeta: Option<&udd_assets::tilemeta::TileMetaItemTile>) -> bool {
+    tilemeta.is_some_and(|meta| meta.flags & (TILE_FLAG_BACKGROUND | TILE_FLAG_SURFACE)
+            == (TILE_FLAG_BACKGROUND | TILE_FLAG_SURFACE)
+        && meta.flags & (TILE_FLAG_WET | TILE_FLAG_ROOF | TILE_FLAG_FOLIAGE | TILE_FLAG_BRIDGE) == 0
+        && !meta.is_nodraw())
+}
+
 // A tile-sized dry ground diamond also needs terrain depth, rather than the
 // upright sprite's constant painter depth. Roofs, volume and raised/sloped
 // surfaces retain their authored billboard path.
 pub(super) fn cc_ground_diamond(tilemeta: Option<&udd_assets::tilemeta::TileMetaItemTile>, width: f32, height: f32) -> bool {
-    tilemeta.is_some_and(|meta| meta.height == 0
-        && meta.flags & (TILE_FLAG_BACKGROUND | TILE_FLAG_SURFACE) == (TILE_FLAG_BACKGROUND | TILE_FLAG_SURFACE)
-        && meta.flags & (TILE_FLAG_WET | TILE_FLAG_ROOF | TILE_FLAG_FOLIAGE | TILE_FLAG_BRIDGE) == 0
-        && !meta.is_nodraw())
+    floor_tile(tilemeta) && tilemeta.is_some_and(|meta| meta.height == 0)
         && width == CC_TILE_PIXEL_WIDTH && height == CC_TILE_PIXEL_WIDTH
 }
 

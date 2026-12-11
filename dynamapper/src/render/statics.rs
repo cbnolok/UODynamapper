@@ -122,6 +122,7 @@ impl Plugin for DrawStaticSpritesPlugin {
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app.init_resource::<crate::render::assets::art::RenderSpriteArtPageUploads>();
+        render_app.init_resource::<crate::render::assets::art::RenderArtSpriteStats>();
         render_app.init_resource::<crate::render::assets::art::RenderGroundArtPageUploads>();
         render_app.add_systems(
             ExtractSchedule,

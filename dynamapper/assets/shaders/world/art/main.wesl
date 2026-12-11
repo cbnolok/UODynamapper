@@ -67,6 +67,7 @@ import package::shaders::world::art::depth::{sprite_priority_view_z, cell_priori
 import package::shaders::world::art::mobile_ground::mobile_ground_hit;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
+import package::shaders::world::art::art_stats::{art_stats, art_stats_dot_card, ART_STATS_NONE};
 
 // What the fragment shader takes from the vertex. The rest of the instance (its colour, page, depth class and wetness)
 // it reads from the instance itself, which it loads anyway: handed on, they cost the vertex stage two more attribute
@@ -115,6 +116,22 @@ fn client_shadow_logical_view_z(inst: SpriteInstance) -> f32 {
     let anchor = vec2<f32>(inst.tile_x, inst.tile_y) + client_shadow_logical_offset(inst).xz;
     return sprite_priority_view_z(anchor, inst.priority_z_units,
         f32(inst.sort_bias_ordinal) - CLIENT_SHADOW_TIE_LEVEL_OFFSET);
+}
+
+// Whether `inst` is a radar dot (dot mode's untextured instances, art/art_stats.wesl).
+fn radar_dot(inst: SpriteInstance) -> bool {
+    return sprite_params.render_mode == 1u && all(inst.uv_max == vec2<f32>(0.0));
+}
+
+// The upright card of `inst`, as (min, max): its art's, or for a radar dot of an art the part of it the art's opaque
+// texels fill (art/art_stats.wesl). A roof's dot keeps its art's whole opaque box: shrunk, the dots of a roof's tiles
+// no longer met and showed what lies under the roof through slits.
+fn upright_card(inst: SpriteInstance) -> vec4<f32> {
+    if (radar_dot(inst) && inst.art_stats != ART_STATS_NONE) {
+        return art_stats_dot_card(art_stats(inst.art_stats), inst.local_min, inst.local_max,
+            inst.depth_class == DEPTH_CLASS_ROOF);
+    }
+    return vec4<f32>(inst.local_min, inst.local_max);
 }
 
 // Every corner of a non-caster lands on this one clip point: zero-area triangles draw nothing.
@@ -187,7 +204,8 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> ArtVertex
             inst.world_z + local.x * BILLBOARD_RIGHT_XZ.y + local.y * FLAT_QUAD_FORWARD_XZ.y,
         );
     } else {
-        let local = mix(inst.local_min, inst.local_max, vec2<f32>(corner.x, 1.0 - corner.y));
+        let card = upright_card(inst);
+        let local = mix(card.xy, card.zw, vec2<f32>(corner.x, 1.0 - corner.y));
         local_world_pos = vec3<f32>(local.x * BILLBOARD_RIGHT_XZ.x, local.y, local.x * BILLBOARD_RIGHT_XZ.y);
         world_pos = vec3<f32>(
             inst.world_x + local.x * BILLBOARD_RIGHT_XZ.x,
@@ -567,7 +585,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     let inst = mobile_instances[in.instance_index].sprite;
     let page = art_page(art_page_varying(inst.layer));
     let is_wet = (inst.is_wet_flags & 1u) != 0u;
-    if (sprite_params.render_mode == 1u && all(inst.uv_max == vec2<f32>(0.0))) {
+    if (radar_dot(inst)) {
         // Only the untextured instances are radar dots. Liquid statics keep their atlas rectangles.
         @if(LIGHT_SCENE) {
             discard;

@@ -11,8 +11,9 @@ use crate::render::statics::static_batch_bounds::{BatchBox, StaticBatchBounds, s
 use crate::render::statics::static_source::{KrStaticPackages, KrStaticSources, StaticLandStyle};
 use crate::app::system_sets::StartupSystems;
 use crate::render::assets::art::{
-    ART_ATLAS_SLOTS, ArtPageAtlas, ArtPageAtlasSet, CLASSIC_ATLAS_SLOT, ENHANCED_ATLAS_SLOT, GroundArtPageAtlas,
-    GroundArtPageAtlasHandles, SpriteArtPageAtlas, SpriteArtPageAtlasHandles,
+    ART_ALPHA_CUTOFF, ART_ATLAS_SLOTS, ART_STATS_BUFFER, ART_STATS_NONE, ArtPageAtlas, ArtPageAtlasSet,
+    CLASSIC_ATLAS_SLOT, ENHANCED_ATLAS_SLOT, GroundArtPageAtlas, GroundArtPageAtlasHandles, SpriteArtPageAtlas,
+    SpriteArtPageAtlasHandles, art_stats_buffer,
 };
 use crate::content::{
     HuesPackageRes, TexArtCcPackageRes, TexArtEcPackageRes, TexLandEcPackageRes,
@@ -146,6 +147,9 @@ pub struct ArtSpriteMaterialExtension {
     /// `MOBILE_FRAMES_SHADER_DEF`: a word in the statics' materials.
     #[storage(116, read_only, visibility(fragment))]
     pub mobile_ground_words: Handle<ShaderBuffer>,
+    /// The art sprites' statistics (`art::ART_STATS_BUFFER`, art/art_stats.wesl).
+    #[storage(117, read_only, visibility(vertex, fragment))]
+    pub art_stats: Handle<ShaderBuffer>,
     /// The scene's values of the frame, the land's (`terrain::mesh_material::SCENE_FRAME_BUFFER`).
     #[storage(119, read_only, visibility(vertex, fragment))]
     pub scene_frame: Handle<ShaderBuffer>,
@@ -1055,10 +1059,13 @@ pub fn sys_setup_art_page_atlas(
         client_shadow_height: 0.0,
         client_grunge_anchor: [0.0; 2],
         local_light_corners: [0; 4],
+        art_stats: ART_STATS_NONE,
+        _pad_art_stats: [0; 3],
         color_rgba: [0.0, 0.0, 0.0, 0.0],
     }]);
 
     let buffer_handle = storage_buffers.add(initial_buffer);
+    storage_buffers.insert(&ART_STATS_BUFFER, art_stats_buffer()).expect("a uuid asset id is always valid");
     let ground_words_handle = storage_buffers.add(ShaderBuffer::from(vec![0u32]));
     let opaque_sprite_atlas_handle = sprite_atlas_handle.clone();
     let transparent_sprite_atlas_handle = sprite_atlas_handle.clone();
@@ -1081,7 +1088,7 @@ pub fn sys_setup_art_page_atlas(
             instances: buffer_handle.clone(),
             params: SpriteParams {
                 render_mode: 0,
-                alpha_cutoff: 0.5,
+                alpha_cutoff: ART_ALPHA_CUTOFF,
                 pass_mode: PASS_MODE_OPAQUE,
                 hue_enabled,
                 map_width_tiles: 1.0,
@@ -1097,6 +1104,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
             mobile_ground_words: ground_words_handle.clone(),
+            art_stats: ART_STATS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             mobile_frames: false,
         },
@@ -1115,7 +1123,7 @@ pub fn sys_setup_art_page_atlas(
             instances: buffer_handle.clone(),
             params: SpriteParams {
                 render_mode: 0,
-                alpha_cutoff: 0.5,
+                alpha_cutoff: ART_ALPHA_CUTOFF,
                 pass_mode: PASS_MODE_TRANSPARENT,
                 hue_enabled,
                 map_width_tiles: 1.0,
@@ -1131,6 +1139,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
             mobile_ground_words: ground_words_handle.clone(),
+            art_stats: ART_STATS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             mobile_frames: false,
         },
@@ -1160,6 +1169,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
             mobile_ground_words: ground_words_handle.clone(),
+            art_stats: ART_STATS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             mobile_frames: false,
         },
