@@ -103,6 +103,10 @@ const PROJECTED_SHADOW_GROUND_LIFT: f32 = 0.012;
 const STATIC_FLAG_CC_WATER_FILL: u32 = 1u << 26u;
 // The widest coverage fade of an Enhanced-art surface at its camera quad's boundary, in screen pixels.
 const EC_SURFACE_EDGE_FADE_PIXELS: f32 = 1.5;
+// The zooms (scene_frame.render_zoom, larger is farther out; in the default view, the art's pixels a screen pixel
+// spans) over which an upright art's colour turns to its opaque texels' mean: none at the first, all of it at the last.
+const ART_MEAN_START_ZOOM: f32 = 4.0;
+const ART_MEAN_END_ZOOM: f32 = 16.0;
 
 // The view z of an upright sprite's logical point: its anchor at its priority z and tie level (art/depth.wesl).
 fn sprite_logical_view_z(inst: SpriteInstance) -> f32 {
@@ -889,6 +893,21 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             if (mobile_contour_on(frame_filter)) {
                 color = mobile_contour(color, mobile_cross_alpha(window, uv, inst.uv_min, inst.uv_max, atlas_size),
                     frame_filter);
+            }
+        }
+    }
+
+    // Farther out, more of an art's texels fall in a pixel and the one drawn would speckle (a thatched roof's straw):
+    // an upright art's colour leans toward its opaque texels' mean (art/art_stats.wesl). Its coverage keeps its
+    // texel's. The item surfaces, flat diamonds and liquids keep their texels. The mean is hued as the texel it stands
+    // for (by its luma, hue.wesl; Enhanced art through that texel's hue mask), which is not the mean of the hued texels;
+    // the statics' hue does not model PartialHue (its clients hue only an art's grey texels), nor does the mean's.
+    @if(!MOBILE_FRAMES) {
+        let mean_weight = smoothstep(ART_MEAN_START_ZOOM, ART_MEAN_END_ZOOM, scene_frame.render_zoom);
+        if (mean_weight > 0.0 && inst.flat_quad == 0u && !is_wet && inst.art_stats != ART_STATS_NONE) {
+            let stats = art_stats(inst.art_stats);
+            if (stats.coverage > 0.0) {
+                color = vec4<f32>(mix(color.rgb, stats.mean, mean_weight), color.a);
             }
         }
     }
