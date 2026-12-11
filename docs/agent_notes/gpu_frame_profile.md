@@ -1081,7 +1081,10 @@ material systems and counted the materials' asset events a frame; the frame is t
 all of them, scoring both lights of every comparison. It now chooses them only when what the choice reads changes,
 the lights (`RenderStaticLightInstances`, written only when they are scanned again) or the player's position, and
 scores each light once, sorting only the chosen (`select_land_static_lights`). The uniform is bit for bit the old
-sort's, ties included (`the_land_static_light_selection_is_the_full_sorts`).
+sort's, ties included (`the_land_static_light_selection_is_the_full_sorts`). Since 2026-12-11 the choice scores only
+the lights of the map cells that can beat the ones it has, and the uniform holds the chosen lights in tile order, so
+the material is written only when the chosen set changes
+([the light index and the tile order](#the-light-index-and-the-tile-order)).
 
 | System, µs a frame (base → now) | zoom 1 | zoom 12 | zoom 25 |
 |---|---|---|---|
@@ -1156,9 +1159,67 @@ order rather than by score; both). Walking at zoom 25:
 - From the cell, the scoring runs once a step, but each run still takes Enhanced 0.7 ms at zoom 25. The lights chosen
   within a step would be the nearest cell's, not the sliding body's.
 
-Not measured, both exact: a spatial index of the lights (per chunk, scoring only those near enough to beat the 16th)
-would bring every zoom's selection near zoom 1's (16-24 µs for 463-772 lights); the static light uniform in a storage
-buffer written in place, as the scene frame is, would leave the material untouched while the player moves.
+Not measured then, both exact: a spatial index of the lights (per chunk, scoring only those near enough to beat the
+16th) would bring every zoom's selection near zoom 1's (16-24 µs for 463-772 lights); the static light uniform in a
+storage buffer written in place, as the scene frame is, would leave the material untouched while the player moves.
+The index and the tile order were done on 2026-12-11 (below); the index brought zoom 25 to 22-23 µs in Classic and
+155 µs in Enhanced, not to zoom 1's.
+
+#### The light index and the tile order
+
+2026-12-11, release, dev a93e1011 against the change, both with the probe; the route and the views above, two
+launches of each build per style, interleaved (dev, change, dev, change).
+
+- The selection (`render/terrain/static_light_selection.rs`) scores only the lights of the cells that can beat the
+  `LAND_STATIC_LIGHT_MAX`th it has. `LandStaticLightIndex` holds the lights by cells of 16 tiles and is made again only
+  when the lights change (`RenderStaticLightInstances`' change tick). A cell bounds its lights' scores with its
+  strongest light's strength at its nearest point to the player. The score grows with the strength and falls with the
+  distance, rounding included, so no light scores above its cell's bound. The cells are visited best bound first, and
+  the visit stops at the first whose bound is below the 16th score (a tie is scored).
+- The chosen lights and their order are the full sort's. The tests compare them with it over random lights in many
+  cells, with NaN and infinite places, sizes and foci, ties split across cells by the tile order and by the lights'
+  order, and 0 to 5,000 lights.
+- The uniform holds the chosen lights in tile order (then the lights' order), not by score. The system writes the
+  material only when the uniform's bytes differ from the material's, so a step that keeps the chosen set leaves the
+  material untouched. The land shader sums the lights, so the order changes only the sum's rounding.
+- Harness quick tier against gpubake-final-q: 119 identical, 24 within, 0 changed. The within captures are the ones
+  other builds show against that label (lava at night, the zoom-20 night draw order, Painterly), at most 1 level
+  apart from the unstable night views.
+
+| Dev → index | land system, µs a frame | static light writes a step | frame median, ms | frame p90, ms |
+|---|---|---|---|---|
+| Classic, walking, zoom 1 | 16.0-17.7 → 13.6-14.2 | 2.40-2.43 → 0.26 | 4.25-4.80 → 4.18-4.21 | 4.76-5.33 → 4.58-4.64 |
+| Classic, walking, zoom 12 | 27.7-27.9 → 16.7-17.7 | 2.34-2.40 → 0.26 | 5.17-5.23 → 5.21-5.22 | 5.98-6.08 → 6.12-6.16 |
+| Classic, walking, zoom 25 | 53.4-53.5 → 22.0-23.2 | 2.14-2.17 → 0.26 | 5.55-5.89 → 5.84-5.87 | 6.20-6.67 → 6.62-6.64 |
+| Classic, running, zoom 1 | 16.4-18.1 → 13.8-14.3 | 2.44-2.47 → 0.28 | 4.28-4.76 → 4.21-4.29 | 4.78-5.17 → 4.66-4.83 |
+| Classic, running, zoom 12 | 27.4-28.0 → 17.0-17.7 | 2.31-2.42 → 0.28 | 5.20-5.21 → 5.19-5.22 | 6.00-6.10 → 6.16 |
+| Classic, running, zoom 25 | 52.7-53.2 → 22.0-22.9 | 1.97-2.00 → 0.28 | 5.66-5.85 → 5.82-5.87 | 6.44-6.60 → 6.64-6.68 |
+| Enhanced, walking, zoom 1 | 21.2-23.4 → 17.7-18.2 | 4.40-4.43 → 0.31 | 4.94-5.20 → 4.92-4.95 | 5.54-5.79 → 5.49-5.57 |
+| Enhanced, walking, zoom 12 | 213-222 → 58-60 | 4.17-4.23 → 0.31 | 9.11-9.88 → 9.89-9.98 | 10.29-11.22 → 11.18-11.37 |
+| Enhanced, walking, zoom 25 | 659-665 → 155 | 3.49-3.54 → 0.31 | 12.27-12.33 → 11.79-11.83 | 82.8-82.9 → 82.9-83.0 |
+| Enhanced, running, zoom 1 | 21.2-23.6 → 18.1-18.3 | 3.86-3.92 → 0.28 | 4.93-5.23 → 4.87-4.94 | 5.55-5.85 → 5.46-5.53 |
+| Enhanced, running, zoom 12 | 213-227 → 58-61 | 3.50-3.75 → 0.28 | 8.97-9.77 → 9.91-9.94 | 10.46-11.21 → 11.33-11.45 |
+| Enhanced, running, zoom 25 | 661-663 → 154 | 2.64-2.83 → 0.25-0.30 | 12.36-12.46 → 11.73-11.80 | 82.8-83.0 → 82.9 |
+
+- Idle, nothing changes: the system takes 1.1-4.1 µs a frame in both builds and writes nothing.
+- Each static light write modifies the land's material and, a frame later, the veil's two copies of it. The writes
+  fall 7 to 14 times, to one every 3-4 steps: as often as the chosen set changes.
+- Enhanced's selection at zooms 12 and 25 takes about a quarter of the full scoring's time (58-61 and 154-155 µs for
+  8,353 and 27,025 lights), Classic's 60 % and 42 % (1,203 and 2,147 lights), and zoom 1's about 80 %. The index
+  skips less here than on synthetic towns, where cells of 16 tiles were the best side (about 30 times less than the
+  full scoring).
+- In dev's first launch of each style, the campaign's first two, the GPU passes took 0.1-0.7 ms less in every view,
+  idle too (Classic at zoom 12, 4.58-4.77 ms against 5.26-5.28; Enhanced 9.0-9.2 against 9.7-9.8), so dev's ranges
+  reach lower. Against
+  dev's second launch the medians agree within 0.1 ms, but Enhanced at zoom 25 is 0.45-0.6 ms shorter (walking
+  11.79-11.83 against 12.27, running 11.73-11.80 against 12.36), near the 11.6 ms measured above with no
+  selection. Enhanced at zoom 12 running is 0.14-0.17 ms longer (9.91-9.94 against 9.77; walking 9.89-9.98 against
+  9.88), where the GPU bounds the frame (9.7 ms).
+- In both builds, 11.5-12.4 % of Enhanced's frames at zoom 25 take 81-108 ms while moving (2.8 % idle, 86-89 ms),
+  hence the 83 ms p90. Not traced.
+- Left, both exact and not measured: the uniform in a storage buffer written in place (no material write at all, now
+  one every 3-4 steps); each cell's lights sorted by strength, so a cell's scoring stops at its first light whose
+  bound cannot beat the 16th.
 
 #### Enhanced at zoom 12, idle, commit by commit
 

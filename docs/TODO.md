@@ -153,15 +153,17 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   a storage buffer written in place would spare the land's. `SceneUniform.camera_position`
   (world/common_bindings.wesl) is read by no shader; the art writes it with its other uniforms.
 - CPU, the land's static lights while the player moves
-  ([measured 2026-12-10](agent_notes/gpu_frame_profile.md#while-the-player-moves)): the body slides between cells, so
-  the selection runs every frame of a step, 16-53 µs a frame in Classic and 22-678 µs in Enhanced (750-27,025 lights
-  at zooms 1-25), and modifies the land's material 2-4 times a step. Only Enhanced at zoom 25 shows in the frame,
-  about 0.7 ms of median. Options, none implemented: push the chosen lights in tile order, so the material changes
-  only with the set (ten times less often, about 0.2 ms; exact but for the sum's rounding); select from the player's
-  cell, once a step (Enhanced at zoom 25 0.67 → 0.04 ms a frame, a 0.7 ms run each step; the lights of the nearest
-  cell); a spatial index scoring only the lights that can beat the 16th (exact, every zoom near zoom 1's 16-24 µs;
-  not measured); the static light uniform in a storage buffer written in place (no modification at all; not
-  measured).
+  ([measured 2026-12-10](agent_notes/gpu_frame_profile.md#while-the-player-moves); the index and the tile order done
+  2026-12-11, [results](agent_notes/gpu_frame_profile.md#the-light-index-and-the-tile-order)): the body slides
+  between cells, so the selection runs every frame of a step. It now scores only the lights of the map cells that can
+  beat the 16th, the full sort's choice bit for bit: 14-23 µs a frame in Classic instead of 16-53, and 18-155 µs in
+  Enhanced instead of 21-665 (750-27,025 lights at zooms 1-25). The chosen lights are pushed in tile order and written
+  only when the uniform's bytes change, so the land's material is modified once every 3-4 steps instead of 2-4 times
+  a step. Enhanced at zoom 25 takes 0.45-0.6 ms less a frame (median); the other views are within the launches'
+  spread. Open, small, exact, not measured: the static light uniform in a storage buffer written in place (no
+  modification at all); each cell's lights sorted by strength, so that a cell's scoring stops at its first light that
+  cannot beat the 16th. Not taken: selecting from the player's cell once a step (the nearest cell's lights, not the
+  sliding body's).
 - CPU: batch the 40,000-50,000 client light sprites at zoom 50, one entity each today (item 6 of the profile, about
   3.8 ms of CPU a frame in Enhanced by day). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to
   large code.
