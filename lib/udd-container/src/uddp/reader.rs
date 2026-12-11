@@ -254,20 +254,6 @@ impl UddpReader {
         Self::open_data(UddpData::Section { outer: Arc::clone(&self.data), start, end }, options)
     }
 
-    /// Drops from the process's resident memory the pages of a memory-mapped package read so far, as after a scan of
-    /// the whole package; the next reads map them in again from the page cache or the file. A package in memory, or
-    /// stored in another package, is left as it is, and so is any package off Unix, whose systems trim unused file
-    /// pages from a working set themselves.
-    pub fn release_mapped_pages(&self) -> std::io::Result<()> {
-        match &*self.data {
-            // SAFETY: `Mmap` maps the file read-only and shared, so its pages are never written: dropping them makes
-            // the next read fetch the same bytes from the file again, and the slices borrowed from it stay valid.
-            #[cfg(unix)]
-            UddpData::Mmap(map) => unsafe { map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) },
-            _ => Ok(()),
-        }
-    }
-
     /// Return the parsed package header exactly as stored on disk.
     pub fn header(&self) -> &UddpHeader {
         &self.header

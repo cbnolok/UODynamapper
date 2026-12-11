@@ -54,10 +54,10 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
   to drop; the definitions are by multi id, not by place.
 - **Export readiness** (`export/readiness.rs`): counts only the land chunks and the static art of the job's facet,
   which is also its startup map (`export/job.rs`).
-- **Land ids in use** (`land.rs` `used_land_ids`): read once at startup over every open map, so the secondary
-  EC-layout pages and the rerouting summary count every map's land. The scan maps in every map package whole; it
-  releases those pages after (`UddpReader::release_mapped_pages`, `madvise(MADV_DONTNEED)` on the read-only shared
-  mapping), so they no longer stay in the process's resident memory for the session.
+- **Land ids in use**: none are read. Until 2026-12-11 a scan of every open map at startup (`used_land_ids`, about
+  100 ms) chose the secondary EC-layout pages and the ids the rerouting summary counts; both now follow the routes
+  alone (every id drawn from the other package), and a secondary page the atlas package holds as well, a base page of
+  the Kingdom Reborn land, takes the atlas package's layer (`land.rs` `shared_atlas_page`).
 - **Session position** (`settings.rs`): `last_p`, its map included, is saved on change, and the next launch starts
   on that map.
 - **Mobiles**: the player's has no map and goes where the player goes. The others (so far the test mobiles,
@@ -92,6 +92,17 @@ each of maps 0 and 1). Since 2026-12-10 (the third column, measured again with t
 and 887-899 MiB) the scan gives back the pages it read, a plane allocates its block tables with its first block, and a
 statics store holds a pointer per package chunk (8 bytes per 16 blocks, `world/statics.rs`): the startup takes less
 than with the startup map alone. The scan still takes 100 ms.
+
+Since 2026-12-11 there is no scan (three interleaved launches each, the same view, dev a93e1011 against the build
+without it): ready in 4.20 / 4.24 / 4.26 s instead of 4.31 / 4.31 / 4.44 s, VmRSS 832-836 MiB instead of 826-833
+(file-backed 227 instead of 220-221 MiB, anonymous unchanged at 604-611). The land page atlas holds the Kingdom
+Reborn pages of the 22 lookup rows the route file draws from it under Enhanced: 11 pages, 8 of them base pages the
+atlas holds already, so 3 are appended (3.0 MiB); under KR-like, the 2 rows drawn from the Enhanced land read 2 pages
+the atlas holds, none appended (one launch, ready in 4.24 s instead of 4.31). Dev appended none under Enhanced: no
+row drawn from the Kingdom Reborn land is on a map. Yet the process's VRAM (fdinfo `drm-total-vram`, two launches
+each, identical) is 513.2 MiB instead of 478.2, 35 MiB more for an atlas of 35 layers instead of 32; GTT is 79.2 MiB
+in both. Nothing else in the logs differs; the allocator's placement of the larger array is the likely rest, not
+confirmed.
 
 **Switches**, one launch per style and zoom over Felucca's Minoc mine, Malas's Luna, Ilshenar, Zento, Ter Mur's Royal
 City, Felucca again and Trammel's Minoc mine, at night with the player's floor only (caves and roofs). The time is

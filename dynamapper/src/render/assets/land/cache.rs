@@ -131,9 +131,6 @@ pub struct LandTextureCache {
     area_land_ids: Option<Arc<[bool]>>,
     /// The revision of the route file and profile [`Self::land_routes`] comes from (`route_file::RouteFileRes`).
     pub land_routes_revision: u64,
-    /// The land ids the loaded maps use, which the rerouting summary counts and whose secondary EC-layout pages the
-    /// land page atlas loads; `None` counts every id.
-    used_land_ids: Option<Vec<bool>>,
     /// Land ids drawn with the missing-texture pattern that the log has named since the routes were resolved.
     pub missing_land_ids: MissingLandIds,
     /// Where the runtime packages were looked for, named by the missing-package notice.
@@ -361,7 +358,6 @@ impl LandTextureCache {
             land_routes: AreaRoutes::default(),
             area_land_ids: None,
             land_routes_revision: 0,
-            used_land_ids: None,
             missing_land_ids: MissingLandIds::default(),
             udd_folder: std::path::PathBuf::new(),
             pending_land_notices: Vec::new(),
@@ -378,30 +374,19 @@ impl LandTextureCache {
         self.enhanced_land_for(self.routes.atlas())
     }
 
-    /// The other EC-layout land package some used ids are drawn from, appended to the land page atlas; `None` when
-    /// the atlas package draws every used EC-layout id.
+    /// The other EC-layout land package some ids are drawn from, whose pages join the land page atlas; `None` when
+    /// the atlas package draws every EC-layout id.
     pub fn secondary_enhanced_land(&self) -> Option<(LandTextureSource, &Arc<udd_assets::tex_land_ec::TexLandEcPackage>)> {
         let atlas = self.routes.atlas();
         LandTextureSource::ALL.into_iter()
             .filter(|&source| source.uses_enhanced_land() && source != atlas)
-            .find(|&source| self.used_ids_drawn_from(LandTileRoute::Enhanced(source)).next().is_some())
+            .find(|&source| self.ids_drawn_from(LandTileRoute::Enhanced(source)).next().is_some())
             .and_then(|source| Some((source, self.enhanced_land_for(source)?)))
     }
 
-    /// The lookup rows of the used land ids drawn through `route` (see [`Self::used_land_ids`]), with the id each
-    /// draws there.
-    pub fn used_ids_drawn_from(&self, route: LandTileRoute) -> impl Iterator<Item = (u32, u32)> + '_ {
-        self.routes.ids_drawn_from(route).filter(|&(row, _)| self.land_id_used(land_id_of_row(row)))
-            .map(|(row, target)| (row, target.id))
-    }
-
-    /// Whether the loaded maps use `land_id`; every id is used until the maps are scanned.
-    pub fn land_id_used(&self, land_id: u32) -> bool {
-        self.used_land_ids.as_ref().is_none_or(|used| used.get(land_id as usize).copied().unwrap_or(false))
-    }
-
-    pub fn set_used_land_ids(&mut self, used: Option<Vec<bool>>) {
-        self.used_land_ids = used;
+    /// The lookup rows drawn through `route`, with the land id each draws there.
+    pub fn ids_drawn_from(&self, route: LandTileRoute) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.routes.ids_drawn_from(route).map(|(row, target)| (row, target.id))
     }
 
     /// The EC-layout land package `land_id` (a lookup row) is drawn from, if it is routed to one, and the land id it
@@ -467,8 +452,8 @@ impl LandTextureCache {
     }
 
     /// Routes every land id under the preferred source, the route file's routes in front of the chain, and forgets
-    /// the missing ids already reported; returns the warnings to log: the rerouting summary, if any used id is drawn
-    /// from another source, and the routes not drawn as written.
+    /// the missing ids already reported; returns the warnings to log: the rerouting summary, if any id is drawn from
+    /// another source, and the routes not drawn as written.
     pub fn resolve_routes(&mut self) -> Vec<String> {
         let selected = self.preferred_source;
         // A terrain definition's first land id, per source, found once per definition.
@@ -507,7 +492,7 @@ impl LandTextureCache {
         );
         self.routes = routes;
         self.missing_land_ids.clear();
-        self.routes.summary(|id| self.land_id_used(id)).into_iter().chain(self.routes.route_report()).collect()
+        self.routes.summary().into_iter().chain(self.routes.route_report()).collect()
     }
 
     /// The EC-layout land package `source` draws, as [`Self::enhanced_land`] does for the preferred source.

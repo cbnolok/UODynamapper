@@ -307,12 +307,12 @@ impl LandRoutes {
         }
     }
 
-    /// The one warning a load or source switch logs: how many of the ids the maps use (`used`) the selected source
-    /// lacks and where each goes, with a sample of ids. `None` when every such id the sources have is drawn from the
+    /// The one warning a load or source switch logs: how many land ids the selected source lacks and where each goes,
+    /// with a sample of ids. `None` when every such id the sources have is drawn from the
     /// selected one. Ids no source has are not counted here; [`MissingLandIds`] reports those as the map shows them.
     /// Nor are the ids a route draws: [`Self::route_report`] names the routes not drawn as written. An area row draws
     /// its land id's chain only where its row does, so the land ids' rows alone are counted.
-    pub fn summary(&self, used: impl Fn(u32) -> bool) -> Option<String> {
+    pub fn summary(&self) -> Option<String> {
         // In chain order: the EC-layout sources, then Classic.
         const DESTINATIONS: [LandTileRoute; 4] = [
             LandTileRoute::Enhanced(LandTextureSource::Ec),
@@ -322,7 +322,7 @@ impl LandRoutes {
         ];
         let destinations = DESTINATIONS.iter()
             .map(|&route| (route, self.ids_drawn_from(route).map(|(id, _)| id)
-                .filter(|&id| (id as usize) < LAND_ROUTE_TILE_COUNT && used(id) && !self.routed[id as usize])
+                .filter(|&id| (id as usize) < LAND_ROUTE_TILE_COUNT && !self.routed[id as usize])
                 .collect::<Vec<_>>()))
             .filter(|(route, ids)| !ids.is_empty() && !self.own_route(*route))
             .collect::<Vec<_>>();
@@ -498,12 +498,8 @@ mod tests {
         assert_eq!(routes.route(3), LandTileRoute::ClassicTexmap);
         assert_eq!(routes.route(4), LandTileRoute::Missing);
         assert_eq!(routes.route(LAND_ROUTE_TILE_COUNT as u32), LandTileRoute::Missing);
-        assert_eq!(routes.summary(|_| true).unwrap(), "Kingdom Reborn (in tex_land_ec.uddp) lacks 3 land id(s): drawing 2 \
+        assert_eq!(routes.summary().unwrap(), "Kingdom Reborn (in tex_land_ec.uddp) lacks 3 land id(s): drawing 2 \
             from Enhanced (tex_land_ec.uddp) (e.g. 0x0001, 0x0002); 1 from Classic (tex_land_cc.uddp) (e.g. 0x0003).");
-        // Only the ids the maps use count.
-        assert_eq!(routes.summary(|id| id == 3).unwrap(), "Kingdom Reborn (in tex_land_ec.uddp) lacks 1 land id(s): \
-            drawing 1 from Classic (tex_land_cc.uddp) (e.g. 0x0003).");
-        assert_eq!(routes.summary(|id| id > 4), None);
     }
 
     fn request(source: LandTextureSource, target: LandRouteTarget, line: usize) -> Option<LandRouteRequest> {
@@ -558,7 +554,7 @@ mod tests {
         let lacking = LandRoutes::resolve(Kr, |_| true, |_| LandTileAvailability { kr: false, ..ALL },
             |id| (id == 1).then_some(LandRouteRequest { source: Ec, target: LandRouteTarget::SameId, line: 1 }),
             |_, _| None);
-        assert!(lacking.summary(|id| id <= 1).unwrap().contains("lacks 1 land id(s)"));
+        assert!(lacking.summary().unwrap().contains(&format!("lacks {} land id(s)", LAND_ROUTE_TILE_COUNT - 1)));
     }
 
     /// An area row resolves its own route on its land id; one asking what its land id's row asks draws that row's
@@ -593,7 +589,7 @@ mod tests {
         // The summary counts land ids, not their area rows.
         let lacking = LandRoutes::resolve_rows(Kr, |_| true, |_| LandTileAvailability { kr: false, ..ALL },
             |_| None, |_, _| None, LAND_ROUTE_ROW_COUNT);
-        assert!(lacking.summary(|id| id <= 1).unwrap().contains("lacks 2 land id(s)"));
+        assert!(lacking.summary().unwrap().contains(&format!("lacks {LAND_ROUTE_TILE_COUNT} land id(s)")));
     }
 
     /// Inside the areas, a land id with an area row draws that row; elsewhere, and any other land id, its own.
@@ -628,9 +624,9 @@ mod tests {
 
     #[test]
     fn a_complete_source_and_classic_art_log_no_summary() {
-        assert_eq!(LandRoutes::resolve(Ec, |_| true, |_| ALL, |_| None, |_, _| None).summary(|_| true), None);
+        assert_eq!(LandRoutes::resolve(Ec, |_| true, |_| ALL, |_| None, |_, _| None).summary(), None);
         let art_only = LandTileAvailability { classic_art: true, ..NONE };
-        assert_eq!(LandRoutes::resolve(Cc, |_| true, |_| art_only, |_| None, |_, _| None).summary(|_| true), None);
+        assert_eq!(LandRoutes::resolve(Cc, |_| true, |_| art_only, |_| None, |_, _| None).summary(), None);
     }
 
     #[test]

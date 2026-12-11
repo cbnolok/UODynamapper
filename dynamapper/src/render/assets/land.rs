@@ -70,18 +70,25 @@ enum LandShaderAtlasSource<'a> {
     Ec { primary: &'a TexLandEcPackage, primary_ids: Vec<u32>, secondary: Option<SecondaryEnhancedLand<'a>> },
 }
 
-/// The other EC-layout land package's share of the land page atlas: the used ids drawn from it, with the land id of
-/// the package each draws, and the pages their slots lie on, appended after the atlas package's pages in ascending
-/// order.
+/// The other EC-layout land package's share of the land page atlas: the ids drawn from it, with the land id of the
+/// package each draws, and the atlas pages of the pages their slots lie on. A page the atlas package holds as well, a
+/// base page of the Kingdom Reborn land (`shared_atlas_page`), is the atlas package's; the others are appended after
+/// the atlas package's pages, in ascending order.
 struct SecondaryEnhancedLand<'a> {
+    source: crate::settings::LandTextureSource,
     package: &'a TexLandEcPackage,
     ids: Vec<Option<u32>>,
-    pages: Vec<u32>,
+    /// Each page of the package the drawn slots lie on, ascending, with its atlas page.
+    pages: Vec<(u32, u32)>,
+    /// The pages appended after the atlas package's, ascending.
+    appended: Vec<u32>,
 }
 
 impl<'a> SecondaryEnhancedLand<'a> {
-    /// `ids`: each lookup row drawn from the package, and the land id of the package it draws.
-    fn new(package: &'a TexLandEcPackage, ids: impl Iterator<Item = (u32, u32)>) -> Self {
+    /// `atlas`: the atlas package, of `atlas_page_count` pages; `ids`: each lookup row drawn from `package`, and the
+    /// land id of the package it draws.
+    fn new(source: crate::settings::LandTextureSource, package: &'a TexLandEcPackage, atlas: &TexLandEcPackage,
+        atlas_page_count: u32, ids: impl Iterator<Item = (u32, u32)>) -> Self {
         let mut drawn = vec![None; LAND_PAGE_LOOKUP_TILE_CAPACITY as usize];
         let mut pages = std::collections::BTreeSet::new();
         for (row, source_id) in ids {
@@ -90,7 +97,15 @@ impl<'a> SecondaryEnhancedLand<'a> {
                 pages.extend(enhanced_land_tile_pages(package, source_id));
             }
         }
-        Self { package, ids: drawn, pages: pages.into_iter().collect() }
+        let mut appended = Vec::new();
+        let pages = pages.into_iter().map(|page| {
+            let atlas_page = shared_atlas_page(atlas, package, page).unwrap_or_else(|| {
+                appended.push(page);
+                atlas_page_count + appended.len() as u32 - 1
+            });
+            (page, atlas_page)
+        }).collect();
+        Self { source, package, ids: drawn, pages, appended }
     }
 
     /// The land id of the package lookup row `row` is written from, if the package draws it.
@@ -98,12 +113,25 @@ impl<'a> SecondaryEnhancedLand<'a> {
         self.ids.get(row as usize).copied().flatten()
     }
 
-    /// The position of the package's `page` among the appended pages.
+    /// The atlas page of the package's `page`.
     fn atlas_page(&self, page: u32) -> u32 {
-        self.pages.binary_search(&page).map_or(0, |index| index as u32)
+        self.pages.binary_search_by_key(&page, |&(page, _)| page).map_or(0, |index| self.pages[index].1)
     }
 }
 
+/// The page of the atlas package `atlas` that holds the texels of page `page` of the other EC-layout package
+/// `secondary`, when one is the overlay of the other: the Kingdom Reborn land reads the textures it leaves to
+/// tex_land_ec.uddp from that package's pages, appended after its own (`TexLandEcPackage::kr_land`), and its base is
+/// always the tex_land_ec.uddp loaded (content.rs `load_kr_land`).
+fn shared_atlas_page(atlas: &TexLandEcPackage, secondary: &TexLandEcPackage, page: u32) -> Option<u32> {
+    if secondary.is_overlay() {
+        return secondary.base_page_index(page);
+    }
+    (atlas.own_page_count()..atlas.pages().len() as u32).find(|&atlas_page| atlas.base_page_index(atlas_page) == Some(page))
+}
+
+/// The bytes of a MiB, for the logs.
+const BYTES_PER_MIB: f64 = (1u64 << 20) as f64;
 /// A power of two: the land shaders divide by it with shifts (land_bindings.wesl land_page_lookup_texel).
 const LAND_PAGE_LOOKUP_WIDTH: u32 = 256;
 const _: () = assert!(LAND_PAGE_LOOKUP_WIDTH.is_power_of_two(), "the land shaders shift by the page lookup's width");
@@ -887,7 +915,7 @@ fn create_land_shader_images(
         atlas_width = atlas_width.max(secondary.package.atlas_width());
         atlas_height = atlas_height.max(secondary.package.atlas_height());
     }
-    let page_count = primary_page_count + secondary.map_or(0, |secondary| secondary.pages.len() as u32);
+    let page_count = primary_page_count + secondary.map_or(0, |secondary| secondary.appended.len() as u32);
 
     // Enhanced BC7 pages are uploaded as their blocks (linear, like the Enhanced RGBA pages); the rest as RGBA8888.
     // Pages of two EC-layout packages keep their blocks only when both are BC7 at one extent; otherwise every page
@@ -912,7 +940,7 @@ fn create_land_shader_images(
         };
         atlas_bytes.extend_from_slice(&layer);
     }
-    for &page_index in secondary.map_or(&[][..], |secondary| &secondary.pages) {
+    for &page_index in secondary.map_or(&[][..], |secondary| &secondary.appended) {
         let package = secondary.expect("secondary pages").package;
         let layer = if bc7_pages {
             read_tex_land_ec_page_bc7_layer(package, page_index)?
@@ -920,6 +948,16 @@ fn create_land_shader_images(
             decode_tex_land_ec_page_rgba(package, page_index, atlas_width, atlas_height)?
         };
         atlas_bytes.extend_from_slice(&layer);
+    }
+
+    if let Some(secondary) = secondary {
+        let layer_bytes = atlas_bytes.len() / page_count as usize;
+        console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
+            "The land page atlas holds {} page(s) of {} for the {} land row(s) drawn from it: {} shared with the atlas \
+             package, {} appended ({:.1} MiB).",
+            secondary.pages.len(), secondary.source.land_label(), secondary.ids.iter().flatten().count(),
+            secondary.pages.len() - secondary.appended.len(), secondary.appended.len(),
+            (secondary.appended.len() * layer_bytes) as f64 / BYTES_PER_MIB));
     }
 
     // Read before the layers move into the atlas image.
@@ -994,7 +1032,7 @@ fn create_land_shader_images(
                 match secondary.as_ref().and_then(|secondary| Some((secondary, secondary.draws(tile_id)?))) {
                     Some((secondary, source_id)) => write_enhanced_land_lookup(
                         &mut lookup_bytes, secondary.package, tile_id, source_id, true,
-                        &|page| primary_page_count + secondary.atlas_page(page)),
+                        &|page| secondary.atlas_page(page)),
                     None => write_enhanced_land_lookup(&mut lookup_bytes, primary, tile_id,
                         primary_ids.get(tile_id as usize).copied().unwrap_or(tile_id), false, &|page| page),
                 }
@@ -1046,9 +1084,10 @@ fn land_shader_source_from_cache<'a>(
                 let target = cache.routes().target(row);
                 if target.route == atlas { target.id } else { routing::land_id_of_row(row) }
             }).collect();
-            // The other package's pages load only for the used ids drawn from it.
+            // The other package's pages load only for the ids drawn from it.
             let secondary = cache.secondary_enhanced_land().map(|(source, package)| {
-                SecondaryEnhancedLand::new(package, cache.used_ids_drawn_from(routing::LandTileRoute::Enhanced(source)))
+                SecondaryEnhancedLand::new(source, package, primary, primary.pages().len().max(1) as u32,
+                    cache.ids_drawn_from(routing::LandTileRoute::Enhanced(source)))
             });
             Some(LandShaderAtlasSource::Ec { primary, primary_ids, secondary })
         }
@@ -1466,7 +1505,6 @@ pub fn sys_setup_terrain_cache(
         tex_art_cc_r.as_deref().map(|resource| resource.0.as_ref()),
     ));
     land_texture_cache.udd_folder = uo_files_settings.0.udd_folder.clone();
-    land_texture_cache.set_used_land_ids(used_land_ids(&map_planes));
     land_texture_cache.set_land_routes(route_file.land_routes(), route_file.revision());
     resolve_land_routes(&mut land_texture_cache);
 
@@ -1627,27 +1665,6 @@ pub fn sys_setup_terrain_cache(
 
     let shared_mat_handle = materials.add(shared_mat);
     cmd.insert_resource(SharedLandMaterial(shared_mat_handle));
-}
-
-/// The land ids the loaded maps use, for the rerouting summary and the secondary EC-layout pages; `None`, every id
-/// counting, when a map cannot be read.
-fn used_land_ids(map_planes: &crate::content::MapPlanesRes) -> Option<Vec<bool>> {
-    let started = Instant::now();
-    let mut used = vec![false; routing::LAND_ROUTE_TILE_COUNT];
-    for plane in map_planes.0.iter().flatten() {
-        match plane.used_land_ids(routing::LAND_ROUTE_TILE_COUNT) {
-            Ok(plane_used) => used.iter_mut().zip(plane_used).for_each(|(used, plane_used)| *used |= plane_used),
-            Err(error) => {
-                console_logger::one(LogSev::Warn, LogAbout::RenderWorldLand,
-                    &format!("Cannot list the land ids of map {}: {error:#}; every land id counts as used.", plane.index));
-                return None;
-            }
-        }
-    }
-    console_logger::one(LogSev::Info, LogAbout::Startup, &format!(
-        "The loaded maps use {} land id(s) (listed in {} ms).",
-        used.iter().filter(|&&used| used).count(), started.elapsed().as_millis()));
-    Some(used)
 }
 
 fn sys_apply_texture_array_expansion(
@@ -1835,6 +1852,33 @@ fn sys_apply_tile_atlas_expansion(
 mod tests {
     use super::*;
     use bevy::asset::{uuid::Uuid, AssetId};
+
+    /// A base page of the Kingdom Reborn land is the Enhanced land's page it reads, whichever of the two the atlas
+    /// holds: the land page atlas keeps one layer of it.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn the_kingdom_reborn_base_pages_are_the_enhanced_atlas_pages() {
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let land = TexLandEcPackage::load(root.join("tex_land_ec.uddp")).unwrap();
+        let kr_land = land.kr_land(udd_container::UddpReaderOptions::disabled(), udd_assets::AtlasCacheOptions::disabled())
+            .unwrap().expect("the Kingdom Reborn land");
+        let mut shared = 0;
+        for page in 0..kr_land.pages().len() as u32 {
+            let ec_page = shared_atlas_page(&land, &kr_land, page);
+            assert_eq!(ec_page, kr_land.base_page_index(page));
+            if let Some(ec_page) = ec_page {
+                assert_eq!(kr_land.read_page_bytes(page).unwrap(), land.read_page_bytes(ec_page).unwrap());
+                assert_eq!(shared_atlas_page(&kr_land, &land, ec_page), Some(page));
+                shared += 1;
+            }
+        }
+        assert!(shared > 0 && shared < kr_land.pages().len());
+        // An Enhanced page the Kingdom Reborn land does not read is its own.
+        let unread = (0..land.pages().len() as u32).find(|&page| !(0..kr_land.pages().len() as u32)
+            .any(|kr_page| kr_land.base_page_index(kr_page) == Some(page)));
+        assert!(unread.is_none_or(|page| shared_atlas_page(&kr_land, &land, page).is_none()));
+    }
 
     /// The pin covers the map blocks under a visible chunk, in block units, and the ring its edges read: before
     /// 2026-11-16 it took the chunk's coordinates for block coordinates, so the blocks in view went idle and were
