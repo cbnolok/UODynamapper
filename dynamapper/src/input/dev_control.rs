@@ -178,7 +178,7 @@ fn poll_control(
         Option<Res<crate::render::assets::land::cache::LandTextureCache>>),
     mut input: ResMut<ControlInput>,
     pointer: Res<InjectedPointer>,
-    locals: (Local<Option<(PathBuf, f64)>>, Local<ControlSwitch>),
+    locals: (Local<Option<(PathBuf, f64)>>, Local<ControlSwitch>, Local<Option<u64>>),
     time: Res<Time<Real>>,
     mut control_settings: ControlSettings,
     render_state: (
@@ -198,7 +198,14 @@ fn poll_control(
     let (static_lights, art_stats, sprite_atlas, ground_atlas, picking, terrain_cursor, light_sprites, z_view,
         caves, static_instances, mobiles) = render_state;
     let (windows, inspect_text, land_chunks, land_meshes, chunk_sync, land_cache) = view;
-    let (mut capture_pending, mut switch) = locals;
+    let (mut capture_pending, mut switch, mut art_digest) = locals;
+    // `status.art.digest` hashes every collected static instance: tens of milliseconds at the far zooms, which a
+    // client polling the status would add to the frames it measures. It is kept until the instances change.
+    if static_instances.0.as_ref().is_none_or(|sprites| sprites.is_changed())
+        || static_instances.1.as_ref().is_none_or(|ground| ground.is_changed())
+    {
+        *art_digest = None;
+    }
     if capture_pending.as_ref().is_some_and(|(path, started)|
         path.exists() || time.elapsed_secs_f64() - started > CAPTURE_PENDING_SECONDS) {
         *capture_pending = None;
@@ -278,8 +285,8 @@ fn poll_control(
                         "pending_pages": sprite_atlas.as_ref().map_or(0, |a| a.pending_page_count())
                             + ground_atlas.as_ref().map_or(0, |a| a.pending_page_count()),
                         "digest": static_instances.0.as_ref().zip(static_instances.1.as_ref()).map(|(sprites, ground)|
-                            format!("{:016x}", crate::render::statics::static_batches::
-                                static_instances_digest(&sprites.0, &ground.0))),
+                            format!("{:016x}", *art_digest.get_or_insert_with(|| crate::render::statics::
+                                static_batches::static_instances_digest(&sprites.0, &ground.0)))),
                     }));
                     Ok(json!({"ok": true, "position": position, "rendered_position": rendered,
                         "elapsed_seconds": time.elapsed_secs_f64(),

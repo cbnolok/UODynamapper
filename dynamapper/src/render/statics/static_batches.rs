@@ -180,10 +180,12 @@ pub struct RenderStaticLandInstances(pub Vec<GroundTileInstance>);
 
 /// A hash of every collected static instance in output order, without its art page placement (`layer`, `uv_min`,
 /// `uv_max`, which follow the order the pages arrived in): two runs that collected the same statics report the same
-/// digest, however the land and the art loaded (`status.art.digest` on the control socket).
+/// digest, however the land and the art loaded (`status.art.digest` on the control socket). The hash is Bevy's
+/// fixed-seed foldhash rather than SipHash, which took 80 ms over the 1.27 million instances (200 MB) of Britain at
+/// zoom 25.
 pub(crate) fn static_instances_digest(sprites: &[SpriteInstance], ground: &[GroundTileInstance]) -> u64 {
-    use std::hash::Hasher;
-    let mut hasher = std::hash::DefaultHasher::new();
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = bevy::platform::hash::FixedHasher.build_hasher();
     for instance in sprites {
         let unplaced = SpriteInstance { layer: 0, uv_min: [0.0; 2], uv_max: [0.0; 2], ..*instance };
         hasher.write(bytemuck::bytes_of(&unplaced));

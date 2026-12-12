@@ -1216,7 +1216,11 @@ launches of each build per style, interleaved (dev, change, dev, change).
   selection. Enhanced at zoom 12 running is 0.14-0.17 ms longer (9.91-9.94 against 9.77; walking 9.89-9.98 against
   9.88), where the GPU bounds the frame (9.7 ms).
 - In both builds, 11.5-12.4 % of Enhanced's frames at zoom 25 take 81-108 ms while moving (2.8 % idle, 86-89 ms),
-  hence the 83 ms p90. Not traced.
+  hence the 83 ms p90. Traced on 2026-12-12: each is a frame that answered the script's `status` request (every
+  0.1 s moving, 0.5 s idle), whose `art.digest` hashed every collected static instance with SipHash, 79-83 ms over
+  Britain's 1.27 million at zoom 25 (60 ms over 0.97 million at zoom 20), in every style; Classic's frames are short
+  enough that its 6 % stayed above the p90. Frames with no request had none. The digest is now kept until the
+  instances change and hashed with foldhash (25-31 ms when it is recomputed).
 - Left, both exact and not measured: the uniform in a storage buffer written in place (no material write at all, now
   one every 3-4 steps); each cell's lights sorted by strength, so a cell's scoring stops at its first light whose
   bound cannot beat the 16th.
