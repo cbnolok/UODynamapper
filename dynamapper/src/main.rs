@@ -16,11 +16,9 @@ mod prelude;
 #[macro_use]
 pub mod util_lib;
 
-// mimalloc in every build (`app::allocator` gives its free pages back). With Bevy linked as a shared library (the
-// `dynamic_linking` feature) the code in libstd and libbevy_dylib doesn't allocate through this: the loader binds their
-// `__rust_alloc` to libstd's own, which calls malloc, and memory crosses between them and the binary. So that feature
-// turns on mimalloc's `override`, which serves malloc from the binary too (`app::allocator`'s test checks it; without
-// the override the test binary crashes at once).
+// mimalloc in every build (`app::allocator` gives its free pages back). It serves libstd's allocations too because
+// Bevy and libstd are linked statically (`app::allocator`'s test checks it); dynamapper/Cargo.toml says why Bevy isn't
+// linked as a shared library.
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 //static GLOBAL_ALLOCATOR: jemallocator::Jemalloc = jemallocator::Jemalloc;

@@ -39,9 +39,6 @@ platforms = [
 # dynamapper's tracy and GPU profiling, and uocf's profiling. These crates stay out of the hack. Bevy is used by dynamapper alone, so its features never differ between builds.
 # block_compression too: a dev-dependency of uot-gpu-compute alone (the reference of its BC7 and BC1 kernels), which
 # no build of an app links.
-# mimalloc, bevy_diagnostic and zstd-sys too: dynamapper's `dynamic_linking` feature would put mimalloc's malloc
-# override, Bevy's dynamic-linking diagnostics and the system's libzstd into every build. zstd-safe, which stays,
-# turns on the same zstd-sys features in every build.
 [final-excludes]
 third-party = [
     { name = "block_compression" },
@@ -49,7 +46,6 @@ third-party = [
     { name = "bevy_internal" },
     { name = "bevy_anti_alias" },
     { name = "bevy_app" },
-    { name = "bevy_diagnostic" },
     { name = "bevy_asset" },
     { name = "bevy_core_pipeline" },
     { name = "bevy_ecs" },
@@ -63,12 +59,9 @@ third-party = [
     { name = "bevy_render" },
     { name = "bevy_transform" },
     { name = "bevy_winit" },
-    { name = "libmimalloc-sys" },
-    { name = "mimalloc" },
     { name = "profiling" },
     { name = "tracing-tracy" },
     { name = "tracy-client" },
     { name = "tracy-client-sys" },
     { name = "wgpu-profiler" },
-    { name = "zstd-sys" },
 ]

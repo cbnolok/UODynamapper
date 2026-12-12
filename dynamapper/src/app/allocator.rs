@@ -95,8 +95,8 @@ fn return_free_pages() {
 
 #[cfg(test)]
 mod tests {
-    /// mimalloc serves what libstd's own code allocates. Under `dynamic_linking` libstd is a shared library that
-    /// allocates through malloc, so this holds only while mimalloc's `override` serves malloc too (`main.rs`).
+    /// mimalloc serves what libstd's own code allocates. That holds while libstd is linked statically: as a shared
+    /// library it would allocate through malloc (dynamapper/Cargo.toml, on Bevy's dynamic linking).
     #[test]
     fn libstd_allocates_from_mimalloc() {
         unsafe extern "C" {

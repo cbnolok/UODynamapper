@@ -76,8 +76,6 @@ uot-gpu-compute = { path = "../lib/support/uot-gpu-compute" }
 wgpu.workspace = true
 wgpu-profiler = { workspace = true, optional = true }
 workspace-hack.workspace = true
-# Only for the `dynamic_linking` feature, which links the system's libzstd through it.
-zstd-sys = { version = "2", default-features = false, optional = true }
 
 [dependencies.bevy]
 version = "0.20"
@@ -261,17 +259,12 @@ trace_tracy = ["bevy/trace_tracy", "bevy/trace_tracy_memory"]
 # Bevy's per-system spans for the span trace (app/span_trace.rs, enabled at run time by DYNAMAPPER_SPAN_TRACE);
 # they cost every frame, so builds stay without them unless asked.
 span_trace = ["bevy/trace"]
-# Bevy built and linked as a shared library (libbevy_dylib, with libstd shared too), for slightly quicker incremental
-# dev builds on Linux (`just check-dynamic-linking`, ENGINEERING.md).
-# - The code in libstd and libbevy_dylib allocates through libstd's default allocator, malloc, not through the
-#   binary's #[global_allocator] (main.rs), and memory crosses between the two: mimalloc overrides malloc here, so every
-#   allocation goes to the one mimalloc.
-# - libbevy_dylib holds Bevy's copy of the zstd C library but exports none of its functions, which the zstd-safe
-#   generics our crates instantiate call: the system's libzstd serves both instead (zstd-sys's pkg-config).
-# - Not in `default`: features can't be per target, and on Windows a DLL exports at most 65535 symbols, which
-#   libbevy_dylib exceeds (the linker complains that there are too many exported symbols): rustc's export list for
-#   x86_64-pc-windows-gnu holds 243,071, of which 89,166 are generic instances.
-dynamic_linking = ["bevy/dynamic_linking", "mimalloc/override", "dep:zstd-sys", "zstd-sys/pkg-config"]
+# No `bevy/dynamic_linking` feature, by choice (2026-12-12): static linking is portable and keeps one allocator. Built
+# and run on Linux on 2026-12-12 (8bffd3ce, removed after), Bevy as a shared library needed mimalloc's malloc override
+# (libstd and libbevy_dylib allocate through malloc, not the binary's #[global_allocator], and memory crosses between
+# them: without it the binary crashes at once) and the system's libzstd (libbevy_dylib keeps its zstd C functions
+# local); it saved about 0.5 s per incremental debug rebuild with mold. On Windows a DLL exports at most 65535 symbols,
+# and libbevy_dylib needs 153,905 even without shared generics.
 # --
 # Bevy's development checks for local/dev builds; CI and releases leave them out by building with
 # `--no-default-features`.
