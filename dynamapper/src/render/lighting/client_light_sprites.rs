@@ -27,7 +27,7 @@ use super::light_cover::{static_light_ceiling_z, static_light_is_hidden, LightCo
 use super::light_scene::{
     light_clip_material, light_clip_tag, set_light_clip_mode, LightClipMaterial, LightClipMode, LightScene,
 };
-use crate::world::caves::CavesRes;
+use crate::world::caves::{map_block_cells, CavesRes};
 use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
 use super::static_lights::{StaticLightInstance, StaticLightKey, StaticLightTarget, LIGHT_PIXELS_PER_WORLD_TILE,
     STATIC_LIGHT_Y_BIAS};
@@ -159,10 +159,11 @@ pub struct ClientLightSpriteInstance {
 
 /// What `sys_collect_client_light_sprites` collected each map block's sprites from, besides the resources it watches
 /// for changes: whether it centred the sprites on their items, the rule, z-view cut and multi parts it hid covered
-/// lights by (`light_cover`), the caves drawn over the map (`CavesRes::revision`), the art source whose tile data it
-/// read (`TileMetaPackageRes::for_art`) and the graphics the statics are routed to. When it changes, or one of those
-/// resources, every block is scanned again. The land z the covers count from is the map package's (`static_land_z`),
-/// which does not change as the map blocks load or are evicted.
+/// lights by (`light_cover`), the art source whose tile data it read (`TileMetaPackageRes::for_art`) and the graphics
+/// the statics are routed to. When it changes, or one of those resources, every block is scanned again. A change of
+/// the caves scans again the blocks whose cells' caves changed (`RenderClientLightSprites::caves_revision`). The land z
+/// the covers count from is the map package's (`static_land_z`), which does not change as the map blocks load or are
+/// evicted.
 #[derive(Clone, PartialEq)]
 struct ClientLightSpriteScanKey {
     map_id: u32,
@@ -170,7 +171,6 @@ struct ClientLightSpriteScanKey {
     light_cover: LightCoverRule,
     z_cut: ZViewCut,
     show_hidden_multi_parts: bool,
-    caves_revision: u64,
     art_source: Option<ClientTextureSource>,
     /// `StaticsStore::item_routes_revision`.
     item_routes_revision: u64,
@@ -189,6 +189,8 @@ pub struct RenderClientLightSprites {
     /// the view moves, a scan reads only the blocks it has not read (`assemble_block_sprites`). Changing them leaves
     /// `instances` unchanged for change detection.
     blocks: HashMap<(u32, u32), Vec<ClientLightSpriteInstance>>,
+    /// The `CavesRes::revision` of the caves the `blocks` read: a block reads its own cells' (`CavesRes::light_view`).
+    caves_revision: u64,
 }
 
 impl RenderClientLightSprites {
@@ -837,21 +839,25 @@ pub fn sys_collect_client_light_sprites(
             light_cover,
             z_cut,
             show_hidden_multi_parts,
-            caves_revision: caves.revision(),
             art_source: art_source.active_source,
             item_routes_revision: statics_store.item_routes_revision(),
             packages_present: [tex_art_cc_res.is_some(), multis.0.is_some()],
         },
         visible_chunk_keys,
     );
-    if !resources_changed && output.last_scan.as_ref() == Some(&scan) {
+    let caves_revision = caves.revision();
+    if !resources_changed && output.last_scan.as_ref() == Some(&scan) && output.caves_revision == caves_revision {
         return;
     }
     // The blocks' sprites and the scan key change apart from the sprites, which the sync and the static lights follow.
     let state = output.bypass_change_detection();
     if resources_changed || state.last_scan.as_ref().is_none_or(|(key, _)| *key != scan.0) {
         state.blocks.clear();
+    } else if state.caves_revision != caves_revision {
+        let seen = state.caves_revision;
+        state.blocks.retain(|&(gy, gx), _| !caves.changed_after(seen, map_block_cells(gx, gy)));
     }
+    state.caves_revision = caves_revision;
 
     let cache = &mut *cache;
     let reach_blocks = *cache

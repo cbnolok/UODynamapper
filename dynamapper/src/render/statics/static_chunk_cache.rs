@@ -4,6 +4,7 @@
 
 use crate::settings::ClientTextureSource;
 use crate::render::assets::tile_atlas::{AtlasCells, TileAtlas};
+use crate::world::caves::CavesRes;
 use crate::world::z_view::ZViewCut;
 use crate::render::assets::art::{ArtPageGeometry, ArtPageKey, GroundArtPageAtlas, SpriteArtPageAtlas};
 use bevy::prelude::*;
@@ -45,8 +46,8 @@ pub(super) struct StaticChunkCacheConfig {
     pub(super) item_routes_revision: u64,
     // The z-view's cut is not here: the chunks keep what it reads of their statics (`StaticCut`), and assembling them
     // leaves out what it hides.
-    /// The caves drawn over the map (`CavesRes::revision`).
-    pub(super) caves_revision: u64,
+    // The caves are not here: a change rebuilds only the chunks that read the changed cells
+    // (`StaticChunkRenderCache::invalidate_changed_caves`).
     /// The land's EC terrain parameters (`EcTerrainBases::sources_revision`), whose hard edges close ground patch sides
     /// (static_surface.rs).
     pub(super) terrain_sources_revision: u64,
@@ -127,10 +128,13 @@ pub(super) struct CachedStaticChunk {
     pub(super) last_visible_tick: u64,
     /// The cells of the tile atlas the chunk read (`StaticChunkBuildState::land_cells`).
     pub(super) land_cells: Option<AtlasCells>,
+    /// The cells whose caves the chunk read (`StaticChunkBuildState::cave_cells`).
+    pub(super) cave_cells: Option<AtlasCells>,
     /// The cache's generation the chunk was built for (`StaticChunkRenderCache::generation`).
     pub(super) generation: u64,
-    /// Whether the land the chunk read changed since (`StaticChunkRenderCache::invalidate_changed_land`).
-    pub(super) land_stale: bool,
+    /// Whether the land or the caves the chunk read changed since (`StaticChunkRenderCache::invalidate_changed_land`,
+    /// `StaticChunkRenderCache::invalidate_changed_caves`).
+    pub(super) stale: bool,
 }
 
 #[derive(Resource, Default)]
@@ -150,6 +154,8 @@ pub struct StaticChunkRenderCache {
     pub(super) assembled_picks: [HashMap<StaticChunkBatchKey, Vec<u32>>; 2],
     /// The tile atlas's `content_revision` the cached chunks were checked against (`invalidate_changed_land`).
     land_revision: Option<u64>,
+    /// The caves' `CavesRes::revision` the cached chunks were checked against (`invalidate_changed_caves`).
+    caves_revision: Option<u64>,
 }
 
 /// Whether the land a chunk read (`CachedStaticChunk::land_cells`) changed after the tile atlas's `content_revision`
@@ -157,6 +163,12 @@ pub struct StaticChunkRenderCache {
 fn land_changed_after(atlas: &TileAtlas, revision: u64, read: Option<AtlasCells>) -> bool {
     read.is_some_and(|read| atlas.changed_cells_after(revision)
         .is_none_or(|mut changed| changed.any(|cells| cells.intersects(&read))))
+}
+
+/// Whether the caves of the cells a chunk read (`CachedStaticChunk::cave_cells`) changed after `CavesRes::revision`
+/// was `revision` (`CavesRes::changed_after`).
+fn caves_changed_after(caves: &CavesRes, revision: u64, read: Option<AtlasCells>) -> bool {
+    read.is_some_and(|read| caves.changed_after(revision, read))
 }
 
 impl StaticChunkRenderCache {
@@ -214,17 +226,19 @@ impl StaticChunkRenderCache {
         self.generation
     }
 
-    /// Whether the chunk `key` is cached, built for this generation from the land as it is.
+    /// Whether the chunk `key` is cached, built for this generation from the land and the caves as they are.
     pub(super) fn is_current(&self, key: &StaticChunkBatchKey) -> bool {
-        self.chunks.get(key).is_some_and(|chunk| chunk.generation == self.generation && !chunk.land_stale)
+        self.chunks.get(key).is_some_and(|chunk| chunk.generation == self.generation && !chunk.stale)
     }
 
-    /// Caches `chunk`, built for this generation from the land at the tile atlas's `land_revision`: stale already when
-    /// that land changed since (`land_changed_after`).
-    pub(super) fn insert_built(&mut self, key: StaticChunkBatchKey, mut chunk: CachedStaticChunk, land_revision: u64,
-        atlas: &TileAtlas, visible_tick: u64) {
+    /// Caches `chunk`, built for this generation from the land at the tile atlas's `land_revision` and the caves at
+    /// `caves_revision`: stale already when what it read of them changed since (`land_changed_after`,
+    /// `caves_changed_after`).
+    pub(super) fn insert_built(&mut self, key: StaticChunkBatchKey, mut chunk: CachedStaticChunk,
+        (land_revision, caves_revision): (u64, u64), (atlas, caves): (&TileAtlas, &CavesRes), visible_tick: u64) {
         chunk.generation = self.generation;
-        chunk.land_stale = land_changed_after(atlas, land_revision, chunk.land_cells);
+        chunk.stale = land_changed_after(atlas, land_revision, chunk.land_cells)
+            || caves_changed_after(caves, caves_revision, chunk.cave_cells);
         chunk.last_visible_tick = visible_tick;
         self.chunks.insert(key, chunk);
         self.chunks_arrived = true;
@@ -240,10 +254,28 @@ impl StaticChunkRenderCache {
         if seen == atlas.content_revision {
             return 0;
         }
+        self.mark_stale(|chunk| land_changed_after(atlas, seen, chunk.land_cells))
+    }
+
+    /// Marks stale the cached chunks that read the caves of cells changed since the last call
+    /// (`CavesRes::changed_after`): a cave found or dropped, the player's cave changing. They draw until built again.
+    /// Returns how many chunks it marked.
+    pub(super) fn invalidate_changed_caves(&mut self, caves: &CavesRes) -> usize {
+        let Some(seen) = self.caves_revision.replace(caves.revision()) else {
+            return 0;
+        };
+        if seen == caves.revision() {
+            return 0;
+        }
+        self.mark_stale(|chunk| caves_changed_after(caves, seen, chunk.cave_cells))
+    }
+
+    /// Marks stale the chunks not stale yet for which `changed` holds; returns how many.
+    fn mark_stale(&mut self, changed: impl Fn(&CachedStaticChunk) -> bool) -> usize {
         let mut marked = 0;
-        for chunk in self.chunks.values_mut().filter(|chunk| !chunk.land_stale) {
-            if land_changed_after(atlas, seen, chunk.land_cells) {
-                chunk.land_stale = true;
+        for chunk in self.chunks.values_mut().filter(|chunk| !chunk.stale) {
+            if changed(chunk) {
+                chunk.stale = true;
                 marked += 1;
             }
         }

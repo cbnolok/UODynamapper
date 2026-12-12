@@ -63,8 +63,9 @@ use crate::app::background::{background_pool, Priority, Task, TaskPoll};
 use crate::settings::Settings;
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::world::maps::{package_chunk_cell, read_package_chunk_land_z, PACKAGE_CHUNK_CELL_DIM};
+use crate::render::assets::tile_atlas::AtlasCells;
 use crate::render::terrain::draw_mesh::PendingTextureBake;
-use crate::render::terrain::{LCMesh, MAP_STORAGE_BLOCK_TILE_DIM};
+use crate::render::terrain::{LCMesh, CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM};
 use crate::world::player::Player;
 use crate::world::z_view::{CLIENT_BAND_HEIGHT, NO_Z_VIEW_LIMIT};
 use crate::world::z_view::{PLAYER_CEILING_MIN_RISE, PLAYER_VIEW_HEADROOM};
@@ -75,7 +76,7 @@ use crate::content::{MapPlanesRes, TileMetaPackageRes};
 use bevy::prelude::*;
 use color_eyre::eyre;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use udd_assets::tilemeta::TileMetaPackage;
@@ -171,6 +172,10 @@ const NEIGHBOURS: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0)
 const SIDES: [(i32, i32); 4] = [(0, -1), (-1, 0), (1, 0), (0, 1)];
 /// A block's cells, `MAP_STORAGE_BLOCK_TILE_DIM` squared, one bit each in a `u64`.
 const BLOCK_CELLS: usize = (MAP_STORAGE_BLOCK_TILE_DIM * MAP_STORAGE_BLOCK_TILE_DIM) as usize;
+/// How many changed rectangles of cells `CavesRes::changed_after` keeps, one per 8x8 map block: a reader further behind
+/// takes every cell as changed. A component found or dropped changes the blocks of its cells and the ring around them,
+/// tens of blocks for the Minoc mine or the caves north of Britain.
+const CAVE_CHANGES_LOG_CAPACITY: usize = 4096;
 /// The cells of a package chunk.
 const CHUNK_CELLS: usize = (PACKAGE_CHUNK_CELL_DIM * PACKAGE_CHUNK_CELL_DIM) as usize;
 /// Surface statics no one stands on: roofs, and the impassable ones items are put on (tables, counters).
@@ -379,6 +384,19 @@ impl CaveMap {
     /// How many cells show.
     pub fn inside_cells(&self) -> usize {
         self.inside_cells
+    }
+
+    /// The blocks whose caves differ between `a` and `b`, `None` holding none: `floor_z`, `static_view` and
+    /// `light_max_z` read a cell's own block only.
+    fn changed_blocks(a: Option<&CaveMap>, b: Option<&CaveMap>) -> HashSet<(u32, u32)> {
+        let mut changed = HashSet::new();
+        for (from, to) in [(a, b), (b, a)] {
+            let Some(from) = from else { continue };
+            changed.extend(from.blocks.iter()
+                .filter(|&(key, block)| to.and_then(|to| to.blocks.get(key)) != Some(block))
+                .map(|(&key, _)| key));
+        }
+        changed
     }
 
     /// The z the land of the cell is drawn at when it covers a shown cave: the cave floor.
@@ -595,6 +613,34 @@ impl PlayerCave {
     /// The cells whose land is the cave's mouth (`owns_land`).
     pub fn mouth_land_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.mouth_land.iter().copied()
+    }
+
+    /// The blocks where what the cave does to the statics, the lights and the land (`static_view`, `light_max_z`,
+    /// `owns_land`) may differ from what `other` does: `None` where it may differ everywhere, outside the caves drawn
+    /// in other surroundings. A cell that neither cave holds is drawn by its own land alone. Only the floor
+    /// (`floor_z`) is not read there.
+    fn changed_blocks(&self, other: &PlayerCave) -> Option<HashSet<(u32, u32)>> {
+        if self.surroundings != other.surroundings {
+            return None;
+        }
+        let mut cells = HashSet::new();
+        for (a, b) in [(self, other), (other, self)] {
+            cells.extend(a.cells.iter().filter(|&(cell, value)| b.cells.get(cell) != Some(value))
+                .map(|(&cell, _)| cell));
+            cells.extend(a.exits.difference(&b.exits).copied());
+            cells.extend(a.mouth_land.difference(&b.mouth_land).copied());
+            // A static reads the other floors of its cell's neighbours too.
+            for (&(x, y), tops) in &a.other_floors {
+                if b.other_floors.get(&(x, y)) != Some(tops) {
+                    cells.insert((x, y));
+                    cells.extend(NEIGHBOURS.iter().map(|&(dx, dy)| (x + dx, y + dy)));
+                }
+            }
+        }
+        Some(cells.into_iter()
+            .filter_map(|(x, y)| Some((u32::try_from(x).ok()?, u32::try_from(y).ok()?)))
+            .map(|(x, y)| (x / MAP_STORAGE_BLOCK_TILE_DIM, y / MAP_STORAGE_BLOCK_TILE_DIM))
+            .collect())
     }
 
     /// What the cave does to a static at `z` with tile flags `flags` and height `height` on the cell (`x`, `y`),
@@ -1072,6 +1118,30 @@ fn same_caves(a: &Option<Arc<CaveMap>>, b: &Option<Arc<CaveMap>>) -> bool {
     }
 }
 
+/// The cells of the 8x8 map block (`block_x`, `block_y`).
+pub fn map_block_cells(block_x: u32, block_y: u32) -> AtlasCells {
+    let min = UVec2::new(block_x, block_y) * MAP_STORAGE_BLOCK_TILE_DIM;
+    AtlasCells::new(min, min + UVec2::splat(MAP_STORAGE_BLOCK_TILE_DIM - 1))
+}
+
+/// The cells whose caves packing the land chunk `chunk` reads: its blocks and the ring of blocks around them, whose
+/// cells it packs too (draw_mesh.rs).
+fn land_chunk_cave_cells(chunk: &LCMesh) -> AtlasCells {
+    let blocks = |chunk_units: u32| chunk_units * CHUNK_STORAGE_BLOCKS_DIM;
+    let first = UVec2::new(blocks(chunk.gx), blocks(chunk.gy)).saturating_sub(UVec2::ONE);
+    let last = UVec2::new(blocks(chunk.gx + chunk.scale), blocks(chunk.gy + chunk.scale));
+    map_block_cells(first.x, first.y).union(map_block_cells(last.x, last.y))
+}
+
+/// Packs again the land chunks among `chunks` whose caves changed after `revision` (`land_chunk_cave_cells`).
+fn bake_changed_land(commands: &mut Commands, chunks: &Query<(Entity, &LCMesh)>, caves: &CavesRes, revision: u64) {
+    for (entity, chunk) in chunks {
+        if caves.changed_after(revision, land_chunk_cave_cells(chunk)) {
+            commands.entity(entity).insert(PendingTextureBake);
+        }
+    }
+}
+
 /// A cave job's finder handed back with what it did (`CaveFinder::update`).
 type CaveJob = (CaveFinder, eyre::Result<CaveUpdate>);
 
@@ -1083,8 +1153,14 @@ pub struct CavesRes {
     active: Option<Arc<CaveMap>>,
     /// The player's cave, with "Show Only the Player's Floor" on and the player in one.
     player: Option<Arc<PlayerCave>>,
-    /// Counts the changes of `active` and `player`, so the caches built from them are rebuilt.
+    /// Counts the changes of `active` and `player`, so the caches built from them rebuild what read the cells changed
+    /// (`changed_after`).
     revision: u64,
+    /// The cells whose caves changed, by 8x8 map block, each with the `revision` it changed at, oldest first
+    /// (`changed_after`), at most `CAVE_CHANGES_LOG_CAPACITY` of them.
+    changes: VecDeque<(u64, AtlasCells)>,
+    /// The revision `changes` holds every change after: an older one dropped out of the log, or changed every cell.
+    changes_since: u64,
     /// The caves found so far, by map: those of a map not drawn with its caves for `IDLE_WORLD_DATA_TIMEOUT` go.
     maps: HashMap<u32, MapCaves>,
     /// The map whose finder a background job has, and the job.
@@ -1092,10 +1168,9 @@ pub struct CavesRes {
 }
 
 impl CavesRes {
-    /// Takes the finder back from a cave job on the map `map_id` that ended with `outcome`. A job that only dropped
-    /// shown caves replaces the active ones without a change of `revision`: what it dropped had been out of view for
-    /// `IDLE_WORLD_DATA_TIMEOUT`, so the caches built from the caves before hold the same in view, and a cave found
-    /// again on return changes `revision`.
+    /// Takes the finder back from a cave job on the map `map_id` that ended with `outcome`. The caves it found or
+    /// dropped are drawn from `sys_update_caves`, which changes `revision` for the cells they hold: what it dropped had
+    /// been out of view for `IDLE_WORLD_DATA_TIMEOUT`, so no cache in view rebuilds for it.
     fn take_job(&mut self, map_id: u32, outcome: TaskPoll<CaveJob>) {
         let Some(map) = self.maps.get_mut(&map_id) else {
             return;
@@ -1103,11 +1178,7 @@ impl CavesRes {
         let error = match outcome {
             TaskPoll::Ready((finder, Ok(update))) => {
                 if update.found_shown + update.dropped_shown > 0 {
-                    let drawn = Some(finder.drawn.clone()).filter(|drawn| drawn.inside_cells() > 0);
-                    if update.found_shown == 0 && self.active.is_some() && same_caves(&self.active, &map.drawn) {
-                        self.active = drawn.clone();
-                    }
-                    map.drawn = drawn;
+                    map.drawn = Some(finder.drawn.clone()).filter(|drawn| drawn.inside_cells() > 0);
                 }
                 if update.found + update.dropped > 0 {
                     console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
@@ -1134,6 +1205,45 @@ impl CavesRes {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Whether the caves of any of the cells `read` may have changed since `revision` was `revision`, so a cache built
+    /// from them then rebuilds only what read the cells changed: every cell may have when the log no longer reaches
+    /// back to `revision`, or a change touched every cell (the player entering or leaving a cave).
+    pub fn changed_after(&self, revision: u64, read: AtlasCells) -> bool {
+        if revision < self.changes_since {
+            return true;
+        }
+        let first = self.changes.partition_point(|&(changed, _)| changed <= revision);
+        self.changes.range(first..).any(|(_, cells)| cells.intersects(&read))
+    }
+
+    /// `record_change`, for the tests of the caches built from the caves.
+    #[cfg(test)]
+    pub(crate) fn record_change_for_tests(&mut self, blocks: Option<HashSet<(u32, u32)>>) {
+        self.record_change(blocks);
+    }
+
+    /// Changes `revision` for a change of the caves of the 8x8 map blocks `blocks`, of every cell for `None`. A change
+    /// of no block keeps it.
+    fn record_change(&mut self, blocks: Option<HashSet<(u32, u32)>>) {
+        if blocks.as_ref().is_some_and(HashSet::is_empty) {
+            return;
+        }
+        self.revision += 1;
+        let Some(blocks) = blocks.filter(|blocks| blocks.len() <= CAVE_CHANGES_LOG_CAPACITY) else {
+            self.changes.clear();
+            self.changes_since = self.revision;
+            return;
+        };
+        for (block_x, block_y) in blocks {
+            if self.changes.len() == CAVE_CHANGES_LOG_CAPACITY {
+                if let Some((dropped, _)) = self.changes.pop_front() {
+                    self.changes_since = dropped;
+                }
+            }
+            self.changes.push_back((self.revision, map_block_cells(block_x, block_y)));
+        }
     }
 
     pub fn player(&self) -> Option<&PlayerCave> {
@@ -1188,13 +1298,15 @@ impl CavesRes {
 /// What the player's cave was last found from: the map, the player's cell and z, and `world_rendering.cave_surroundings`.
 type PlayerCaveInputs = (u32, u16, u16, i16, CaveSurroundings);
 
-/// Finds the player's cave when the player moves, with "Show Only the Player's Floor" on (module docs), and bumps
-/// `CavesRes::revision` when it changes. A cave found the same as the last one keeps it: the statics and lights
-/// built from it are not rebuilt while the player walks in it. The land is packed again when the new cave or the last
-/// one has a mouth whose land it draws (`PlayerCave::owns_land`).
+/// Finds the player's cave when the player moves, with "Show Only the Player's Floor" on (module docs), and changes
+/// `CavesRes::revision` for the cells it changes: every cell when the player enters or leaves a cave, as the statics
+/// outside it are drawn as such (`STATIC_FLAG_CAVE_OUTSIDE`); else the blocks where the new cave does something else
+/// (`PlayerCave::changed_blocks`). A cave found the same as the last one keeps it: the statics and lights built from
+/// it are not rebuilt while the player walks in it. The land chunks whose cells changed are packed again when the new
+/// cave or the last one has a mouth whose land it draws (`PlayerCave::owns_land`).
 pub fn sys_update_player_cave(
     mut commands: Commands,
-    chunks: Query<Entity, With<LCMesh>>,
+    chunks: Query<(Entity, &LCMesh)>,
     settings: Res<Settings>,
     scene_state: Res<SceneStateData>,
     player_q: Query<&Player>,
@@ -1252,20 +1364,22 @@ pub fn sys_update_player_cave(
     if caves.player.as_deref() == next.as_ref() {
         return;
     }
+    let changed = caves.player().zip(next.as_ref()).and_then(|(last, next)| last.changed_blocks(next));
     let mouth_land = |cave: Option<&PlayerCave>| cave.is_some_and(PlayerCave::has_mouth_land);
-    if mouth_land(caves.player()) || mouth_land(next.as_ref()) {
-        for entity in &chunks {
-            commands.entity(entity).insert(PendingTextureBake);
-        }
-    }
+    let bake = mouth_land(caves.player()) || mouth_land(next.as_ref());
+    let seen = caves.revision;
     caves.player = next.map(Arc::new);
-    caves.revision += 1;
+    caves.record_change(changed);
+    if bake {
+        bake_changed_land(&mut commands, &chunks, &caves, seen);
+    }
 }
 
 /// Finds the caves of the current map from the view in the background when the setting draws them (module docs), and
-/// switches the drawn caves: the land chunks are packed again to lower their land (`CaveMap::floor_z`), and the
-/// statics and lights follow `revision`. A job looks again when the view changes, and every
-/// `IDLE_WORLD_DATA_CHECK_INTERVAL` for the components out of view to drop.
+/// switches the drawn caves: the land chunks whose blocks changed (`CaveMap::changed_blocks`) are packed again to lower
+/// their land (`CaveMap::floor_z`), and the statics and lights that read those cells follow `revision`
+/// (`CavesRes::changed_after`). A job looks again when the view changes, and every `IDLE_WORLD_DATA_CHECK_INTERVAL`
+/// for the components out of view to drop.
 pub fn sys_update_caves(
     mut commands: Commands,
     settings: Res<Settings>,
@@ -1274,7 +1388,7 @@ pub fn sys_update_caves(
     map_planes: Option<Res<MapPlanesRes>>,
     statics_res: Res<StaticsStoreRes>,
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
-    chunks: Query<Entity, With<LCMesh>>,
+    chunks: Query<(Entity, &LCMesh)>,
     mut caves: ResMut<CavesRes>,
 ) {
     let caves = caves.bypass_change_detection();
@@ -1334,11 +1448,11 @@ pub fn sys_update_caves(
     if same_caves(&caves.active, &next) {
         return;
     }
+    let changed = CaveMap::changed_blocks(caves.active(), next.as_deref());
+    let seen = caves.revision;
     caves.active = next;
-    caves.revision += 1;
-    for entity in &chunks {
-        commands.entity(entity).insert(PendingTextureBake);
-    }
+    caves.record_change(Some(changed));
+    bake_changed_land(&mut commands, &chunks, caves, seen);
 }
 
 #[cfg(test)]
@@ -1623,6 +1737,73 @@ mod tests {
         let parts = components.iter().map(|component| CaveMap::new(&component.floors, &cells)).collect::<Vec<_>>();
         assert_eq!(CaveMap::merged(&parts), CaveMap::new(&cells.shown(), &cells));
         assert_eq!(cells.shown(), whole_map::shown_cave_floors(&cells, &cave_candidates(&cells, -2, -2, 20, 20)));
+    }
+
+    /// A change of the caves drawn names the blocks whose caves differ: every cell whose land, statics or lights the
+    /// caves draw otherwise lies in one, and a cave found leaves the blocks of the others out. Two tunnels with a
+    /// mouth each, far enough apart that their blocks differ.
+    #[test]
+    fn cave_map_changes_name_the_blocks_drawn_otherwise() {
+        let cells = Cells::default().tunnel(2, 3, 9, 4, 0).with(1, 3, 0, &[]).tunnel(12, 14, 18, 15, 0)
+            .with(11, 14, 0, &[]);
+        let components = cells.components();
+        assert_eq!(components.len(), 2);
+        let parts = components.iter().map(|component| CaveMap::new(&component.floors, &cells)).collect::<Vec<_>>();
+        let both = CaveMap::merged(&parts);
+        let (west, east) = if parts[0].floor_z(3, 3).is_some() { (&parts[0], &parts[1]) } else { (&parts[1], &parts[0]) };
+        // What the caves do to a cell: its land's floor, the statics at every z, the lights' cover.
+        let drawn = |caves: Option<&CaveMap>, x: u32, y: u32| (caves.and_then(|caves| caves.floor_z(x, y)),
+            (-2 * ROCK..=2 * ROCK).map(|z| caves.map_or(CaveStatic::Outside, |caves| caves.static_view(x as i32,
+                y as i32, z as i16))).collect::<Vec<_>>(),
+            caves.map_or(i32::MAX, |caves| caves.light_max_z(x, y, i32::MAX)));
+        let block = |(x, y): (u32, u32)| (x / MAP_STORAGE_BLOCK_TILE_DIM, y / MAP_STORAGE_BLOCK_TILE_DIM);
+        for (from, to) in [(None, Some(west)), (Some(west), Some(&both)), (Some(&both), Some(east)), (Some(east), None)] {
+            let changed = CaveMap::changed_blocks(from, to);
+            let differing = (0..24).flat_map(|y| (0..24).map(move |x| (x, y)))
+                .filter(|&(x, y)| drawn(from, x, y) != drawn(to, x, y)).map(block).collect::<HashSet<_>>();
+            assert!(!differing.is_empty());
+            assert!(differing.is_subset(&changed), "{differing:?} not all in {changed:?}");
+        }
+        let found = CaveMap::changed_blocks(Some(west), Some(&both));
+        assert!(!found.contains(&block((3, 3))) && found.contains(&block((14, 14))), "{found:?}");
+        assert!(CaveMap::changed_blocks(Some(&both), Some(&CaveMap::merged(&parts))).is_empty());
+    }
+
+    /// A change of the caves names the 8x8 blocks it changed: a cache that read other cells keeps what it built; one
+    /// further behind than the log reaches, or behind a change of every cell, rebuilds all.
+    #[test]
+    fn cave_changes_name_the_blocks_they_changed() {
+        let mut caves = CavesRes::default();
+        let cells = |min: (u32, u32), max: (u32, u32)| AtlasCells::new(UVec2::new(min.0, min.1), UVec2::new(max.0, max.1));
+        let start = caves.revision();
+        assert!(!caves.changed_after(start, map_block_cells(0, 0)));
+        caves.record_change(Some(HashSet::from([(1, 0)])));
+        let one = caves.revision();
+        assert_eq!(one, start + 1);
+        assert!(caves.changed_after(start, cells((15, 7), (15, 7))));
+        assert!(!caves.changed_after(start, cells((16, 0), (20, 7))));
+        assert!(!caves.changed_after(one, map_block_cells(1, 0)));
+        // A change of no block is none.
+        caves.record_change(Some(HashSet::new()));
+        assert_eq!(caves.revision(), one);
+        // A change of every cell.
+        caves.record_change(None);
+        assert!(caves.changed_after(one, map_block_cells(9, 9)));
+        assert!(!caves.changed_after(caves.revision(), map_block_cells(9, 9)));
+        // A log full of one change: a reader behind it is told which; past it, which it no longer holds, all.
+        let before = caves.revision();
+        caves.record_change(Some((0..CAVE_CHANGES_LOG_CAPACITY as u32).map(|x| (x, 0)).collect()));
+        let full = caves.revision();
+        assert!(caves.changed_after(before, map_block_cells(0, 0)));
+        assert!(!caves.changed_after(before, map_block_cells(0, 1)));
+        caves.record_change(Some(HashSet::from([(0, 5)])));
+        assert!(caves.changed_after(before, map_block_cells(0, 1)), "the log no longer reaches back");
+        assert!(!caves.changed_after(full, map_block_cells(0, 1)));
+        assert!(caves.changed_after(full, map_block_cells(0, 5)));
+        // A change of more blocks than the log holds changes every cell.
+        let before = caves.revision();
+        caves.record_change(Some((0..=CAVE_CHANGES_LOG_CAPACITY as u32).map(|x| (x, 0)).collect()));
+        assert!(caves.changed_after(before, map_block_cells(0, 9)));
     }
 
     /// The packages of the map `map_id` in the folder `UDD_PATH` names, and the finder of its caves.
@@ -1987,6 +2168,41 @@ mod tests {
         caves.player = player_cave(&cells, 1, 1, 0, CaveSurroundings::Black).map(Arc::new);
         assert_eq!(light(&caves, 40, 5), None);
         assert_eq!(caves.land_outside_dimming(), 0.0);
+    }
+
+    /// The player's cave found again names the blocks it draws otherwise: every cell whose statics, lights or land
+    /// the new cave draws otherwise lies in one, and the cells the change does not reach are left out; other
+    /// surroundings change every cell. A tunnel opening east onto land at its floor's level, its cave found as far as
+    /// the reach allows.
+    #[test]
+    fn the_players_cave_found_again_names_the_blocks_drawn_otherwise() {
+        const TUNNEL_END: i32 = 30;
+        let cells = (0..3).fold(Cells::default().tunnel(0, 0, TUNNEL_END, 3, 0)
+            .tunnel(4, 5, 12, 6, -2 * CAVE_LEVEL_HEIGHT),
+            |cells, y| (TUNNEL_END..TUNNEL_END + 3).fold(cells, |cells, x| cells.with(x, y, 0, &[])));
+        let cave = |reach_x: i32, surroundings| {
+            let in_reach = |x: i32, _| x < reach_x;
+            let inside = player_cave_cells(&cells, 1, 1, 0, in_reach);
+            PlayerCave::new(&inside, 0, &cells, in_reach, surroundings)
+        };
+        let (near, whole) = (cave(16, CaveSurroundings::Dimmed), cave(TUNNEL_END + 8, CaveSurroundings::Dimmed));
+        assert!(!near.has_mouth_land() && whole.has_mouth_land());
+        let wall = TaeFlag::Wall.bits();
+        let floor = TaeFlag::Surface.bits();
+        let kinds = [(0, 0), (wall, 20), (floor, 0), (TaeFlag::Wet.bits(), 0)];
+        let land = &cells;
+        let drawn = |cave: &PlayerCave, x: i32, y: i32| (cave.owns_land(x, y), cave.light_max_z(x, y),
+            kinds.iter().flat_map(|&(flags, height)| (-3 * ROCK..=2 * ROCK).map(move |z| cave.static_view(x, y,
+                z as i16, flags, height, || land.land_z(x, y)))).collect::<Vec<_>>());
+        let block = |(x, y): (i32, i32)| (x as u32 / MAP_STORAGE_BLOCK_TILE_DIM, y as u32 / MAP_STORAGE_BLOCK_TILE_DIM);
+        let changed = near.changed_blocks(&whole).unwrap();
+        let differing = (0..48).flat_map(|y| (0..48).map(move |x| (x, y)))
+            .filter(|&(x, y)| drawn(&near, x, y) != drawn(&whole, x, y)).map(block).collect::<HashSet<_>>();
+        assert!(!differing.is_empty());
+        assert!(differing.is_subset(&changed), "{differing:?} not all in {changed:?}");
+        assert!(!changed.contains(&block((1, 1))), "{changed:?}");
+        assert_eq!(whole.changed_blocks(&cave(TUNNEL_END + 8, CaveSurroundings::Dimmed)), Some(HashSet::new()));
+        assert_eq!(near.changed_blocks(&cave(16, CaveSurroundings::Black)), None);
     }
 
     /// A mobile on the floor of the player's cave, or of a cave drawn over the map, is lifted with it, as is one on its

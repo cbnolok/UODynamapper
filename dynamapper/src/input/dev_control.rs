@@ -291,9 +291,11 @@ fn poll_control(
                     // Terrain metadata can settle before sprite pages and
                     // collection retries. Capture clients must wait for both.
                     let land_invalidated_chunks = art_stats.as_ref().map_or(0, |state| state.land_invalidated_chunks);
+                    let caves_invalidated_chunks = art_stats.as_ref().map_or(0, |state| state.caves_invalidated_chunks);
                     let art = art_stats.as_ref().and_then(|state| state.last.as_ref()).map(|stats| json!({
                         "map_id": stats.map_id, "visible_chunks": stats.visible_chunks,
                         "land_invalidated_chunks": land_invalidated_chunks,
+                        "caves_invalidated_chunks": caves_invalidated_chunks,
                         "atlas_misses": stats.atlas_misses, "emitted_instances": stats.emitted_instances,
                         "pending_chunk_builds": stats.pending_chunk_builds,
                         "pending_pages": sprite_atlas.as_ref().map_or(0, |a| a.pending_page_count())

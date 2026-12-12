@@ -38,7 +38,10 @@ million at zoom 25, 2-3 ms each light set), so a client timing frames should not
 poll while statics stream in.
 `land_invalidated_chunks` counts the cached statics chunks rebuilt so far
 because tile atlas cells they read changed (the cost of land arriving after the
-statics; a full flush shows as every cached chunk at once). A terrain-only wait captured an empty bridge
+statics; a full flush shows as every cached chunk at once), and
+`caves_invalidated_chunks` those rebuilt because the caves of cells they read
+changed (a cave found or dropped over the map, the player's cave changing; the
+player entering or leaving a cave counts every cached chunk with statics). A terrain-only wait captured an empty bridge
 while its sprite pages were still loading. `control.py wait-ready` now requires
 position agreement, submitted metadata and settled art over three stable
 snapshots. It has a bounded timeout; it does not fence GPU completion or shader

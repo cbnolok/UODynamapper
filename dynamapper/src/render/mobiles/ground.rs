@@ -23,12 +23,13 @@
 //! their instances, which carry only where theirs start (`MobileGroundHeader`).
 //!
 //! The ground is read when the mobile's cell, z or map changes, the cells its frames reach do, or the map data, the
-//! caves drawn, the z-view's limit on the land or the statics' art source does.
+//! caves drawn on those cells, the z-view's limit on the land or the statics' art source does.
 
 use std::collections::HashMap;
 use bevy::prelude::*;
 use bytemuck::{Pod, Zeroable};
 use crate::content::{MapPlanesRes, TileMetaPackageRes};
+use crate::render::assets::tile_atlas::AtlasCells;
 use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::render::statics::static_placement::{resolve_priority_z_units, CC_TILE_PIXEL_WIDTH, CC_WORLD_Y_PER_PIXEL};
 use crate::render::statics::static_source::StaticArtSourceState;
@@ -290,12 +291,14 @@ pub fn read_mobile_ground(x: i32, y: i32, z: i32, window: MobileGroundWindow,
 #[derive(Component, Clone, Debug, Default)]
 pub struct MobileGroundCache {
     inputs: Option<MobileGroundInputs>,
+    /// The `CavesRes::revision` of the caves it read, those of its window's cells (`MobileGroundInputs::cave_cells`).
+    caves_revision: u64,
     pub ground: MobileGround,
 }
 
-/// What a mobile's ground was read from: the map, the cell the mobile is ordered from and its z, the cells its frames
-/// reach, the hidden multi parts shown, the caves drawn (`CavesRes::revision`), the z-view's limit on the land and
-/// whether the floors' art reaches past their cells.
+/// What a mobile's ground was read from, besides the caves: the map, the cell the mobile is ordered from and its z, the
+/// cells its frames reach, the hidden multi parts shown, the z-view's limit on the land and whether the floors' art
+/// reaches past their cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MobileGroundInputs {
     map_id: u32,
@@ -304,9 +307,17 @@ struct MobileGroundInputs {
     z: i32,
     window: MobileGroundWindow,
     show_hidden_multi_parts: bool,
-    caves_revision: u64,
     land_max_z: f32,
     floors_overhang: bool,
+}
+
+impl MobileGroundInputs {
+    /// The cells whose caves the ground reads: its window's land corners (`read_mobile_ground`).
+    fn cave_cells(&self) -> AtlasCells {
+        let first = IVec2::new(self.x, self.y) + IVec2::splat(self.window.first);
+        let last = first + IVec2::splat(self.window.dim.max(0));
+        AtlasCells::new(first.max(IVec2::ZERO).as_uvec2(), last.max(IVec2::ZERO).as_uvec2())
+    }
 }
 
 /// How far the frames of each body reach from each source (`body_frame_reach`), as read: forgotten when the packages
@@ -347,10 +358,10 @@ fn mobile_frame_reach(reaches: &mut BodyFrameReaches, packages: &AnimPackages, a
     }
 }
 
-/// Reads the ground around each mobile whose cell, z, map or reach of its frames changed, or all when the map data,
-/// the caves, the z-view's limit on the land or the statics' art source did. The floors' art reaches past their cells
-/// with the Enhanced art, whose floors are camera quads larger than their cells (art/mobile_ground.wesl
-/// `MOBILE_GROUND_FLOOR_OVERHANG`).
+/// Reads the ground around each mobile whose cell, z, map or reach of its frames changed, or the caves of whose cells
+/// did, or all when the map data, the z-view's limit on the land or the statics' art source did. The floors' art
+/// reaches past their cells with the Enhanced art, whose floors are camera quads larger than their cells
+/// (art/mobile_ground.wesl `MOBILE_GROUND_FLOOR_OVERHANG`).
 #[allow(clippy::too_many_arguments)]
 pub fn sys_update_mobile_grounds(
     settings: Res<Settings>,
@@ -387,8 +398,13 @@ pub fn sys_update_mobile_grounds(
         let window = MobileGroundWindow::reaching(mobile_frame_reach(&mut reaches, &packages.0, appearance, choice));
         let inputs = MobileGroundInputs { map_id, x: x as i32, y: y as i32,
             z: scale_bevy_units_to_uo_z(transform.translation.y).round() as i32, window, show_hidden_multi_parts,
-            caves_revision: caves.revision(), land_max_z, floors_overhang };
-        if !data_changed && cache.inputs == Some(inputs) {
+            land_max_z, floors_overhang };
+        let caves_changed = cache.caves_revision != caves.revision()
+            && caves.changed_after(cache.caves_revision, inputs.cave_cells());
+        if !data_changed && !caves_changed && cache.inputs == Some(inputs) {
+            if cache.caves_revision != caves.revision() {
+                cache.bypass_change_detection().caves_revision = caves.revision();
+            }
             continue;
         }
         let tilemeta = tilemeta.for_world_analyses();
@@ -419,6 +435,7 @@ pub fn sys_update_mobile_grounds(
         cache.ground = read_mobile_ground(inputs.x, inputs.y, inputs.z, window, land_z, floors, standing,
             floors_overhang);
         cache.inputs = Some(inputs);
+        cache.caves_revision = caves.revision();
     }
 }
 

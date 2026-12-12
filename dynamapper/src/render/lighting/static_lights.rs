@@ -15,7 +15,7 @@ use crate::render::terrain::mesh_material::{ClientLocalLights, ClientNightLighti
 use crate::render::terrain::{
     CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM,
 };
-use crate::world::caves::CavesRes;
+use crate::world::caves::{map_block_cells, CavesRes};
 use crate::render::lighting::client_night::{
     client_night_dimming, CLIENT_FULL_DAY_LEVEL, LIGHT_BUFFER_LAYER,
 };
@@ -276,11 +276,21 @@ pub struct StaticLightScanKey {
     map_id: u32,
     visible_chunk_keys: Vec<StaticChunkBatchKey>,
     z_cut: ZViewCut,
-    caves_revision: u64,
+    // The caves are not here: their change rescans only when a light's cell changed (`StaticLightScan::lit_blocks`).
     /// `StaticsStore::item_routes_revision`: the graphics the store's statics are routed to.
     item_routes_revision: Option<u64>,
     /// Which of the optional packages the scan reads are loaded: one leaving is no change of the others.
     packages_present: [bool; 5],
+}
+
+/// The last scan of `sys_collect_visible_static_lights`: what it collected its lights from.
+pub struct StaticLightScan {
+    key: StaticLightScanKey,
+    /// The `CavesRes::revision` of the caves it read.
+    caves_revision: u64,
+    /// The map blocks with a light source, whose cells' caves it read (`CavesRes::light_view`): a change of the caves
+    /// of other cells keeps its lights.
+    lit_blocks: HashSet<(u32, u32)>,
 }
 
 #[derive(Resource, Default)]
@@ -413,7 +423,7 @@ pub fn sys_collect_visible_static_lights(
     chunks_q: Query<&crate::render::terrain::LCMesh>,
     mut material_cache: ResMut<StaticLightMaterialCache>,
     mut output: ResMut<RenderStaticLightInstances>,
-    (mut debug_state, mut last_scan): (ResMut<StaticLightDrawDebugState>, Local<Option<StaticLightScanKey>>),
+    (mut debug_state, mut last_scan): (ResMut<StaticLightDrawDebugState>, Local<Option<StaticLightScan>>),
 ) {
     let (z_view, caves) = view_cuts;
     let map_id = scene_state.map_id;
@@ -441,7 +451,6 @@ pub fn sys_collect_visible_static_lights(
         map_id,
         visible_chunk_keys,
         z_cut: z_view.0,
-        caves_revision: caves.revision(),
         item_routes_revision: statics_res
             .0
             .get(map_id as usize)
@@ -466,11 +475,17 @@ pub fn sys_collect_visible_static_lights(
         || multis.1.is_changed()
         || light_scales.is_changed()
         || client_light_sprites.is_changed();
-    if !resources_changed && last_scan.as_ref() == Some(&scan_key) {
-        return;
+    let caves_revision = caves.revision();
+    if let Some(scan) = last_scan.as_mut().filter(|scan| !resources_changed && scan.key == scan_key) {
+        let caves_changed = scan.caves_revision != caves_revision && scan.lit_blocks.iter()
+            .any(|&(gx, gy)| caves.changed_after(scan.caves_revision, map_block_cells(gx, gy)));
+        scan.caves_revision = caves_revision;
+        if !caves_changed {
+            return;
+        }
     }
-    let StaticLightScanKey { enabled, source, target, light_cover, visible_chunk_keys, .. } =
-        last_scan.insert(scan_key).clone();
+    let scan = last_scan.insert(StaticLightScan { key: scan_key, caves_revision, lit_blocks: HashSet::new() });
+    let StaticLightScanKey { enabled, source, target, light_cover, visible_chunk_keys, .. } = scan.key.clone();
 
     output.0.clear();
     if !enabled {
@@ -540,6 +555,9 @@ pub fn sys_collect_visible_static_lights(
                         tilemeta.item_tile(tile.graphic as u32).is_some_and(|meta| meta.flags & TILE_FLAG_LIGHT_SOURCE != 0)
                     })
                     .collect::<Vec<_>>();
+                if !lit_tiles.is_empty() {
+                    scan.lit_blocks.insert((gx, gy));
+                }
 
                 for tile in lit_tiles {
                     let Some(meta) = tilemeta.item_tile(tile.graphic as u32) else {

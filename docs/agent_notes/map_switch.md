@@ -113,7 +113,7 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
   by a scan of the whole map: the components met in view are kept, hidden ones too, and those none of whose package
   chunks has been in view for `IDLE_WORLD_DATA_TIMEOUT` are dropped (the look runs when the view changes and every
   `IDLE_WORLD_DATA_CHECK_INTERVAL`), found again on return; a map not drawn with its caves for as long drops its
-  finder whole.
+  finder whole. A component found or dropped rebuilds only what reads its 8x8 blocks (`CavesRes::changed_after`).
 
 ## Measurements
 

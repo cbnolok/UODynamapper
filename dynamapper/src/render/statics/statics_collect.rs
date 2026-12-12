@@ -396,6 +396,9 @@ pub struct StaticArtCollectDebugState {
     pub path_counters: StaticArtCollectPathCounters,
     /// The cached chunks built again so far because the land they read changed (`invalidate_changed_land`).
     pub land_invalidated_chunks: u64,
+    /// The cached chunks built again so far because the caves of the cells they read changed
+    /// (`invalidate_changed_caves`).
+    pub caves_invalidated_chunks: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -410,7 +413,9 @@ pub(super) struct StaticCollectFrameConfig {
     height_scale: f32,
     item_routes_revision: u64,
     z_view: ZViewCut,
-    caves_revision: u64,
+    /// `CavesRes::revision`: the caves the chunks are built from, whose changes rebuild the chunks that read the cells
+    /// changed (`StaticChunkRenderCache::invalidate_changed_caves`).
+    pub(super) caves_revision: u64,
     terrain_sources_revision: u64,
 }
 
@@ -494,6 +499,9 @@ struct StaticChunkBuildState {
     own_land: PackageLand,
     /// The cells of the tile atlas, the land as drawn, the chunk read, so a change of them rebuilds the chunk.
     land_cells: Option<AtlasCells>,
+    /// The cells whose caves the chunk read (`CaveMap::static_view`, `PlayerCave::static_view`), so a change of their
+    /// caves rebuilds the chunk.
+    cave_cells: Option<AtlasCells>,
 }
 
 /// The `layer` of an instance on no art page (dot mode), which assembling keeps as layer 0.
@@ -512,6 +520,14 @@ impl StaticChunkBuildState {
     /// Records a read of the tile atlas's `cells`.
     fn read_land(&mut self, cells: AtlasCells) {
         self.land_cells = Some(self.land_cells.map_or(cells, |read| read.union(cells)));
+    }
+
+    /// Records a read of the caves of the cell (`x`, `y`).
+    fn read_caves(&mut self, x: i32, y: i32) {
+        if let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) {
+            let cell = AtlasCells::new(UVec2::new(x, y), UVec2::new(x, y));
+            self.cave_cells = Some(self.cave_cells.map_or(cell, |read| read.union(cell)));
+        }
     }
 }
 
@@ -579,7 +595,6 @@ fn static_chunk_cache_config(
         static_art_local_light_signature,
         show_hidden_multi_parts: frame.show_hidden_multi_parts,
         item_routes_revision: frame.item_routes_revision,
-        caves_revision: frame.caves_revision,
         terrain_sources_revision: frame.terrain_sources_revision,
     }
 }
@@ -1011,6 +1026,10 @@ fn emit_static_render_tile(
     }
     let (cell_x, cell_y) = (render_tile.world_x as i32, render_tile.world_z as i32);
     let flags = tilemeta.map_or(0, |meta| meta.flags);
+    // What the caves do to the static follows from its cell's caves alone, with or without caves: their arriving or
+    // changing there rebuilds the chunk. The player's cave reads the cells next to it too, but a change of it changes
+    // them with it (`PlayerCave::changed_blocks`).
+    build.read_caves(cell_x, cell_y);
     // In the player's cave, and outside it (caves.rs): the cave's statics are drawn whole, whatever the z-view limit.
     let player_cave = resources.player_cave.map(|cave| {
         let land_z = || build.own_land.land_z(None, frame.map_id, cell_x, cell_y);
@@ -1784,8 +1803,9 @@ fn finish_rebuilt_static_chunk(
         stats: build.stats,
         last_visible_tick: visible_tick,
         land_cells: build.land_cells,
+        cave_cells: build.cave_cells,
         generation: 0,
-        land_stale: false,
+        stale: false,
     }
 }
 
@@ -2090,6 +2110,7 @@ pub fn sys_collect_visible_statics(
     let visible_tick = cache.begin_frame();
     let config_changed = cache.sync_config(cache_config);
     debug_state.land_invalidated_chunks += cache.invalidate_changed_land(&tile_atlas) as u64;
+    debug_state.caves_invalidated_chunks += cache.invalidate_changed_caves(&caves) as u64;
 
     let visible_chunk_keys = collect_visible_static_chunk_keys(map_id, &chunks_q);
     let statics_store = statics_res.0.get(map_id as usize).and_then(|x| x.as_ref());
@@ -2098,7 +2119,7 @@ pub fn sys_collect_visible_statics(
         builder.send(cache, &visible_chunk_keys, statics_store, frame.item_routes_revision, |key| static_chunk_job(
             key, generation, frame, &shared, &tile_atlas, (multis_res.as_deref(), &placed_multis), map_planes.as_deref()));
     }
-    builder.receive(cache, &tile_atlas, visible_tick);
+    builder.receive(cache, &tile_atlas, &caves, visible_tick);
 
     let atlas_retry_signature = static_atlas_retry_signature(&sprite_atlas, &ground_atlas);
     let cache_decision = evaluate_static_collect_cache_decision(
@@ -3490,6 +3511,7 @@ mod tests {
     fn static_chunk_cache_builds_again_when_config_changes() {
         let key = StaticChunkBatchKey { map_id: 1, gx: 0, gy: 0, scale: 1 };
         let atlas = TileAtlas::new(Default::default(), 0);
+        let caves = CavesRes::default();
         let mut cache = StaticChunkRenderCache::default();
         cache.sync_config(StaticChunkCacheConfig {
             art_pages: Default::default(),
@@ -3500,10 +3522,9 @@ mod tests {
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             item_routes_revision: 0,
-            caves_revision: 0,
             terrain_sources_revision: 0,
         });
-        cache.insert_built(key, CachedStaticChunk::default(), atlas.content_revision, &atlas, 1);
+        cache.insert_built(key, CachedStaticChunk::default(), (atlas.content_revision, 0), (&atlas, &caves), 1);
         assert!(cache.is_current(&key));
 
         assert!(cache.sync_config(StaticChunkCacheConfig {
@@ -3515,12 +3536,11 @@ mod tests {
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             item_routes_revision: 1,
-            caves_revision: 0,
             terrain_sources_revision: 0,
         }));
 
         assert!(cache.chunks.contains_key(&key) && !cache.is_current(&key));
-        cache.insert_built(key, CachedStaticChunk::default(), atlas.content_revision, &atlas, 2);
+        cache.insert_built(key, CachedStaticChunk::default(), (atlas.content_revision, 0), (&atlas, &caves), 2);
         assert!(cache.is_current(&key));
         // Under another art, it goes at once.
         assert!(cache.sync_config(StaticChunkCacheConfig {
@@ -3532,7 +3552,6 @@ mod tests {
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             item_routes_revision: 1,
-            caves_revision: 0,
             terrain_sources_revision: 0,
         }));
         assert!(cache.chunks.is_empty());
@@ -3550,13 +3569,13 @@ mod tests {
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             item_routes_revision: 0,
-            caves_revision: 0,
             terrain_sources_revision: 0,
         });
 
         let key = StaticChunkBatchKey { map_id: 1, gx: 0, gy: 0, scale: 1 };
         let atlas = TileAtlas::new(Default::default(), 0);
-        cache.insert_built(key, CachedStaticChunk::default(), atlas.content_revision, &atlas, 1);
+        let caves = CavesRes::default();
+        cache.insert_built(key, CachedStaticChunk::default(), (atlas.content_revision, 0), (&atlas, &caves), 1);
 
         assert!(!cache.sync_config(StaticChunkCacheConfig {
             art_pages: Default::default(),
@@ -3567,7 +3586,6 @@ mod tests {
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             item_routes_revision: 0,
-            caves_revision: 0,
             terrain_sources_revision: 0,
         }));
 
@@ -3586,12 +3604,12 @@ mod tests {
             static_art_local_light_signature: Some(0),
             show_hidden_multi_parts: false,
             item_routes_revision: 0,
-            caves_revision: 0,
             terrain_sources_revision: 0,
         });
         let key = StaticChunkBatchKey { map_id: 1, gx: 0, gy: 0, scale: 1 };
         let atlas = TileAtlas::new(Default::default(), 0);
-        cache.insert_built(key, CachedStaticChunk::default(), atlas.content_revision, &atlas, 1);
+        let caves = CavesRes::default();
+        cache.insert_built(key, CachedStaticChunk::default(), (atlas.content_revision, 0), (&atlas, &caves), 1);
 
         assert!(cache.sync_config(StaticChunkCacheConfig {
             art_pages: Default::default(),
@@ -3602,7 +3620,6 @@ mod tests {
             static_art_local_light_signature: Some(1),
             show_hidden_multi_parts: false,
             item_routes_revision: 0,
-            caves_revision: 0,
             terrain_sources_revision: 0,
         }));
 
@@ -3923,13 +3940,14 @@ mod tests {
         let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(64), max_layers: 1, world_pages_x: 1,
             ..Default::default() }, 1);
         let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        let caves = CavesRes::default();
         let key = |gx| StaticChunkBatchKey { map_id: 1, gx, gy: 0, scale: 1 };
         let read = |min: (u32, u32), max: (u32, u32)| CachedStaticChunk {
             land_cells: Some(AtlasCells::new(UVec2::new(min.0, min.1), UVec2::new(max.0, max.1))),
             ..Default::default()
         };
         let stale = |cache: &StaticChunkRenderCache| {
-            let mut stale = cache.chunks.iter().filter(|(_, chunk)| chunk.land_stale).map(|(key, _)| key.gx)
+            let mut stale = cache.chunks.iter().filter(|(_, chunk)| chunk.stale).map(|(key, _)| key.gx)
                 .collect::<Vec<_>>();
             stale.sort();
             stale
@@ -3940,9 +3958,9 @@ mod tests {
         // The chunk at x 0..31 read the cells up to x 32, one cell into its east neighbour's land (a Classic ground
         // diamond on its last column); the chunk at x 32..63 read its own; the third read no land.
         let built_at = atlas.content_revision;
-        cache.insert_built(key(0), read((0, 0), (32, 31)), built_at, &atlas, 1);
-        cache.insert_built(key(1), read((32, 0), (63, 31)), built_at, &atlas, 1);
-        cache.insert_built(key(2), CachedStaticChunk::default(), built_at, &atlas, 1);
+        cache.insert_built(key(0), read((0, 0), (32, 31)), (built_at, 0), (&atlas, &caves), 1);
+        cache.insert_built(key(1), read((32, 0), (63, 31)), (built_at, 0), (&atlas, &caves), 1);
+        cache.insert_built(key(2), CachedStaticChunk::default(), (built_at, 0), (&atlas, &caves), 1);
         assert_eq!(cache.invalidate_changed_land(&atlas), 0);
         // The east neighbour's land loads after both: both read it, and draw until built again.
         atlas.enqueue_rg16u_block(layer, UVec2::new(32, 8), UVec2::splat(8), &[Rg16u::pack(3, 0, 4, false, 0); 64]);
@@ -3951,19 +3969,65 @@ mod tests {
         assert_eq!(cache.chunks.len(), 3);
         // Built again; then land only the second read.
         let built_at = atlas.content_revision;
-        cache.insert_built(key(0), read((0, 0), (32, 31)), built_at, &atlas, 1);
-        cache.insert_built(key(1), read((32, 0), (63, 31)), built_at, &atlas, 1);
+        cache.insert_built(key(0), read((0, 0), (32, 31)), (built_at, 0), (&atlas, &caves), 1);
+        cache.insert_built(key(1), read((32, 0), (63, 31)), (built_at, 0), (&atlas, &caves), 1);
         atlas.enqueue_rg16u_block(layer, UVec2::new(40, 8), UVec2::splat(8), &[Rg16u::pack(3, 0, 4, false, 0); 64]);
         assert_eq!(cache.invalidate_changed_land(&atlas), 1);
         assert_eq!(stale(&cache), [1]);
         // Nothing changed: nothing more.
         assert_eq!(cache.invalidate_changed_land(&atlas), 0);
         // Built from the land before that change, it arrives stale.
-        cache.insert_built(key(1), read((32, 0), (63, 31)), built_at, &atlas, 1);
+        cache.insert_built(key(1), read((32, 0), (63, 31)), (built_at, 0), (&atlas, &caves), 1);
         assert_eq!(stale(&cache), [1]);
         // Every cell changed: every chunk that read land is stale.
         atlas.clear_all_mappings();
         assert_eq!(cache.invalidate_changed_land(&atlas), 1);
+        assert_eq!(stale(&cache), [0, 1]);
+    }
+
+    /// The chunks that read the caves of changed cells are stale: they draw until built again. A chunk built from caves
+    /// that changed before it arrived is stale from the start; a change of every cell, the player entering a cave, makes
+    /// every chunk that read caves stale.
+    #[test]
+    fn static_chunk_cache_rebuilds_only_the_chunks_that_read_changed_caves() {
+        use std::collections::HashSet;
+        let atlas = TileAtlas::new(Default::default(), 0);
+        let land_revision = atlas.content_revision;
+        let mut caves = CavesRes::default();
+        let key = |gx| StaticChunkBatchKey { map_id: 1, gx, gy: 0, scale: 1 };
+        let read = |min: (u32, u32), max: (u32, u32)| CachedStaticChunk {
+            cave_cells: Some(AtlasCells::new(UVec2::new(min.0, min.1), UVec2::new(max.0, max.1))),
+            ..Default::default()
+        };
+        let stale = |cache: &StaticChunkRenderCache| {
+            let mut stale = cache.chunks.iter().filter(|(_, chunk)| chunk.stale).map(|(key, _)| key.gx)
+                .collect::<Vec<_>>();
+            stale.sort();
+            stale
+        };
+        let mut cache = StaticChunkRenderCache::default();
+        // The first check has nothing to compare with.
+        assert_eq!(cache.invalidate_changed_caves(&caves), 0);
+        // The chunks at x 0..31 and 32..63 read their own cells' caves; the third has no statics.
+        let built_at = caves.revision();
+        cache.insert_built(key(0), read((0, 0), (31, 31)), (land_revision, built_at), (&atlas, &caves), 1);
+        cache.insert_built(key(1), read((32, 0), (63, 31)), (land_revision, built_at), (&atlas, &caves), 1);
+        cache.insert_built(key(2), CachedStaticChunk::default(), (land_revision, built_at), (&atlas, &caves), 1);
+        assert_eq!(cache.invalidate_changed_caves(&caves), 0);
+        // A cave found over the 8x8 block at x 40..47: only the second chunk read it.
+        caves.record_change_for_tests(Some(HashSet::from([(5, 1)])));
+        assert_eq!(cache.invalidate_changed_caves(&caves), 1);
+        assert_eq!(stale(&cache), [1]);
+        // Nothing changed: nothing more.
+        assert_eq!(cache.invalidate_changed_caves(&caves), 0);
+        // Built from the caves before that change, it arrives stale; built from them after, it is current.
+        cache.insert_built(key(1), read((32, 0), (63, 31)), (land_revision, built_at), (&atlas, &caves), 1);
+        assert_eq!(stale(&cache), [1]);
+        cache.insert_built(key(1), read((32, 0), (63, 31)), (land_revision, caves.revision()), (&atlas, &caves), 1);
+        assert!(stale(&cache).is_empty());
+        // Every cell changed: every chunk that read caves is stale.
+        caves.record_change_for_tests(None);
+        assert_eq!(cache.invalidate_changed_caves(&caves), 2);
         assert_eq!(stale(&cache), [0, 1]);
     }
 

@@ -604,8 +604,8 @@ pub struct ZViewInputs {
     z: i16,
     show_hidden_multi_parts: bool,
     building_only: bool,
-    /// `CavesRes::revision`: the player's cave.
-    caves_revision: u64,
+    /// The surroundings of the player's cave, with the player in one: its cut (`player_cave_z_view_cut`).
+    player_cave: Option<CaveSurroundings>,
 }
 
 /// ClassicUO's `Land.AverageZ` from the cell's corners (`top` its own z, then east, south-east and south).
@@ -806,7 +806,7 @@ pub fn sys_update_z_view_limit(
         z: pos.z,
         show_hidden_multi_parts: settings.world_rendering.show_hidden_multi_parts,
         building_only: settings.world_rendering.player_floor_building_only,
-        caves_revision: caves.revision(),
+        player_cave: caves.player().map(|cave| cave.surroundings()),
     };
     if *last_inputs == Some(inputs) {
         return;
