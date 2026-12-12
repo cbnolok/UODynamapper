@@ -86,6 +86,10 @@ pub struct LandMaterialExtension {
     #[uniform(113, visibility(fragment))]
     pub texture_variation_uniform: LandTextureVariationUniform,
 
+    /// The land cells under a floor or roof the statics draw (`LandCoverMask`): `LAND_COVER_BUFFER`.
+    #[storage(114, read_only, visibility(fragment))]
+    pub land_cover: Handle<ShaderBuffer>,
+
     /// Compact Classic `art.mul` land diamonds used only by flat wet terrain.
     #[texture(115, dimension = "2d_array", visibility(fragment))]
     pub classic_land_art_atlas: Handle<Image>,
@@ -363,6 +367,81 @@ pub fn sys_write_scene_frame(
     });
 }
 
+/// The land cells under a floor or roof the statics draw over them (`statics::static_cover`), whose land keeps the
+/// style's `covered_sun` of the sun's direct light (land/main.wesl `land_sun_share`): a bitset over the box of those
+/// cells from `origin`, `rows` rows of `row_words` words, the cell `origin + (x, y)` bit `x % 32` of its row's word
+/// `x / 32`. The statics' assembly makes it from the visible chunks; `sys_write_land_cover` copies it into
+/// `LAND_COVER_BUFFER`.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LandCoverMask {
+    origin: IVec2,
+    row_words: u32,
+    rows: u32,
+    words: Vec<u32>,
+}
+
+/// The cells of a `LandCoverMask` word.
+const LAND_COVER_WORD_BITS: i32 = u32::BITS as i32;
+
+impl LandCoverMask {
+    /// The mask of the cells `cells`, each given once or more; empty without any.
+    pub fn from_cells(cells: &[(i32, i32)]) -> Self {
+        let Some(&(x, y)) = cells.first() else {
+            return Self::default();
+        };
+        let (min, max) = cells.iter().fold((IVec2::new(x, y), IVec2::new(x, y)), |(min, max), &(x, y)|
+            (min.min(IVec2::new(x, y)), max.max(IVec2::new(x, y))));
+        let size = max - min + IVec2::ONE;
+        let row_words = (size.x + LAND_COVER_WORD_BITS - 1) / LAND_COVER_WORD_BITS;
+        let mut words = vec![0; (row_words * size.y) as usize];
+        for &(x, y) in cells {
+            let cell = IVec2::new(x, y) - min;
+            words[(cell.y * row_words + cell.x / LAND_COVER_WORD_BITS) as usize] |= 1 << (cell.x % LAND_COVER_WORD_BITS);
+        }
+        Self { origin: min, row_words: row_words as u32, rows: size.y as u32, words }
+    }
+
+    /// Whether the mask covers the cell (`x`, `y`), as land/land_bindings.wesl `land_cell_covered` reads it.
+    pub fn covers(&self, x: i32, y: i32) -> bool {
+        let cell = IVec2::new(x, y) - self.origin;
+        let row_words = self.row_words as i32;
+        cell.x >= 0 && cell.y >= 0 && cell.x < row_words * LAND_COVER_WORD_BITS && cell.y < self.rows as i32
+            && (self.words[(cell.y * row_words + cell.x / LAND_COVER_WORD_BITS) as usize]
+                >> (cell.x % LAND_COVER_WORD_BITS)) & 1 != 0
+    }
+}
+
+/// The words of `LAND_COVER_BUFFER` before the mask's: the origin's x and y, `row_words` and `rows`
+/// (land/land_bindings.wesl `LandCover`).
+pub const LAND_COVER_HEADER_WORDS: usize = 4;
+/// The fewest words `LAND_COVER_BUFFER` holds, header and mask, a power of two: the buffer is bound while no cell is
+/// covered, and grows from there.
+pub const LAND_COVER_MIN_BUFFER_WORDS: usize = 64;
+
+/// The buffer of the `LandCoverMask`, which every land material binds.
+pub const LAND_COVER_BUFFER: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("08d17d0e-7ef8-430e-8c96-13909894c284");
+const LAND_COVER_BUFFER_LABEL: &str = "land_cover";
+
+/// Copies the `LandCoverMask` into `LAND_COVER_BUFFER` when it changed (the first time, creates the buffer). The buffer
+/// only grows, to a power of two of words, the rest of it zero: one of the same size is written in place, as the scene
+/// frame's (`write_scene_frame`), and prepares no material that binds it again; a larger one does, once.
+pub fn sys_write_land_cover(mask: Res<LandCoverMask>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
+    let held_words = buffers.get(&LAND_COVER_BUFFER)
+        .map(|buffer| buffer.buffer_size() as usize / std::mem::size_of::<u32>());
+    if held_words.is_some() && !mask.is_changed() {
+        return;
+    }
+    let words = (LAND_COVER_HEADER_WORDS + mask.words.len()).next_power_of_two()
+        .max(held_words.unwrap_or(0))
+        .max(LAND_COVER_MIN_BUFFER_WORDS);
+    let mut data = Vec::with_capacity(words);
+    data.extend([mask.origin.x as u32, mask.origin.y as u32, mask.row_words, mask.rows]);
+    data.extend_from_slice(&mask.words);
+    data.resize(words, 0);
+    let buffer = ShaderBuffer { label: LAND_COVER_BUFFER_LABEL.into(), ..ShaderBuffer::from(data) };
+    buffers.insert(&LAND_COVER_BUFFER, buffer).expect("a uuid asset id is always valid");
+}
+
 #[repr(C, align(16))]
 #[derive(Clone, Copy, PartialEq, ShaderType, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -493,9 +572,10 @@ pub struct LandEffectsUniform {
     /// value: `UniformState` keeps it in line with its `mobile_sharpening`.
     #[serde(skip)]
     pub mobile_sharpening: f32,
-    /// The share of the sun's direct light the statics under a floor or roof lose (`statics::static_cover`), the
-    /// complement of the style's `covered_sun` (`covered_sun_cut`), so that 0, the default, leaves them the open sun.
-    /// A per-style setting, not a slot value: `UniformState` keeps it in line with its `covered_sun`.
+    /// The share of the sun's direct light the statics and the land under a floor or roof lose
+    /// (`statics::static_cover`), the complement of the style's `covered_sun` (`covered_sun_cut`), so that 0, the
+    /// default, leaves them the open sun. A per-style setting, not a slot value: `UniformState` keeps it in line with
+    /// its `covered_sun`.
     #[serde(skip)]
     pub covered_sun_cut: f32,
 }

@@ -449,7 +449,8 @@ name = "britain-house-doorway-covered-sun"
 guards = """The plaster house with the thatched roof at 1500-1512,1562-1575 (map 1, Trammel) seen from the street, its \
 south doorway at 1506,1575: in UOD-Painterly the rugs at z20 inside, under the thatch at z42-54, keep covered_sun of the \
 sun's direct light (render/statics/static_cover.rs, 2026-12-12), while the walls, the window and the roof keep the \
-sun. Would catch the room's floor lit as the street, or the facade shaded."""
+sun; so does the street's land under the south eave (1504-1516,1576, the thatch at z38-58 over cobbles at z20). Would \
+catch the room's floor or the street under the eave lit as the open street, or the facade shaded."""
 tier = "quick"
 tags = ["covered-sun", "roofs", "britain"]
 styles = ["painterly"]
@@ -457,6 +458,22 @@ map = 1
 x = 1508
 y = 1581
 z = 20
+
+[[fixture]]
+name = "britain-house-eaves-land-classic-covered-sun-forced"
+guards = """The thatched house of britain-house-doorway-covered-sun (map 1, Trammel) in Classic with the sun under cover \
+forced off (covered_sun 0, the client styles ship with 1): the street's cobbles at z20 under the south eave \
+(1504-1516,1576, the thatch at z38-58) keep Classic's ambient and lose its diffuse sun, a dark strip along the facade \
+(statics/static_cover.rs covered_land_cells, land/main.wesl land_sun_share, 2026-12-12); the street in front of it and \
+the roof keep the sun. Would catch the land cover lost, its cells shifted off the eave, or open land shaded."""
+tier = "quick"
+tags = ["covered-sun", "roofs", "terrain", "britain"]
+styles = ["classic"]
+map = 1
+x = 1510
+y = 1579
+z = 20
+settings = { style = { covered_sun = 0.0 } }
 
 [[fixture]]
 name = "britain-barn-thatch-kr-grunge-zoom-4"

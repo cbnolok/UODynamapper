@@ -745,6 +745,17 @@ impl PackageLand {
         ))
     }
 
+    /// The top of the land of the cell (`x`, `y`) of the map `map_id`: the highest corner of the quad the renderer
+    /// draws there, the cell's own z and its east, south-east and south neighbours'; `None` on the map's last row or
+    /// column, or while the map is not open.
+    pub fn highest_land_z(&mut self, map_planes: Option<&MapPlanesRes>, map_id: u32, x: i32, y: i32) -> Option<i32> {
+        self.open(map_planes, map_id)?;
+        Some(self.raw_land_z(x, y)?
+            .max(self.raw_land_z(x + 1, y)?)
+            .max(self.raw_land_z(x + 1, y + 1)?)
+            .max(self.raw_land_z(x, y + 1)?))
+    }
+
     /// The land z of the cell (`x`, `y`) of the map `map_id`, its own corner's, not averaged; `None` off the map, or
     /// while the map is not open.
     pub fn land_z(&mut self, map_planes: Option<&MapPlanesRes>, map_id: u32, x: i32, y: i32) -> Option<i32> {
@@ -1361,6 +1372,8 @@ mod tests {
                 assert_eq!(land.land_z(None, MAP, x as i32, y as i32), Some(corner(0, 0)));
                 assert_eq!(land.averaged_land_z(None, MAP, x as i32, y as i32),
                     Some(average_land_z(corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1))));
+                assert_eq!(land.highest_land_z(None, MAP, x as i32, y as i32),
+                    Some(corner(0, 0).max(corner(1, 0)).max(corner(1, 1)).max(corner(0, 1))));
                 assert!(land.chunks.entries.len() <= held);
             }
         }

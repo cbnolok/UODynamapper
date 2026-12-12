@@ -143,7 +143,28 @@ const TERRAIN_FLAG_BUMP_ENVIRONMENT: u32 = 0x8u;
 @group(3) @binding(111) var<uniform> static_lights: LandStaticLightUniform;
 @group(3) @binding(112) var visual_grunge_texture: texture_2d<f32>;
 @group(3) @binding(113) var<uniform> texture_variation: LandTextureVariationUniform;
-// Binding 114 is free: it held the removed ripple inputs (113 held the removed table-driven two-base blend).
+// The land cells under a floor or roof the statics draw over them (mesh_material.rs LandCoverMask): a bitset over the
+// box of those cells from `origin`, `rows` rows of `row_words` words, the cell origin + (x, y) bit x % 32 of its row's
+// word x / 32.
+const LAND_COVER_WORD_BITS: u32 = 32u;
+struct LandCover {
+  origin: vec2<i32>,
+  row_words: u32,
+  rows: u32,
+  words: array<u32>,
+}
+@group(3) @binding(114) var<storage, read> land_cover: LandCover;
+
+// Whether a floor or roof the statics draw covers the land of `cell` (LandCoverMask::covers).
+fn land_cell_covered(cell: vec2<i32>) -> bool {
+  let local = cell - land_cover.origin;
+  if (any(local < vec2<i32>(0)) || u32(local.y) >= land_cover.rows
+      || u32(local.x) >= land_cover.row_words * LAND_COVER_WORD_BITS) {
+    return false;
+  }
+  let word = land_cover.words[u32(local.y) * land_cover.row_words + u32(local.x) / LAND_COVER_WORD_BITS];
+  return ((word >> (u32(local.x) % LAND_COVER_WORD_BITS)) & 1u) != 0u;
+}
 // Compact Classic art.mul land diamonds for flat wet terrain (layer 0 = absent).
 @group(3) @binding(115) var classic_land_art_atlas: texture_2d_array<f32>;
 // Rgba32Uint texel = [atlas layer, physical width, physical height, upscale factor].

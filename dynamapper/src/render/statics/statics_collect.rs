@@ -2,7 +2,7 @@ use crate::settings::ClientTextureSource;
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::render::view::camera::{PlayerCamera, RenderZoom};
 use crate::render::terrain::{
-    CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM,
+    CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM, mesh_material::LandCoverMask,
 };
 use crate::render::assets::tile_atlas::{AtlasCells, LandCells, LandSnapshot, TileAtlas};
 use crate::world::multis::{
@@ -55,7 +55,7 @@ use super::static_chunk_cache::{
     StaticChunkRenderCache, aggregate_cached_visible_static_stats, should_skip_unchanged_incomplete_static_retry,
     static_atlas_retry_signature, static_light_signature,
 };
-use super::static_cover::{covered_statics, static_covers};
+use super::static_cover::{chunk_covers, covered_land_cells, covered_statics};
 
 /// Tileart flags that cast no shadow: the client tests 0x10004200 (Surface, Roof and its bit 14, which is EC's
 /// Rotated; our tilemeta keeps EC's 64-bit layout, where bit 14 is the classic ArticleA) and EC adds NoShadow.
@@ -488,7 +488,7 @@ struct StaticChunkBuildState {
     pick_tiles: Vec<StaticPickTile>,
     /// What the z-view's cut reads of each of the `pick_tiles`, which assembling the chunk tests.
     cuts: Vec<StaticCut>,
-    /// The tiledata height of each of the `pick_tiles`, which tells what holds up a cover (`static_covers`).
+    /// The tiledata height of each of the `pick_tiles`, which tells what holds up a cover (`chunk_covers`).
     heights: Vec<i8>,
     sprite_pick_indices: Vec<(f64, usize)>,
     ground_pick_indices: Vec<(f64, usize)>,
@@ -735,7 +735,8 @@ fn reuse_cached_static_chunk(
     }
 }
 
-/// Assembles the visible chunks built so far into the outputs (`append_cached_static_chunk_outputs`).
+/// Assembles the visible chunks built so far into the outputs (`append_cached_static_chunk_outputs`), and the cells
+/// whose land a cover the z view draws covers into `land_cells` (`covered_land_cells`).
 fn collect_visible_static_chunks_slow(
     visible_chunk_keys: &[StaticChunkBatchKey],
     visible_tick: u64,
@@ -747,6 +748,7 @@ fn collect_visible_static_chunks_slow(
     ground_output: &mut RenderStaticLandInstances,
     batches: &mut RenderStaticChunkBatches,
     cache: &mut StaticChunkRenderCache,
+    land_cells: &mut Vec<(i32, i32)>,
 ) -> StaticCollectSlowStats {
     let mut slow_stats = StaticCollectSlowStats {
         mapping_revisions_before: (sprite_atlas.0.mapping_revision(), ground_atlas.0.mapping_revision()),
@@ -763,6 +765,7 @@ fn collect_visible_static_chunks_slow(
         };
 
         slow_stats.absorb_cached_chunk(chunk);
+        covered_land_cells(&chunk.covers.land, &chunk.cuts, &frame.z_view, land_cells);
         append_cached_static_chunk_outputs(
             chunk_key,
             chunk,
@@ -889,7 +892,7 @@ pub(super) fn build_static_chunk(
         }
     }
     // The collection marks it visible as it takes it (`StaticChunkRenderCache::insert_built`).
-    finish_rebuilt_static_chunk(build, 0)
+    finish_rebuilt_static_chunk(build, frame.map_id, 0)
 }
 
 /// The build of the chunk `key` for the cache's `generation`, with copies of the cells of `tile_atlas` it reads, its
@@ -1785,11 +1788,15 @@ fn emit_cc_surface_like_flat_static_instance(
     });
 }
 
+/// The cached chunk of `build`, of the map `map_id`.
 fn finish_rebuilt_static_chunk(
     mut build: StaticChunkBuildState,
+    map_id: u32,
     visible_tick: u64,
 ) -> CachedStaticChunk {
     sort_static_chunk_instances(&mut build.sprite_instances, &mut build.ground_instances);
+    let own_land = &mut build.own_land;
+    let covers = chunk_covers(&build.cuts, &build.heights, |x, y| own_land.highest_land_z(None, map_id, x, y));
     // Match the stable instance sort, including equal-depth emission order.
     let sorted_indices = |mut indices: Vec<(f64, usize)>| {
         indices.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1802,7 +1809,7 @@ fn finish_rebuilt_static_chunk(
         sprite_instances: build.sprite_instances,
         ground_instances: build.ground_instances,
         pick_tiles: build.pick_tiles,
-        covers: static_covers(&build.cuts, &build.heights),
+        covers,
         cuts: build.cuts,
         sprite_pick_indices: sorted_indices(build.sprite_pick_indices),
         ground_pick_indices: sorted_indices(build.ground_pick_indices),
@@ -1919,7 +1926,7 @@ fn append_cached_static_chunk_outputs(
     assembled_picks: &mut [HashMap<StaticChunkBatchKey, Vec<u32>>; 2],
     slow_stats: &mut StaticCollectSlowStats,
 ) {
-    let covered = covered_statics(&chunk.covers, &chunk.cuts, z_view);
+    let covered = covered_statics(&chunk.covers.statics, &chunk.cuts, z_view);
     let is_covered = |pick: usize| covered.as_ref().is_some_and(|covered| covered[pick]);
     if !chunk.sprite_instances.is_empty() {
         let start = sprite_output.0.len() as u32;
@@ -2044,6 +2051,7 @@ pub fn sys_collect_visible_statics(
         ResMut<RenderStaticChunkBatches>,
         ResMut<StaticChunkRenderCache>,
         ResMut<StaticChunkBuilder>,
+        ResMut<LandCoverMask>,
     ),
     mut debug_state: ResMut<StaticArtCollectDebugState>,
     source_state: Res<StaticArtSourceState>,
@@ -2060,13 +2068,14 @@ pub fn sys_collect_visible_statics(
     let (z_view, caves) = view_cuts;
     let (multis_res, placed_multis) = multis;
     if !settings.world_rendering.enable_statics {
-        let (sprite_output, ground_output, batches, cache, _) = &mut outputs;
+        let (sprite_output, ground_output, batches, cache, _, land_cover) = &mut outputs;
         // Cleared once: clearing them on every frame would flag them changed, and upload them, on every frame.
         if !(sprite_output.0.is_empty() && ground_output.0.is_empty() && batches.sprite.is_empty()
             && batches.ground.is_empty())
         {
             clear_static_collect_outputs(sprite_output, ground_output, batches);
         }
+        land_cover.set_if_neq(LandCoverMask::default());
         // Re-enabling must rebuild the output lists, even if the visible chunks
         // and their cached instances are unchanged.
         cache.last_visible_chunk_keys.clear();
@@ -2106,7 +2115,7 @@ pub fn sys_collect_visible_statics(
         caves_revision: caves.revision(),
         terrain_sources_revision: terrain_bases.as_ref().map_or(0, |bases| bases.sources_revision()),
     };
-    let (sprite_output, ground_output, batches, cache, builder) = &mut outputs;
+    let (sprite_output, ground_output, batches, cache, builder, land_cover) = &mut outputs;
     let static_art_local_light_signature =
         frame.static_art_local_lights.then(|| static_light_signature(&static_lights, frame.map_id));
     let art_pages = (sprite_atlas.geometry(), ground_atlas.geometry());
@@ -2164,8 +2173,10 @@ pub fn sys_collect_visible_statics(
 
     clear_static_collect_outputs(sprite_output, ground_output, batches);
     if statics_store.is_none() {
+        land_cover.set_if_neq(LandCoverMask::default());
         return;
     }
+    let mut land_cells = Vec::new();
     let slow_stats = collect_visible_static_chunks_slow(
         &visible_chunk_keys,
         visible_tick,
@@ -2177,7 +2188,9 @@ pub fn sys_collect_visible_statics(
         ground_output,
         batches,
         cache,
+        &mut land_cells,
     );
+    land_cover.set_if_neq(LandCoverMask::from_cells(&land_cells));
     finish_static_collect_slow_path(
         frame,
         visible_chunk_keys,
@@ -2882,7 +2895,7 @@ mod tests {
             (static_depth_key(1.0, 0.0, 0.0), 1)];
         build.ground_instances = vec![GroundTileInstance::zeroed()];
         build.ground_pick_indices = vec![(0.0, 2)];
-        let chunk = finish_rebuilt_static_chunk(build, 1);
+        let chunk = finish_rebuilt_static_chunk(build, 0, 1);
         let key = StaticChunkBatchKey { map_id: 0, gx: 1, gy: 2, scale: 1 };
         let mut cache = StaticChunkRenderCache::default();
         cache.chunks.insert(key, chunk);
@@ -3132,8 +3145,10 @@ mod tests {
         world.init_resource::<StaticArtCollectDebugState>();
         world.init_resource::<StaticArtSourceState>();
         world.init_resource::<super::super::static_lights::RenderStaticLightInstances>();
+        world.insert_resource(LandCoverMask::from_cells(&[(10, 10)]));
         world.run_system_once(sys_collect_visible_statics).unwrap();
         assert!(world.resource::<RenderStaticInstances>().0.is_empty());
+        assert_eq!(*world.resource::<LandCoverMask>(), LandCoverMask::default());
         assert!(world.resource::<RenderStaticLandInstances>().0.is_empty());
         let batches = world.resource::<RenderStaticChunkBatches>();
         assert!(batches.sprite.is_empty() && batches.ground.is_empty());

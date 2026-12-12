@@ -198,14 +198,16 @@ default_preset = "classic.morning"
 #
 # === [Sun under cover] ===
 # [<group>] covered_sun: every style, one value per style (not per time of day), required, 0 to 1. The share of the
-#                    sun's direct light (the art's light catch, warm key and fake-normal sun) kept by the statics under
-#                    a floor or roof of their cell (render/statics/static_cover.rs): a floor or roof that is not
-#                    see-through, at least 5 z above them and not held up by a static of the cell reaching to it (a
-#                    pile of blocks, a wall under the floor on it). Walls and roofs keep the sun; a cover the z view
-#                    hides covers nothing. Ambient, local lights, night lighting and hue are left as they are. 1 is
-#                    the open sun and what the client styles ship with (no client shades this); UOD-Painterly ships
-#                    with 0.4, so the floors seen through doorways, windows and arrow slits stay in the shade of
-#                    their roof. Dynamapper's look, not a client's.
+#                    sun's direct light kept by the statics under a floor or roof of their cell (the art's light catch,
+#                    warm key and fake-normal sun) and by the land under one (its diffuse and specular sun; the
+#                    clients' per-vertex terrain of Enhanced and KR-like, all sun, keeps it all)
+#                    (render/statics/static_cover.rs): a floor or roof that is not see-through, at least 5 z above
+#                    them and not held up by a static of the cell reaching to it (a pile of blocks, a wall under the
+#                    floor on it). Walls and roofs keep the sun; a cover the z view hides covers nothing. Ambient,
+#                    local lights, night lighting and hue are left as they are. 1 is the open sun and what the client
+#                    styles ship with (no client shades this); UOD-Painterly ships with 0.4, so the floors seen
+#                    through doorways, windows and arrow slits stay in the shade of their roof, and the ground under
+#                    eaves and balconies. Dynamapper's look, not a client's.
 #
 # === [Client shadows] ===
 # client_shadows:    KR-like only, required there and refused elsewhere. true draws the KR client's static shadows

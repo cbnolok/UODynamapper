@@ -1,14 +1,16 @@
-//! The statics under cover: those a floor or roof drawn over them in their cell keeps out of the sun. The styles whose
-//! `covered_sun` is below 1 scale the sun's direct light on them by it (art/shading.wesl `apply_art_surface_shading`),
-//! so the floor of a room seen through a doorway, a window or an arrow slit is not lit as the roof over it is. No
-//! client does this; it is Dynamapper's look.
+//! The statics and the land under cover: those a floor or roof drawn over them in their cell keeps out of the sun. The
+//! styles whose `covered_sun` is below 1 scale the sun's direct light on them by it (art/shading.wesl
+//! `apply_art_surface_shading`, land/main.wesl `land_sun_share`), so the floor of a room seen through a doorway, a
+//! window or an arrow slit is not lit as the roof over it is, nor the ground under the eaves of a roof or a balcony.
+//! No client does this; it is Dynamapper's look.
 //!
 //! What covers is the light cover's floor or roof (`light_cover::covers_as_floor`): a Surface or Roof of the cell, not
-//! see-through, at least `LIGHT_COVER_MIN_RISE` above the static. Walls are never under cover, as their faces show
-//! outside. A cover that a static of the cell holds up, reaching from below to its z, is not a ceiling but part of a
-//! pile: the blocks of a stone foundation under the stairs or pavers laid on it, a floor on the wall it rests on, a
-//! crate stack. The chunk keeps each static's covers (`static_covers`) and its assembly marks the statics whose cover
-//! the z-view's cut draws (`covered_statics`), so a roof the cut hides covers nothing.
+//! see-through, at least `LIGHT_COVER_MIN_RISE` above the static or the top of the cell's land. Walls are never under
+//! cover, as their faces show outside. A cover that a static of the cell holds up, reaching from below to its z, is not
+//! a ceiling but part of a pile: the blocks of a stone foundation under the stairs or pavers laid on it, a floor on the
+//! wall it rests on, a crate stack. The chunk keeps each static's covers and the covers of its cells' land (`chunk_covers`),
+//! and its assembly marks the statics and the land cells whose cover the z-view's cut draws (`covered_statics`,
+//! `covered_land_cells`), so a roof the cut hides covers nothing.
 
 use crate::render::lighting::light_cover::{covers_as_floor, CoverStatic};
 use crate::world::z_view::{ZViewCut, NO_Z_VIEW_LIMIT};
@@ -22,36 +24,56 @@ pub(super) struct StaticCover {
     pub(super) cover: u32,
 }
 
-/// The statics of a chunk under a cover in their cell, each with every cover over it: `cuts` the chunk's statics,
-/// `heights` their tiledata heights.
-pub(super) fn static_covers(cuts: &[StaticCut], heights: &[i8]) -> Vec<StaticCover> {
+/// What the statics of a chunk cover (`chunk_covers`), by their index in the chunk's cuts.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ChunkCovers {
+    /// Each static under a cover in its cell, with every cover over it.
+    pub(super) statics: Vec<StaticCover>,
+    /// The statics that cover their cell's land.
+    pub(super) land: Vec<u32>,
+}
+
+/// The tile flags a cover has one of (`covers_as_floor`): a cell's land is read only for a static with them.
+const COVER_FLAGS: u64 = TaeFlag::Surface.bits() | TaeFlag::Roof.bits();
+
+/// What the statics of a chunk cover in their cells: `cuts` the chunk's statics, `heights` their tiledata heights and
+/// `land_z` the top of a cell's land (the map package's, `PackageLand::highest_land_z`), read once for each cell with a
+/// floor or roof. A cover clears the whole land quad of its cell: a cell whose land climbs to a bridge or a pier
+/// beside it, a bank rising to the deck, is not under the deck, which covers at most the land's lowest corner.
+pub(super) fn chunk_covers(cuts: &[StaticCut], heights: &[i8], mut land_z: impl FnMut(i32, i32) -> Option<i32>)
+    -> ChunkCovers {
     let mut order: Vec<u32> = (0..cuts.len() as u32).collect();
     order.sort_unstable_by_key(|&index| (cuts[index as usize].y, cuts[index as usize].x));
-    let mut covers = Vec::new();
+    let mut covers = ChunkCovers::default();
     for cell in order.chunk_by(|&a, &b| (cuts[a as usize].x, cuts[a as usize].y) == (cuts[b as usize].x, cuts[b as usize].y)) {
-        if cell.len() < 2 {
-            continue;
-        }
         let held_up = |cover: u32| {
             let z = cuts[cover as usize].z;
             cell.iter().any(|&other| other != cover
                 && cuts[other as usize].z < z && z <= cuts[other as usize].z + i16::from(heights[other as usize]))
         };
+        let (x, y) = (cuts[cell[0] as usize].x, cuts[cell[0] as usize].y);
+        let mut cell_land_z: Option<Option<i16>> = None;
         for &cover in cell {
             let cut = &cuts[cover as usize];
             let item = CoverStatic { flags: cut.flags, z: cut.z };
             let mut under = cell.iter().copied().filter(|&covered| cuts[covered as usize].flags & TaeFlag::Wall.bits() == 0
                 && covers_as_floor(&item, cuts[covered as usize].z, NO_Z_VIEW_LIMIT)).peekable();
-            if under.peek().is_some() && !held_up(cover) {
-                covers.extend(under.map(|covered| StaticCover { covered, cover }));
+            let over_land = item.flags & COVER_FLAGS != 0 && cell_land_z
+                .get_or_insert_with(|| land_z(x, y).and_then(|z| i16::try_from(z).ok()))
+                .is_some_and(|land_z| covers_as_floor(&item, land_z, NO_Z_VIEW_LIMIT));
+            if (under.peek().is_some() || over_land) && !held_up(cover) {
+                covers.statics.extend(under.map(|covered| StaticCover { covered, cover }));
+                if over_land {
+                    covers.land.push(cover);
+                }
             }
         }
     }
     covers
 }
 
-/// Whether each of a chunk's statics, by its index in `cuts`, is under a cover that `z_view` draws (`static_covers`);
-/// `None` when none is.
+/// Whether each of a chunk's statics, by its index in `cuts`, is under a cover that `z_view` draws
+/// (`ChunkCovers::statics`); `None` when none is.
 pub(super) fn covered_statics(covers: &[StaticCover], cuts: &[StaticCut], z_view: &ZViewCut) -> Option<Vec<bool>> {
     let mut covered: Option<Vec<bool>> = None;
     for pair in covers {
@@ -60,6 +82,13 @@ pub(super) fn covered_statics(covers: &[StaticCover], cuts: &[StaticCut], z_view
         }
     }
     covered
+}
+
+/// Appends to `cells` the cells of a chunk whose land a cover that `z_view` draws covers (`ChunkCovers::land`), a cell
+/// as often as it has such covers.
+pub(super) fn covered_land_cells(land: &[u32], cuts: &[StaticCut], z_view: &ZViewCut, cells: &mut Vec<(i32, i32)>) {
+    cells.extend(land.iter().map(|&cover| &cuts[cover as usize]).filter(|cut| !cut.hides(z_view))
+        .map(|cut| (cut.x, cut.y)));
 }
 
 #[cfg(test)]
@@ -76,13 +105,29 @@ mod tests {
         StaticCut { flags, z, x, y, ..Default::default() }
     }
 
-    /// The covered statics of `statics`, (x, y, flags, z, height), under `z_view`, by index.
-    fn covered(statics: &[(i32, i32, u64, i16, i8)], z_view: &ZViewCut) -> Vec<usize> {
+    /// The covers of `statics`, (x, y, flags, z, height), over the land z `land_z` of every cell.
+    fn covers_over_land(statics: &[(i32, i32, u64, i16, i8)], land_z: Option<i32>) -> (Vec<StaticCut>, ChunkCovers) {
         let cuts: Vec<StaticCut> = statics.iter().map(|&(x, y, flags, z, _)| cut(x, y, flags, z)).collect();
         let heights: Vec<i8> = statics.iter().map(|static_| static_.4).collect();
-        let covers = static_covers(&cuts, &heights);
-        covered_statics(&covers, &cuts, z_view).map_or_else(Vec::new, |covered|
+        let covers = chunk_covers(&cuts, &heights, |_, _| land_z);
+        (cuts, covers)
+    }
+
+    /// The covered statics of `statics`, (x, y, flags, z, height), under `z_view`, by index.
+    fn covered(statics: &[(i32, i32, u64, i16, i8)], z_view: &ZViewCut) -> Vec<usize> {
+        let (cuts, covers) = covers_over_land(statics, None);
+        covered_statics(&covers.statics, &cuts, z_view).map_or_else(Vec::new, |covered|
             covered.iter().enumerate().filter(|(_, covered)| **covered).map(|(index, _)| index).collect())
+    }
+
+    /// The cells of `statics`, (x, y, flags, z, height), whose land at `land_z` a cover drawn under `z_view` covers.
+    fn covered_land(statics: &[(i32, i32, u64, i16, i8)], land_z: i32, z_view: &ZViewCut) -> Vec<(i32, i32)> {
+        let (cuts, covers) = covers_over_land(statics, Some(land_z));
+        let mut cells = Vec::new();
+        covered_land_cells(&covers.land, &cuts, z_view, &mut cells);
+        cells.sort_unstable();
+        cells.dedup();
+        cells
     }
 
     #[test]
@@ -134,5 +179,46 @@ mod tests {
             (12, 10, ITEM, 0, 0), (12, 10, FLOOR, 4, 0),
         ];
         assert_eq!(covered(&statics, &ZViewCut::NONE), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_land_under_eaves_and_balconies_is_covered() {
+        // Over land at z0: the thatch of a roof's eaves alone at z42 (map 1, 1504-1508,1576), a balcony's boards at
+        // z20, a wall's cell whose wall holds up the boards on its top, a foundation's pavers held up by its blocks,
+        // boards 4 above the land, a see-through roof, and a cell with only an item.
+        let statics = [
+            (10, 10, ROOF, 42, 3),
+            (11, 10, FLOOR, 20, 0),
+            (12, 10, WALL, 0, 20), (12, 10, FLOOR, 20, 0),
+            (13, 10, BLOCK, 0, 10), (13, 10, BLOCK, 10, 10), (13, 10, FLOOR, 20, 0),
+            (14, 10, FLOOR, 4, 0),
+            (15, 10, ROOF | TaeFlag::Transparent.bits(), 42, 3),
+            (16, 10, ITEM, 20, 5),
+        ];
+        assert_eq!(covered_land(&statics, 0, &ZViewCut::NONE), [(10, 10), (11, 10)]);
+    }
+
+    #[test]
+    fn the_land_under_a_roof_the_z_view_hides_is_not_covered() {
+        let statics = [(10, 10, ROOF, 42, 3), (11, 10, FLOOR, 20, 0)];
+        let roofs_hidden = ZViewCut { hide_roofs: true, ..ZViewCut::NONE };
+        assert_eq!(covered_land(&statics, 0, &roofs_hidden), [(11, 10)]);
+        let upper_floor_hidden = ZViewCut { max_z: 20, ..ZViewCut::NONE };
+        assert_eq!(covered_land(&statics, 0, &upper_floor_hidden), Vec::<(i32, i32)>::new());
+    }
+
+    #[test]
+    fn the_land_is_read_once_for_each_cell_with_a_floor_or_roof() {
+        let statics = [(10, 10, FLOOR, 0, 0), (10, 10, ROOF, 20, 3), (10, 10, ROOF, 23, 3), (11, 10, ITEM, 0, 0),
+            (12, 10, WALL, 0, 20)];
+        let cuts: Vec<StaticCut> = statics.iter().map(|&(x, y, flags, z, _)| cut(x, y, flags, z)).collect();
+        let heights: Vec<i8> = statics.iter().map(|static_| static_.4).collect();
+        let mut reads = Vec::new();
+        let covers = chunk_covers(&cuts, &heights, |x, y| {
+            reads.push((x, y));
+            Some(0)
+        });
+        assert_eq!(reads, [(10, 10)]);
+        assert_eq!(covers.land, [1]);
     }
 }

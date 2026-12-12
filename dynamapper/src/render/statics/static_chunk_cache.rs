@@ -119,9 +119,9 @@ pub(super) struct CachedStaticChunk {
     pub(super) pick_tiles: Vec<StaticPickTile>,
     /// What the z-view's cut reads of each of the `pick_tiles`, the statics of the chunk's instances.
     pub(super) cuts: Vec<StaticCut>,
-    /// The statics under a floor or roof of their cell, by their index in `cuts`, which assembling the chunk marks
-    /// while the z-view's cut draws the cover (`static_cover`).
-    pub(super) covers: Vec<super::static_cover::StaticCover>,
+    /// What the statics cover in their cells, the other statics and the land, by their index in `cuts`, which
+    /// assembling the chunk marks while the z-view's cut draws the cover (`static_cover`).
+    pub(super) covers: super::static_cover::ChunkCovers,
     pub(super) sprite_pick_indices: Vec<usize>,
     pub(super) ground_pick_indices: Vec<usize>,
     /// The pages of the sprites' and the ground instances' page slots (`StaticChunkBuildState::sprite_pages`).

@@ -426,6 +426,7 @@ mod tests {
                 ec_terrain_bases: Handle::default(),
                 ec_terrain_stacks: Handle::default(),
                 scene_frame: mesh_material::SCENE_FRAME_BUFFER,
+                land_cover: mesh_material::LAND_COVER_BUFFER,
             },
         }
     }
@@ -468,6 +469,52 @@ mod tests {
                 "zoom {zoom} modified the land material");
         }
     }
+
+    /// The land cover mask marks its cells and no other, and its buffer only grows: a smaller mask is written into it
+    /// at its size, and an unchanged mask is not written again.
+    #[test]
+    fn the_land_cover_mask_marks_its_cells_and_its_buffer_only_grows() {
+        use bevy::render::storage::ShaderBuffer;
+        use mesh_material::{LandCoverMask, LAND_COVER_BUFFER, LAND_COVER_HEADER_WORDS, LAND_COVER_MIN_BUFFER_WORDS};
+        // Two cells under eaves and one under a balcony, one of them twice.
+        let cells = [(1504, 1576), (1508, 1576), (1540, 1600), (1504, 1576)];
+        let mask = LandCoverMask::from_cells(&cells);
+        for (x, y) in [(1504, 1576), (1508, 1576), (1540, 1600)] {
+            assert!(mask.covers(x, y), "{x},{y}");
+        }
+        for (x, y) in [(1505, 1576), (1503, 1576), (1540, 1601), (1541, 1600), (1504, 1575), (1567, 1576)] {
+            assert!(!mask.covers(x, y), "{x},{y}");
+        }
+        assert!(!LandCoverMask::default().covers(0, 0));
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<ShaderBuffer>::default());
+        world.insert_resource(LandCoverMask::default());
+        let mut schedule = Schedule::default();
+        schedule.add_systems(mesh_material::sys_write_land_cover);
+        let words = |world: &World| world.resource::<Assets<ShaderBuffer>>().get(&LAND_COVER_BUFFER)
+            .and_then(|buffer| buffer.cast_slice::<u32>().map(<[u32]>::to_vec)).expect("the land cover buffer");
+        schedule.run(&mut world);
+        assert_eq!(words(&world).len(), LAND_COVER_MIN_BUFFER_WORDS);
+        assert_eq!(words(&world)[..LAND_COVER_HEADER_WORDS], [0; LAND_COVER_HEADER_WORDS]);
+        // One row of more cells than the least buffer holds: it grows to a power of two of words.
+        const WIDE_ROW_WORDS: usize = LAND_COVER_MIN_BUFFER_WORDS;
+        let wide: Vec<(i32, i32)> = (0..(WIDE_ROW_WORDS * u32::BITS as usize) as i32).map(|x| (100 + x, 7)).collect();
+        world.insert_resource(LandCoverMask::from_cells(&wide));
+        schedule.run(&mut world);
+        let grown = words(&world);
+        assert_eq!(grown.len(), (LAND_COVER_HEADER_WORDS + WIDE_ROW_WORDS).next_power_of_two());
+        assert_eq!(grown[..LAND_COVER_HEADER_WORDS], [100, 7, WIDE_ROW_WORDS as u32, 1]);
+        // The three cells, 37 wide and 25 high: two words a row, at the grown size.
+        world.insert_resource(mask);
+        schedule.run(&mut world);
+        let kept = words(&world);
+        assert_eq!(kept.len(), grown.len());
+        assert_eq!(kept[..LAND_COVER_HEADER_WORDS], [1504, 1576, 2, 25]);
+        let written = world.resource_ref::<Assets<ShaderBuffer>>().last_changed();
+        schedule.run(&mut world);
+        assert_eq!(world.resource_ref::<Assets<ShaderBuffer>>().last_changed(), written, "an unchanged mask was written");
+    }
 }
 
 impl Plugin for DrawLandChunkMeshPlugin {
@@ -477,6 +524,7 @@ impl Plugin for DrawLandChunkMeshPlugin {
         app.init_resource::<draw_mesh::LandMeshScratch>()
             .init_resource::<LandUploadBudget>()
             .init_resource::<LandUploadTelemetry>()
+            .init_resource::<mesh_material::LandCoverMask>()
             .add_plugins(MaterialPlugin::<LandCustomMeshMaterial>::default())
             // Copies the TileAtlasImageHandle resource from the main world into the
             // render world every frame, so that the GPU pipeline can access the atlas texture.
@@ -534,6 +582,9 @@ impl Plugin for DrawLandChunkMeshPlugin {
                     .after(bevy::camera::CameraUpdateSystems)
                     .before(bevy::asset::AssetEventSystems),
             )
+            // The land cover the statics assembled in Update, before the assets' events (the frame extracts the
+            // buffer it wrote).
+            .add_systems(PostUpdate, mesh_material::sys_write_land_cover.before(bevy::asset::AssetEventSystems))
             .add_systems(First, tile_atlas::sys_clear_atlas_uploads)
             .add_systems(Startup, setup_base_mesh::setup_land_mesh);
 

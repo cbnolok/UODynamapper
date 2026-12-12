@@ -41,6 +41,7 @@ impl Plugin for DrawStaticSpritesPlugin {
         app.init_resource::<static_batches::RenderStaticLandInstances>();
         app.init_resource::<static_batches::RenderStaticChunkBatches>();
         app.init_resource::<static_chunk_cache::StaticChunkRenderCache>();
+        app.init_resource::<crate::render::terrain::mesh_material::LandCoverMask>();
         app.insert_resource(static_chunk_builder::StaticChunkBuilder::spawn());
         app.init_resource::<static_source::StaticSurfaceLikeResolutionCache>();
         app.init_resource::<statics_collect::StaticArtCollectDebugState>();

@@ -25,7 +25,7 @@ import package::shaders::world::land::land_bindings::{
   tex_small_sampler, tex_small, tex_big, tile_meta_atlas,
   land_page_atlas, land_page_lookup,
   visual_grunge_texture,
-  ATLAS, scene, scene_frame, effects, global_light, land_light,
+  ATLAS, scene, scene_frame, effects, global_light, land_light, land_cell_covered,
   TERRAIN_SHADING_CLIENT_PER_VERTEX, TERRAIN_FLAG_BUMP_ENVIRONMENT,
   LAND_SHADING_MODE, LAND_TEXTURE_FILTER, LAND_CC_TRANSITIONS, LAND_EC_TRANSITIONS, LAND_LINEAR_FILTERING, LAND_BLUR,
   LAND_NORMAL_MAPS, LAND_SHARPENING, LAND_GRUNGE, LAND_CHEAP_PATH
@@ -632,6 +632,17 @@ fn land_uv_gradients(tile: TileUniform, world_gradients: LandGradients, cc_trans
   return uv_gradients;
 }
 
+// The share of the sun's direct light, its diffuse and specular strengths, the land of `cell` keeps: under a floor or
+// roof the statics draw over it (land_cell_covered) all but the style's covered_sun_cut, else all of it
+// (statics/static_cover.rs). The clients' per-vertex terrain keeps it all: its grey is all sun, with no ambient under
+// it to stay, and the Enhanced and KR-like art beside it takes no sun.
+fn land_sun_share(cell: vec2<i32>) -> f32 {
+  if (effects.covered_sun_cut <= 0.0 || land_light.terrain_shading_model == TERRAIN_SHADING_CLIENT_PER_VERTEX) {
+    return 1.0;
+  }
+  return select(1.0, 1.0 - effects.covered_sun_cut, land_cell_covered(cell));
+}
+
 // kr_grunge: the fragment's kr_land_grunge_procedural, made by compose_land once for all passes.
 fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, grime_mask: u32,
     kr_grunge: f32) -> vec3<f32> {
@@ -656,6 +667,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
     enable_water = 0u;
   }
 
+  let world_tile = vec2<i32>(i32(floor(in.world_position.x)), i32(floor(in.world_position.z)));
   let ambient_strength  = global_light.ambient_strength;
   let diffuse_strength  = land_light.diffuse_strength;
   let specular_strength = land_light.specular_strength;
@@ -671,7 +683,6 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
 
   // Local UV (fractional position within the current tile, in [0,1))
   var uv_in_tile = vec2<f32>(fract(in.world_position.x), fract(in.world_position.z));
-  let world_tile = vec2<i32>(i32(floor(in.world_position.x)), i32(floor(in.world_position.z)));
   let use_classic_flat_wet_land_art = tile.texture_size == 4u
     && tile.is_wet == 1u
     && classic_land_art_is_present(tile.texture_payload)
@@ -709,7 +720,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
     base_albedo = sample_ec_liquid(land_page_atlas, land_page_lookup, tex_small_sampler,
       tile.texture_payload, in.world_position.xz, ec_liquid_world_uv(in.world_position.xz), in.uv, globals.time,
       enable_water == 1u, LAND_LINEAR_FILTERING, land_liquid_footprint).rgb;
-    let energy = ambient_strength + diffuse_strength * water_flat_wrapped_lambert(scene.light_direction);
+    let energy = ambient_strength + diffuse_strength * land_sun_share(world_tile) * water_flat_wrapped_lambert(scene.light_direction);
     base_albedo = texture_color_rgb(clamp(base_albedo * energy, vec3<f32>(0.0), vec3<f32>(1.0)));
   } else if (use_cheap_path && !cc_transitions) {
     // Quantize UV to a coarser grid and use direct nearest sample.
@@ -849,6 +860,11 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   }
 
   // ---- Shade ----
+  // The sun under cover is taken here, where the shading uses it, so the strengths stay uniform through the texturing
+  // above: Classic's land keeps 72 VGPRs on RADV, against 80 when the strengths were scaled at the top.
+  let sun_share = land_sun_share(world_tile);
+  let sun_diffuse = diffuse_strength * sun_share;
+  let sun_specular = specular_strength * sun_share;
   var hdr_rgb = vec3<f32>(0.0);
   var kr_color_wash_shadow = 0.0;
   if (use_ec_liquid) {
@@ -860,7 +876,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
     // the shared grunge, wash, global-light, grading, tonemap, and fullscreen fog
     // stages; terrain relief and seabed normals must not shade the water plane.
     let flat_water_lambert = water_flat_wrapped_lambert(scene.light_direction);
-    hdr_rgb = shade_mode0_classic_vertex(base_albedo, flat_water_lambert, ambient_strength, diffuse_strength);
+    hdr_rgb = shade_mode0_classic_vertex(base_albedo, flat_water_lambert, ambient_strength, sun_diffuse);
   } else if (shading_mode == 0u) {
     // Wet ownership is per cell, while the terrain grid vertices are shared. Resolve the
     // level-water Lambert from the owning fragment tile so it exactly matches canonical
@@ -870,23 +886,23 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
       water_flat_wrapped_lambert(scene.light_direction),
       tile.is_wet == 1u || reviewed_liquid,
     );
-    hdr_rgb = shade_mode0_classic_vertex(base_albedo, classic_lambert * bump_light, ambient_strength, diffuse_strength);
+    hdr_rgb = shade_mode0_classic_vertex(base_albedo, classic_lambert * bump_light, ambient_strength, sun_diffuse);
   } else if (land_light.terrain_shading_model == TERRAIN_SHADING_CLIENT_PER_VERTEX) {
     // The KR and Enhanced clients' terrain: the material times the per-vertex
     // half-Lambert grey, with no ambient, fill, rim, specular or relief terms.
     // The grey is all sun light, so Sun Strength scales it; at 1, the presets', it is the client's.
-    hdr_rgb = base_albedo * client_shade * diffuse_strength * bump_light;
+    hdr_rgb = base_albedo * client_shade * sun_diffuse * bump_light;
   } else if (shading_mode == 1u) {
     hdr_rgb = shade_mode1_enhanced_fragment(
       base_albedo, in.world_position.xyz, Nw, V, L,
-      ambient_strength, diffuse_strength, sharpness_factor, sharpness_mix,
-      fill_strength, rim_strength, specular_strength, enable_gloom
+      ambient_strength, sun_diffuse, sharpness_factor, sharpness_mix,
+      fill_strength, rim_strength, sun_specular, enable_gloom
     );
   } else { // 2 = KR-like
     hdr_rgb = shade_mode2_kr_fragment(
       base_albedo, in.world_position.xyz, Nw, V, L,
-      ambient_strength, diffuse_strength, sharpness_factor, sharpness_mix,
-      fill_strength, rim_strength, specular_strength, enable_gloom
+      ambient_strength, sun_diffuse, sharpness_factor, sharpness_mix,
+      fill_strength, rim_strength, sun_specular, enable_gloom
     );
     let relief_shadows = kr_relief_shadows(world_tile, tile.tile_height, Nw, L, effects.kr_land_relief_shadow_strength);
     let contact_shadow = relief_shadows.x;
@@ -903,7 +919,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
       V,
       L,
       tile,
-      specular_strength,
+      sun_specular,
       enable_water,
     );
   }
