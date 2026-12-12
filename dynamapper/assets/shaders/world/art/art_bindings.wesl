@@ -158,6 +158,8 @@ struct SpriteParams {
 @group(3) @binding(116) var<storage, read> mobile_ground_words: array<u32>;
 // The art sprites' statistics, a record each (art/art_stats.wesl, art.rs ART_STATS_BUFFER).
 @group(3) @binding(117) var<storage, read> art_stats_records: array<vec4<u32>>;
+// The art sprites' levels, where their records say (art/art_stats.wesl, art.rs ART_LEVELS_BUFFER).
+@group(3) @binding(118) var<storage, read> art_levels: array<u32>;
 // The scene's values of the frame, one buffer for the land, art and ground materials (mesh_material.rs
 // SCENE_FRAME_BUFFER).
 @group(3) @binding(119) var<storage, read> scene_frame: SceneFrame;

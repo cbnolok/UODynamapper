@@ -19,9 +19,12 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::GpuImage;
 use bevy::render::Extract;
-use uot_gpu_compute::sprite_stats::{SpriteStats, SpriteStatsJob, SPRITE_STATS_RECORD_BYTES};
+use uot_gpu_compute::sprite_stats::{
+    sprite_level_texels, SpriteStats, SpriteStatsJob, SPRITE_LEVEL_TEXEL_BYTES, SPRITE_STATS_RECORD_BYTES,
+};
 use uot_gpu_compute::SourceRect;
 use crate::render::shader_compiles::begin_shader_compile;
+use crate::console_logger::{self, LogAbout, LogSev};
 
 
 #[derive(Clone, Copy, Debug)]
@@ -41,10 +44,10 @@ pub struct ResolvedArtSprite {
 }
 
 /// The statistics of the art sprites (`uot_gpu_compute::sprite_stats`: the mean colour of a sprite's opaque texels,
-/// their box and the share of it they cover), a record per art id of each package whose sprites the statics draw,
-/// measured on the GPU as each page is uploaded (`render_art_page_uploads`); the art shaders read them
-/// (art/art_stats.wesl). The Classic art ids run past the land's (`static_source::CLASSIC_STATIC_ART_ID_OFFSET`), the
-/// Enhanced and Kingdom Reborn ones are item ids.
+/// their box and the share of it they cover, and where the sprite's levels lie in `ART_LEVELS_BUFFER`), a record per
+/// art id of each package whose sprites the statics draw, measured on the GPU as each page is uploaded
+/// (`render_art_page_uploads`); the art shaders read them (art/art_stats.wesl). The Classic art ids run past the land's
+/// (`static_source::CLASSIC_STATIC_ART_ID_OFFSET`), the Enhanced and Kingdom Reborn ones are item ids.
 pub const ART_STATS_BUFFER: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("8d2f6a41-73c5-4e9b-a1d8-5b0e37c92f64");
 const ART_STATS_BUFFER_LABEL: &str = "art_stats";
 const CLASSIC_ART_STATS_BASE: u32 = 0;
@@ -82,6 +85,84 @@ pub fn art_stats_buffer() -> ShaderBuffer {
     }
 }
 
+/// The levels of the art sprites (`uot_gpu_compute::sprite_stats`: a sprite's copies shrunk by 4 to 32, each texel the
+/// mean of the opaque texels of its block), written with their statistics as each page is uploaded, a region per page
+/// (`ArtSpriteLevels`); the art shaders draw the far zooms from them (art/art_stats.wesl).
+pub const ART_LEVELS_BUFFER: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("af998405-6650-4ef2-9d0c-145f0da22fe3");
+const ART_LEVELS_BUFFER_LABEL: &str = "art_levels";
+/// The levels buffer's first size; it grows by `ART_LEVELS_GROWTH` or to what the pages need
+/// (`ArtSpriteLevels::grown_buffer_bytes`). Britain's sprites at zoom 1 take a few MiB.
+const ART_LEVELS_INITIAL_BYTES: u64 = 1 << 20;
+const ART_LEVELS_GROWTH: f64 = 1.5;
+const BYTES_PER_MIB: f64 = (1u64 << 20) as f64;
+
+/// The buffer of the art sprites' levels, copied on the GPU into its larger self as it grows.
+pub fn art_levels_buffer() -> ShaderBuffer {
+    ShaderBuffer {
+        label: ART_LEVELS_BUFFER_LABEL.into(),
+        copy_on_resize: true,
+        ..ShaderBuffer::with_size(ART_LEVELS_INITIAL_BYTES, bevy::asset::RenderAssetUsages::RENDER_WORLD)
+    }
+}
+
+/// Where the levels of each page's sprites lie in `ART_LEVELS_BUFFER`: a region per page, placed as the page is first
+/// staged for upload (`sys_stage_sprite_art_page_uploads`) and kept for it whatever layer or atlas set it takes later,
+/// so that the records of its sprites, which stay in `ART_STATS_BUFFER` while the page leaves the atlas, never point
+/// at another page's levels. A region is never freed, as no record is: the buffer holds at most the levels of every
+/// page drawn, about a twelfth of their sprites' texels at `SPRITE_LEVEL_TEXEL_BYTES` each.
+#[derive(Resource)]
+pub struct ArtSpriteLevels {
+    /// A page's region: its first texel and its texels.
+    regions: HashMap<ArtPageKey, (u32, u32)>,
+    /// The texels of the regions placed.
+    texels: u32,
+    /// The size asked of the buffer.
+    buffer_bytes: u64,
+}
+
+impl Default for ArtSpriteLevels {
+    fn default() -> Self {
+        Self { regions: HashMap::new(), texels: 0, buffer_bytes: ART_LEVELS_INITIAL_BYTES }
+    }
+}
+
+impl ArtSpriteLevels {
+    /// Where the levels of `page`, `texels` of them, start: in its region, or in a new one after the others when it
+    /// has none or one of another size (its package changed).
+    fn place(&mut self, page: ArtPageKey, texels: u32) -> u32 {
+        if texels == 0 {
+            return 0;
+        }
+        match self.regions.get(&page) {
+            Some(&(start, region_texels)) if region_texels == texels => start,
+            _ => {
+                let start = self.texels;
+                self.texels = start.checked_add(texels).expect("the art levels fit in u32 texels");
+                self.regions.insert(page, (start, texels));
+                start
+            }
+        }
+    }
+
+    /// The bytes of the levels placed.
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.texels) * SPRITE_LEVEL_TEXEL_BYTES
+    }
+
+    /// The buffer's new size when the levels placed outgrew it: larger by `ART_LEVELS_GROWTH`, or as large as they
+    /// need.
+    fn grown_buffer_bytes(&mut self) -> Option<u64> {
+        let needed = self.bytes();
+        if needed <= self.buffer_bytes {
+            return None;
+        }
+        let grown = (self.buffer_bytes as f64 * ART_LEVELS_GROWTH) as u64;
+        // A storage buffer's size is a multiple of 4.
+        self.buffer_bytes = needed.max(grown).next_multiple_of(SPRITE_LEVEL_TEXEL_BYTES);
+        Some(self.buffer_bytes)
+    }
+}
+
 /// The page bytes uploaded in one frame, past the first page: an Enhanced page (32 MiB), whose copy into the queue
 /// costs 6-10 ms. The pages decoded together, as a walk enters a town, came to 17-20 ms in one frame (2026-11-19).
 const MAX_PAGE_UPLOAD_BYTES_PER_FRAME: usize = 32 << 20;
@@ -96,8 +177,20 @@ pub struct ArtPageUpload {
     pub upload_layout: TextureUploadLayout,
     pub upload_width: u32,
     pub upload_height: u32,
-    /// The sprites on the page to measure once it is uploaded (`ART_STATS_BUFFER`).
+    /// The sprites on the page to measure once it is uploaded (`ART_STATS_BUFFER`), their levels placed from 0.
     pub stats_jobs: Arc<[SpriteStatsJob]>,
+    /// The texels of the levels of the page's sprites.
+    pub level_texels: u32,
+    /// Where the page's levels start in `ART_LEVELS_BUFFER`, in texels, set as the page is staged
+    /// (`ArtSpriteLevels::place`).
+    pub levels_base: u32,
+}
+
+impl ArtPageUpload {
+    /// Where the page's levels end in `ART_LEVELS_BUFFER`, in bytes.
+    fn levels_end_bytes(&self) -> u64 {
+        u64::from(self.levels_base + self.level_texels) * SPRITE_LEVEL_TEXEL_BYTES
+    }
 }
 
 /// The resident layers of an atlas that grew, copied on the GPU from the image it replaced (`ArtPageAtlas::apply_resize`).
@@ -148,38 +241,60 @@ struct ArtPageRequest {
     sprite_jobs: PageSpriteJobs,
 }
 
+/// The statistics jobs of a page's sprites and the texels of their levels, which the jobs place from 0.
+#[derive(Default)]
+struct PageSprites {
+    jobs: Vec<SpriteStatsJob>,
+    level_texels: u32,
+}
+
 /// The statistics jobs of a page's sprites on the layer it is given, read off the frame with the page.
-type PageSpriteJobs = Box<dyn FnOnce(u32) -> Vec<SpriteStatsJob> + Send>;
+type PageSpriteJobs = Box<dyn FnOnce(u32) -> PageSprites + Send>;
 
 /// The statistics jobs of the sprites on `page`, page `index` of `package`.
 fn classic_sprite_jobs(package: &Arc<TexArtCcPackage>, page: ArtPageKey, index: u32) -> PageSpriteJobs {
     let package = Arc::clone(package);
     // A slot's art id is its place, where `present_slot` finds it.
-    Box::new(move |layer| package.slots().iter().zip(0..)
+    Box::new(move |layer| page_sprites(page, layer, package.slots().iter().zip(0..)
         .filter(|(slot, _)| slot.is_present() && slot.page_index == index)
-        .filter_map(|(slot, art_id)| sprite_stats_job(page, layer, art_id, [slot.x, slot.y, slot.width, slot.height]))
-        .collect())
+        .map(|(slot, art_id)| (art_id, [slot.x, slot.y, slot.width, slot.height]))))
 }
 
 /// The statistics jobs of the sprites on `page`, page `index` of `package`.
 fn enhanced_sprite_jobs(package: &Arc<TexArtEcPackage>, page: ArtPageKey, index: u32) -> PageSpriteJobs {
     let package = Arc::clone(package);
     // A slot's art id is its place, where `present_slot` finds it.
-    Box::new(move |layer| package.slots().iter().zip(0..)
+    Box::new(move |layer| page_sprites(page, layer, package.slots().iter().zip(0..)
         .filter(|(slot, _)| slot.is_present() && slot.page_index == index)
-        .filter_map(|(slot, art_id)| sprite_stats_job(page, layer, art_id, [slot.x, slot.y, slot.width, slot.height]))
-        .collect())
+        .map(|(slot, art_id)| (art_id, [slot.x, slot.y, slot.width, slot.height]))))
 }
 
-/// The statistics job of `art_id`, at `rect` (x, y, width, height) on `page` in `layer`; `None` without a record.
-fn sprite_stats_job(page: ArtPageKey, layer: u32, art_id: u32, rect: [u16; 4]) -> Option<SpriteStatsJob> {
-    let record = art_stats_record(page, art_id);
-    let [x, y, width, height] = rect.map(u32::from);
-    (record != ART_STATS_NONE).then(|| SpriteStatsJob::new(SourceRect { layer, x, y, width, height }, record))
+/// The statistics jobs of `sprites` (an art id and its rectangle, x, y, width and height) on `page` in `layer`, those
+/// with a record: each rectangle's levels after the one before's. Art ids that share a rectangle share its levels,
+/// which the first one's job writes.
+fn page_sprites(page: ArtPageKey, layer: u32, sprites: impl Iterator<Item = (u32, [u16; 4])>) -> PageSprites {
+    let mut starts: HashMap<[u16; 4], u32> = HashMap::new();
+    let mut level_texels = 0;
+    let jobs = sprites.filter_map(|(art_id, rect)| {
+        let record = art_stats_record(page, art_id);
+        if record == ART_STATS_NONE {
+            return None;
+        }
+        let [x, y, width, height] = rect.map(u32::from);
+        let sprite = SourceRect { layer, x, y, width, height };
+        if let Some(&start) = starts.get(&rect) {
+            return Some(SpriteStatsJob::new(sprite, record, start).sharing_levels());
+        }
+        starts.insert(rect, level_texels);
+        let job = SpriteStatsJob::new(sprite, record, level_texels);
+        level_texels += sprite_level_texels(width, height);
+        Some(job)
+    }).collect();
+    PageSprites { jobs, level_texels }
 }
 
 fn no_sprite_jobs() -> PageSpriteJobs {
-    Box::new(|_| Vec::new())
+    Box::new(|_| PageSprites::default())
 }
 
 fn art_page_request(page: ArtPageKey, sources: ArtPageSources<'_>) -> Option<ArtPageRequest> {
@@ -431,14 +546,19 @@ impl ArtPageAtlas {
                 used_height,
                 pixel_format,
                 atlas_pixel_format,
-            )).map(|(bytes, upload_layout, upload_width, upload_height)| ArtPageUpload {
-                page_index,
-                layer,
-                bytes: Arc::new(bytes),
-                upload_layout,
-                upload_width,
-                upload_height,
-                stats_jobs: sprite_jobs(layer).into(),
+            )).map(|(bytes, upload_layout, upload_width, upload_height)| {
+                let sprites = sprite_jobs(layer);
+                ArtPageUpload {
+                    page_index,
+                    layer,
+                    bytes: Arc::new(bytes),
+                    upload_layout,
+                    upload_width,
+                    upload_height,
+                    stats_jobs: sprites.jobs.into(),
+                    level_texels: sprites.level_texels,
+                    levels_base: 0,
+                }
             });
             let _ = sender.send(DecodedArtPage { generation, page_index, upload });
         }).detach();
@@ -922,6 +1042,8 @@ mod tests {
             upload_width: 1,
             upload_height: 1,
             stats_jobs: Arc::new([]),
+            level_texels: 0,
+            levels_base: 0,
         });
 
         let (old, grown) = (atlas.gpu_handle.clone(), bevy::asset::uuid_handle!("6d1a2f0e-58c4-4b7e-9f3a-0c2b7e91d4a5"));
@@ -951,6 +1073,8 @@ mod tests {
             upload_width: 1,
             upload_height: 1,
             stats_jobs: Arc::new([]),
+            level_texels: 0,
+            levels_base: 0,
         };
         let half = MAX_PAGE_UPLOAD_BYTES_PER_FRAME / 2;
         for layer in 0..4 {
@@ -1011,6 +1135,42 @@ mod tests {
             (ArtPageKey::Enhanced(0), ITEM_ART_STATS_RECORDS)] {
             assert_eq!(art_stats_record(page, art_id), ART_STATS_NONE, "{page:?} {art_id}");
         }
+    }
+
+    /// A page's sprites have their levels one after another; art ids on one rectangle share its levels, written once,
+    /// and an art id without a record has no job.
+    #[test]
+    fn page_sprites_place_each_rectangle_once() {
+        let page = ArtPageKey::Enhanced(3);
+        let (first, second) = ([0, 0, 44, 30], [44, 0, 9, 70]);
+        let sprites = [(5, first), (6, second), (7, first), (ITEM_ART_STATS_RECORDS, [0, 0, 8, 8])];
+        let placed = page_sprites(page, 2, sprites.into_iter());
+        let rect = |[x, y, width, height]: [u16; 4]| SourceRect { layer: 2, x: x.into(), y: y.into(),
+            width: width.into(), height: height.into() };
+        let second_start = sprite_level_texels(44, 30);
+        assert_eq!(placed.jobs, [
+            SpriteStatsJob::new(rect(first), art_stats_record(page, 5), 0),
+            SpriteStatsJob::new(rect(second), art_stats_record(page, 6), second_start),
+            SpriteStatsJob::new(rect(first), art_stats_record(page, 7), 0).sharing_levels(),
+        ]);
+        assert_eq!(placed.level_texels, second_start + sprite_level_texels(9, 70));
+    }
+
+    /// A page keeps its levels' region while their size holds, and the buffer grows by half again or to what they need.
+    #[test]
+    fn art_sprite_levels_keep_a_region_per_page() {
+        let mut levels = ArtSpriteLevels::default();
+        let texels = (ART_LEVELS_INITIAL_BYTES / SPRITE_LEVEL_TEXEL_BYTES) as u32;
+        assert_eq!(levels.place(ArtPageKey::Classic(0), texels - 10), 0);
+        assert_eq!(levels.grown_buffer_bytes(), None);
+        assert_eq!(levels.place(ArtPageKey::Enhanced(1), 20), texels - 10);
+        assert_eq!(levels.place(ArtPageKey::Classic(0), texels - 10), 0);
+        assert_eq!(levels.place(ArtPageKey::Missing, 0), 0);
+        assert_eq!(levels.grown_buffer_bytes(), Some(ART_LEVELS_INITIAL_BYTES * 3 / 2));
+        assert_eq!(levels.grown_buffer_bytes(), None);
+        // Its package changed: the page's levels go after the others.
+        assert_eq!(levels.place(ArtPageKey::Enhanced(1), 4 * texels), texels + 10);
+        assert_eq!(levels.grown_buffer_bytes(), Some(levels.bytes()));
     }
 
     #[test]
@@ -1110,8 +1270,24 @@ pub struct RenderSpriteArtPageUploads(pub [RenderArtPageWork; ART_ATLAS_SLOTS]);
 #[derive(Resource, Default)]
 pub struct RenderGroundArtPageUploads(pub [RenderArtPageWork; ART_ATLAS_SLOTS]);
 
-pub fn sys_stage_sprite_art_page_uploads(mut atlas: ResMut<SpriteArtPageAtlas>) {
+/// Stages the sprite atlases' uploads with their levels placed (`ArtSpriteLevels`), and grows `ART_LEVELS_BUFFER` when
+/// they outgrow it, its levels copied on the GPU (`ShaderBuffer::copy_on_resize`); the pages wait until it has grown
+/// (`sys_render_upload_sprite_art_pages`).
+pub fn sys_stage_sprite_art_page_uploads(
+    mut atlas: ResMut<SpriteArtPageAtlas>,
+    mut levels: ResMut<ArtSpriteLevels>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
     atlas.stage_for_extract();
+    for upload in atlas.atlases.iter_mut().flat_map(|atlas| atlas.extract_staging.iter_mut()) {
+        upload.levels_base = levels.place(upload.page_index, upload.level_texels);
+    }
+    if let Some(bytes) = levels.grown_buffer_bytes() && let Some(mut buffer) = buffers.get_mut(&ART_LEVELS_BUFFER) {
+        console_logger::one(LogSev::Info, LogAbout::Performance, &format!(
+            "Growing the art levels buffer to {:.1} MiB ({:.1} MiB of levels).",
+            bytes as f64 / BYTES_PER_MIB, levels.bytes() as f64 / BYTES_PER_MIB));
+        buffer.resize(bytes);
+    }
 }
 
 pub fn sys_stage_ground_art_page_uploads(mut atlas: ResMut<GroundArtPageAtlas>) {
@@ -1147,10 +1323,11 @@ pub struct GroundArtPageAtlasHandles(pub [Handle<Image>; ART_ATLAS_SLOTS]);
 #[derive(Resource, Default)]
 pub struct RenderArtSpriteStats(Option<SpriteStats>);
 
-/// Where the sprites of the pages uploaded are measured: the pass and the statistics' buffer.
+/// Where the sprites of the pages uploaded are measured: the pass, the statistics' buffer and the levels'.
 pub(crate) struct SpriteStatsTarget<'a> {
     pass: &'a mut RenderArtSpriteStats,
     records: &'a wgpu::Buffer,
+    levels: &'a wgpu::Buffer,
 }
 
 pub fn sys_render_upload_sprite_art_pages(
@@ -1162,9 +1339,15 @@ pub fn sys_render_upload_sprite_art_pages(
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
 ) {
-    // The pages wait for the statistics' buffer, so that every sprite drawn has its statistics.
-    let Some(records) = gpu_buffers.get(&ART_STATS_BUFFER) else { return };
-    let stats = SpriteStatsTarget { pass: &mut stats, records: &records.buffer };
+    // The pages wait for the statistics' buffer, so that every sprite drawn has its statistics, and for the levels'
+    // to have grown to their levels.
+    let (Some(records), Some(levels)) = (gpu_buffers.get(&ART_STATS_BUFFER), gpu_buffers.get(&ART_LEVELS_BUFFER)) else {
+        return;
+    };
+    if uploads.0.iter().flat_map(|work| &work.uploads).any(|upload| upload.levels_end_bytes() > levels.buffer.size()) {
+        return;
+    }
+    let stats = SpriteStatsTarget { pass: &mut stats, records: &records.buffer, levels: &levels.buffer };
     render_art_page_work(&mut uploads.0, atlas_handles.as_ref().map(|handles| &handles.0), &gpu_images,
         &render_device, &render_queue, Some(stats));
 }
@@ -1275,7 +1458,9 @@ fn render_art_page_uploads(
         render_queue.write_texture(destination, &upload.bytes, data_layout, extent);
     }
 
-    let jobs: Vec<SpriteStatsJob> = uploads.iter().flat_map(|upload| upload.stats_jobs.iter().copied()).collect();
+    let jobs: Vec<SpriteStatsJob> = uploads.iter()
+        .flat_map(|upload| upload.stats_jobs.iter().map(|job| job.with_levels_base(upload.levels_base)))
+        .collect();
     if let Some(stats) = stats && !jobs.is_empty() {
         let device = render_device.wgpu_device();
         let pass = stats.pass.0.get_or_insert_with(|| {
@@ -1286,7 +1471,7 @@ fn render_art_page_uploads(
             label: Some("art_sprite_stats"),
         });
         // The writes above land before the commands submitted after them.
-        pass.record(device, &mut encoder, &gpu_image.texture_view, &jobs, stats.records);
+        pass.record(device, &mut encoder, &gpu_image.texture_view, &jobs, stats.records, stats.levels);
         render_queue.submit([encoder.finish()]);
     }
 

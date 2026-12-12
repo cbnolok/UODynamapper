@@ -2,11 +2,11 @@
 //! ([`rife`]), the SPAN upscaler ([`upscale`]), the BC1/BC7 block encoder of frames ([`block_encode`]), and the
 //! measurement of a walk cycle's stride with RIFE's flow ([`strides`]), and RIFE in-betweens of a clip's plain RGBA
 //! frames ([`in_betweens`]), and the BC7 and BC1 encode ([`page_encode`]) and RDO ([`bc7_rdo`]) of texture pages, and
-//! the statistics of an atlas's sprites ([`sprite_stats`]). Dynamapper runs the networks and the sprite statistics on
-//! its own device; the udd tools measure the strides of the animation packages, preview the in-betweens and encode and
-//! RDO the packages' pages on a device of their own. [`warm_up`] compiles the networks' pipelines ahead of use (the
-//! block encoder and the RDO compile on their own). Shaders are embedded. The model weights are loaded from the bundled
-//! safetensors files when each model is initialized.
+//! the statistics and shrunk levels of an atlas's sprites ([`sprite_stats`]). Dynamapper runs the networks and the
+//! sprite statistics on its own device; the udd tools measure the strides of the animation packages, preview the
+//! in-betweens and encode and RDO the packages' pages on a device of their own. [`warm_up`] compiles the networks'
+//! pipelines ahead of use (the block encoder and the RDO compile on their own). Shaders are embedded. The model weights
+//! are loaded from the bundled safetensors files when each model is initialized.
 
 pub mod bc7_rdo;
 pub mod block_encode;

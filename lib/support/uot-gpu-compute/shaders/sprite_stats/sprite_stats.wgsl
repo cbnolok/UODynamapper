@@ -1,6 +1,7 @@
 // The statistics of sprites of an atlas (sprite_stats.rs), a workgroup a sprite, over the texels whose alpha is at
 // least MIN_ALPHA (the opaque ones): their alpha-weighted mean colour, their bounding box, and the share of the box
-// they cover. The texels are read as stored, so an sRGB atlas gives a linear mean.
+// they cover; and the sprite's levels, its shrunk copies, each texel the mean of a square block of the sprite's own
+// texels by the same rule. The texels are read as stored, so an sRGB atlas gives a linear mean.
 
 struct Job {
     layer: u32,
@@ -9,29 +10,108 @@ struct Job {
     width: u32,
     height: u32,
     record: u32,
-    _pad: vec2<u32>,
+    // Where the sprite's levels start in `levels`, in texels.
+    levels: u32,
+    flags: u32,
 }
+
+// `Job::flags`: the job writes the sprite's levels. A sprite whose rectangle another job measures too only points its
+// record at them.
+const JOB_WRITES_LEVELS: u32 = 1u;
 
 // The alpha from which a texel counts as opaque.
 override MIN_ALPHA: f32;
 
 @group(0) @binding(0) var atlas: texture_2d_array<f32>;
 @group(0) @binding(1) var<storage, read> jobs: array<Job>;
-// A sprite's record (`SPRITE_STATS_RECORD_BYTES`): the mean's red and green, then its blue and the coverage, as f16
-// pairs; the box's top left corner and its bottom right one (exclusive), as unorm16 pairs of the sprite's width and
-// height. A sprite without an opaque texel has a record of zeros.
+// A sprite's record (`SPRITE_STATS_RECORD_BYTES`), two vectors. The first: the mean's red and green, then its blue
+// and the coverage, as f16 pairs; the box's top left corner and its bottom right one (exclusive), as unorm16 pairs of
+// the sprite's width and height. The second: where its levels start in `levels`, its width and height as a u16 pair,
+// and two zero words. A sprite without an opaque texel has a record of zeros.
 @group(0) @binding(2) var<storage, read_write> records: array<vec4<u32>>;
+// The sprites' levels (`sprite_level_texels`): levels FIRST_LEVEL to LAST_LEVEL in turn, each row by row; level k is
+// ceil(width / 2^k) by ceil(height / 2^k) texels, texel (x, y) the block of the sprite's texels from (x, y) * 2^k,
+// cut at the sprite's edges. A texel is its block's opaque texels' mean, sRGB-encoded, in the low three bytes and
+// the share of the block they cover, rounded up to 1/255, in the high one; a block without an opaque texel is zero.
+@group(0) @binding(3) var<storage, read_write> levels: array<u32>;
 
 const WORKGROUP_SIZE: u32 = 256u;
 const NO_TEXEL: u32 = 0xffffffffu;
+const RECORD_VECTORS: u32 = 2u;
+// The first and last levels (`SPRITE_FIRST_LEVEL`, `SPRITE_LAST_LEVEL`).
+const FIRST_LEVEL: u32 = 2u;
+const LAST_LEVEL: u32 = 5u;
+// A lane reads a block of the first level; the sprite is read in tiles of a last level's block, a pass of tiles at a
+// time, and each level of a tile is reduced from the one before in workgroup memory.
+const BLOCK_SIDE: u32 = 1u << FIRST_LEVEL;
+const TILE_SIDE: u32 = 1u << LAST_LEVEL;
+const TILE_BLOCK_SIDE: u32 = TILE_SIDE / BLOCK_SIDE;
+const TILE_BLOCKS: u32 = TILE_BLOCK_SIDE * TILE_BLOCK_SIDE;
+const PASS_TILES: u32 = WORKGROUP_SIZE / TILE_BLOCKS;
+// A level texel's coverage byte.
+const COVERAGE_STEPS: u32 = 255u;
+const COVERAGE_SHIFT: u32 = 24u;
+const COLOUR_BYTES_MASK: u32 = 0x00ffffffu;
+
+// The sRGB encoding (IEC 61966-2-1), as the GPU's sRGB formats apply it.
+const SRGB_LINEAR_LIMIT: f32 = 0.0031308;
+const SRGB_LINEAR_SLOPE: f32 = 12.92;
+const SRGB_SCALE: f32 = 1.055;
+const SRGB_OFFSET: f32 = 0.055;
+const SRGB_GAMMA: f32 = 2.4;
 
 // The lanes' sums of their opaque texels' premultiplied colour and alpha.
 var<workgroup> colour_sums: array<vec4<f32>, WORKGROUP_SIZE>;
+// A pass's blocks of one level, a tile's after another's: their opaque texels' premultiplied colour and alpha, and
+// their count.
+var<workgroup> block_colours: array<vec4<f32>, WORKGROUP_SIZE>;
+var<workgroup> block_counts: array<u32, WORKGROUP_SIZE>;
 var<workgroup> opaque_count: atomic<u32>;
 var<workgroup> box_min_x: atomic<u32>;
 var<workgroup> box_min_y: atomic<u32>;
 var<workgroup> box_max_x: atomic<u32>;
 var<workgroup> box_max_y: atomic<u32>;
+
+fn encode_srgb(linear: vec3<f32>) -> vec3<f32> {
+    let c = clamp(linear, vec3<f32>(0.0), vec3<f32>(1.0));
+    let high = SRGB_SCALE * pow(c, vec3<f32>(1.0 / SRGB_GAMMA)) - SRGB_OFFSET;
+    return select(high, c * SRGB_LINEAR_SLOPE, c <= vec3<f32>(SRGB_LINEAR_LIMIT));
+}
+
+// The size of level `level` of a sprite of `size`.
+fn level_size(size: vec2<u32>, level: u32) -> vec2<u32> {
+    return (size + (1u << level) - 1u) >> vec2<u32>(level);
+}
+
+// Where level `level` of a sprite of `size` starts among its levels.
+fn level_start(size: vec2<u32>, level: u32) -> u32 {
+    var start = 0u;
+    for (var before = FIRST_LEVEL; before < level; before++) {
+        let before_size = level_size(size, before);
+        start += before_size.x * before_size.y;
+    }
+    return start;
+}
+
+// Writes texel `at` of level `level` of the sprite of `job`, the block whose opaque texels sum to `colour` and number
+// `count`; a block wholly past the sprite's edge has none.
+fn write_level_texel(job: Job, level: u32, at: vec2<u32>, colour: vec4<f32>, count: u32) {
+    let size = vec2<u32>(job.width, job.height);
+    let level_texels = level_size(size, level);
+    if (any(at >= level_texels)) {
+        return;
+    }
+    var texel = 0u;
+    if (count > 0u) {
+        let origin = at << vec2<u32>(level);
+        let extent = min(origin + (1u << level), size) - origin;
+        let area = extent.x * extent.y;
+        let coverage = (count * COVERAGE_STEPS + area - 1u) / area;
+        texel = (pack4x8unorm(vec4<f32>(encode_srgb(colour.rgb / colour.a), 0.0)) & COLOUR_BYTES_MASK)
+            | (coverage << COVERAGE_SHIFT);
+    }
+    levels[job.levels + level_start(size, level) + at.y * level_texels.x + at.x] = texel;
+}
 
 @compute @workgroup_size(WORKGROUP_SIZE)
 fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>,
@@ -50,21 +130,88 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     }
     workgroupBarrier();
 
+    let size = vec2<u32>(job.width, job.height);
+    let tiles = (size + TILE_SIDE - 1u) / TILE_SIDE;
+    let tile_count = tiles.x * tiles.y;
+    let writes_levels = (job.flags & JOB_WRITES_LEVELS) != 0u;
+    // The lane's tile of a pass and its block of the first level there.
+    let tile_slot = lane / TILE_BLOCKS;
+    let block = lane % TILE_BLOCKS;
+    let block_at = vec2<u32>(block % TILE_BLOCK_SIDE, block / TILE_BLOCK_SIDE);
+
     var sum = vec4<f32>(0.0);
     var count = 0u;
     var low = vec2<u32>(NO_TEXEL);
     var high = vec2<u32>(0u);
-    let texels = job.width * job.height;
-    for (var index = lane; index < texels; index += WORKGROUP_SIZE) {
-        let texel_at = vec2<u32>(index % job.width, index / job.width);
-        let texel = textureLoad(atlas, vec2<u32>(job.x, job.y) + texel_at, job.layer, 0);
-        if (texel.a >= MIN_ALPHA) {
-            sum += vec4<f32>(texel.rgb * texel.a, texel.a);
-            count += 1u;
-            low = min(low, texel_at);
-            high = max(high, texel_at);
+    for (var first_tile = 0u; first_tile < tile_count; first_tile += PASS_TILES) {
+        let tile = first_tile + tile_slot;
+        let tile_at = vec2<u32>(tile % tiles.x, tile / tiles.x);
+        var block_colour = vec4<f32>(0.0);
+        var block_count = 0u;
+        if (tile < tile_count) {
+            let origin = tile_at * TILE_SIDE + block_at * BLOCK_SIDE;
+            for (var y = 0u; y < BLOCK_SIDE; y++) {
+                for (var x = 0u; x < BLOCK_SIDE; x++) {
+                    let texel_at = origin + vec2<u32>(x, y);
+                    if (all(texel_at < size)) {
+                        let texel = textureLoad(atlas, vec2<u32>(job.x, job.y) + texel_at, job.layer, 0);
+                        if (texel.a >= MIN_ALPHA) {
+                            block_colour += vec4<f32>(texel.rgb * texel.a, texel.a);
+                            block_count += 1u;
+                            low = min(low, texel_at);
+                            high = max(high, texel_at);
+                        }
+                    }
+                }
+            }
+            if (writes_levels) {
+                write_level_texel(job, FIRST_LEVEL, tile_at * TILE_BLOCK_SIDE + block_at, block_colour, block_count);
+            }
+        }
+        sum += block_colour;
+        count += block_count;
+        block_colours[lane] = block_colour;
+        block_counts[lane] = block_count;
+        workgroupBarrier();
+
+        // Each coarser level from the one before: a lane a block, the sum of its four of the level before, which the
+        // blocks of the pass's tiles hold side by side (a tile's `side` x `side` blocks, row by row).
+        var side = TILE_BLOCK_SIDE;
+        for (var level = FIRST_LEVEL + 1u; level <= LAST_LEVEL; level++) {
+            let parent_side = side / 2u;
+            let tile_parents = parent_side * parent_side;
+            let parent_slot = lane / tile_parents;
+            let parent = lane % tile_parents;
+            let parent_at = vec2<u32>(parent % parent_side, parent / parent_side);
+            let is_parent = lane < PASS_TILES * tile_parents;
+            var parent_colour = vec4<f32>(0.0);
+            var parent_count = 0u;
+            if (is_parent) {
+                for (var dy = 0u; dy < 2u; dy++) {
+                    for (var dx = 0u; dx < 2u; dx++) {
+                        let child = parent_slot * side * side + (parent_at.y * 2u + dy) * side + parent_at.x * 2u + dx;
+                        parent_colour += block_colours[child];
+                        parent_count += block_counts[child];
+                    }
+                }
+            }
+            workgroupBarrier();
+            if (is_parent) {
+                // The lane is the block's place: its tile's blocks, then the block's.
+                block_colours[lane] = parent_colour;
+                block_counts[lane] = parent_count;
+                let parent_tile = first_tile + parent_slot;
+                if (writes_levels && parent_tile < tile_count) {
+                    let parent_tile_at = vec2<u32>(parent_tile % tiles.x, parent_tile / tiles.x);
+                    write_level_texel(job, level, parent_tile_at * parent_side + parent_at, parent_colour,
+                        parent_count);
+                }
+            }
+            workgroupBarrier();
+            side = parent_side;
         }
     }
+
     colour_sums[lane] = sum;
     if (count > 0u) {
         atomicAdd(&opaque_count, count);
@@ -83,7 +230,8 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
 
     if (lane == 0u) {
         let opaque = atomicLoad(&opaque_count);
-        var record = vec4<u32>(0u);
+        var stats = vec4<u32>(0u);
+        var placement = vec4<u32>(0u);
         if (opaque > 0u) {
             let total = colour_sums[0];
             let mean = total.rgb / total.a;
@@ -91,10 +239,12 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
             let box_max = vec2<u32>(atomicLoad(&box_max_x), atomicLoad(&box_max_y)) + 1u;
             let box_size = vec2<f32>(box_max - box_min);
             let coverage = f32(opaque) / (box_size.x * box_size.y);
-            let sprite_size = vec2<f32>(f32(job.width), f32(job.height));
-            record = vec4<u32>(pack2x16float(mean.rg), pack2x16float(vec2<f32>(mean.b, coverage)),
+            let sprite_size = vec2<f32>(size);
+            stats = vec4<u32>(pack2x16float(mean.rg), pack2x16float(vec2<f32>(mean.b, coverage)),
                 pack2x16unorm(vec2<f32>(box_min) / sprite_size), pack2x16unorm(vec2<f32>(box_max) / sprite_size));
+            placement = vec4<u32>(job.levels, job.width | (job.height << 16u), 0u, 0u);
         }
-        records[job.record] = record;
+        records[job.record * RECORD_VECTORS] = stats;
+        records[job.record * RECORD_VECTORS + 1u] = placement;
     }
 }

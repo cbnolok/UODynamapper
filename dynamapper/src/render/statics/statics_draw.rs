@@ -13,7 +13,7 @@ use crate::app::system_sets::StartupSystems;
 use crate::render::assets::art::{
     ART_ALPHA_CUTOFF, ART_ATLAS_SLOTS, ART_STATS_BUFFER, ART_STATS_NONE, ArtPageAtlas, ArtPageAtlasSet,
     CLASSIC_ATLAS_SLOT, ENHANCED_ATLAS_SLOT, GroundArtPageAtlas, GroundArtPageAtlasHandles, SpriteArtPageAtlas,
-    SpriteArtPageAtlasHandles, art_stats_buffer,
+    SpriteArtPageAtlasHandles, art_stats_buffer, ART_LEVELS_BUFFER, art_levels_buffer, ArtSpriteLevels,
 };
 use crate::content::{
     HuesPackageRes, TexArtCcPackageRes, TexArtEcPackageRes, TexLandEcPackageRes,
@@ -150,6 +150,9 @@ pub struct ArtSpriteMaterialExtension {
     /// The art sprites' statistics (`art::ART_STATS_BUFFER`, art/art_stats.wesl).
     #[storage(117, read_only, visibility(vertex, fragment))]
     pub art_stats: Handle<ShaderBuffer>,
+    /// The art sprites' levels (`art::ART_LEVELS_BUFFER`, art/art_stats.wesl).
+    #[storage(118, read_only, visibility(fragment))]
+    pub art_levels: Handle<ShaderBuffer>,
     /// The scene's values of the frame, the land's (`terrain::mesh_material::SCENE_FRAME_BUFFER`).
     #[storage(119, read_only, visibility(vertex, fragment))]
     pub scene_frame: Handle<ShaderBuffer>,
@@ -1066,6 +1069,7 @@ pub fn sys_setup_art_page_atlas(
 
     let buffer_handle = storage_buffers.add(initial_buffer);
     storage_buffers.insert(&ART_STATS_BUFFER, art_stats_buffer()).expect("a uuid asset id is always valid");
+    storage_buffers.insert(&ART_LEVELS_BUFFER, art_levels_buffer()).expect("a uuid asset id is always valid");
     let ground_words_handle = storage_buffers.add(ShaderBuffer::from(vec![0u32]));
     let opaque_sprite_atlas_handle = sprite_atlas_handle.clone();
     let transparent_sprite_atlas_handle = sprite_atlas_handle.clone();
@@ -1106,6 +1110,7 @@ pub fn sys_setup_art_page_atlas(
             client_grunge_texture: client_grunge_texture.clone(),
             mobile_ground_words: ground_words_handle.clone(),
             art_stats: ART_STATS_BUFFER,
+            art_levels: ART_LEVELS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             mobile_frames: false,
         },
@@ -1141,6 +1146,7 @@ pub fn sys_setup_art_page_atlas(
             client_grunge_texture: client_grunge_texture.clone(),
             mobile_ground_words: ground_words_handle.clone(),
             art_stats: ART_STATS_BUFFER,
+            art_levels: ART_LEVELS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             mobile_frames: false,
         },
@@ -1171,6 +1177,7 @@ pub fn sys_setup_art_page_atlas(
             client_grunge_texture: client_grunge_texture.clone(),
             mobile_ground_words: ground_words_handle.clone(),
             art_stats: ART_STATS_BUFFER,
+            art_levels: ART_LEVELS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
             mobile_frames: false,
         },
@@ -1313,6 +1320,7 @@ pub fn sys_setup_art_page_atlas(
     });
     commands.insert_resource(SpriteArtPageAtlasHandles(sprite_atlas.handles()));
     commands.insert_resource(SpriteArtPageAtlas(sprite_atlas));
+    commands.insert_resource(ArtSpriteLevels::default());
     commands.insert_resource(GroundArtPageAtlasHandles(ground_atlas.handles()));
     commands.insert_resource(GroundArtPageAtlas(ground_atlas));
     commands.insert_resource(ActiveArtAtlasBindingState {

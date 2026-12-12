@@ -203,10 +203,10 @@ fn poll_control(
         Option<Res<crate::world::caves::CavesRes>>,
         (Option<Res<crate::render::statics::static_batches::RenderStaticInstances>>,
             Option<Res<crate::render::statics::static_batches::RenderStaticLandInstances>>),
-        Option<Res<MobileDrawProgress>>),
+        Option<Res<MobileDrawProgress>>, Option<Res<crate::render::assets::art::ArtSpriteLevels>>),
 ) {
     let (static_lights, art_stats, sprite_atlas, ground_atlas, picking, terrain_cursor, light_sprites, z_view,
-        caves, static_instances, mobiles) = render_state;
+        caves, static_instances, mobiles, art_levels) = render_state;
     let (windows, inspect_text, land_chunks, land_meshes, chunk_sync, land_cache) = view;
     let (mut capture_pending, mut switch, mut digests) = locals;
     if static_instances.0.as_ref().is_none_or(|sprites| sprites.is_changed())
@@ -300,6 +300,7 @@ fn poll_control(
                         "pending_chunk_builds": stats.pending_chunk_builds,
                         "pending_pages": sprite_atlas.as_ref().map_or(0, |a| a.pending_page_count())
                             + ground_atlas.as_ref().map_or(0, |a| a.pending_page_count()),
+                        "level_bytes": art_levels.as_ref().map_or(0, |levels| levels.bytes()),
                         "digest": static_instances.0.as_ref().zip(static_instances.1.as_ref()).map(|(sprites, ground)|
                             format!("{:016x}", *digests.art.get_or_insert_with(|| crate::render::statics::
                                 static_batches::static_instances_digest(&sprites.0, &ground.0)))),

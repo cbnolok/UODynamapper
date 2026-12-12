@@ -1,21 +1,36 @@
 //! The statistics of the sprites of an atlas, read on the GPU from its texels: over a sprite's opaque texels (alpha at
 //! least the pass's `min_alpha`), their alpha-weighted mean colour, their bounding box, and the share of that box they
-//! cover. Dynamapper keeps a record per art sprite, computed as each atlas page is uploaded: its art shader blends the
-//! far-zoom art toward the mean and sizes the radar dots by the box and the coverage. The records stay on the GPU; the
-//! shaders that read them decode the layout `sprite_stats.wgsl` documents.
+//! cover; and the sprite's levels, its copies shrunk by 2^`SPRITE_FIRST_LEVEL` to 2^`SPRITE_LAST_LEVEL`, each texel the
+//! mean of its block of the sprite's own texels by the same rule, so that no neighbour on the atlas leaks in.
+//! Dynamapper keeps a record per art sprite and the levels of each page's sprites, computed as each atlas page is
+//! uploaded: its art shader draws the far-zoom art from the levels and sizes the radar dots by the box and the
+//! coverage. The records and levels stay on the GPU; the shaders that read them decode the layouts
+//! `sprite_stats.wgsl` documents.
 
 use wgpu::util::DeviceExt;
 
 use crate::SourceRect;
 
-/// Bytes of a sprite's record in the output buffer: four u32.
-pub const SPRITE_STATS_RECORD_BYTES: u64 = 16;
+/// Bytes of a sprite's record in the output buffer: eight u32.
+pub const SPRITE_STATS_RECORD_BYTES: u64 = 32;
+/// The first and last levels a sprite's levels hold: level k is the sprite shrunk by 2^k.
+pub const SPRITE_FIRST_LEVEL: u32 = 2;
+pub const SPRITE_LAST_LEVEL: u32 = 5;
+/// Bytes of a level texel: its colour, sRGB-encoded, and coverage, a byte each.
+pub const SPRITE_LEVEL_TEXEL_BYTES: u64 = 4;
 
 const SHADER: &str = include_str!("../shaders/sprite_stats/sprite_stats.wgsl");
 const ENTRY: &str = "sprite_stats";
 const MIN_ALPHA_CONSTANT: &str = "MIN_ALPHA";
+/// `SpriteStatsJob::flags`: the job writes the sprite's levels (`JOB_WRITES_LEVELS` in the shader).
+const JOB_WRITES_LEVELS: u32 = 1;
 
-/// A sprite to measure: where it lies in the atlas, and the record its statistics go to.
+/// The texels of the levels of a sprite of `width` x `height`: level k is ceil(width / 2^k) x ceil(height / 2^k).
+pub fn sprite_level_texels(width: u32, height: u32) -> u32 {
+    (SPRITE_FIRST_LEVEL..=SPRITE_LAST_LEVEL).map(|level| width.div_ceil(1 << level) * height.div_ceil(1 << level)).sum()
+}
+
+/// A sprite to measure: where it lies in the atlas, the record its statistics go to, and where its levels go.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SpriteStatsJob {
@@ -25,13 +40,30 @@ pub struct SpriteStatsJob {
     width: u32,
     height: u32,
     record: u32,
-    _pad: [u32; 2],
+    levels: u32,
+    flags: u32,
 }
 
 impl SpriteStatsJob {
-    pub fn new(sprite: SourceRect, record: u32) -> Self {
+    /// The job of `sprite`, its statistics into `record` and its levels (`sprite_level_texels`) from texel `levels`.
+    pub fn new(sprite: SourceRect, record: u32, levels: u32) -> Self {
         let SourceRect { layer, x, y, width, height } = sprite;
-        Self { layer, x, y, width, height, record, _pad: [0; 2] }
+        Self { layer, x, y, width, height, record, levels, flags: JOB_WRITES_LEVELS }
+    }
+
+    /// The job, its levels written by another job of the same rectangle: its record points at them.
+    pub fn sharing_levels(self) -> Self {
+        Self { flags: self.flags & !JOB_WRITES_LEVELS, ..self }
+    }
+
+    /// The job, its levels `base` texels farther.
+    pub fn with_levels_base(self, base: u32) -> Self {
+        Self { levels: self.levels + base, ..self }
+    }
+
+    /// Where the job's levels end, in texels.
+    pub fn levels_end(&self) -> u32 {
+        self.levels + sprite_level_texels(self.width, self.height)
     }
 }
 
@@ -62,6 +94,7 @@ impl SpriteStats {
                 }),
                 entry(1, storage(true)),
                 entry(2, storage(false)),
+                entry(3, storage(false)),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -77,9 +110,10 @@ impl SpriteStats {
     }
 
     /// Records the statistics of the sprites of `jobs` in `atlas` (a 2D array view of a float format) into their
-    /// records of `records` (a storage buffer of `SPRITE_STATS_RECORD_BYTES` records).
+    /// records of `records` (a storage buffer of `SPRITE_STATS_RECORD_BYTES` records), and their levels into `levels`
+    /// (a storage buffer of `SPRITE_LEVEL_TEXEL_BYTES` texels, reaching past every job's `levels_end`).
     pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, atlas: &wgpu::TextureView,
-        jobs: &[SpriteStatsJob], records: &wgpu::Buffer) {
+        jobs: &[SpriteStatsJob], records: &wgpu::Buffer, levels: &wgpu::Buffer) {
         let Ok(count) = u32::try_from(jobs.len()) else {
             panic!("{} sprite statistics jobs in one record", jobs.len());
         };
@@ -96,6 +130,7 @@ impl SpriteStats {
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(atlas) },
                 wgpu::BindGroupEntry { binding: 1, resource: jobs.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: records.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: levels.as_entire_binding() },
             ],
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -117,12 +152,20 @@ mod tests {
     const LAYERS: u32 = 2;
     const ATLAS_SIDE: u32 = 64;
     const TEXEL_BYTES: usize = 4;
-    const RECORDS: usize = 3;
+    const RECORDS: usize = 5;
+    const RECORD_WORDS: usize = (SPRITE_STATS_RECORD_BYTES / 4) as usize;
+    /// Room for the levels of the test's sprites, which the levels buffer starts filled with: a texel not written
+    /// keeps it.
+    const LEVEL_TEXELS: usize = 1024;
+    const UNWRITTEN: u32 = u32::MAX;
     /// The f16 and unorm16 records' precision.
     const TOLERANCE: f32 = 1e-3;
     /// How far a GPU's sRGB decode may stray from the formula, a fraction of an 8-bit step (RADV reads 188 as 0.5039,
     /// the formula gives 0.5029, a sixth of the step there).
     const SRGB_DECODE_TOLERANCE: f32 = 2e-3;
+    /// A level texel's colour bytes, sRGB-encoded from a linear mean of decoded texels: within a step of the
+    /// formula's.
+    const LEVEL_BYTE_TOLERANCE: i32 = 1;
     const POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
     fn gpu() -> Option<crate::Gpu> {
@@ -134,12 +177,19 @@ mod tests {
         if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
     }
 
-    /// A sprite's record decoded: mean, coverage, box min, box max.
-    fn decode(record: [u32; 4]) -> ([f32; 3], f32, [f32; 2], [f32; 2]) {
+    fn linear_to_srgb_byte(value: f32) -> u8 {
+        let value = value.clamp(0.0, 1.0);
+        let encoded = if value <= 0.0031308 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 };
+        (encoded * 255.0).round() as u8
+    }
+
+    /// A sprite's record decoded: mean, coverage, box min, box max, levels start, width and height.
+    fn decode(record: &[u32]) -> ([f32; 3], f32, [f32; 2], [f32; 2], u32, [u32; 2]) {
         let half = |word: u32, shift: u32| f16_to_f32((word >> shift) as u16);
         let unorm = |word: u32, shift: u32| f32::from((word >> shift) as u16) / f32::from(u16::MAX);
         ([half(record[0], 0), half(record[0], 16), half(record[1], 0)], half(record[1], 16),
-            [unorm(record[2], 0), unorm(record[2], 16)], [unorm(record[3], 0), unorm(record[3], 16)])
+            [unorm(record[2], 0), unorm(record[2], 16)], [unorm(record[3], 0), unorm(record[3], 16)], record[4],
+            [record[5] & 0xffff, record[5] >> 16])
     }
 
     fn f16_to_f32(bits: u16) -> f32 {
@@ -155,30 +205,106 @@ mod tests {
         (actual - expected).abs() <= TOLERANCE * expected.abs().max(1.0)
     }
 
-    /// Three sprites on the second layer of an sRGB atlas: a few opaque texels and one below the cut, one without an
-    /// opaque texel, and one larger than a workgroup's lanes, all opaque.
+    /// The texels of a test atlas's second layer, RGBA8 sRGB, with what the test puts there.
+    struct Layer(Vec<u8>);
+
+    impl Layer {
+        fn put(&mut self, x: u32, y: u32, rgba: [u8; 4]) {
+            let at = ((ATLAS_SIDE * ATLAS_SIDE + y * ATLAS_SIDE + x) as usize) * TEXEL_BYTES;
+            self.0[at..at + TEXEL_BYTES].copy_from_slice(&rgba);
+        }
+
+        fn get(&self, x: u32, y: u32) -> [u8; 4] {
+            let at = ((ATLAS_SIDE * ATLAS_SIDE + y * ATLAS_SIDE + x) as usize) * TEXEL_BYTES;
+            self.0[at..at + TEXEL_BYTES].try_into().unwrap()
+        }
+
+        /// Texel `at` of level `level` of the sprite `rect` (x, y, width, height), as the shader documents it: the
+        /// mean of its block's opaque texels and the share of the block they cover in 255ths, rounded up, or `None`
+        /// without any.
+        fn level_texel(&self, [x, y, width, height]: [u32; 4], level: u32, at: [u32; 2]) -> Option<([f32; 3], u32)> {
+            let side = 1 << level;
+            let (mut sum, mut alpha, mut count, mut area) = ([0.0f32; 3], 0.0f32, 0u32, 0u32);
+            for dy in 0..side {
+                for dx in 0..side {
+                    let (tx, ty) = (at[0] * side + dx, at[1] * side + dy);
+                    if tx >= width || ty >= height {
+                        continue;
+                    }
+                    area += 1;
+                    let texel = self.get(x + tx, y + ty);
+                    let a = f32::from(texel[3]) / 255.0;
+                    if a >= OPAQUE {
+                        for channel in 0..3 {
+                            sum[channel] += srgb_to_linear(texel[channel]) * a;
+                        }
+                        alpha += a;
+                        count += 1;
+                    }
+                }
+            }
+            (count > 0).then(|| (sum.map(|channel| channel / alpha), (count * 255).div_ceil(area)))
+        }
+    }
+
+    /// The texels of the levels of the sprite `rect` starting at `start` in `levels`, checked against
+    /// `Layer::level_texel`.
+    fn check_levels(layer: &Layer, levels: &[u32], start: u32, rect: [u32; 4]) {
+        let [_, _, width, height] = rect;
+        let mut at_level = start as usize;
+        for level in SPRITE_FIRST_LEVEL..=SPRITE_LAST_LEVEL {
+            let (level_width, level_height) = (width.div_ceil(1 << level), height.div_ceil(1 << level));
+            for y in 0..level_height {
+                for x in 0..level_width {
+                    let texel = levels[at_level + (y * level_width + x) as usize];
+                    let bytes = texel.to_le_bytes();
+                    match layer.level_texel(rect, level, [x, y]) {
+                        None => assert_eq!(texel, 0, "level {level} texel {x},{y} of {rect:?} has no opaque texel"),
+                        Some((mean, coverage)) => {
+                            for channel in 0..3 {
+                                let expected = linear_to_srgb_byte(mean[channel]);
+                                assert!((i32::from(bytes[channel]) - i32::from(expected)).abs() <= LEVEL_BYTE_TOLERANCE,
+                                    "level {level} texel {x},{y} of {rect:?}: {bytes:?}, mean {expected} expected");
+                            }
+                            assert_eq!(u32::from(bytes[3]), coverage,
+                                "level {level} texel {x},{y} of {rect:?}: coverage {coverage}");
+                        }
+                    }
+                }
+            }
+            at_level += (level_width * level_height) as usize;
+        }
+    }
+
+    /// Sprites on the second layer of an sRGB atlas: a few opaque texels and one below the cut, one without an opaque
+    /// texel, one larger than a workgroup's lanes, all opaque, one of two colours across two tiles of the last level
+    /// with a hole, and the same rectangle as the first measured for another record, sharing its levels.
     #[test]
     fn measures_the_opaque_texels_of_each_sprite() {
         let Some(gpu) = gpu() else {
             println!("skipped: no GPU adapter");
             return;
         };
-        let mut texels = vec![0u8; (ATLAS_SIDE * ATLAS_SIDE * LAYERS) as usize * TEXEL_BYTES];
-        let mut put = |x: u32, y: u32, rgba: [u8; 4]| {
-            let at = ((ATLAS_SIDE * ATLAS_SIDE + y * ATLAS_SIDE + x) as usize) * TEXEL_BYTES;
-            texels[at..at + TEXEL_BYTES].copy_from_slice(&rgba);
-        };
+        let mut layer = Layer(vec![0u8; (ATLAS_SIDE * ATLAS_SIDE * LAYERS) as usize * TEXEL_BYTES]);
         // Sprite 0, 8 x 8 at (8, 4): red, half-opaque blue and green texels opaque, one texel under the cut.
-        put(8 + 2, 4 + 1, [255, 0, 0, 255]);
-        put(8 + 5, 4 + 1, [0, 0, 255, 128]);
-        put(8 + 2, 4 + 6, [0, 255, 0, 255]);
-        put(8 + 7, 4 + 7, [255, 255, 255, 100]);
+        layer.put(8 + 2, 4 + 1, [255, 0, 0, 255]);
+        layer.put(8 + 5, 4 + 1, [0, 0, 255, 128]);
+        layer.put(8 + 2, 4 + 6, [0, 255, 0, 255]);
+        layer.put(8 + 7, 4 + 7, [255, 255, 255, 100]);
         // Sprite 1, 4 x 4 at (0, 0): nothing opaque. Sprite 2, 40 x 30 at (20, 30): all grey.
-        put(1, 1, [255, 255, 255, 100]);
+        layer.put(1, 1, [255, 255, 255, 100]);
         const GREY: u8 = 188;
         for y in 30..60 {
             for x in 20..60 {
-                put(x, y, [GREY, GREY, GREY, 255]);
+                layer.put(x, y, [GREY, GREY, GREY, 255]);
+            }
+        }
+        // Sprite 3, 37 x 6 at (0, 16): orange left of x 21, teal from it, translucent texels on its second row, a
+        // hole at x 9..14.
+        for y in 0..6 {
+            for x in (0..37).filter(|x| !(9..14).contains(x)) {
+                let alpha = if y == 1 { 200 } else { 255 };
+                layer.put(x, 16 + y, if x < 21 { [230, 120, 20, alpha] } else { [20, 140, 150, alpha] });
             }
         }
         let texture = gpu.device.create_texture_with_data(&gpu.queue, &wgpu::TextureDescriptor {
@@ -187,35 +313,63 @@ mod tests {
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
-        }, wgpu::util::TextureDataOrder::LayerMajor, &texels);
+        }, wgpu::util::TextureDataOrder::LayerMajor, &layer.0);
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
         });
-        let rect = |x, y, width, height| SourceRect { layer: 1, x, y, width, height };
-        let jobs = [SpriteStatsJob::new(rect(8, 4, 8, 8), 2), SpriteStatsJob::new(rect(0, 0, 4, 4), 0),
-            SpriteStatsJob::new(rect(20, 30, 40, 30), 1)];
-        // The records start dirty, so the empty sprite's zeros are written.
+        let rect = |[x, y, width, height]: [u32; 4]| SourceRect { layer: 1, x, y, width, height };
+        let sprites = [[8, 4, 8, 8], [0, 0, 4, 4], [20, 30, 40, 30], [0, 16, 37, 6]];
+        // Each sprite's levels after the one before's, past a gap; the jobs' levels count from a base.
+        const LEVELS_GAP: u32 = 3;
+        const LEVELS_BASE: u32 = 5;
+        let mut starts = Vec::new();
+        let mut next = 0;
+        for [_, _, width, height] in sprites {
+            starts.push(next);
+            next += sprite_level_texels(width, height) + LEVELS_GAP;
+        }
+        let records_of = [2, 0, 1, 3];
+        let mut jobs: Vec<SpriteStatsJob> = sprites.iter().zip(&starts).zip(records_of)
+            .map(|((&sprite, &start), record)| SpriteStatsJob::new(rect(sprite), record, start)
+                .with_levels_base(LEVELS_BASE))
+            .collect();
+        // Record 4: sprite 0's rectangle again, pointing at its levels, which it does not write.
+        let shared_start = next;
+        jobs.push(SpriteStatsJob::new(rect(sprites[0]), 4, shared_start).sharing_levels()
+            .with_levels_base(LEVELS_BASE));
+        assert!(jobs.iter().all(|job| job.levels_end() as usize <= LEVEL_TEXELS));
+        // The records and levels start dirty, so the empty sprite's zeros are written.
         let records = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None, contents: &[0xff; RECORDS * SPRITE_STATS_RECORD_BYTES as usize],
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
-        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: records.size(), usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        let levels = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None, contents: bytemuck::cast_slice(&[UNWRITTEN; LEVEL_TEXELS]),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
+        let readback = |buffer: &wgpu::Buffer| gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: buffer.size(), usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let (records_readback, levels_readback) = (readback(&records), readback(&levels));
         let stats = SpriteStats::new(&gpu.device, OPAQUE);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        stats.record(&gpu.device, &mut encoder, &view, &jobs, &records);
-        encoder.copy_buffer_to_buffer(&records, 0, &readback, 0, records.size());
+        stats.record(&gpu.device, &mut encoder, &view, &jobs, &records, &levels);
+        encoder.copy_buffer_to_buffer(&records, 0, &records_readback, 0, records.size());
+        encoder.copy_buffer_to_buffer(&levels, 0, &levels_readback, 0, levels.size());
         gpu.queue.submit([encoder.finish()]);
-        readback.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        for buffer in [&records_readback, &levels_readback] {
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        }
         gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(POLL_TIMEOUT) }).unwrap();
-        let words: Vec<u32> = bytemuck::cast_slice(&readback.slice(..).get_mapped_range().unwrap()).to_vec();
-        let record = |index: usize| -> [u32; 4] { words[index * 4..index * 4 + 4].try_into().unwrap() };
+        let words: Vec<u32> = bytemuck::cast_slice(&records_readback.slice(..).get_mapped_range().unwrap()).to_vec();
+        let level_words: Vec<u32> =
+            bytemuck::cast_slice(&levels_readback.slice(..).get_mapped_range().unwrap()).to_vec();
+        let record = |index: usize| &words[index * RECORD_WORDS..(index + 1) * RECORD_WORDS];
 
-        assert_eq!(record(0), [0; 4], "a sprite without an opaque texel has no statistics");
+        assert_eq!(record(0), [0; RECORD_WORDS], "a sprite without an opaque texel has no statistics");
 
-        let (mean, coverage, box_min, box_max) = decode(record(2));
+        let (mean, coverage, box_min, box_max, levels_start, size) = decode(record(2));
         let blue_alpha = 128.0 / 255.0;
         let alpha_sum = 2.0 + blue_alpha;
         for (channel, expected) in [1.0 / alpha_sum, 1.0 / alpha_sum, blue_alpha / alpha_sum].into_iter().enumerate() {
@@ -226,11 +380,29 @@ mod tests {
         for (actual, expected) in box_min.into_iter().chain(box_max).zip([2.0, 1.0, 6.0, 7.0]) {
             assert!(close(actual, expected / 8.0), "box {box_min:?} {box_max:?}");
         }
+        assert_eq!((levels_start, size), (starts[0] + LEVELS_BASE, [8, 8]));
 
-        let (mean, coverage, box_min, box_max) = decode(record(1));
+        let (mean, coverage, box_min, box_max, levels_start, size) = decode(record(1));
         assert!(mean.iter().all(|&channel| (channel - srgb_to_linear(GREY)).abs() <= SRGB_DECODE_TOLERANCE),
             "mean {mean:?}, expected {}", srgb_to_linear(GREY));
         assert!(close(coverage, 1.0) && box_min == [0.0; 2] && box_max == [1.0; 2],
             "coverage {coverage}, box {box_min:?} {box_max:?}");
+        assert_eq!((levels_start, size), (starts[2] + LEVELS_BASE, [40, 30]));
+
+        let shared = decode(record(4));
+        assert_eq!(&record(4)[..4], &record(2)[..4], "the same rectangle has the same statistics");
+        assert_eq!((shared.4, shared.5), (shared_start + LEVELS_BASE, [8, 8]));
+
+        for (&sprite, &start) in sprites.iter().zip(&starts) {
+            check_levels(&layer, &level_words, start + LEVELS_BASE, sprite);
+        }
+        // The gaps and what the sharing job points at stay unwritten.
+        for (&[_, _, width, height], &start) in sprites.iter().zip(&starts) {
+            let end = (LEVELS_BASE + start + sprite_level_texels(width, height)) as usize;
+            assert!(level_words[end..end + LEVELS_GAP as usize].iter().all(|&texel| texel == UNWRITTEN));
+        }
+        let shared_levels = (LEVELS_BASE + shared_start) as usize;
+        assert!(level_words[shared_levels..shared_levels + sprite_level_texels(8, 8) as usize].iter()
+            .all(|&texel| texel == UNWRITTEN));
     }
 }
