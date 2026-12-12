@@ -1071,6 +1071,7 @@ pub fn sys_setup_art_page_atlas(
     let transparent_sprite_atlas_handle = sprite_atlas_handle.clone();
     let visual_grunge_texture = images.add(crate::util_lib::image::visual_grunge_image(128));
     let (client_grunge_image, _) = client_grunge_packages.image();
+    commands.insert_resource(super::client_grunge::ClientGrungeMean::of(&client_grunge_image));
     let client_grunge_texture = images.add(client_grunge_image);
 
     let opaque_material_handle = materials.add(ArtSpriteMaterial {
@@ -1819,12 +1820,14 @@ pub fn sys_update_art_materials(
     shared_land_material: Option<Res<terrain::draw_mesh::SharedLandMaterial>>,
     player_q: Query<&Transform, With<crate::world::player::Player>>,
     uniform_state: Res<crate::render::uniform_state::UniformState>,
+    client_grunge_mean: Option<Res<super::client_grunge::ClientGrungeMean>>,
     mut last_global_lighting: Local<f32>,
     mut last_uniform_snapshot: Local<Option<UniformSnapshot>>,
 ) {
     // The zoom and the client view scale are the scene frame buffer's (`terrain::mesh_material::SceneFrame`),
     // written in place as the camera moves: a zoom modifies none of these materials.
     let current_global_lighting = uniform_state.global_lighting;
+    let client_grunge_mean = client_grunge_mean.map_or_else(Default::default, |mean| *mean);
     let current_uniform_snapshot = uniform_state.snapshot();
 
     let lighting_meaningfully_changed =
@@ -1874,6 +1877,7 @@ pub fn sys_update_art_materials(
             update_art_material_uniforms(
                 &mut mat,
                 &uniform_state,
+                client_grunge_mean,
                 current_global_lighting,
                 camera_pos,
             );
@@ -1882,6 +1886,7 @@ pub fn sys_update_art_materials(
             update_art_material_uniforms(
                 &mut mat,
                 &uniform_state,
+                client_grunge_mean,
                 current_global_lighting,
                 camera_pos,
             );
@@ -1890,6 +1895,7 @@ pub fn sys_update_art_materials(
             update_art_material_uniforms(
                 &mut mat,
                 &uniform_state,
+                client_grunge_mean,
                 current_global_lighting,
                 camera_pos,
             );
@@ -1901,6 +1907,7 @@ pub fn sys_update_art_materials(
             update_art_material_uniforms_ground(
                 &mut mat,
                 &uniform_state,
+                client_grunge_mean,
                 current_global_lighting,
                 camera_pos,
             );
@@ -1909,6 +1916,7 @@ pub fn sys_update_art_materials(
             update_art_material_uniforms_ground(
                 &mut mat,
                 &uniform_state,
+                client_grunge_mean,
                 current_global_lighting,
                 camera_pos,
             );
@@ -1934,6 +1942,7 @@ fn art_uniforms_differ(a: &UniformSnapshot, b: &UniformSnapshot) -> bool {
 fn update_art_material_uniforms(
     mat: &mut ArtSpriteMaterial,
     uniform_state: &UniformState,
+    client_grunge_mean: super::client_grunge::ClientGrungeMean,
     global_lighting: f32,
     camera_pos: Vec3,
 ) {
@@ -1943,6 +1952,8 @@ fn update_art_material_uniforms(
         crate::render::view::camera::PlayerCamera::BASE_OFFSET_FROM_PLAYER.length();
     mat.extension.scene_uniform.light_direction = uniform_state.sun.light_direction();
     mat.extension.effects_uniform = uniform_state.effects;
+    // The grunge texture's mean comes with the texture, not with the presets: the art materials' alone.
+    mat.extension.effects_uniform.client_grunge_mean = client_grunge_mean.0;
     mat.extension.global_lighting_uniform = uniform_state.lighting;
     // Flat-quad CC water shades itself with a flat ambient+diffuse response (see art
     // main.wesl); surface the land diffuse strength through the shared uniform's spare
@@ -1953,6 +1964,7 @@ fn update_art_material_uniforms(
 fn update_art_material_uniforms_ground(
     mat: &mut ArtGroundMaterial,
     uniform_state: &UniformState,
+    client_grunge_mean: super::client_grunge::ClientGrungeMean,
     global_lighting: f32,
     camera_pos: Vec3,
 ) {
@@ -1962,6 +1974,8 @@ fn update_art_material_uniforms_ground(
         crate::render::view::camera::PlayerCamera::BASE_OFFSET_FROM_PLAYER.length();
     mat.extension.scene_uniform.light_direction = uniform_state.sun.light_direction();
     mat.extension.effects_uniform = uniform_state.effects;
+    // See update_art_material_uniforms: the grunge texture's mean.
+    mat.extension.effects_uniform.client_grunge_mean = client_grunge_mean.0;
     mat.extension.global_lighting_uniform = uniform_state.lighting;
     // See update_art_material_uniforms: keep the flat-quad water diffuse in sync.
     mat.extension.global_lighting_uniform._pad2_.x = uniform_state.land_lighting.diffuse_strength;

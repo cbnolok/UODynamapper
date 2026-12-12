@@ -463,7 +463,8 @@ pub struct LandEffectsUniform {
     /// World-tile wavelength for the broad KR color wash.
     pub kr_color_wash_scale: f32,
 
-    // --- Texture filter, land texture variation and client grunge (vec4 slot 9); local lights (slot 10) ---
+    // --- Texture filter, land texture variation and client grunge (vec4 slot 9); the grunge's mean, local lights
+    // (slot 10) ---
     /// `TEXTURE_FILTER_PIXEL_ART` or `TEXTURE_FILTER_CLIENT_BILINEAR`, for land and sprite textures.
     pub texture_filter: u32,
     /// 1 = break up the repetition of the listed KR and Enhanced terrain materials (land/sampling.wesl), 0 = their
@@ -475,6 +476,12 @@ pub struct LandEffectsUniform {
     pub enable_client_grunge: u32,
     /// The client grunge's strength, 0..1: 1 is the client's full multiply, 0 leaves the colour as it is.
     pub client_grunge_strength: f32,
+    /// The mean of the bound grunge texture, which the grunge fades to as the view zooms out (art/client_grunge.wesl).
+    /// It comes with the texture, not a slot value: the art materials take it from
+    /// [`ClientGrungeMean`](crate::render::statics::client_grunge::ClientGrungeMean) as they take these uniforms
+    /// (`update_art_material_uniforms`), and the presets and `UniformState` leave it 0.
+    #[serde(skip)]
+    pub client_grunge_mean: f32,
     /// What multiplies the land light decals and static local lights besides `light_decal_intensity`: the
     /// intensity of the source the local lights of KR-like, Enhanced and UOD-Painterly take
     /// (`ClientLocalLights::intensity`), the neutral 1 in Classic. A per-style setting, not a slot value: `UniformState` keeps it in

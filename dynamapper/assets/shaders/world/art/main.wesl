@@ -936,7 +936,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     // The KR client grunges a static's hued colour (client_grunge.wesl).
     if (effects.enable_client_grunge == 1u && client_grunges(inst.is_wet_flags)) {
         shaded = vec4<f32>(apply_client_grunge(shaded.rgb, in.client_grunge_uv, effects.client_grunge_strength,
-            client_grunge_texture, client_grunge_sampler), shaded.a);
+            effects.client_grunge_mean, scene_frame.render_zoom, client_grunge_texture, client_grunge_sampler),
+            shaded.a);
     }
     // The transparent pass blends straight RGB (src * a + dst * (1 - a)), fractional edges and explicitly translucent
     // art alike, as the Enhanced and KR clients blend their sprites (SRCALPHA / INVSRCALPHA). Until 2026-11-22 the

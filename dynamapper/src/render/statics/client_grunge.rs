@@ -10,6 +10,9 @@
 //! `tex_land_ec.uddp`. Without it the Enhanced Client's image of the
 //! same id in `tex_aux_ec.uddp` stands in (a different picture, mean 0.898 against KR's 0.840); without either, one
 //! warning, and a white texture that leaves the colour as it is.
+//!
+//! Farther out than the client's view the grunge fades to the bound texture's mean ([`ClientGrungeMean`]), made here
+//! once when the texture is built.
 
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::content::{TexAuxEcPackageRes, TexLandKrPackageRes};
@@ -26,6 +29,11 @@ pub(crate) const STATIC_FLAG_CLIENT_GRUNGE: u32 = 1 << 10;
 /// The texture with no grunge: one white texel, so the multiply leaves the colour as it is.
 const NO_GRUNGE_SIDE: u32 = 1;
 const NO_GRUNGE_TEXEL: [u8; 4] = [u8::MAX; 4];
+/// The mean of the texture with no grunge.
+const NO_GRUNGE_MEAN: f32 = 1.0;
+/// An Rgba8Unorm texel's bytes, of which the first three are the colour the shader multiplies by.
+const RGBA_BYTES: usize = 4;
+const RGB_CHANNELS: usize = 3;
 
 /// Where the grunge texture came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +44,37 @@ pub(crate) enum ClientGrungeSource {
     EcAux,
     /// Neither package carries it.
     None,
+}
+
+/// The mean of the bound grunge texture, which the grunge fades to as the view zooms out (art/client_grunge.wesl), so a
+/// grunged static keeps its mean brightness. It is the mean of the texture's colour as the shader samples it: the
+/// 8-bit values as they are (Rgba8Unorm, which the shader multiplies the colour's sRGB encoding by, so no decode), over
+/// the red, green and blue texels alike, one value for the three, the textures being close to grey. KR's texture
+/// gives 0.840, the Enhanced Client's 0.898, the white texture 1. The shaders read it as
+/// `LandEffectsUniform::client_grunge_mean`, which the art materials take from it (`update_art_material_uniforms`).
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct ClientGrungeMean(pub f32);
+
+impl Default for ClientGrungeMean {
+    /// The white texture's, until a texture is built.
+    fn default() -> Self {
+        Self(NO_GRUNGE_MEAN)
+    }
+}
+
+impl ClientGrungeMean {
+    /// The mean of `image`, a grunge texture as [`client_grunge_image`] builds it, its texels still on the CPU.
+    pub(crate) fn of(image: &Image) -> Self {
+        let Some(texels) = image.data.as_deref().filter(|texels| !texels.is_empty()) else {
+            return Self(NO_GRUNGE_MEAN);
+        };
+        let sum: u64 = texels.chunks_exact(RGBA_BYTES)
+            .flat_map(|texel| &texel[..RGB_CHANNELS])
+            .map(|&value| u64::from(value))
+            .sum();
+        let channels = (texels.len() / RGBA_BYTES * RGB_CHANNELS) as f64;
+        Self((sum as f64 / (channels * f64::from(u8::MAX))) as f32)
+    }
 }
 
 /// The packages the grunge texture can come from, in order.
@@ -122,5 +161,46 @@ mod tests {
         assert_eq!(image.width(), NO_GRUNGE_SIDE);
         assert_eq!(image.data.as_deref(), Some(NO_GRUNGE_TEXEL.as_slice()));
         assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(ClientGrungeMean::of(&image), ClientGrungeMean(NO_GRUNGE_MEAN));
+    }
+
+    /// The mean is of the red, green and blue bytes as the shader samples them, alpha left out.
+    #[test]
+    fn the_mean_is_of_the_colour_bytes_as_sampled() {
+        const WHITE_CLEAR: [u8; RGBA_BYTES] = [u8::MAX, u8::MAX, u8::MAX, 0];
+        const DARK_OPAQUE: [u8; RGBA_BYTES] = [0, 51, 102, u8::MAX];
+        // (3 × 255 + 0 + 51 + 102) / (6 × 255)
+        const MEAN: f32 = 0.6;
+        let image = client_grunge_texture(2, 1, [WHITE_CLEAR, DARK_OPAQUE].concat());
+        assert!((ClientGrungeMean::of(&image).0 - MEAN).abs() < f32::EPSILON);
+    }
+
+    /// The packages' grunge textures have the means the KR research measured (uokr_atmosphere.md, the grunge noise):
+    /// KR's 0.840 and the Enhanced Client's 0.898.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_grunge_textures_have_the_measured_means() {
+        use std::sync::Arc;
+        use udd_assets::{tex_aux_ec::TexAuxEcPackage, tex_land_ec::TexLandEcPackage, AtlasCacheOptions};
+        use udd_container::UddpReaderOptions;
+        const KR_MEAN: f32 = 0.840;
+        const EC_MEAN: f32 = 0.898;
+        // The research's three decimals.
+        const TOLERANCE: f32 = 0.0005;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let land = TexLandEcPackage::load(root.join("tex_land_ec.uddp")).unwrap();
+        let kr_land = land.kr_land(UddpReaderOptions::disabled(), AtlasCacheOptions::enabled()).unwrap()
+            .expect("the Kingdom Reborn land");
+        let aux = TexAuxEcPackageRes(Arc::new(TexAuxEcPackage::load(root.join("tex_aux_ec.uddp")).unwrap()));
+
+        let (kr, source) = client_grunge_image(Some(&TexLandKrPackageRes(Arc::new(kr_land))), Some(&aux));
+        assert_eq!(source, ClientGrungeSource::KrLand);
+        let kr_mean = ClientGrungeMean::of(&kr).0;
+        assert!((kr_mean - KR_MEAN).abs() < TOLERANCE, "KR's grunge mean {kr_mean}");
+        let (ec, source) = client_grunge_image(None, Some(&aux));
+        assert_eq!(source, ClientGrungeSource::EcAux);
+        let ec_mean = ClientGrungeMean::of(&ec).0;
+        assert!((ec_mean - EC_MEAN).abs() < TOLERANCE, "the Enhanced Client's grunge mean {ec_mean}");
     }
 }

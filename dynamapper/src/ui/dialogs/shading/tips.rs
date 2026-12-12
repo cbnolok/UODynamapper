@@ -82,7 +82,7 @@ pub(super) const CENTRE_LIGHTS_ON_ITEMS: &str =
 pub(super) const CLIENT_SHADOWS: &str =
     "The KR client's shadows of statics and items, leaning from their base (its Show Shadows option). KR-like only, where they replace Shadow Shape, Contact Shadows and Projected Shadows.";
 pub(super) const CLIENT_GRUNGE: &str =
-    "The KR client's grunge: darkens statics and items it marks with soft blotches of its grunge texture, repeating every 16 tiles, never on land or light glows. The same blotches fall on Classic Client and Enhanced Client art sources. Strength 1 is the client; on in KR-like, optional in every style. Needs the Kingdom Reborn land of tex_land_ec.uddp for KR's texture, else uses the Enhanced Client's, a different image.";
+    "The KR client's grunge: darkens statics and items it marks with soft blotches of its grunge texture, repeating every 16 tiles, never on land or light glows. Zoomed out past the client's view (zoom 1) the blotches fade to their average, gone by zoom 4, where they would swamp the shrunken art. The same blotches fall on Classic Client and Enhanced Client art sources. Strength 1 is the client; on in KR-like, optional in every style. Needs the Kingdom Reborn land of tex_land_ec.uddp for KR's texture, else uses the Enhanced Client's, a different image.";
 pub(super) const CLIENT_GRUNGE_STRENGTH: &str =
     "How much Client Grunge darkens: 1 is the KR client's full multiply, 0 leaves the colours as they are.";
 pub(super) const MOBILE_SHARPENING: &str =

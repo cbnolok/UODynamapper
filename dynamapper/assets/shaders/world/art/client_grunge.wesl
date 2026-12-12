@@ -27,6 +27,13 @@
 //
 // The frame is linear light, so the multiply runs on the colour's sRGB encoding; the texture is sampled raw
 // (Rgba8Unorm), its 8-bit values as the client sees them. Strength s blends the factor towards 1: mix(1, g, s).
+//
+// Farther out than the client's view the grunge fades to its texture's mean m: g' = mix(g, m, smoothstep(
+// CLIENT_GRUNGE_FADE_START_ZOOM, CLIENT_GRUNGE_FADE_END_ZOOM, render zoom)), then mix(1, g', s). The blotches keep their
+// contrast at every zoom while the straw and grain under them shrink on screen: from zoom 2 out they dominated a
+// thatched roof, and at zoom 4 they read as dark cloudy smudges. A grunged static keeps its mean brightness, the
+// texture's mean darkening it evenly. m is made once on the CPU when the texture is built (client_grunge.rs
+// ClientGrungeMean) and reaches the shaders as effects.client_grunge_mean.
 // ============================================================================
 
 import bevy_pbr::render::mesh_view_bindings::view;
@@ -49,6 +56,10 @@ const CLIENT_GRUNGE_CORNER_OFFSET: vec2<f32> = vec2<f32>(-0.5, 0.5);
 const CLIENT_GRUNGE_REPEAT: f32 = 16.0;
 const CLIENT_GRUNGE_TRANSFORM_CENTER: vec2<f32> = vec2<f32>(0.5, 0.5);
 const NO_GRUNGE: vec3<f32> = vec3<f32>(1.0);
+// The zooms (scene_frame.render_zoom, larger is farther out) over which the grunge fades to its texture's mean: none
+// at the first, the KR client's view, which its screenshots match; all of it from the last.
+const CLIENT_GRUNGE_FADE_START_ZOOM: f32 = 1.0;
+const CLIENT_GRUNGE_FADE_END_ZOOM: f32 = 4.0;
 
 // Whether an instance's is_wet_flags say the KR client grunges the static.
 fn client_grunges(is_wet_flags: u32) -> bool {
@@ -75,10 +86,17 @@ fn client_grunge_uv(anchor: vec3<f32>, from_anchor: vec3<f32>) -> vec2<f32> {
     return fract(base_repeats) + local / CLIENT_GRUNGE_REPEAT + CLIENT_GRUNGE_TRANSFORM_CENTER;
 }
 
-// The colour times the grunge at `uv`, on its 8-bit encoding; strength 0 leaves it as it is.
-fn apply_client_grunge(rgb: vec3<f32>, uv: vec2<f32>, strength: f32, grunge_texture: texture_2d<f32>,
-    grunge_sampler: sampler) -> vec3<f32> {
-    let grunge = textureSampleLevel(grunge_texture, grunge_sampler, uv, 0.0).rgb;
+// The colour times the grunge at `uv`, on its 8-bit encoding; strength 0 leaves it as it is. At `render_zoom` past
+// CLIENT_GRUNGE_FADE_START_ZOOM the grunge fades to `mean`, its texture's mean, all of it from
+// CLIENT_GRUNGE_FADE_END_ZOOM.
+fn apply_client_grunge(rgb: vec3<f32>, uv: vec2<f32>, strength: f32, mean: f32, render_zoom: f32,
+    grunge_texture: texture_2d<f32>, grunge_sampler: sampler) -> vec3<f32> {
+    let fade = smoothstep(CLIENT_GRUNGE_FADE_START_ZOOM, CLIENT_GRUNGE_FADE_END_ZOOM, render_zoom);
+    var grunge = vec3<f32>(mean);
+    if (fade < 1.0) {
+        // From the texel toward the mean, so the client's view (fade 0) keeps the texel to the bit.
+        grunge = mix(textureSampleLevel(grunge_texture, grunge_sampler, uv, 0.0).rgb, grunge, fade);
+    }
     let factor = mix(NO_GRUNGE, grunge, clamp(strength, 0.0, 1.0));
     return decode_srgb(encode_srgb(rgb) * factor);
 }

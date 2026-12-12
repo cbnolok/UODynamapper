@@ -412,6 +412,23 @@ y = 1756
 z = 15
 zoom = 2.0
 
+[[fixture]]
+name = "britain-barn-thatch-kr-grunge-zoom-4"
+guards = """The thatched barn at 1568,1740 (map 0, Felucca) at zoom 4 in KR-like: its roof (art 1447 to 1449, which the \
+KR client grunges) keeps the straw's even tone. The client grunge's blotches (texture 01000045, one repeat every 16 \
+tiles, fixed to the world) kept their contrast at every zoom while the straw under them shrank: from zoom 2 out \
+they dominated the roof, and at zoom 4 they read as dark cloudy smudges. The grunge now fades to its texture's mean \
+from zoom 1, the KR client's view, to flat at zoom 4 (art/client_grunge.wesl CLIENT_GRUNGE_FADE_START_ZOOM, \
+CLIENT_GRUNGE_FADE_END_ZOOM, 2026-12-12)."""
+tier = "quick"
+tags = ["roofs", "grunge", "zoom", "britain"]
+styles = ["kr"]
+map = 0
+x = 1568
+y = 1740
+z = 0
+zoom = 4.0
+
 # ---------------------------------------------------------------------------------------------------------------
 # Minoc
 # ---------------------------------------------------------------------------------------------------------------
