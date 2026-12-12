@@ -10,9 +10,18 @@
 //!   floor static top that is not buried) is at most `WALK_STEP_Z` from the cell's floor: a cave mouth.
 //!
 //! Basements stay hidden: their floors are reached by stairs, whose steps are more than a walking step apart, and a
-//! sealed buried floor has no mouth at all. On map 0 the rule shows 12781 cells, among them the Minoc mine (470) and the
+//! sealed buried floor has no mouth at all. On map 0 the rule shows 12930 cells, among them the Minoc mine (470) and the
 //! caves north of Britain (899), and keeps the Britain basements and the Buccaneer's Den tunnels hidden: the tunnels reach the open
 //! only through house basements by stairs.
+//!
+//! The caves are found from the view outward (`CaveFinder`, a job on the background pool when the view changes): the
+//! candidates in the package chunks under the land in view are flooded, each component until it closes, reading the
+//! package chunks it reaches, and the rule decides it; every component met is kept, the hidden ones too, so none is
+//! flooded twice, and the shown ones merged are the caves drawn (`CaveMap::merged`). The land chunks and the package
+//! chunks share their 32-cell grid, so the package chunks of the cells the land in view reads reach 24 cells past
+//! them: every component with a cell in view or next to one has a candidate there, and the caves drawn in view are
+//! those of the whole map. A component none of whose package chunks has been in view for `IDLE_WORLD_DATA_TIMEOUT` is
+//! dropped, as the rest of the world data, and found again on return.
 //!
 //! Drawn over the map: the land of a shown cell is lowered to the cave floor (`CaveMap::floor_z`), so the land over
 //! the cave opens into a pit whose sides are the land around it, its statics at or above the cave ceiling (floor +
@@ -59,15 +68,16 @@ use crate::render::terrain::{LCMesh, MAP_STORAGE_BLOCK_TILE_DIM};
 use crate::world::player::Player;
 use crate::world::z_view::{CLIENT_BAND_HEIGHT, NO_Z_VIEW_LIMIT};
 use crate::world::z_view::{PLAYER_CEILING_MIN_RISE, PLAYER_VIEW_HEADROOM};
-use crate::render::scene::SceneStateData;
+use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::world::statics::{read_package_chunk_statics, StaticsStoreRes};
+use crate::world::{IDLE_WORLD_DATA_CHECK_INTERVAL, IDLE_WORLD_DATA_TIMEOUT};
 use crate::content::{MapPlanesRes, TileMetaPackageRes};
 use bevy::prelude::*;
 use color_eyre::eyre;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use udd_assets::tilemeta::TileMetaPackage;
 use udd_container::UddpReader;
 use uocf::enhanced::tileart::TaeFlag;
@@ -204,17 +214,16 @@ pub trait CaveCells {
     fn surface_tops(&self, x: i32, y: i32) -> &[i32];
 }
 
-/// The candidates of the cells `x0..x1` by `y0..y1` (`cave_floor`), by cell.
-pub fn cave_candidates(cells: &impl CaveCells, x0: i32, y0: i32, x1: i32, y1: i32) -> HashMap<(i32, i32), i32> {
-    let mut candidates = HashMap::new();
-    for y in y0..y1 {
-        for x in x0..x1 {
-            if let Some(floor) = cells.land_z(x, y).and_then(|land_z| cave_floor(land_z, cells.surface_tops(x, y))) {
-                candidates.insert((x, y), floor);
-            }
-        }
-    }
-    candidates
+/// Cells read on demand, a package chunk at a time (`PackageCells`): a flood reads the cells around a cell before it
+/// looks at them.
+trait CaveCellReader: CaveCells {
+    /// Reads the cell (`x`, `y`) and its eight neighbours, unless read.
+    fn read_around(&mut self, x: i32, y: i32) -> eyre::Result<()>;
+}
+
+/// The floor of the cell (`x`, `y`) when it is a candidate (`cave_floor`).
+fn candidate_floor(cells: &impl CaveCells, x: i32, y: i32) -> Option<i32> {
+    cells.land_z(x, y).and_then(|land_z| cave_floor(land_z, cells.surface_tops(x, y)))
 }
 
 /// Whether a walker on a floor at `floor` steps onto the cell (`x`, `y`), not a candidate: its land, or a Surface top
@@ -228,40 +237,39 @@ fn walk_reaches(cells: &impl CaveCells, x: i32, y: i32, floor: i32) -> bool {
             .any(|&top| land_z - top < CAVE_MIN_BURY_DEPTH && (top - floor).abs() <= WALK_STEP_Z)
 }
 
-/// The candidates that show: each component (eight neighbours, floors at most `WALK_STEP_Z` apart) with a mouth.
-/// `cells` must hold every candidate's neighbours.
-pub fn shown_cave_floors(cells: &impl CaveCells, candidates: &HashMap<(i32, i32), i32>) -> HashMap<(i32, i32), i32> {
-    let mut shown = HashMap::new();
-    let mut visited = HashSet::with_capacity(candidates.len());
-    let mut component = Vec::new();
-    let mut stack = Vec::new();
-    for (&start, _) in candidates {
-        if !visited.insert(start) {
-            continue;
-        }
-        component.clear();
-        stack.push(start);
-        let mut has_mouth = false;
-        while let Some(cell) = stack.pop() {
-            component.push(cell);
-            let floor = candidates[&cell];
-            for (dx, dy) in NEIGHBOURS {
-                let next = (cell.0 + dx, cell.1 + dy);
-                match candidates.get(&next) {
-                    Some(&next_floor) => {
-                        if (next_floor - floor).abs() <= WALK_STEP_Z && visited.insert(next) {
-                            stack.push(next);
-                        }
+/// A component of candidates (`flood_cave_component`).
+struct CaveComponent {
+    /// Its cells, with their floors.
+    floors: HashMap<(i32, i32), i32>,
+    /// Whether it shows: one of its cells has a neighbour, not a candidate, a walking step from its floor (a mouth).
+    has_mouth: bool,
+}
+
+/// The component of the candidate `start`, its floor at `floor`: the candidates reached through the eight neighbours,
+/// floors at most `WALK_STEP_Z` apart, the cells around each read before the flood looks at them, so `cells` then
+/// holds every cell of the component and their neighbours.
+fn flood_cave_component(cells: &mut impl CaveCellReader, start: (i32, i32), floor: i32)
+    -> eyre::Result<CaveComponent> {
+    let mut floors = HashMap::from([(start, floor)]);
+    let mut stack = vec![start];
+    let mut has_mouth = false;
+    while let Some(cell) = stack.pop() {
+        cells.read_around(cell.0, cell.1)?;
+        let floor = floors[&cell];
+        for (dx, dy) in NEIGHBOURS {
+            let next = (cell.0 + dx, cell.1 + dy);
+            match candidate_floor(cells, next.0, next.1) {
+                Some(next_floor) => {
+                    if (next_floor - floor).abs() <= WALK_STEP_Z && !floors.contains_key(&next) {
+                        floors.insert(next, next_floor);
+                        stack.push(next);
                     }
-                    None => has_mouth = has_mouth || walk_reaches(cells, next.0, next.1, floor),
                 }
+                None => has_mouth = has_mouth || walk_reaches(cells, next.0, next.1, floor),
             }
         }
-        if has_mouth {
-            shown.extend(component.iter().map(|cell| (*cell, candidates[cell])));
-        }
     }
-    shown
+    Ok(CaveComponent { floors, has_mouth })
 }
 
 /// What a shown cave, or the player's (`PlayerCave::static_view`), does to a static.
@@ -276,7 +284,7 @@ pub enum CaveStatic {
 }
 
 /// The shown caves of one block.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 struct CaveBlock {
     /// The shown cells.
     inside: u64,
@@ -288,14 +296,15 @@ struct CaveBlock {
 }
 
 /// The shown caves of a map.
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq)]
 pub struct CaveMap {
     blocks: HashMap<(u32, u32), CaveBlock>,
     inside_cells: usize,
 }
 
 impl CaveMap {
-    /// The map of the shown floors `shown` (`shown_cave_floors`); `cells` must hold their neighbours.
+    /// The map of the shown floors `shown`, components with a mouth (`flood_cave_component`); `cells` must hold their
+    /// neighbours.
     pub fn new(shown: &HashMap<(i32, i32), i32>, cells: &impl CaveCells) -> Self {
         let mut map = Self { blocks: HashMap::new(), inside_cells: shown.len() };
         for (&(x, y), &floor) in shown {
@@ -308,6 +317,27 @@ impl CaveMap {
                 }
                 if let Some(land_z) = cells.land_z(next_x, next_y) {
                     map.mark(next_x, next_y, false, ceiling.min(land_z - CAVE_MIN_BURY_DEPTH + 1));
+                }
+            }
+        }
+        map
+    }
+
+    /// The map of the components of `parts`, each the map of one component (`new`): the map of all their floors, as
+    /// a cell inside one is inside whatever the rings, and a cell on rings only takes the highest of their limits.
+    fn merged<'a>(parts: impl IntoIterator<Item = &'a CaveMap>) -> Self {
+        let mut map = Self::default();
+        for part in parts {
+            map.inside_cells += part.inside_cells;
+            for (&(block_x, block_y), block) in &part.blocks {
+                for index in 0..BLOCK_CELLS {
+                    let bit = 1u64 << index;
+                    if (block.inside | block.ring) & bit == 0 {
+                        continue;
+                    }
+                    let x = block_x * MAP_STORAGE_BLOCK_TILE_DIM + index as u32 % MAP_STORAGE_BLOCK_TILE_DIM;
+                    let y = block_y * MAP_STORAGE_BLOCK_TILE_DIM + index as u32 / MAP_STORAGE_BLOCK_TILE_DIM;
+                    map.mark(x as i32, y as i32, block.inside & bit != 0, i32::from(block.below_z[index]));
                 }
             }
         }
@@ -683,6 +713,17 @@ impl ChunkCells {
     fn tops(&self, cell: usize) -> &[i32] {
         &self.tops[self.starts[cell] as usize..self.starts[cell + 1] as usize]
     }
+
+    /// The candidates of the chunk (`cave_floor`) with their floors, its first cell at `origin` on a map `width` by
+    /// `height` cells.
+    fn candidates(&self, origin: (i32, i32), width: i32, height: i32) -> impl Iterator<Item = ((i32, i32), i32)> + '_ {
+        let dim = PACKAGE_CHUNK_CELL_DIM as usize;
+        (0..CHUNK_CELLS).filter_map(move |cell| {
+            let (x, y) = (origin.0 + (cell % dim) as i32, origin.1 + (cell / dim) as i32);
+            let floor = cave_floor(i32::from(self.land_z[cell]), self.tops(cell))?;
+            (x < width && y < height).then_some(((x, y), floor))
+        })
+    }
 }
 
 /// The package chunks of a map read so far, as `CaveCells`.
@@ -696,6 +737,13 @@ impl MapChunks {
     /// The chunk of the cell (`x`, `y`) and the cell's index in it; `None` off the map.
     fn locate(&self, x: i32, y: i32) -> Option<(u32, usize)> {
         package_chunk_cell(self.width as u32, self.height as u32, x, y)
+    }
+
+    /// The first cell of the chunk `chunk`.
+    fn chunk_origin(&self, chunk: u32) -> (i32, i32) {
+        let dim = PACKAGE_CHUNK_CELL_DIM;
+        let height_chunks = (self.height as u32).div_ceil(dim);
+        (((chunk / height_chunks) * dim) as i32, ((chunk % height_chunks) * dim) as i32)
     }
 }
 
@@ -773,101 +821,313 @@ impl PlayerCaveFinder {
     }
 }
 
-/// What `find_map_caves` reads.
-struct CaveScanInput {
-    map_id: u32,
-    width: u32,
-    height: u32,
+/// What a map's caves are read from: its map and statics packages, and the floor tops of the item graphics.
+struct CavePackages {
     map: Arc<UddpReader>,
     statics: Arc<UddpReader>,
-    tilemeta: Arc<TileMetaPackage>,
+    surfaces: ItemSurfaces,
 }
 
-/// The shown caves of a whole map: every package chunk is read in parallel for candidates, then the chunks holding
-/// them and their neighbours are kept for the flood.
-fn find_map_caves(input: &CaveScanInput) -> eyre::Result<CaveMap> {
-    let surfaces = ItemSurfaces::new(&input.tilemeta);
-    let chunk_rows = input.width.div_ceil(PACKAGE_CHUNK_CELL_DIM);
-    let chunk_columns = input.height.div_ceil(PACKAGE_CHUNK_CELL_DIM);
-    let chunk_count = chunk_rows * chunk_columns;
-    let mut chunks = MapChunks {
-        width: input.width as i32,
-        height: input.height as i32,
-        chunks: HashMap::new(),
-    };
-    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get()) as u32;
-    let per_thread = chunk_count.div_ceil(threads);
-    let parts = std::thread::scope(|scope| {
-        let workers = (0..threads).map(|thread| {
-            let (surfaces, input) = (&surfaces, input);
-            scope.spawn(move || -> eyre::Result<Vec<(u32, ChunkCells)>> {
-                let mut kept = Vec::new();
-                for chunk in thread * per_thread..((thread + 1) * per_thread).min(chunk_count) {
-                    let cells = ChunkCells::read(&input.map, &input.statics, surfaces, chunk)?;
-                    let has_candidate = (0..CHUNK_CELLS)
-                        .any(|cell| cave_floor(i32::from(cells.land_z[cell]), cells.tops(cell)).is_some());
-                    if has_candidate {
-                        kept.push((chunk, cells));
+impl CavePackages {
+    fn read(&self, chunk: u32) -> eyre::Result<ChunkCells> {
+        ChunkCells::read(&self.map, &self.statics, &self.surfaces, chunk)
+    }
+}
+
+/// The package chunks a cave job read (`CaveFinder::update`), as cells read on demand.
+struct PackageCells<'a> {
+    packages: &'a CavePackages,
+    chunks: MapChunks,
+    /// How many chunks it read.
+    read: usize,
+}
+
+impl CaveCells for PackageCells<'_> {
+    fn land_z(&self, x: i32, y: i32) -> Option<i32> {
+        self.chunks.land_z(x, y)
+    }
+
+    fn surface_tops(&self, x: i32, y: i32) -> &[i32] {
+        self.chunks.surface_tops(x, y)
+    }
+}
+
+impl CaveCellReader for PackageCells<'_> {
+    fn read_around(&mut self, x: i32, y: i32) -> eyre::Result<()> {
+        for (dx, dy) in std::iter::once((0, 0)).chain(NEIGHBOURS) {
+            let Some((chunk, _)) = self.chunks.locate(x + dx, y + dy) else {
+                continue;
+            };
+            if !self.chunks.chunks.contains_key(&chunk) {
+                self.chunks.chunks.insert(chunk, self.packages.read(chunk)?);
+                self.read += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A component found (`CaveFinder`).
+struct FoundCave {
+    /// Its cells.
+    cells: Box<[(i32, i32)]>,
+    /// The package chunks of its cells and of their neighbours: those its flood read, and those that keep it while one
+    /// is in view.
+    chunks: Box<[u32]>,
+    /// Its caves when it shows (`CaveMap::new`): its cells and the ring around them.
+    shown: Option<CaveMap>,
+    /// When one of its `chunks` was last in view.
+    last_seen: Instant,
+}
+
+/// What a cave job did (`CaveFinder::update`).
+#[derive(Clone, Copy, Debug, Default)]
+struct CaveUpdate {
+    /// The package chunks it read.
+    chunks_read: usize,
+    /// The components it found, and how many of them show.
+    found: usize,
+    found_shown: usize,
+    /// The components it dropped, out of view for `IDLE_WORLD_DATA_TIMEOUT`, and how many of them showed.
+    dropped: usize,
+    dropped_shown: usize,
+    /// How long it took.
+    elapsed: Duration,
+}
+
+/// The caves of a map found from the view outward (module docs): every component met in view, shown or hidden, with
+/// what it read, so none is flooded twice while kept.
+struct CaveFinder {
+    map_id: u32,
+    width: i32,
+    height: i32,
+    packages: CavePackages,
+    /// The components found, by id.
+    caves: HashMap<u32, FoundCave>,
+    next_id: u32,
+    /// The component of each cell of `caves`.
+    owners: HashMap<(i32, i32), u32>,
+    /// The package chunks whose candidates all lie in `caves`, each with when it was last in view.
+    resolved: HashMap<u32, Instant>,
+    /// The shown caves of `caves`: the caves drawn over the map.
+    drawn: Arc<CaveMap>,
+}
+
+impl CaveFinder {
+    fn new(map_id: u32, width: u32, height: u32, map: Arc<UddpReader>, statics: Arc<UddpReader>,
+        tilemeta: &TileMetaPackage) -> Self {
+        Self {
+            map_id,
+            width: width as i32,
+            height: height as i32,
+            packages: CavePackages { map, statics, surfaces: ItemSurfaces::new(tilemeta) },
+            caves: HashMap::new(),
+            next_id: 0,
+            owners: HashMap::new(),
+            resolved: HashMap::new(),
+            drawn: Arc::new(CaveMap::default()),
+        }
+    }
+
+    /// The package chunks of the cells the land in view `targets` reads on the finder's map
+    /// (`VisibleLandChunkTargets::read_blocks`): those are the cells the caves are drawn on, and every component with a
+    /// cell next to one has a candidate in them.
+    fn view_chunks(&self, targets: &VisibleLandChunkTargets) -> HashSet<u32> {
+        let (block, dim) = (MAP_STORAGE_BLOCK_TILE_DIM as i32, PACKAGE_CHUNK_CELL_DIM as i32);
+        let cells = |blocks: &std::ops::RangeInclusive<i32>, size: i32|
+            (blocks.start() * block).max(0)..=((blocks.end() + 1) * block - 1).min(size - 1);
+        let mut chunks = HashSet::new();
+        for (blocks_x, blocks_y) in targets.read_blocks(self.map_id) {
+            let (xs, ys) = (cells(&blocks_x, self.width), cells(&blocks_y, self.height));
+            for column in xs.start() / dim..=xs.end() / dim {
+                for row in ys.start() / dim..=ys.end() / dim {
+                    if let Some((chunk, _)) = package_chunk_cell(self.width as u32, self.height as u32, column * dim,
+                        row * dim) {
+                        chunks.insert(chunk);
                     }
                 }
-                Ok(kept)
-            })
-        }).collect::<Vec<_>>();
-        workers.into_iter().map(|worker| worker.join().expect("cave scan thread")).collect::<Vec<_>>()
-    });
-    for part in parts {
-        chunks.chunks.extend(part?);
-    }
-
-    let mut candidates = HashMap::new();
-    for (&chunk, cells) in &chunks.chunks {
-        let (origin_x, origin_y) = ((chunk / chunk_columns) * PACKAGE_CHUNK_CELL_DIM, (chunk % chunk_columns) * PACKAGE_CHUNK_CELL_DIM);
-        for cell in 0..CHUNK_CELLS {
-            if let Some(floor) = cave_floor(i32::from(cells.land_z[cell]), cells.tops(cell)) {
-                let x = (origin_x + cell as u32 % PACKAGE_CHUNK_CELL_DIM) as i32;
-                let y = (origin_y + cell as u32 / PACKAGE_CHUNK_CELL_DIM) as i32;
-                if x < chunks.width && y < chunks.height {
-                    candidates.insert((x, y), floor);
-                }
             }
         }
-    }
-    // The flood and the ring read the candidates' neighbours, which may lie in the chunks around.
-    let mut missing = Vec::new();
-    for &(x, y) in candidates.keys() {
-        for (dx, dy) in NEIGHBOURS {
-            if let Some((chunk, _)) = chunks.locate(x + dx, y + dy) {
-                if !chunks.chunks.contains_key(&chunk) && !missing.contains(&chunk) {
-                    missing.push(chunk);
-                }
-            }
-        }
-    }
-    for chunk in missing {
-        chunks.chunks.insert(chunk, ChunkCells::read(&input.map, &input.statics, &surfaces, chunk)?);
+        chunks
     }
 
-    let shown = shown_cave_floors(&chunks, &candidates);
-    Ok(CaveMap::new(&shown, &chunks))
+    /// Looks from the view `targets` at `now`: keeps the components and chunks in view, drops those out of it for
+    /// `IDLE_WORLD_DATA_TIMEOUT`, then reads the chunks in view not read yet, in parallel, and floods the component of
+    /// each candidate there not found yet, reading the chunks it reaches. `drawn` follows the shown components.
+    fn update(&mut self, targets: &VisibleLandChunkTargets, now: Instant) -> eyre::Result<CaveUpdate> {
+        let started = Instant::now();
+        let view = self.view_chunks(targets);
+        let mut update = CaveUpdate::default();
+        for chunk in &view {
+            if let Some(seen) = self.resolved.get_mut(chunk) {
+                *seen = now;
+            }
+        }
+        for cave in self.caves.values_mut() {
+            if cave.chunks.iter().any(|chunk| view.contains(chunk)) {
+                cave.last_seen = now;
+            }
+        }
+        let idle = |seen: Instant| now.saturating_duration_since(seen) >= IDLE_WORLD_DATA_TIMEOUT;
+        let dropped = self.caves.iter().filter(|(_, cave)| idle(cave.last_seen)).map(|(&id, _)| id).collect::<Vec<_>>();
+        for id in dropped {
+            let cave = self.caves.remove(&id).expect("a cave found");
+            for cell in &cave.cells {
+                self.owners.remove(cell);
+            }
+            // Its chunks are read again when back in view.
+            for chunk in &cave.chunks {
+                self.resolved.remove(chunk);
+            }
+            update.dropped += 1;
+            update.dropped_shown += usize::from(cave.shown.is_some());
+        }
+        self.resolved.retain(|_, seen| !idle(*seen));
+
+        let unread = view.into_iter().filter(|chunk| !self.resolved.contains_key(chunk)).collect::<Vec<_>>();
+        // The chunks in view not read yet, read in parallel: the floods start from their candidates not found yet.
+        let reads = unread.iter().map(|_| OnceLock::new()).collect::<Vec<OnceLock<eyre::Result<ChunkCells>>>>();
+        let packages = &self.packages;
+        background_pool().for_each_index(unread.len(), &|index| {
+            let _ = reads[index].set(packages.read(unread[index]));
+        });
+        let mut cells = PackageCells {
+            packages,
+            chunks: MapChunks { width: self.width, height: self.height, chunks: HashMap::new() },
+            read: unread.len(),
+        };
+        let mut starts = Vec::new();
+        for (&chunk, read) in unread.iter().zip(reads) {
+            let read = read.into_inner().expect("a chunk read")?;
+            let origin = cells.chunks.chunk_origin(chunk);
+            starts.extend(read.candidates(origin, self.width, self.height).filter(|(cell, _)| !self.owners.contains_key(cell)));
+            cells.chunks.chunks.insert(chunk, read);
+        }
+        for (start, floor) in starts {
+            // Found by the flood of an earlier start.
+            if self.owners.contains_key(&start) {
+                continue;
+            }
+            let component = flood_cave_component(&mut cells, start, floor)?;
+            let mut chunks = HashSet::new();
+            for &(x, y) in component.floors.keys() {
+                for (dx, dy) in std::iter::once((0, 0)).chain(NEIGHBOURS) {
+                    chunks.extend(cells.chunks.locate(x + dx, y + dy).map(|(chunk, _)| chunk));
+                }
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            self.owners.extend(component.floors.keys().map(|&cell| (cell, id)));
+            let shown = component.has_mouth.then(|| CaveMap::new(&component.floors, &cells));
+            update.found += 1;
+            update.found_shown += usize::from(shown.is_some());
+            self.caves.insert(id, FoundCave {
+                cells: component.floors.into_keys().collect(),
+                chunks: chunks.into_iter().collect(),
+                shown,
+                last_seen: now,
+            });
+        }
+        // The chunks in view now hold no candidate not found, nor do those the floods read whose candidates they all
+        // found: none of them is read again while kept.
+        for chunk in unread {
+            self.resolved.insert(chunk, now);
+        }
+        for (&chunk, read) in &cells.chunks.chunks {
+            let origin = cells.chunks.chunk_origin(chunk);
+            if !self.resolved.contains_key(&chunk)
+                && read.candidates(origin, self.width, self.height).all(|(cell, _)| self.owners.contains_key(&cell)) {
+                self.resolved.insert(chunk, now);
+            }
+        }
+        update.chunks_read = cells.read;
+        update.elapsed = started.elapsed();
+        if update.found_shown + update.dropped_shown > 0 {
+            self.drawn = Arc::new(CaveMap::merged(self.caves.values().filter_map(|cave| cave.shown.as_ref())));
+        }
+        Ok(update)
+    }
 }
+
+/// The caves found on a map (`CavesRes::maps`).
+struct MapCaves {
+    /// Its finder; `None` while a job has it (`CavesRes::finding`), and after a job failed: the map's caves are not
+    /// drawn then.
+    finder: Option<CaveFinder>,
+    /// Its finder's caves as of its last job (`CaveFinder::drawn`), `None` while none shows.
+    drawn: Option<Arc<CaveMap>>,
+    /// The view its finder last looked from, and when.
+    view: VisibleLandChunkTargets,
+    looked_at: Instant,
+    /// When it was last the map drawn with its caves found.
+    shown_at: Instant,
+}
+
+/// Whether `a` and `b` are the same caves, or both none.
+fn same_caves(a: &Option<Arc<CaveMap>>, b: &Option<Arc<CaveMap>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// A cave job's finder handed back with what it did (`CaveFinder::update`).
+type CaveJob = (CaveFinder, eyre::Result<CaveUpdate>);
 
 /// The shown caves while `world_rendering.caves` draws them over the map, and the player's cave.
 #[derive(Resource, Default)]
 pub struct CavesRes {
-    /// The caves of the current map drawn now; `None` while hidden, while they are found, or while the player is in a
-    /// cave (`player`).
+    /// The caves of the current map drawn now; `None` while hidden, before its first are found, or while the player
+    /// is in a cave (`player`).
     active: Option<Arc<CaveMap>>,
     /// The player's cave, with "Show Only the Player's Floor" on and the player in one.
     player: Option<Arc<PlayerCave>>,
     /// Counts the changes of `active` and `player`, so the caches built from them are rebuilt.
     revision: u64,
-    /// The caves found so far, by map.
-    found: HashMap<u32, Arc<CaveMap>>,
-    /// The map whose caves a background job is finding, and the job.
-    finding: Option<(u32, Task<eyre::Result<CaveMap>>)>,
+    /// The caves found so far, by map: those of a map not drawn with its caves for `IDLE_WORLD_DATA_TIMEOUT` go.
+    maps: HashMap<u32, MapCaves>,
+    /// The map whose finder a background job has, and the job.
+    finding: Option<(u32, Task<CaveJob>)>,
 }
 
 impl CavesRes {
+    /// Takes the finder back from a cave job on the map `map_id` that ended with `outcome`. A job that only dropped
+    /// shown caves replaces the active ones without a change of `revision`: what it dropped had been out of view for
+    /// `IDLE_WORLD_DATA_TIMEOUT`, so the caches built from the caves before hold the same in view, and a cave found
+    /// again on return changes `revision`.
+    fn take_job(&mut self, map_id: u32, outcome: TaskPoll<CaveJob>) {
+        let Some(map) = self.maps.get_mut(&map_id) else {
+            return;
+        };
+        let error = match outcome {
+            TaskPoll::Ready((finder, Ok(update))) => {
+                if update.found_shown + update.dropped_shown > 0 {
+                    let drawn = Some(finder.drawn.clone()).filter(|drawn| drawn.inside_cells() > 0);
+                    if update.found_shown == 0 && self.active.is_some() && same_caves(&self.active, &map.drawn) {
+                        self.active = drawn.clone();
+                    }
+                    map.drawn = drawn;
+                }
+                if update.found + update.dropped > 0 {
+                    console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
+                        "Caves of map {map_id}: found {} ({} shown) reading {} package chunks, dropped {} ({} shown) \
+                        out of view, in {} µs ({} µs since asked); {} cells drawn over the map.", update.found,
+                        update.found_shown, update.chunks_read, update.dropped, update.dropped_shown,
+                        update.elapsed.as_micros(), map.looked_at.elapsed().as_micros(),
+                        map.drawn.as_ref().map_or(0, |drawn| drawn.inside_cells())));
+                }
+                map.finder = Some(finder);
+                return;
+            }
+            TaskPoll::Ready((_, Err(error))) => format!("{error:#}"),
+            TaskPoll::Pending | TaskPoll::Failed => "the cave job panicked".to_owned(),
+        };
+        console_logger::one(LogSev::Warn, LogAbout::RenderWorldLand,
+            &format!("Caves of map {map_id} are not drawn over the map: {error}"));
+        map.drawn = None;
+    }
+
     pub fn active(&self) -> Option<&CaveMap> {
         self.active.as_deref()
     }
@@ -1002,12 +1262,15 @@ pub fn sys_update_player_cave(
     caves.revision += 1;
 }
 
-/// Finds the caves of the current map in the background when the setting draws them, and switches the drawn caves:
-/// the land chunks are packed again to lower their land (`CaveMap::floor_z`), and the statics and lights follow `revision`.
+/// Finds the caves of the current map from the view in the background when the setting draws them (module docs), and
+/// switches the drawn caves: the land chunks are packed again to lower their land (`CaveMap::floor_z`), and the
+/// statics and lights follow `revision`. A job looks again when the view changes, and every
+/// `IDLE_WORLD_DATA_CHECK_INTERVAL` for the components out of view to drop.
 pub fn sys_update_caves(
     mut commands: Commands,
     settings: Res<Settings>,
     scene_state: Res<SceneStateData>,
+    visible_land: Res<VisibleLandChunkTargets>,
     map_planes: Option<Res<MapPlanesRes>>,
     statics_res: Res<StaticsStoreRes>,
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
@@ -1016,62 +1279,59 @@ pub fn sys_update_caves(
 ) {
     let caves = caves.bypass_change_detection();
     if caves.finding.as_ref().is_some_and(|(_, task)| task.is_finished()) {
-        let (map_id, mut task) = caves.finding.take().expect("a finished cave scan");
-        let result = match task.poll() {
-            TaskPoll::Ready(result) => result,
-            TaskPoll::Pending | TaskPoll::Failed => Err(eyre::eyre!("the cave scan panicked")),
-        };
-        let found = result.unwrap_or_else(|error| {
-            console_logger::one(LogSev::Warn, LogAbout::RenderWorldLand,
-                &format!("Caves of map {map_id} are not drawn over the map: {error:#}"));
-            CaveMap::default()
-        });
-        caves.found.insert(map_id, Arc::new(found));
+        let (map_id, mut task) = caves.finding.take().expect("a finished cave job");
+        caves.take_job(map_id, task.poll());
     }
 
     let map_id = scene_state.map_id;
-    // The player's cave takes their place.
-    let wanted = settings.world_rendering.caves == CaveView::DrawnOverMap && caves.player.is_none();
-    let next = wanted.then(|| caves.found.get(&map_id).cloned()).flatten();
-    if wanted && next.is_none() && caves.finding.is_none() {
-        let plane = map_planes.as_ref().and_then(|planes| planes.0.get(map_id as usize)?.as_ref());
-        let statics = statics_res.0.get(map_id as usize).and_then(|store| store.as_ref());
-        match (plane, statics, tilemeta_res.as_ref()) {
-            (Some(plane), Some(statics), Some(tilemeta)) => {
+    let now = Instant::now();
+    let finding = settings.world_rendering.caves == CaveView::DrawnOverMap;
+    if let Some(map) = caves.maps.get_mut(&map_id).filter(|_| finding) {
+        map.shown_at = now;
+    }
+    // The caves of a map left, or no longer drawn, go once out of view as long as the rest of the world data.
+    let job_map = caves.finding.as_ref().map(|(job_map, _)| *job_map);
+    caves.maps.retain(|&id, map| {
+        let keep = Some(id) == job_map || now.duration_since(map.shown_at) < IDLE_WORLD_DATA_TIMEOUT;
+        if !keep {
+            console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
+                "Caves of map {id}: dropped the {} components found, not drawn for {} s.",
+                map.finder.as_ref().map_or(0, |finder| finder.caves.len()), IDLE_WORLD_DATA_TIMEOUT.as_secs()));
+        }
+        keep
+    });
+    if finding && caves.finding.is_none() {
+        if !caves.maps.contains_key(&map_id) {
+            let plane = map_planes.as_ref().and_then(|planes| planes.0.get(map_id as usize)?.as_ref());
+            let statics = statics_res.0.get(map_id as usize).and_then(|store| store.as_ref());
+            // Without the map's statics or the tile data no cave is found; tried again on the next frame.
+            if let (Some(plane), Some(statics), Some(tilemeta)) = (plane, statics, tilemeta_res.as_ref()) {
                 let size = plane.size_cells();
-                let input = CaveScanInput {
-                    map_id,
-                    width: size.width,
-                    height: size.height,
-                    map: plane.package(),
-                    statics: statics.lock().package(),
-                    tilemeta: tilemeta.for_world_analyses().clone(),
-                };
-                let task = background_pool().spawn(Priority::Idle, "cave scan", move || {
-                    let started = Instant::now();
-                    let result = find_map_caves(&input);
-                    if let Ok(found) = &result {
-                        console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
-                            "Caves of map {}: {} cells drawn over the map, found in {} ms.",
-                            input.map_id, found.inside_cells(), started.elapsed().as_millis()));
-                    }
-                    result
+                let finder = CaveFinder::new(map_id, size.width, size.height, plane.package(), statics.lock().package(),
+                    tilemeta.for_world_analyses());
+                // An empty view: the first look is due once land is in view.
+                caves.maps.insert(map_id, MapCaves { finder: Some(finder), drawn: None, view: default(), looked_at: now,
+                    shown_at: now });
+            }
+        }
+        if let Some(map) = caves.maps.get_mut(&map_id) {
+            let due = map.view != *visible_land || now.duration_since(map.looked_at) >= IDLE_WORLD_DATA_CHECK_INTERVAL;
+            if let Some(mut finder) = map.finder.take_if(|_| due) {
+                let view = visible_land.clone();
+                map.view = view.clone();
+                map.looked_at = now;
+                let task = background_pool().spawn(Priority::Visible, "caves from the view", move || {
+                    let update = finder.update(&view, Instant::now());
+                    (finder, update)
                 });
                 caves.finding = Some((map_id, task));
-            }
-            // Without the map's statics or the tile data no cave is found.
-            _ => {
-                caves.found.insert(map_id, Arc::new(CaveMap::default()));
             }
         }
     }
 
-    let same = match (&caves.active, &next) {
-        (Some(active), Some(next)) => Arc::ptr_eq(active, next),
-        (None, None) => true,
-        _ => false,
-    };
-    if same {
+    // The player's cave takes their place.
+    let next = (finding && caves.player.is_none()).then(|| caves.maps.get(&map_id)?.drawn.clone()).flatten();
+    if same_caves(&caves.active, &next) {
         return;
     }
     caves.active = next;
@@ -1084,11 +1344,138 @@ pub fn sys_update_caves(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::scene::VisibleLandChunkTarget;
+    use crate::render::terrain::TILE_NUM_PER_CHUNK_DIM;
+    use crate::world::maps::MapPlane;
+    use whole_map::cave_candidates;
 
     const ROCK: i32 = 60;
 
+    /// The whole-map scan the caves were found by before `CaveFinder`, kept as the reference its caves are checked
+    /// against: every package chunk read for candidates, the chunks holding them and their neighbours kept, and the
+    /// candidates flooded all together.
+    mod whole_map {
+        use super::super::*;
+
+        /// The candidates of the cells `x0..x1` by `y0..y1` (`cave_floor`), by cell.
+        pub fn cave_candidates(cells: &impl CaveCells, x0: i32, y0: i32, x1: i32, y1: i32) -> HashMap<(i32, i32), i32> {
+            let mut candidates = HashMap::new();
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if let Some(floor) = cells.land_z(x, y).and_then(|land_z| cave_floor(land_z, cells.surface_tops(x, y))) {
+                        candidates.insert((x, y), floor);
+                    }
+                }
+            }
+            candidates
+        }
+
+        /// The candidates that show: each component (eight neighbours, floors at most `WALK_STEP_Z` apart) with a
+        /// mouth. `cells` must hold every candidate's neighbours.
+        pub fn shown_cave_floors(cells: &impl CaveCells, candidates: &HashMap<(i32, i32), i32>)
+            -> HashMap<(i32, i32), i32> {
+            let mut shown = HashMap::new();
+            let mut visited = HashSet::with_capacity(candidates.len());
+            let mut component = Vec::new();
+            let mut stack = Vec::new();
+            for (&start, _) in candidates {
+                if !visited.insert(start) {
+                    continue;
+                }
+                component.clear();
+                stack.push(start);
+                let mut has_mouth = false;
+                while let Some(cell) = stack.pop() {
+                    component.push(cell);
+                    let floor = candidates[&cell];
+                    for (dx, dy) in NEIGHBOURS {
+                        let next = (cell.0 + dx, cell.1 + dy);
+                        match candidates.get(&next) {
+                            Some(&next_floor) => {
+                                if (next_floor - floor).abs() <= WALK_STEP_Z && visited.insert(next) {
+                                    stack.push(next);
+                                }
+                            }
+                            None => has_mouth = has_mouth || walk_reaches(cells, next.0, next.1, floor),
+                        }
+                    }
+                }
+                if has_mouth {
+                    shown.extend(component.iter().map(|cell| (*cell, candidates[cell])));
+                }
+            }
+            shown
+        }
+
+        /// The shown caves of a whole map `width` by `height` cells: every package chunk is read in parallel for
+        /// candidates, then the chunks holding them and their neighbours are kept for the flood.
+        pub fn find_map_caves(width: u32, height: u32, map: &UddpReader, statics: &UddpReader,
+            tilemeta: &TileMetaPackage) -> eyre::Result<CaveMap> {
+            let surfaces = ItemSurfaces::new(tilemeta);
+            let chunk_rows = width.div_ceil(PACKAGE_CHUNK_CELL_DIM);
+            let chunk_columns = height.div_ceil(PACKAGE_CHUNK_CELL_DIM);
+            let chunk_count = chunk_rows * chunk_columns;
+            let mut chunks = MapChunks { width: width as i32, height: height as i32, chunks: HashMap::new() };
+            let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get()) as u32;
+            let per_thread = chunk_count.div_ceil(threads);
+            let parts = std::thread::scope(|scope| {
+                let workers = (0..threads).map(|thread| {
+                    let surfaces = &surfaces;
+                    scope.spawn(move || -> eyre::Result<Vec<(u32, ChunkCells)>> {
+                        let mut kept = Vec::new();
+                        for chunk in thread * per_thread..((thread + 1) * per_thread).min(chunk_count) {
+                            let cells = ChunkCells::read(map, statics, surfaces, chunk)?;
+                            let has_candidate = (0..CHUNK_CELLS)
+                                .any(|cell| cave_floor(i32::from(cells.land_z[cell]), cells.tops(cell)).is_some());
+                            if has_candidate {
+                                kept.push((chunk, cells));
+                            }
+                        }
+                        Ok(kept)
+                    })
+                }).collect::<Vec<_>>();
+                workers.into_iter().map(|worker| worker.join().expect("cave scan thread")).collect::<Vec<_>>()
+            });
+            for part in parts {
+                chunks.chunks.extend(part?);
+            }
+
+            let mut candidates = HashMap::new();
+            for (&chunk, cells) in &chunks.chunks {
+                let (origin_x, origin_y) =
+                    ((chunk / chunk_columns) * PACKAGE_CHUNK_CELL_DIM, (chunk % chunk_columns) * PACKAGE_CHUNK_CELL_DIM);
+                for cell in 0..CHUNK_CELLS {
+                    if let Some(floor) = cave_floor(i32::from(cells.land_z[cell]), cells.tops(cell)) {
+                        let x = (origin_x + cell as u32 % PACKAGE_CHUNK_CELL_DIM) as i32;
+                        let y = (origin_y + cell as u32 / PACKAGE_CHUNK_CELL_DIM) as i32;
+                        if x < chunks.width && y < chunks.height {
+                            candidates.insert((x, y), floor);
+                        }
+                    }
+                }
+            }
+            // The flood and the ring read the candidates' neighbours, which may lie in the chunks around.
+            let mut missing = HashSet::new();
+            for &(x, y) in candidates.keys() {
+                for (dx, dy) in NEIGHBOURS {
+                    if let Some((chunk, _)) = chunks.locate(x + dx, y + dy) {
+                        if !chunks.chunks.contains_key(&chunk) {
+                            missing.insert(chunk);
+                        }
+                    }
+                }
+            }
+            for chunk in missing {
+                chunks.chunks.insert(chunk, ChunkCells::read(map, statics, &surfaces, chunk)?);
+            }
+
+            let shown = shown_cave_floors(&chunks, &candidates);
+            Ok(CaveMap::new(&shown, &chunks))
+        }
+    }
+
     /// Synthetic cells: rock at `ROCK` everywhere with no statics, unless set.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Cells(HashMap<(i32, i32), (i32, Vec<i32>)>);
 
     impl Cells {
@@ -1112,8 +1499,24 @@ mod tests {
             self.floor(x0, y0, x1, y1, ROCK, floor)
         }
 
+        /// The components with a mouth of the candidates over `-2..20` both ways, flooded one at a time.
+        fn components(&self) -> Vec<CaveComponent> {
+            let mut cells = self.clone();
+            let mut found = HashSet::new();
+            let mut components = Vec::new();
+            for (start, floor) in cave_candidates(self, -2, -2, 20, 20) {
+                if found.contains(&start) {
+                    continue;
+                }
+                let component = flood_cave_component(&mut cells, start, floor).unwrap();
+                found.extend(component.floors.keys().copied());
+                components.extend(Some(component).filter(|component| component.has_mouth));
+            }
+            components
+        }
+
         fn shown(&self) -> HashMap<(i32, i32), i32> {
-            shown_cave_floors(self, &cave_candidates(self, -2, -2, 20, 20))
+            self.components().into_iter().flat_map(|component| component.floors).collect()
         }
     }
 
@@ -1124,6 +1527,12 @@ mod tests {
 
         fn surface_tops(&self, x: i32, y: i32) -> &[i32] {
             self.0.get(&(x, y)).map_or(&[], |cell| cell.1.as_slice())
+        }
+    }
+
+    impl CaveCellReader for Cells {
+        fn read_around(&mut self, _x: i32, _y: i32) -> eyre::Result<()> {
+            Ok(())
         }
     }
 
@@ -1202,34 +1611,158 @@ mod tests {
         assert_eq!(caves.light_max_z(3, 2, i32::MAX), i32::MAX);
     }
 
-    /// The caves of map 0 the rule shows around the places it was tuned on: the Minoc mine and the caves north of
-    /// Britain show, the Britain basements and the Buccaneer's Den tunnels stay hidden. Prints the counts.
+    /// The components flooded one at a time, their maps merged, give the map of all their floors and the floors of
+    /// the whole-map scan, where the rings of one cave cross another and the rings of two caves meet: two tunnels
+    /// side by side at floors a step too far apart and a third a row of rock away, each with a mouth.
+    #[test]
+    fn merged_components_are_the_map_of_all_their_floors() {
+        let cells = Cells::default().tunnel(2, 3, 9, 4, 0).with(1, 3, 0, &[]).tunnel(2, 4, 9, 5, 10)
+            .with(1, 4, 10, &[]).tunnel(2, 6, 9, 7, 4).with(1, 6, 4, &[]);
+        let components = cells.components();
+        assert_eq!(components.len(), 3);
+        let parts = components.iter().map(|component| CaveMap::new(&component.floors, &cells)).collect::<Vec<_>>();
+        assert_eq!(CaveMap::merged(&parts), CaveMap::new(&cells.shown(), &cells));
+        assert_eq!(cells.shown(), whole_map::shown_cave_floors(&cells, &cave_candidates(&cells, -2, -2, 20, 20)));
+    }
+
+    /// The packages of the map `map_id` in the folder `UDD_PATH` names, and the finder of its caves.
+    fn real_map(map_id: u32) -> (MapPlane, Arc<UddpReader>, TileMetaPackage, CaveFinder) {
+        let folder = std::path::PathBuf::from(std::env::var_os("UDD_PATH").expect("set UDD_PATH"));
+        let plane = MapPlane::load(folder.join(format!("map{map_id}.uddp")), map_id).unwrap();
+        let statics = Arc::new(UddpReader::load(&folder.join(format!("statics{map_id}.uddp"))).unwrap());
+        let tilemeta = TileMetaPackage::load(folder.join("tilemeta.uddp")).unwrap();
+        let size = plane.size_cells();
+        let finder = CaveFinder::new(map_id, size.width, size.height, plane.package(), statics.clone(), &tilemeta);
+        (plane, statics, tilemeta, finder)
+    }
+
+    /// The land in view over the cells (`x0`, `y0`) to (`x1`, `y1`) of the map `map_id`, its land chunks `scale`
+    /// chunks a side.
+    fn view(map_id: u32, (x0, y0): (u32, u32), (x1, y1): (u32, u32), scale: u32) -> VisibleLandChunkTargets {
+        let span = TILE_NUM_PER_CHUNK_DIM * scale;
+        let targets = (x0 / span..=x1 / span)
+            .flat_map(|column| (y0 / span..=y1 / span)
+                .map(move |row| VisibleLandChunkTarget { map_id, gx: column * scale, gy: row * scale, scale }))
+            .collect();
+        VisibleLandChunkTargets { targets }
+    }
+
+    /// The cells on the map the land in view `targets` reads (`VisibleLandChunkTargets::read_blocks`).
+    fn view_cells(finder: &CaveFinder, targets: &VisibleLandChunkTargets) -> HashSet<(u32, u32)> {
+        let block = MAP_STORAGE_BLOCK_TILE_DIM as i32;
+        let mut cells = HashSet::new();
+        for (blocks_x, blocks_y) in targets.read_blocks(finder.map_id) {
+            for x in (blocks_x.start() * block).max(0)..((blocks_x.end() + 1) * block).min(finder.width) {
+                for y in (blocks_y.start() * block).max(0)..((blocks_y.end() + 1) * block).min(finder.height) {
+                    cells.insert((x as u32, y as u32));
+                }
+            }
+        }
+        cells
+    }
+
+    /// Looks from the view `targets` at `now`, prints what the look did, and checks the finder's caves against the
+    /// whole map's `reference` on every cell in view; returns how many of them show.
+    fn look(finder: &mut CaveFinder, reference: &CaveMap, name: &str, targets: &VisibleLandChunkTargets, now: Instant)
+        -> usize {
+        let update = finder.update(targets, now).unwrap();
+        let mut shown = 0;
+        for (x, y) in view_cells(finder, targets) {
+            assert_eq!(finder.drawn.cell(x, y), reference.cell(x, y), "map {} {name}: cell {x},{y}", finder.map_id);
+            shown += usize::from(finder.drawn.floor_z(x, y).is_some());
+        }
+        println!("map {} {name}: {shown} cells shown in view; found {} ({} shown), dropped {} ({} shown), read {} \
+            package chunks in {} us; {} components kept", finder.map_id, update.found, update.found_shown,
+            update.dropped, update.dropped_shown, update.chunks_read, update.elapsed.as_micros(), finder.caves.len());
+        shown
+    }
+
+    /// The caves found from the view are the whole-map scan's on every cell the land in view reads, on the packages:
+    /// at the Minoc mine and north of Britain, at far zoom too; over the tunnels under the Buccaneer's Den, one
+    /// mouthless component of 5,898 cells; with a view edge across the 919-cell cave at 4007,301, and on a walk over it
+    /// from the west; and on Malas over its 3,837-cell cave. The caves out of view for `IDLE_WORLD_DATA_TIMEOUT` are
+    /// dropped, and found the same on return. Prints what each look did.
+    #[test]
+    #[ignore = "needs packages: set UDD_PATH to the folder of the map, statics and tilemeta packages of maps 0, 1 and \
+                3, and run with --ignored --nocapture"]
+    fn caves_from_the_view_are_the_whole_map_scans() {
+        let places: [(u32, &[(&str, (u32, u32), (u32, u32), u32)]); 3] = [
+            (1, &[
+                ("Minoc mine", (2470, 420), (2650, 580), 1),
+                ("Minoc mine, far", (2300, 250), (2800, 750), 4),
+                ("north of Britain", (1150, 1100), (1350, 1300), 2),
+                ("Buccaneer's Den tunnels", (2650, 2100), (2810, 2240), 1),
+                ("Buccaneer's Den, south-west", (2480, 2220), (2560, 2290), 1),
+                ("view edge across a cave", (3980, 280), (4020, 330), 1),
+            ]),
+            (0, &[
+                ("north of Britain", (1150, 1100), (1350, 1300), 1),
+                ("Buccaneer's Den tunnels", (2650, 2100), (2810, 2240), 2),
+            ]),
+            (3, &[("the long cave", (2000, 1600), (2090, 1680), 1)]),
+        ];
+        const WALK_STEP_CELLS: u32 = 16;
+        const WALK_STEPS: u32 = 12;
+        for (map_id, windows) in places {
+            let (plane, statics, tilemeta, mut finder) = real_map(map_id);
+            let size = plane.size_cells();
+            let started = Instant::now();
+            let reference = whole_map::find_map_caves(size.width, size.height, &plane.package(), &statics, &tilemeta)
+                .unwrap();
+            println!("map {map_id}: the whole-map scan shows {} cells, in {} ms", reference.inside_cells(),
+                started.elapsed().as_millis());
+            let mut now = Instant::now();
+            let mut shown = Vec::new();
+            for &(name, first, last, scale) in windows {
+                now += Duration::from_secs(1);
+                shown.push(look(&mut finder, &reference, name, &view(map_id, first, last, scale), now));
+            }
+            if map_id == 1 {
+                assert!(shown[0] > 0 && shown[2] > 0);
+                for step in 0..WALK_STEPS {
+                    let x = 3880 + step * WALK_STEP_CELLS;
+                    now += Duration::from_millis(500);
+                    look(&mut finder, &reference, &format!("walk at {x},320"), &view(map_id, (x, 270), (x + 96, 370), 1),
+                        now);
+                }
+            }
+            // Nothing in view: those seen last are kept until the timeout, then dropped; found the same on return.
+            let kept = finder.caves.values().filter(|cave| cave.last_seen + Duration::from_secs(1) > now).count();
+            assert!(kept > 0);
+            let nothing = VisibleLandChunkTargets::default();
+            now += IDLE_WORLD_DATA_TIMEOUT - Duration::from_secs(1);
+            assert_eq!(look(&mut finder, &reference, "nothing in view", &nothing, now), 0);
+            assert_eq!(finder.caves.len(), kept);
+            now += Duration::from_secs(1);
+            let update = finder.update(&nothing, now).unwrap();
+            assert_eq!(update.dropped, kept);
+            assert!(finder.caves.is_empty() && finder.owners.is_empty() && finder.resolved.is_empty());
+            assert_eq!(finder.drawn.inside_cells(), 0);
+            let (name, first, last, scale) = windows[0];
+            now += Duration::from_secs(1);
+            assert_eq!(look(&mut finder, &reference, &format!("{name}, back"), &view(map_id, first, last, scale), now),
+                shown[0]);
+        }
+    }
+
+    /// The caves of map 0 the rule shows around the places it was tuned on, found from a view over each: the Minoc
+    /// mine and the caves north of Britain show, the Britain basements and the Buccaneer's Den tunnels stay hidden.
+    /// Prints the counts.
     #[test]
     #[ignore = "needs packages: set UDD_PATH to the folder of map0.uddp, statics0.uddp and tilemeta.uddp, and run \
                 with --ignored --nocapture"]
     fn map0_caves_show_around_the_tuned_places() {
-        let folder = std::path::PathBuf::from(std::env::var_os("UDD_PATH").expect("set UDD_PATH"));
-        let read = |name: &str| Arc::new(UddpReader::load(&folder.join(name)).unwrap());
-        let tilemeta = TileMetaPackage::load(folder.join("tilemeta.uddp")).unwrap();
-        let input = CaveScanInput {
-            map_id: 0,
-            width: 7168,
-            height: 4096,
-            map: read("map0.uddp"),
-            statics: read("statics0.uddp"),
-            tilemeta: Arc::new(tilemeta),
-        };
-        let started = Instant::now();
-        let caves = find_map_caves(&input).unwrap();
-        println!("map 0: {} cells shown in {} ms", caves.inside_cells(), started.elapsed().as_millis());
-        let shown_in = |x0: u32, y0: u32, x1: u32, y1: u32| {
-            (x0..=x1).flat_map(|x| (y0..=y1).map(move |y| (x, y))).filter(|&(x, y)| caves.floor_z(x, y).is_some()).count()
+        let (_, _, _, mut finder) = real_map(0);
+        let mut shown_in = |(x0, y0): (u32, u32), (x1, y1): (u32, u32)| {
+            finder.update(&view(0, (x0, y0), (x1, y1), 1), Instant::now()).unwrap();
+            (x0..=x1).flat_map(|x| (y0..=y1).map(move |y| (x, y))).filter(|&(x, y)| finder.drawn.floor_z(x, y).is_some())
+                .count()
         };
         let places = [
-            ("Minoc mine", shown_in(2400, 350, 2700, 600)),
-            ("north of Britain", shown_in(1100, 1050, 1400, 1350)),
-            ("Britain basements", shown_in(1300, 1500, 1700, 1800)),
-            ("Buccaneer's Den", shown_in(2500, 1980, 2950, 2380)),
+            ("Minoc mine", shown_in((2400, 350), (2700, 600))),
+            ("north of Britain", shown_in((1100, 1050), (1400, 1350))),
+            ("Britain basements", shown_in((1300, 1500), (1700, 1800))),
+            ("Buccaneer's Den", shown_in((2500, 1980), (2950, 2380))),
         ];
         for (name, count) in places {
             println!("{name}: {count}");

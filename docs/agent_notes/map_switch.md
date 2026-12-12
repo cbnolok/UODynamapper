@@ -45,8 +45,8 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
   none and kept the chunks it left last (after a teleport, the whole view left) until the next move; the idle
   eviction now prunes them by the same rule (`prune_idle`).
 - **Static lights, client light sprites, light cover**: their scan keys hold the map, so a switch rescans.
-- **Caves**: the map's caves are found per map (`CavesRes::found`), the player's cave finder is rebuilt for the new
-  map, and a scan in flight for the old map finishes before the new map's starts.
+- **Caves**: the caves are found per map (`CavesRes::maps`), the player's cave finder is rebuilt for the new map,
+  and a job in flight for the old map finishes before the new map's starts.
 - **Z view, mobiles' ground and ceiling**: their inputs hold the map; `z_view::PackageLand` reopens on another map.
 - **Picking and the terrain cursor**: filter the land chunks by the player's map.
 - **Multis** (`PlacedMultisRes`): placed per map (`anchored_in(map_id, ..)`), read by the statics collection and the
@@ -109,9 +109,11 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
   no dynamic items yet.
 - **Lights**: the static lights are collected from the static chunks in view and the client light sprites keep only
   the view's blocks, so both are bounded by the view; the light materials are keyed by light, not by place.
-- **Caves** (`CavesRes::found`): a map's caves are found by a scan of the whole map, once, and kept for the session
-  as the blocks holding cave cells; finding them again would cost that scan on every return, so they are left as
-  they are.
+- **Caves** (`CavesRes::maps`, `CaveFinder`): since 2026-12-11 a map's caves are found from the view outward, not
+  by a scan of the whole map: the components met in view are kept, hidden ones too, and those none of whose package
+  chunks has been in view for `IDLE_WORLD_DATA_TIMEOUT` are dropped (the look runs when the view changes and every
+  `IDLE_WORLD_DATA_CHECK_INTERVAL`), found again on return; a map not drawn with its caves for as long drops its
+  finder whole.
 
 ## Measurements
 
