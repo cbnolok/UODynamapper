@@ -269,7 +269,8 @@ span_trace = ["bevy/trace"]
 # - libbevy_dylib holds Bevy's copy of the zstd C library but exports none of its functions, which the zstd-safe
 #   generics our crates instantiate call: the system's libzstd serves both instead (zstd-sys's pkg-config).
 # - Not in `default`: features can't be per target, and on Windows a DLL exports at most 65535 symbols, which
-#   libbevy_dylib exceeds (the linker complains that there are too many exported symbols).
+#   libbevy_dylib exceeds (the linker complains that there are too many exported symbols): rustc's export list for
+#   x86_64-pc-windows-gnu holds 243,071, of which 89,166 are generic instances.
 dynamic_linking = ["bevy/dynamic_linking", "mimalloc/override", "dep:zstd-sys", "zstd-sys/pkg-config"]
 # --
 # Bevy's development checks for local/dev builds; CI and releases leave them out by building with
