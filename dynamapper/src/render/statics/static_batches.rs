@@ -130,7 +130,7 @@ pub struct SpriteInstance {
     /// (`static_local_light_corners`); the shaders interpolate them across the quad.
     pub local_light_corners: [u32; 4],
     /// The record of the art's statistics (`art::ResolvedArtSprite::stats`, art/art_stats.wesl), or
-    /// `art::ART_STATS_NONE`: a radar dot's size, the far-zoom art's mean colour.
+    /// `art::ART_STATS_NONE`: a radar dot's size and colour, the far-zoom art's colour (its levels).
     pub art_stats: u32,
     pub _pad_art_stats: [u32; 3],
     pub color_rgba: [f32; 4], // for dot mode

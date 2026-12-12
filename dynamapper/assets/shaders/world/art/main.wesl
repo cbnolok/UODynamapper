@@ -68,7 +68,8 @@ import package::shaders::world::art::depth::{sprite_priority_view_z, cell_priori
 import package::shaders::world::art::mobile_ground::mobile_ground_hit;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
-import package::shaders::world::art::art_stats::{art_stats, art_stats_dot_card, ART_STATS_NONE};
+import package::shaders::world::art::art_stats::{art_stats, art_stats_dot_card, art_level_color, art_levels_color,
+    ART_STATS_NONE, ART_FIRST_LEVEL, ART_LAST_LEVEL};
 
 // What the fragment shader takes from the vertex. The rest of the instance (its colour, page, depth class and wetness)
 // it reads from the instance itself, which it loads anyway: handed on, they cost the vertex stage two more attribute
@@ -104,10 +105,10 @@ const PROJECTED_SHADOW_GROUND_LIFT: f32 = 0.012;
 const STATIC_FLAG_CC_WATER_FILL: u32 = 1u << 26u;
 // The widest coverage fade of an Enhanced-art surface at its camera quad's boundary, in screen pixels.
 const EC_SURFACE_EDGE_FADE_PIXELS: f32 = 1.5;
-// The zooms (scene_frame.render_zoom, larger is farther out; in the default view, the art's pixels a screen pixel
-// spans) over which an upright art's colour turns to its opaque texels' mean: none at the first, all of it at the last.
-const ART_MEAN_START_ZOOM: f32 = 4.0;
-const ART_MEAN_END_ZOOM: f32 = 16.0;
+// The zoom (scene_frame.render_zoom, larger is farther out; in the default view, the art's pixels a screen pixel
+// spans) from which an upright art's colour is its levels' (art/art_stats.wesl), at the level log2(render_zoom), whose
+// texels span about a screen pixel each.
+const ART_LEVELS_START_ZOOM: f32 = 4.0;
 
 // The view z of an upright sprite's logical point: its anchor at its priority z and tie level (art/depth.wesl).
 fn sprite_logical_view_z(inst: SpriteInstance) -> f32 {
@@ -272,6 +273,12 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> ArtVertex
         out.position = SHADOW_CULLED_POSITION;
     }
     out.uv = mix(inst.uv_min, inst.uv_max, corner);
+    if (radar_dot(inst) && inst.art_stats != ART_STATS_NONE) {
+        // A radar dot of an art reads its art's levels over the art's opaque box, in the sprite's 0..1 coordinates
+        // (`shade_fragment`).
+        let stats = art_stats(inst.art_stats);
+        out.uv = mix(stats.box_min, stats.box_max, corner);
+    }
     out.shadow_ground_xz = vec2<f32>(0.0);
     if (sprite_params.pass_mode == PASS_MODE_SHADOW) {
         // The fragment takes the depth of the cell it falls on (`shade_fragment`).
@@ -590,18 +597,29 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     let inst = mobile_instances[in.instance_index].sprite;
     let page = art_page(art_page_varying(inst.layer));
     let is_wet = (inst.is_wet_flags & 1u) != 0u;
-    if (radar_dot(inst)) {
-        // Only the untextured instances are radar dots. Liquid statics keep their atlas rectangles.
+    // Only the untextured instances are radar dots. Liquid statics keep their atlas rectangles.
+    let as_dot = radar_dot(inst);
+    if (as_dot) {
         @if(LIGHT_SCENE) {
             discard;
         }
-        // The packed radar palette contains display-space bytes; the render target expects linear RGB.
-        out.color = vec4<f32>(decode_srgb(inst.color_rgba.rgb), inst.color_rgba.a);
-        return out;
+        // A cell's dot, and any dot picked, is its radar colour: the packed radar palette contains display-space
+        // bytes; the render target expects linear RGB. An art's dot is its art's coarsest level, shaded as the art.
+        var radar_colour = inst.art_stats == ART_STATS_NONE;
+        @if(STATIC_PICK) {
+            radar_colour = true;
+        }
+        if (radar_colour) {
+            out.color = vec4<f32>(decode_srgb(inst.color_rgba.rgb), inst.color_rgba.a);
+            return out;
+        }
+        if (sprite_params.pass_mode == PASS_MODE_SHADOW || sprite_params.pass_mode == PASS_MODE_CLIENT_SHADOW) {
+            discard;
+        }
     }
 
     let cap_height_z = light_scene_height(inst.is_wet_flags);
-    if (cap_height_z > 0 && wall_cap_may_move(inst.is_wet_flags) && inst.flat_quad == 0u
+    if (cap_height_z > 0 && wall_cap_may_move(inst.is_wet_flags) && inst.flat_quad == 0u && !as_dot
         && sprite_params.pass_mode != PASS_MODE_SHADOW && sprite_params.pass_mode != PASS_MODE_CLIENT_SHADOW) {
         // A wall's cap in the row it shows in (art/depth.wesl).
         let row_shift = wall_cap_row_shift(in.world_pos,
@@ -628,7 +646,9 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     }
     var uv = in.uv;
     let atlas_extent = max(inst.uv_max - inst.uv_min, vec2<f32>(0.000001));
-    let uv_in_tile_for_shading = clamp((uv - inst.uv_min) / atlas_extent, vec2<f32>(0.0), vec2<f32>(1.0));
+    // A dot's uv is already in its art's 0..1 coordinates.
+    let uv_in_tile_for_shading = select(clamp((uv - inst.uv_min) / atlas_extent, vec2<f32>(0.0), vec2<f32>(1.0)),
+        in.uv, as_dot);
     let surface_footprint = max(fwidth(uv_in_tile_for_shading), vec2<f32>(0.00001));
     // The client filter's footprint: the sprite's atlas uv per screen pixel, taken before any branch.
     let sprite_uv_dx = dpdx(in.uv);
@@ -778,7 +798,10 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     let atlas_size = art_page_atlas_size(art_atlas, art_atlas_enhanced, page);
     let sample_uv = pixel_art_atlas_nearest_uv(uv, inst.uv_min, inst.uv_max, atlas_size);
     var color: vec4<f32>;
-    if (use_ec_item_water) {
+    if (as_dot) {
+        let stats = art_stats(inst.art_stats);
+        color = vec4<f32>(art_level_color(stats, ART_LAST_LEVEL, in.uv * vec2<f32>(stats.size)), 1.0);
+    } else if (use_ec_item_water) {
         let energy = global_light.ambient_strength
             + global_light.land_diffuse_strength * water_flat_wrapped_lambert(scene.light_direction);
         color = sample_ec_item_water(item_surface_atlas, item_surface_lookup,
@@ -899,21 +922,26 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     }
 
     // Farther out, more of an art's texels fall in a pixel and the one drawn would speckle (a thatched roof's straw):
-    // an upright art's colour leans toward its opaque texels' mean (art/art_stats.wesl). Its coverage keeps its
-    // texel's. The item surfaces, flat diamonds and liquids keep their texels. The mean is hued as the texel it stands
-    // for (by its luma, hue.wesl; Enhanced art through that texel's hue mask), which is not the mean of the hued texels;
-    // the statics' hue does not model PartialHue (its clients hue only an art's grey texels), nor does the mean's.
+    // an upright art's colour is its levels' (art/art_stats.wesl), each texel the mean of the opaque texels of its
+    // block, at the level whose texels span about a pixel, between the nearest texels of the two levels about it. Its
+    // coverage keeps its texel's. The item surfaces, flat diamonds and liquids keep their texels. A level's colour is
+    // hued as the texel it stands for (by its luma, hue.wesl; Enhanced art through that texel's hue mask), which is
+    // not the mean of the hued texels; the statics' hue does not model PartialHue (its clients hue only an art's grey
+    // texels), nor does the levels'.
     @if(!MOBILE_FRAMES) {
-        let mean_weight = smoothstep(ART_MEAN_START_ZOOM, ART_MEAN_END_ZOOM, scene_frame.render_zoom);
-        if (mean_weight > 0.0 && inst.flat_quad == 0u && !is_wet && inst.art_stats != ART_STATS_NONE) {
+        if (scene_frame.render_zoom >= ART_LEVELS_START_ZOOM && inst.flat_quad == 0u && !is_wet && !as_dot
+            && inst.art_stats != ART_STATS_NONE) {
             let stats = art_stats(inst.art_stats);
             if (stats.coverage > 0.0) {
-                color = vec4<f32>(mix(color.rgb, stats.mean, mean_weight), color.a);
+                let lod = clamp(log2(scene_frame.render_zoom), f32(ART_FIRST_LEVEL), f32(ART_LAST_LEVEL + 1u));
+                color = vec4<f32>(art_levels_color(stats, uv_in_tile_for_shading * vec2<f32>(stats.size), lod),
+                    color.a);
             }
         }
     }
 
-    var shaded = color * inst.color_rgba;
+    // A dot's colour is its art's, not tinted by its radar colour.
+    var shaded = color * select(inst.color_rgba, vec4<f32>(1.0), as_dot);
     var sprite_hue = vec4<u32>(0u);
     let ec_hue_flags = STATIC_HUE_FLAG_APPLY | STATIC_HUE_FLAG_EC_SPRITE;
     if (sprite_params.hue_enabled != 0u && inst.hue_id != 0u
