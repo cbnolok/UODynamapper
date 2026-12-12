@@ -77,7 +77,8 @@ struct LandEffectsUniform {
     enable_kr_color_wash: u32,
     kr_color_wash_strength: f32,
     kr_color_wash_scale: f32,
-    // TEXTURE_FILTER_PIXEL_ART or TEXTURE_FILTER_CLIENT_BILINEAR (client_filter.wesl).
+    // The land's TEXTURE_FILTER_PIXEL_ART or TEXTURE_FILTER_CLIENT_BILINEAR (client_filter.wesl); the land shader
+    // reads it as its pipeline key (LAND_TEXTURE_FILTER), the art reads art_texture_filter.
     texture_filter: u32,
     // 1 breaks up the repetition of the listed KR and Enhanced terrain materials (land/sampling.wesl).
     land_texture_variation: u32,
@@ -94,6 +95,8 @@ struct LandEffectsUniform {
     // The share of the sun's direct light the statics under a floor or roof lose, 0 none (art/shading.wesl
     // `art_sun_share`).
     covered_sun_cut: f32,
+    // Slot 11: the art's TEXTURE_FILTER_PIXEL_ART or TEXTURE_FILTER_CLIENT_BILINEAR: statics, ground-drawn art and mobiles.
+    art_texture_filter: u32,
 }
 
 // Global lighting parameters shared across all shader types (land, art tiles, etc.).

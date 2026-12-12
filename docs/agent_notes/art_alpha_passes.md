@@ -15,25 +15,25 @@ materials built in `render/statics/statics_draw.rs`:
 Each texel lands in exactly one pass. Item surfaces, blend surfaces, filtered wide water and explicitly translucent
 art (instance opacity below one, `classic_static_translucency.md`) raise the cutoff to 0.9999, so everything not fully
 opaque blends. The fractional alpha the transparent pass sees at ordinary sprite edges comes from the EC art's own
-authored alpha, BC7's edge texels, and KR-like's client filter (`texture_filter = 1`), whose taps blend premultiplied
-since 693a1e76.
+authored alpha, BC7's edge texels, and the client filter of KR-like and UOD-Painterly (`art_texture_filter = 1`), whose
+taps blend premultiplied since 693a1e76.
 
 ### Which taps filter sprite art (checked 2026-11-23)
 
 No path takes a straight-alpha hardware-linear sample of sprite art or mobile frames, so no tap blends a transparent
 texel's colour (the packages' black) into an edge:
 
-- **Pixel-art filter** (`texture_filter = 0`: Classic, Enhanced and UOD-Painterly; statics in `art/main.wesl`, ground
-  art in `art/ground.wesl`, mobiles through `sprite_page_tap` and `mobile_frame_tap`). The art page atlases
-  (`create_art_atlas_image`, statics_draw.rs) and the mobile frame atlases (`atlas_image`, frame_atlas.rs) set no
-  sampler, so they get Bevy's default one, nearest (`ImagePlugin::default_nearest()`, app.rs; bevy_render's
-  `GpuImage` resolves `ImageSampler::Default` to it). The tap reads the centre of the texel the uv lies in, kept
-  inside the sprite's rectangle (`pixel_art_atlas_nearest_uv`, pixel_art_filters.wesl), so it is nearest at every
-  zoom; `enable_linear_filtering` (on in UOD-Painterly) reaches land and EC item surfaces only. The SPAN 2x frames
-  and the RIFE in-betweens are frames in the same atlases, drawn the same way; the crossfade of two frames
+- **Pixel-art filter** (`art_texture_filter = 0`: Classic and Enhanced, UOD-Painterly until 2026-12-12; statics in
+  `art/main.wesl`, ground art in `art/ground.wesl`, mobiles through `sprite_page_tap` and `mobile_frame_tap`). The
+  art page atlases (`create_art_atlas_image`, statics_draw.rs) and the mobile frame atlases (`atlas_image`,
+  frame_atlas.rs) set no sampler, so they get Bevy's default one, nearest (`ImagePlugin::default_nearest()`, app.rs;
+  bevy_render's `GpuImage` resolves `ImageSampler::Default` to it). The tap reads the centre of the texel the uv lies
+  in, kept inside the sprite's rectangle (`pixel_art_atlas_nearest_uv`, pixel_art_filters.wesl), so it is nearest at
+  every zoom; `enable_linear_filtering` (on in UOD-Painterly) reaches land and EC item surfaces only. The SPAN 2x
+  frames and the RIFE in-betweens are frames in the same atlases, drawn the same way; the crossfade of two frames
   (`mobile_frames_mix`) blends premultiplied.
-- **Client filter** (`texture_filter = 1`: KR-like): `client_filtered_rect` and `mobile_frame_client_filtered` load the
-  texels and blend them premultiplied, the emulated mip box included.
+- **Client filter** (`art_texture_filter = 1`: KR-like, and UOD-Painterly since 2026-12-12): `client_filtered_rect` and
+  `mobile_frame_client_filtered` load the texels and blend them premultiplied, the emulated mip box included.
 - **Filtered wide water** (zoom out): premultiplied taps.
 
 Evidence: Enhanced, UOD-Painterly and Classic captures at Britain 1495,1697 (zoom 0.4 and 0.73, CC and EC art, SPAN

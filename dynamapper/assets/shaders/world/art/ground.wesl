@@ -145,7 +145,7 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
         }
         let uv = inst.uv_min + uv_in_tile * atlas_extent;
         let atlas_size = art_page_atlas_size(art_atlas, art_atlas_enhanced, page);
-        if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
+        if (effects.art_texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
             // A world-stretched texture repeats, so the client's taps wrap.
             color = art_page_client_filtered(art_atlas, art_atlas_enhanced, page, uv, inst.uv_min, inst.uv_max,
                 inst.texture_stretch > 0.0, ground_uv_dx, ground_uv_dy, scene_frame.client_view_scale);

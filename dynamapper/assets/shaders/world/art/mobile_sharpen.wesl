@@ -4,10 +4,10 @@
 // runtime_specs/mobiles/Sharpening.kdl times the style's `effects.mobile_sharpening` (0 off), a partly transparent
 // centre (the Enhanced frames' anti-aliased rim) taking the body's `fringe_sharpening` share of it. The window is the
 // 3x3 texels of the frame around the fragment's, on the frame's own texel grid, so the sharpening stays put as the
-// view zooms; main.wesl mobile_window takes each tap as the fragment took its colour (the nearest texel, or the client's filter in KR-like), inside the frame's
-// rectangle only, so no tap reads the frame's neighbours in the atlas. It covers the 1x and 2x frames and the
-// in-betweens alike. The colours are sharpened on their sRGB-encoded values, as the clients' 8-bit art; the alpha
-// stays.
+// view zooms; main.wesl mobile_window takes each tap as the fragment took its colour (the nearest texel, or the
+// client's filter in KR-like and UOD-Painterly), inside the frame's rectangle only, so no tap reads the frame's
+// neighbours in the atlas. It covers the 1x and 2x frames and the in-betweens alike. The colours are sharpened on
+// their sRGB-encoded values, as the clients' 8-bit art; the alpha stays.
 // ============================================================================
 
 import package::shaders::world::srgb::{encode_srgb, decode_srgb};

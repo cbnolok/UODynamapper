@@ -43,9 +43,17 @@ UOD-Painterly share shading mode 2 and the KR post-process profile and differ on
 | Static shadows (bundled) | none | none (the EC client draws none) | KR client shadows | projected + contact sprite shadows |
 | Sun | baked | client sun | client sun | baked |
 | Land texture variation | none | on | on | on |
-| Client texture filter, grunge, chroma knee | off | off | on | off |
+| Client texture filter, land | off | off | on | off |
+| Client texture filter, art (statics, ground-drawn art, mobiles) | off | off | on | on |
+| Client grunge, chroma knee | off | off | on | off |
 | Fog (bundled) | off | off | off (the KR client draws none) | on |
 
+- **UOD-Painterly samples its art with the KR client's filter.** Its statics, ground-drawn art and mobiles take
+  KR-like's sampling, the KR client's plain bilinear with its box of taps past the client's view
+  (`art_texture_filter` 1); its land keeps pixel art (`texture_filter` 0). Source: user, 2026-12-12 ("I'd like
+  painterly to take the kr approach for art sampling, i think it fits more."). Code: `art_texture_filter`
+  (`LandEffectsUniform`, `terrain/mesh_material.rs`), its readers in `sh/art/main.wesl` and `sh/art/ground.wesl`,
+  `sh/client_filter.wesl`. Test: `kr_like_and_painterly_alone_take_the_client_texture_filter_on_the_art`.
 - **The chroma knee softens the land and the foliage alone.** KR-like's knee (0.55, slope 0), tuned to bring the KR
   textures' grass to the KR screenshots, acts on the land, on the statics that continue it (`static_continues_land`:
   grass, liquids, swamp, lava fields) and on the foliage (Foliage in the tile data the static is drawn by,
@@ -140,7 +148,9 @@ UOD-Painterly share shading mode 2 and the KR post-process profile and differ on
   `only_kr_like_has_the_client_shadows_and_draws_them_alone`, `player_floor_rule_is_kr_likes_and_painterlys_alone`,
   `bundled_presets_keep_the_baked_sun_but_kr_like_and_enhanced_take_the_client_sun`,
   `bundled_presets_turn_the_land_texture_variation_on_in_every_style_but_classic`,
-  `only_kr_like_takes_the_client_texture_filter`, `only_kr_like_has_the_client_grunge_on`, `only_kr_like_has_the_chroma_knee_on`.
+  `only_kr_like_takes_the_client_texture_filter_on_the_land`,
+  `kr_like_and_painterly_alone_take_the_client_texture_filter_on_the_art`, `only_kr_like_has_the_client_grunge_on`,
+  `only_kr_like_has_the_chroma_knee_on`.
 
 ### Sources are not part of the style
 

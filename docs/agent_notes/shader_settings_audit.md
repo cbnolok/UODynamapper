@@ -395,7 +395,8 @@ to the presets and controls of 2026-11-12; the audit itself measured the 65 keys
 | `local_lights.light_sprites_intensity`, `light_mul_intensity` (per style) | Main Light Sprites Intensity / light.mul Intensity, under Local Lights, for the picked source (KR-like, Enhanced) | land and art shaders: `effects.local_light_intensity` (not a preset key) multiplies `light_decal_intensity` | none / 1, 1 / same / none | 0 to 4. Each source keeps its own, so switching keeps each one's calibration. At 1, light.mul lights as brightly at a light's centre but fewer statics and smaller pools (none at some lanterns), so less overall; about 1.3 evens the two out where both have a light (KR-like and Enhanced at night, 2026-11-12). |
 | `effects.shading_mode` | Render Style buttons; Adv Shading Mode | land shading, static light style, gump package | 0 / 1 / 2 / 2 | Selector. The Render Style button replaces the slot value on every switch. |
 | `effects.post_process_profile` | Adv Effects Visual Profile | land and art tonemap, KR grime, wash, material contrast, grunge texture, EC art surfaces | 0 / 1 / 2 / 2 | Selector. Like `shading_mode`, the Render Style button replaces it. |
-| `effects.texture_filter` | Main Texture Filter | land and sprite sampling | 0 / 0 / 1 / 0 | Pixel art or the KR client's plain bilinear. |
+| `effects.texture_filter` | Main Land Texture Filter | land sampling (the land's pipeline key) | 0 / 0 / 1 / 0 | Pixel art or the KR client's plain bilinear. |
+| `effects.art_texture_filter` | Main Art Texture Filter | statics, ground-drawn art and mobiles sampling | 0 / 0 / 1 / 1 | Pixel art or the KR client's plain bilinear. UOD-Painterly's art takes the client's filter by the user's choice (2026-12-12). |
 | `effects.enable_linear_filtering` | Main Texture Smoothness; Adv Graphics Linear Filtering | land sampling, EC art item surfaces, ground sprites | 0 / 0 / 1 / 1 | Under Pixel art it softens only the seams between texels. |
 | `effects.enable_grunge` | Main Grunge (checkbox); Adv Effects | land, art | 0 / 0 / 0 / 1 | KR also uses it as a land shadow input (`land_surface_normal`). |
 | `effects.grunge_strength` | Main Grunge (slider); Adv Effects | land, art | 0 / 0.18 / 0.65/0.65/0.6/0.58 / same | Amount of `enable_grunge`: 0 equals off. |
@@ -777,10 +778,11 @@ have no tooltip.
 | Tone Curve: Profile | `tone_curve` 0 | The visual profile's curve (Reinhard, EC or KR filmic), exposure inside it. |
 | Tone Curve: Identity | `tone_curve` 1 | No curve, as the clients draw: exposure is plain brightness. |
 | Color Grading | `enable_grading` | Turns on the colour grading tuned under Advanced > Color Grading, in every render style; on in UOD-Painterly. If colours look oversaturated, lower Saturation or Vibrance there. |
-| Texture Smoothness | `enable_linear_filtering` | Softens the seams between texture pixels under the Pixel art filter; liquids and item surfaces follow it under either filter. On in KR-like and UOD-Painterly. |
-| Texture Filter | `texture_filter` | How land and item textures are sampled: crisp pixel art, or the KR client's plain bilinear (KR-like). |
-| Texture Filter: Pixel art | `texture_filter` 0 | Nearest texels; Texture Smoothness softens only their seams. |
-| Texture Filter: Client bilinear | `texture_filter` 1 | As the KR client: plain bilinear on land and sprites. Mip-like averaging only when zoomed out past its 18.4-tile view. |
+| Texture Smoothness | `enable_linear_filtering` | Softens the seams between land texture pixels under the Pixel art land filter; liquids and item surfaces follow it under either filter. On in KR-like and UOD-Painterly. |
+| Land Texture Filter | `texture_filter` | How land textures are sampled: crisp pixel art, or the KR client's plain bilinear (KR-like). |
+| Art Texture Filter | `art_texture_filter` | How statics, items and mobiles are sampled: crisp pixel art (Classic, Enhanced), or the KR client's plain bilinear (KR-like, UOD-Painterly). |
+| Land and Art Texture Filter: Pixel art | `texture_filter`, `art_texture_filter` 0 | Nearest texels; on the land, Texture Smoothness softens only their seams. |
+| Land and Art Texture Filter: Client bilinear | `texture_filter`, `art_texture_filter` 1 | As the KR client: plain bilinear. Mip-like averaging only when zoomed out past its 18.4-tile view. |
 | Fog | `enable_fog` | Adds haze toward the screen edges and the bottom, with slowly drifting cloud patches. On in UOD-Painterly; shape it under Advanced > Fog Params. |
 | Brightness | `global_lighting` | Overall brightness of the scene, Classic's and UOD-Painterly's own look at every time of day; KR-like and Enhanced have none. Night and caves dim through Light Level in every style. In UOD-Painterly, the darker the scene, the more light sources glow. |
 | Light Level | `client_lighting.light_level` | The server's light level: 0 is full day (no change), 12 a night (ServUO's), 26 a dungeon. Every style dims by it as its client does: Classic as the Classic client, multiplying by (32 - level) / 32 with the light.mul lights taking that darkness back; the others through the KR and Enhanced clients' night map, with their light sprites. |

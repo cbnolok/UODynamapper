@@ -408,7 +408,7 @@ fn mobile_window_tap(tap: u32, page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, 
 fn mobile_offset_tap(offset: vec2<f32>, page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, uv_max: vec2<f32>,
     uv_dx: vec2<f32>, uv_dy: vec2<f32>, atlas_size: vec2<f32>, instance_index: u32) -> vec4<f32> {
     let tap_uv = uv + offset / atlas_size;
-    if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
+    if (effects.art_texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
         return sprite_page_client_filtered(page, tap_uv, uv_min, uv_max, false, uv_dx, uv_dy,
             scene_frame.client_view_scale, instance_index);
     }
@@ -524,7 +524,7 @@ fn mobile_far_cross_alpha(tap: u32, page: ArtPage, uv: vec2<f32>, uv_min: vec2<f
     if (any(tap_uv < uv_min) || any(tap_uv >= uv_max)) {
         return 0.0;
     }
-    if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
+    if (effects.art_texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
         return sprite_page_client_filtered(page, tap_uv, uv_min, uv_max, false, uv_dx, uv_dy,
             scene_frame.client_view_scale, instance_index).a;
     }
@@ -560,7 +560,7 @@ fn mobile_cross_alpha_bilinear(atlas: texture_2d_array<f32>, layer: i32, uv: vec
 // and two texels away, on a card padded by two: four gathers for the nearest texels, five for the client's filter.
 fn mobile_outline_cross_alpha(page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, uv_max: vec2<f32>, uv_dx: vec2<f32>,
     uv_dy: vec2<f32>, atlas_size: vec2<f32>, instance_index: u32) -> vec4<f32> {
-    if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
+    if (effects.art_texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
         if (client_sprite_mip_box(uv_dx * atlas_size, uv_dy * atlas_size, scene_frame.client_view_scale).enabled) {
             return mobile_cross_alpha_taps(page, uv, uv_min, uv_max, uv_dx, uv_dy, atlas_size, instance_index);
         }
@@ -825,7 +825,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         }
         color = vec4<f32>(sum.rgb / max(sum.a, 0.0001), sum.a / (taps * taps));
     } else {
-        if (effects.texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
+        if (effects.art_texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
             color = sprite_page_client_filtered(page, uv, inst.uv_min, inst.uv_max,
                 surface_repeats, sprite_uv_dx, sprite_uv_dy, scene_frame.client_view_scale, in.instance_index);
         } else {

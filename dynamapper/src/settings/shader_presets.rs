@@ -1909,8 +1909,9 @@ mod tests {
         }
     }
 
+    /// The land takes the KR client's filter in KR-like alone.
     #[test]
-    fn only_kr_like_takes_the_client_texture_filter() {
+    fn only_kr_like_takes_the_client_texture_filter_on_the_land() {
         use crate::render::terrain::mesh_material::{
             TEXTURE_FILTER_CLIENT_BILINEAR, TEXTURE_FILTER_PIXEL_ART,
         };
@@ -1927,6 +1928,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The art (statics, ground-drawn art, mobiles) takes the KR client's filter in KR-like and, by the user's choice
+    /// (2026-12-12), in UOD-Painterly; Classic and Enhanced keep pixel art.
+    #[test]
+    fn kr_like_and_painterly_alone_take_the_client_texture_filter_on_the_art() {
+        use crate::render::terrain::mesh_material::{
+            TEXTURE_FILTER_CLIENT_BILINEAR, TEXTURE_FILTER_PIXEL_ART,
+        };
+        for text in [BUNDLED_FACTORY_PRESETS, BUNDLED_LAND_SETTINGS] {
+            let presets = parse(text).expect("bundled");
+            for (group, expected) in [
+                (&presets.classic, TEXTURE_FILTER_PIXEL_ART),
+                (&presets.enhanced, TEXTURE_FILTER_PIXEL_ART),
+                (&presets.kr, TEXTURE_FILTER_CLIENT_BILINEAR),
+                (&presets.painterly, TEXTURE_FILTER_CLIENT_BILINEAR),
+            ] {
+                for slot in [&group.morning, &group.afternoon, &group.night, &group.cave] {
+                    assert_eq!(slot.effects.art_texture_filter, expected);
+                }
+            }
+        }
+    }
+
+    /// A cache from before the art's own filter takes each slot's bundled one, with a warning, so a saved UOD-Painterly
+    /// samples its art with the KR client's filter at once; no migration copies the land's filter over.
+    #[test]
+    fn cached_art_texture_filter_is_filled_from_the_bundled_presets() {
+        use crate::render::terrain::mesh_material::{
+            TEXTURE_FILTER_CLIENT_BILINEAR, TEXTURE_FILTER_PIXEL_ART,
+        };
+        const ART_TEXTURE_FILTER_KEY: &str = "art_texture_filter";
+        let bundled = parse(BUNDLED_LAND_SETTINGS).expect("bundled");
+        let mut older: toml::Table = toml::from_str(BUNDLED_LAND_SETTINGS).expect("bundled");
+        for group in PRESET_GROUPS {
+            for period in PRESET_PERIODS {
+                let effects = older[group][period]["effects"].as_table_mut().expect("effects");
+                assert!(effects.remove(ART_TEXTURE_FILTER_KEY).is_some(), "{group}.{period}");
+            }
+        }
+        let older = toml::to_string(&older).expect("serialize");
+        let load = uocf::utils::config_toml::parse_app_state("land.toml", &older, &bundled).expect("lenient load");
+        assert_eq!(load.warnings.len(), PRESET_GROUPS.len() * PRESET_PERIODS.len(), "{:?}", load.warnings);
+        assert!(load.warnings.iter().any(|warning| warning
+            == "land.toml: missing key `painterly.morning.effects.art_texture_filter` filled from the default"));
+        assert_eq!(load.value.painterly.morning.effects.texture_filter, TEXTURE_FILTER_PIXEL_ART);
+        assert_eq!(load.value.painterly.morning.effects.art_texture_filter, TEXTURE_FILTER_CLIENT_BILINEAR);
+        assert_eq!(load.value.classic.night.effects.art_texture_filter, TEXTURE_FILTER_PIXEL_ART);
     }
 
     /// The client grunge at strength 1 is the KR client's multiply: on in KR-like, off elsewhere, and at the client's

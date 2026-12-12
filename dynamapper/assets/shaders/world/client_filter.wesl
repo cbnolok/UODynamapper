@@ -1,5 +1,5 @@
 // ============================================================================
-// client_filter.wesl — The KR client's texture filter (texture_filter 1).
+// client_filter.wesl — The KR client's texture filter (texture_filter 1 on the land, art_texture_filter 1 on the art).
 //
 // The client samples its sprite, grunge and terrain maps with plain bilinear from one level: no map is
 // created with a mip filter and the DDS files carry a single level (results/uokr_atmosphere.md P2.2). Its

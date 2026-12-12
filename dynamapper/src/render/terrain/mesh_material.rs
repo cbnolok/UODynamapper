@@ -542,9 +542,10 @@ pub struct LandEffectsUniform {
     /// World-tile wavelength for the broad KR color wash.
     pub kr_color_wash_scale: f32,
 
-    // --- Texture filter, land texture variation and client grunge (vec4 slot 9); the grunge's mean, local lights
-    // (slot 10) ---
-    /// `TEXTURE_FILTER_PIXEL_ART` or `TEXTURE_FILTER_CLIENT_BILINEAR`, for land and sprite textures.
+    // --- Texture filter, land texture variation and client grunge (vec4 slot 9); the grunge's mean, local lights,
+    // mobile sharpening and the covered sun's cut (slot 10) ---
+    /// `TEXTURE_FILTER_PIXEL_ART` or `TEXTURE_FILTER_CLIENT_BILINEAR`, for the land's textures: its pipeline key
+    /// (`LandMaterialKey`). The art takes `art_texture_filter`.
     pub texture_filter: u32,
     /// 1 = break up the repetition of the listed KR and Enhanced terrain materials (land/sampling.wesl), 0 = their
     /// plain tiling. A per-style setting, not a slot value: `UniformState` keeps it in line with its
@@ -578,6 +579,11 @@ pub struct LandEffectsUniform {
     /// its `covered_sun`.
     #[serde(skip)]
     pub covered_sun_cut: f32,
+
+    // --- The art's texture filter (vec4 slot 11) ---
+    /// `TEXTURE_FILTER_PIXEL_ART` or `TEXTURE_FILTER_CLIENT_BILINEAR`, for the art: statics, ground-drawn art and
+    /// mobiles (art/main.wesl, art/ground.wesl). The land takes `texture_filter`.
+    pub art_texture_filter: u32,
 }
 
 /// Global lighting parameters shared across all shader types (land, art tiles, etc.).
@@ -678,10 +684,10 @@ pub const TERRAIN_SHADING_SMOOTH_PER_PIXEL: u32 = 0;
 /// Matches `TERRAIN_SHADING_CLIENT_PER_VERTEX` in `world/land/land_bindings.wesl`.
 pub const TERRAIN_SHADING_CLIENT_PER_VERTEX: u32 = 1;
 
-/// `texture_filter`: pixel-art sampling, nearest, or with `enable_linear_filtering` a bilinear that only softens
-/// the texel seams.
+/// `texture_filter` and `art_texture_filter`: pixel-art sampling, nearest, or on the land with
+/// `enable_linear_filtering` a bilinear that only softens the texel seams.
 pub const TEXTURE_FILTER_PIXEL_ART: u32 = 0;
-/// `texture_filter`: the KR client's plain bilinear from a single level, on land and sprites. Zoomed out past the
+/// `texture_filter` and `art_texture_filter`: the KR client's plain bilinear from a single level. Zoomed out past the
 /// client's view, a box of bilinear taps stands in for the mip levels its textures do not have.
 /// Matches `TEXTURE_FILTER_CLIENT_BILINEAR` in `world/client_filter.wesl`.
 pub const TEXTURE_FILTER_CLIENT_BILINEAR: u32 = 1;

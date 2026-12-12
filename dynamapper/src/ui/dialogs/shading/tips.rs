@@ -25,9 +25,11 @@ pub(super) const TONE_CURVE: &str =
 pub(super) const COLOR_GRADING: &str =
     "Turns on the colour grading tuned under Advanced > Color Grading, in every render style; on in UOD-Painterly, and in KR-like for the Chroma Knee alone. If colours look oversaturated, lower Saturation, Vibrance or the Chroma Knee there.";
 pub(super) const TEXTURE_SMOOTHNESS: &str =
-    "Softens the seams between texture pixels under the Pixel art filter; liquids and item surfaces follow it under either filter. On in KR-like and UOD-Painterly.";
+    "Softens the seams between land texture pixels under the Pixel art land filter; liquids and item surfaces follow it under either filter. On in KR-like and UOD-Painterly.";
 pub(super) const TEXTURE_FILTER: &str =
-    "How land and item textures are sampled: crisp pixel art, or the KR client's plain bilinear (KR-like).";
+    "How land textures are sampled: crisp pixel art, or the KR client's plain bilinear (KR-like).";
+pub(super) const ART_TEXTURE_FILTER: &str =
+    "How statics, items and mobiles are sampled: crisp pixel art (Classic, Enhanced), or the KR client's plain bilinear (KR-like, UOD-Painterly).";
 pub(super) const FOG: &str =
     "Slow, soft cloud banks drifting over the whole scene, anchored to the map so they pan with it; the slider is how thick the thickest fog gets. They darken with the night. On in UOD-Painterly; more under Advanced > Fog.";
 pub(super) const FOG_SCALE: &str =

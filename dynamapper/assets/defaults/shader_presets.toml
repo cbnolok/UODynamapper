@@ -24,10 +24,12 @@ default_preset = "classic.morning"
 #                    1: identity, exposure as plain brightness, clamped like the clients' 8-bit target.
 # enable_grading:    If 1, applies color grading. 0: off.
 # enable_blur:       If 1, applies a subtle blur to the base terrain texture. 0: off.
-# texture_filter:    How land and sprite textures are filtered. 0: pixel art, nearest, and with
+# texture_filter:    How land textures are filtered. 0: pixel art, nearest, and with
 #                    enable_linear_filtering a bilinear that only softens the texel seams.
 #                    1: the KR client's plain bilinear from one level. Zoomed out past the client's 18.4-tile
 #                    view, a box of bilinear taps stands in for the mip levels its textures do not have.
+# art_texture_filter: How the art is filtered: statics, ground-drawn art and mobiles. 0: pixel art, nearest.
+#                    1: the KR client's filter, as texture_filter 1. On in KR-like and UOD-Painterly.
 # enable_client_grunge: If 1, the KR client's grunge on the statics it grunges: their colour times its grunge
 #                    texture (the Kingdom Reborn land of tex_land_ec.uddp, else the Enhanced Client's image of the id in tex_aux_ec.uddp),
 #                    mapped from each static's map position, so CC and EC art get the same. On in KR-like.
@@ -246,6 +248,7 @@ normal_mode = 1
 enable_blur = 0
 enable_linear_filtering = 0
 texture_filter = 0
+art_texture_filter = 0
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 sharpening_amount = 0.0
@@ -331,6 +334,7 @@ normal_mode = 1
 enable_blur = 0
 enable_linear_filtering = 0
 texture_filter = 0
+art_texture_filter = 0
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 sharpening_amount = 0.0
@@ -417,6 +421,7 @@ normal_mode = 1
 enable_blur = 0
 enable_linear_filtering = 0
 texture_filter = 0
+art_texture_filter = 0
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 sharpening_amount = 0.0
@@ -503,6 +508,7 @@ normal_mode = 1
 enable_blur = 0
 enable_linear_filtering = 0
 texture_filter = 0
+art_texture_filter = 0
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 sharpening_amount = 0.0
@@ -621,6 +627,7 @@ normal_mode = 1
 enable_blur = 0
 enable_linear_filtering = 0
 texture_filter = 0
+art_texture_filter = 0
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 sharpening_amount = 0.0
@@ -706,6 +713,7 @@ normal_mode = 1
 enable_blur = 0
 enable_linear_filtering = 0
 texture_filter = 0
+art_texture_filter = 0
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 sharpening_amount = 0.0
@@ -791,6 +799,7 @@ normal_mode = 1
 enable_blur = 0
 enable_linear_filtering = 0
 texture_filter = 0
+art_texture_filter = 0
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 sharpening_amount = 0.0
@@ -876,6 +885,7 @@ normal_mode = 1
 enable_blur = 0
 enable_linear_filtering = 0
 texture_filter = 0
+art_texture_filter = 0
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 sharpening_amount = 0.0
@@ -967,7 +977,8 @@ elevation_degrees = 45.0
 # (N.L + 1) / 2, white, strength 1. Statics, items and foliage cast the client's own shadow (client_shadows),
 # which does not follow the sun; the sprite shadow shape, contact and projected shadows are off.
 # The sun is the client's terrain light, from the south at 45 degrees (azimuth 180, elevation 45).
-# Land and sprite textures take the client's plain bilinear (texture_filter 1): no pixel-art remap, no blur.
+# Land and sprite textures take the client's plain bilinear (texture_filter 1, art_texture_filter 1): no pixel-art
+# remap, no blur.
 # Two settings were tuned against the KR reference screenshots (docs/agent_notes/krlike_reference_tuning.md):
 # - grading, which the client lacks, is on with the chroma knee alone (knee 0.55, slope 0; saturation 1, vibrance 0,
 #   contrast 1, split tone 0): the screenshots' grass and foliage are about 0.33 saturated, the KR textures and art
@@ -1005,6 +1016,7 @@ normal_mode = 0
 enable_blur = 0
 enable_linear_filtering = 1
 texture_filter = 1
+art_texture_filter = 1
 enable_client_grunge = 1
 client_grunge_strength = 1.0
 art_shadow_strength = 0.0
@@ -1091,6 +1103,7 @@ normal_mode = 0
 enable_blur = 0
 enable_linear_filtering = 1
 texture_filter = 1
+art_texture_filter = 1
 enable_client_grunge = 1
 client_grunge_strength = 1.0
 art_shadow_strength = 0.0
@@ -1177,6 +1190,7 @@ normal_mode = 0
 enable_blur = 0
 enable_linear_filtering = 1
 texture_filter = 1
+art_texture_filter = 1
 enable_client_grunge = 1
 client_grunge_strength = 1.0
 art_shadow_strength = 0.0
@@ -1263,6 +1277,7 @@ normal_mode = 0
 enable_blur = 0
 enable_linear_filtering = 1
 texture_filter = 1
+art_texture_filter = 1
 enable_client_grunge = 1
 client_grunge_strength = 1.0
 art_shadow_strength = 0.0
@@ -1348,6 +1363,8 @@ elevation_degrees = 45.0
 # and CC land).
 # The vibrance (grade_extra's first value) of the morning and afternoon, once 0.38 and 0.45, turned the desert sand
 # orange: 0.21 and 0.25 bring its chroma down by about a quarter while grass and rock change little.
+# Its art (statics, ground-drawn art, mobiles) takes KR-like's sampling, the KR client's filter (art_texture_filter 1),
+# by the user's choice (2026-12-12); its land keeps pixel art (texture_filter 0).
 # Its lights are KR-like's: the clients' light sprites, centred and scaled as in KR-like, under KR-like's light cover
 # rules, glowing over the frame where Classic draws light.mul's lights (see [Scene dimming]).
 # Its night and caves take KR-like's darkness, the clients' night composite at light level 12 and 26, at
@@ -1388,6 +1405,7 @@ normal_mode = 1
 enable_blur = 1
 enable_linear_filtering = 1
 texture_filter = 0
+art_texture_filter = 1
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 art_shadow_strength = 0.24
@@ -1474,6 +1492,7 @@ normal_mode = 1
 enable_blur = 1
 enable_linear_filtering = 1
 texture_filter = 0
+art_texture_filter = 1
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 art_shadow_strength = 0.26
@@ -1560,6 +1579,7 @@ normal_mode = 1
 enable_blur = 1
 enable_linear_filtering = 1
 texture_filter = 0
+art_texture_filter = 1
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 art_shadow_strength = 0.30
@@ -1646,6 +1666,7 @@ normal_mode = 1
 enable_blur = 1
 enable_linear_filtering = 1
 texture_filter = 0
+art_texture_filter = 1
 enable_client_grunge = 0
 client_grunge_strength = 1.0
 art_shadow_strength = 0.34

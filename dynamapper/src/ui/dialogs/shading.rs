@@ -173,10 +173,11 @@ const TERRAIN_SHADING_OPTIONS: [(&str, u32, &str); 2] = [
     ("Client per-vertex", TERRAIN_SHADING_CLIENT_PER_VERTEX, "As the KR and Enhanced clients: a half-Lambert grey per cell corner, blended over two triangles."),
 ];
 
-/// Whole-scene "Texture Filter" choices for land and sprites: `(label, texture_filter, tooltip)`.
+/// Whole-scene "Land Texture Filter" and "Art Texture Filter" choices: `(label, texture_filter or
+/// art_texture_filter, tooltip)`.
 const TEXTURE_FILTER_OPTIONS: [(&str, u32, &str); 2] = [
-    ("Pixel art", TEXTURE_FILTER_PIXEL_ART, "Nearest texels; Texture Smoothness softens only their seams."),
-    ("Client bilinear", TEXTURE_FILTER_CLIENT_BILINEAR, "As the KR client: plain bilinear on land and sprites. Mip-like averaging only when zoomed out past its 18.4-tile view."),
+    ("Pixel art", TEXTURE_FILTER_PIXEL_ART, "Nearest texels; on the land, Texture Smoothness softens only their seams."),
+    ("Client bilinear", TEXTURE_FILTER_CLIENT_BILINEAR, "As the KR client: plain bilinear. Mip-like averaging only when zoomed out past its 18.4-tile view."),
 ];
 
 /// "Exposure" slider. The floor is the lowest exposure x "KR Tonemap Brightness" product the two former sliders
@@ -948,7 +949,8 @@ pub fn shading_ui_system(
 
                 ui.strong("Whole scene");
                 changed |= toggle_u32(ui, "Linear Filtering", &mut u.effects.enable_linear_filtering, tips::TEXTURE_SMOOTHNESS);
-                changed |= texture_filter_row(ui, &mut u);
+                changed |= texture_filter_row(ui, "Land Texture Filter:", tips::TEXTURE_FILTER, &mut u.effects.texture_filter);
+                changed |= texture_filter_row(ui, "Art Texture Filter:", tips::ART_TEXTURE_FILTER, &mut u.effects.art_texture_filter);
                 changed |= slider_s(ui, "Sharpening Amount", &mut u.effects.sharpening_amount, 0.0..=2.0, tips::SHARPENING);
                 changed |= toggle_u32(ui, "KR Color Wash", &mut u.effects.enable_kr_color_wash, tips::KR_COLOR_WASH);
                 changed |= slider_s(ui, "KR Color Wash Strength", &mut u.effects.kr_color_wash_strength, KR_COLOR_WASH_STRENGTH_RANGE, tips::KR_COLOR_WASH_STRENGTH);
@@ -1085,7 +1087,8 @@ fn whole_scene_controls(ui: &mut egui::Ui, u: &mut UniformState, gates: RenderSt
         changed |= toggle_u32(ui, "Color Grading", &mut u.lighting.enable_grading, tips::COLOR_GRADING);
         changed |= toggle_u32(ui, "Texture Smoothness", &mut u.effects.enable_linear_filtering, tips::TEXTURE_SMOOTHNESS);
     });
-    changed |= texture_filter_row(ui, u);
+    changed |= texture_filter_row(ui, "Land Texture Filter:", tips::TEXTURE_FILTER, &mut u.effects.texture_filter);
+    changed |= texture_filter_row(ui, "Art Texture Filter:", tips::ART_TEXTURE_FILTER, &mut u.effects.art_texture_filter);
     ui.horizontal_wrapped(|ui| {
         let enabled = u.lighting.enable_tonemap != 0;
         with_tip(ui.add_enabled(enabled, egui::Label::new("Tone Curve:")), tips::TONE_CURVE);
@@ -1228,14 +1231,14 @@ fn night_overlay_color(ui: &mut egui::Ui, color: &mut Vec3) -> bool {
     changed
 }
 
-fn texture_filter_row(ui: &mut egui::Ui, u: &mut UniformState) -> bool {
+fn texture_filter_row(ui: &mut egui::Ui, row_label: &str, row_tip: &str, value: &mut u32) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
-        with_tip(ui.label("Texture Filter:"), tips::TEXTURE_FILTER);
+        with_tip(ui.label(row_label), row_tip);
         for (label, filter, tip) in TEXTURE_FILTER_OPTIONS {
-            let selected = u.effects.texture_filter == filter;
+            let selected = *value == filter;
             if with_tip(ui.add(egui::Button::selectable(selected, label)), tip).clicked() && !selected {
-                u.effects.texture_filter = filter;
+                *value = filter;
                 changed = true;
             }
         }
