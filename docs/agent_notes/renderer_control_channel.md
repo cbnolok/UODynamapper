@@ -51,7 +51,8 @@ compilation. Keep actual-frame inspection in the validation workflow.
 uniform values (`light_cover_rule` the cover rule the style's `light_cover` gives,
 `player_floor_rule` KR-like's and UOD-Painterly's z-view rule, null in Enhanced and Classic,
 `mobile_sharpening` the style's multiplier of each mobile's sharpening from
-`runtime_specs/mobiles/Sharpening.kdl`);
+`runtime_specs/mobiles/Sharpening.kdl`, `covered_sun` the style's share of the
+sun's direct light on the statics under a floor or roof);
 `status.static_lights.instances` reports collected lights,
 `status.client_light_sprites.instances` the KR-like and Enhanced light sprites
 left after the light cover (`digest` a hash of every sprite's key, texture, quad
@@ -159,7 +160,8 @@ files, so one preview can visit several styles, times and sources
   (world_rendering);
   `cc_terrain_transitions`, `ec_terrain_transitions` (graphics);
   `light_cover`, `player_floor_rule`, `land_texture_variation`,
-  `mobile_sharpening` (0 to 2, the multiplier of Sharpening.kdl's strengths)
+  `mobile_sharpening` (0 to 2, the multiplier of Sharpening.kdl's strengths),
+  `covered_sun` (0 to 1, the sun's share under a floor or roof, 1 the open sun)
   (the active style's settings, refused where the
   style has none); and `zoom`
   (clamped range, refused with the free perspective camera, which dollies

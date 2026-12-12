@@ -493,6 +493,11 @@ pub struct LandEffectsUniform {
     /// value: `UniformState` keeps it in line with its `mobile_sharpening`.
     #[serde(skip)]
     pub mobile_sharpening: f32,
+    /// The share of the sun's direct light the statics under a floor or roof lose (`statics::static_cover`), the
+    /// complement of the style's `covered_sun` (`covered_sun_cut`), so that 0, the default, leaves them the open sun.
+    /// A per-style setting, not a slot value: `UniformState` keeps it in line with its `covered_sun`.
+    #[serde(skip)]
+    pub covered_sun_cut: f32,
 }
 
 /// Global lighting parameters shared across all shader types (land, art tiles, etc.).
@@ -731,6 +736,9 @@ pub struct LandRenderStylePresetsPerMode {
     /// `MOBILE_SHARPENING_RANGE`, 0 off: one setting for the style in all four styles
     /// (`LandEffectsUniform::mobile_sharpening`).
     pub mobile_sharpening: f32,
+    /// The share of the sun's direct light the statics under a floor or roof keep, in `COVERED_SUN_RANGE`, 1 all of
+    /// it: one setting for the style in all four styles (`LandEffectsUniform::covered_sun_cut`).
+    pub covered_sun: f32,
     /// The local lights of KR-like, Enhanced and UOD-Painterly, one setting for the style rather than per time of
     /// day: which lights the land light decals and static local lights take, and how strongly.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -849,6 +857,18 @@ pub const MOBILE_SHARPENING_RANGE: std::ops::RangeInclusive<f32> = 0.0..=2.0;
 pub const MOBILE_SHARPENING_OFF: f32 = 0.0;
 /// The file's strengths as they are, the multiplier every bundled preset ships with.
 pub const MOBILE_SHARPENING_AS_LISTED: f32 = 1.0;
+
+/// The shares of the sun's direct light a style keeps on the statics under a floor or roof
+/// (`LandEffectsUniform::covered_sun_cut`): 0 none, 1 all of it.
+pub const COVERED_SUN_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+/// All of the sun under a cover, as in the open: what Classic, Enhanced and KR-like ship with.
+pub const COVERED_SUN_FULL: f32 = 1.0;
+
+/// The share of the sun's direct light the statics under a cover lose with a style's `covered_sun`
+/// (`LandEffectsUniform::covered_sun_cut`).
+pub fn covered_sun_cut(covered_sun: f32) -> f32 {
+    COVERED_SUN_FULL - covered_sun
+}
 
 /// The multiplier of the local lights a style draws with (`LandEffectsUniform::local_light_intensity`): its source's
 /// intensity, or the neutral one in the styles without `ClientLocalLights`.

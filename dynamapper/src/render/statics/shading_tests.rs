@@ -73,7 +73,7 @@ fn shade_scaled(role: u32, ground: bool, fake: u32, intensity: f32, scale: f32, 
     -> vec4<f32> {
     return vec4<f32>(apply_art_surface_shading(vec3<f32>(0.3, 0.4, 0.5),
         vec2<f32>(0.25, 0.4), vec3<f32>(0.1, 0.2, 0.3), role,
-        normalize(vec3<f32>(0.5, 0.8, 0.25)), vec3<f32>(1.1, 1.0, 0.9),
+        normalize(vec3<f32>(0.5, 0.8, 0.25)), vec3<f32>(1.1, 1.0, 0.9), 1.0,
         vec3<f32>(0.8, 0.9, 1.1), fake, 0.2, highlight, 0.3, 0.1, 0.0,
         intensity, scale, 0.7, local, ground, ground), 1.0);
 }
@@ -139,7 +139,7 @@ import package::shaders::world::art::shading::apply_art_surface_shading;
 @group(0) @binding(0) var<storage, read_write> result: array<vec4<f32>>;
 fn shade(role: u32, ground: bool, flat: bool, fake: u32, uv: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(apply_art_surface_shading(vec3<f32>(0.3, 0.4, 0.5), uv, vec3<f32>(0.1, 0.2, 0.3), role,
-        normalize(vec3<f32>(0.5, 0.8, 0.25)), vec3<f32>(1.1, 1.0, 0.9), vec3<f32>(0.8, 0.9, 1.1), fake,
+        normalize(vec3<f32>(0.5, 0.8, 0.25)), vec3<f32>(1.1, 1.0, 0.9), 1.0, vec3<f32>(0.8, 0.9, 1.1), fake,
         0.26, 0.42, 0.22, 0.34, 1.0, 1.35, 1.0, 0.75, vec4<f32>(1.0, 0.7, 0.3, 0.8), ground, flat), 1.0);
 }
 @compute @workgroup_size(1)
@@ -169,4 +169,25 @@ fn main() {
     }
     assert!((0..3).any(|channel| (actual[80][channel] - actual[81][channel]).abs() > 0.01),
         "an upright card keeps its top catch and foot shadow");
+}
+
+/// The bit the chunk assembly sets on a static under cover (statics_collect.rs) is the one art/shading.wesl tests, and
+/// no other field of the instance flags takes it.
+#[test]
+fn the_covered_bit_is_the_shaders_and_no_other_flags() {
+    use super::client_grunge::{STATIC_FLAG_CLIENT_GRUNGE, STATIC_FLAG_CLIENT_GRUNGE_FADES};
+    use super::static_batches::{STATIC_FLAG_CAP_MEETS_FLOOR, STATIC_FLAG_CAVE, STATIC_FLAG_CAVE_OUTSIDE,
+        STATIC_FLAG_CC_WATER_FILL, STATIC_FLAG_COVERED, STATIC_FLAG_FLAT_ART, STATIC_FLAG_LAND_GRADE};
+    use crate::render::lighting::light_scene::{STATIC_LIGHT_HEIGHT_MASK, STATIC_LIGHT_HEIGHT_SHIFT};
+    use crate::util_lib::wesl_source::wesl_const;
+    const SHADING_WESL: &str = include_str!("../../../assets/shaders/world/art/shading.wesl");
+    // Bit 0 is_wet, bit 1 the ground surface blend, bits 2..9 the same-material neighbours (static_batches.rs).
+    const WET_BLEND_AND_NEIGHBOUR_BITS: u32 = (1 << 10) - 1;
+    assert_eq!(wesl_const(SHADING_WESL, "STATIC_FLAG_COVERED"),
+        format!("1u << {}u", STATIC_FLAG_COVERED.trailing_zeros()));
+    for other in [WET_BLEND_AND_NEIGHBOUR_BITS, STATIC_FLAG_CLIENT_GRUNGE, STATIC_FLAG_FLAT_ART, STATIC_FLAG_CAVE,
+        STATIC_FLAG_CAVE_OUTSIDE, STATIC_LIGHT_HEIGHT_MASK << STATIC_LIGHT_HEIGHT_SHIFT, STATIC_FLAG_CAP_MEETS_FLOOR,
+        STATIC_FLAG_LAND_GRADE, STATIC_FLAG_CC_WATER_FILL, STATIC_FLAG_CLIENT_GRUNGE_FADES] {
+        assert_eq!(STATIC_FLAG_COVERED & other, 0, "{other:#x}");
+    }
 }

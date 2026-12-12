@@ -91,6 +91,9 @@ struct LandEffectsUniform {
     local_light_intensity: f32,
     // The mobiles' contrast-adaptive sharpening, 0 off (art/mobile_sharpen.wesl).
     mobile_sharpening: f32,
+    // The share of the sun's direct light the statics under a floor or roof lose, 0 none (art/shading.wesl
+    // `art_sun_share`).
+    covered_sun_cut: f32,
 }
 
 // Global lighting parameters shared across all shader types (land, art tiles, etc.).

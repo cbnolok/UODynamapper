@@ -196,6 +196,17 @@ default_preset = "classic.morning"
 #                    around a silhouette lend it nothing, and the alpha stays. 1, in every preset, takes the file's
 #                    strengths as they are; 0 is off and free; above 1 they grow, each up to CAS's strongest.
 #
+# === [Sun under cover] ===
+# [<group>] covered_sun: every style, one value per style (not per time of day), required, 0 to 1. The share of the
+#                    sun's direct light (the art's light catch, warm key and fake-normal sun) kept by the statics under
+#                    a floor or roof of their cell (render/statics/static_cover.rs): a floor or roof that is not
+#                    see-through, at least 5 z above them and not held up by a static of the cell reaching to it (a
+#                    pile of blocks, a wall under the floor on it). Walls and roofs keep the sun; a cover the z view
+#                    hides covers nothing. Ambient, local lights, night lighting and hue are left as they are. 1 is
+#                    the open sun and what the client styles ship with (no client shades this); UOD-Painterly ships
+#                    with 0.4, so the floors seen through doorways, windows and arrow slits stay in the shade of
+#                    their roof. Dynamapper's look, not a client's.
+#
 # === [Client shadows] ===
 # client_shadows:    KR-like only, required there and refused elsewhere. true draws the KR client's static shadows
 #                    (its Show Shadows option): a black copy of each static, item and foliage sprite, leaning right
@@ -220,6 +231,7 @@ default_preset = "classic.morning"
 [classic]
 light_cover = "uod"
 mobile_sharpening = 1.0
+covered_sun = 1.0
 
 [classic.morning]
 global_lighting = 1.02
@@ -588,6 +600,7 @@ elevation_degrees = 60.50379
 land_texture_variation = true
 light_cover = "uod"
 mobile_sharpening = 1.0
+covered_sun = 1.0
 
 [enhanced.local_lights]
 source = "light_sprites"
@@ -970,6 +983,7 @@ land_texture_variation = true
 light_cover = "uod"
 player_floor_rule = "kr"
 mobile_sharpening = 1.0
+covered_sun = 1.0
 
 [kr.local_lights]
 source = "light_sprites"
@@ -1352,6 +1366,7 @@ land_texture_variation = true
 light_cover = "uod"
 player_floor_rule = "kr"
 mobile_sharpening = 1.0
+covered_sun = 0.4
 
 [painterly.local_lights]
 source = "light_sprites"

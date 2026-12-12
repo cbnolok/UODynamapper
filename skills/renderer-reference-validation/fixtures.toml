@@ -413,6 +413,52 @@ z = 15
 zoom = 2.0
 
 [[fixture]]
+name = "britain-wooden-fort-slits-painterly-covered-sun-zoom-4"
+guards = """The crenellated wooden fort at 1536-1551,1735-1751 (map 0, Felucca) at zoom 4 in UOD-Painterly: the upper \
+floor's boards at z35 seen through the arrow slits lie under the flat roof at z55, so they keep covered_sun (0.4) of \
+the sun's direct light and read as the shade under the battlements, not as the lit roof poking out of the walls \
+(render/statics/static_cover.rs, 2026-12-12). Would catch the floor lit as the roof again, or a roof, wall or \
+battlement shaded as covered."""
+tier = "quick"
+tags = ["covered-sun", "roofs", "britain"]
+styles = ["painterly"]
+map = 0
+x = 1546
+y = 1756
+z = 15
+zoom = 4.0
+
+[[fixture]]
+name = "britain-wooden-fort-slits-classic-covered-sun-forced"
+guards = """The wooden fort's arrow slits (britain-wooden-fort-slits-painterly-covered-sun-zoom-4) in Classic with the \
+sun under cover forced off (covered_sun 0, the client styles ship with 1): the floor in the slits and the statics \
+under the roofs lose Classic's light catch, and nothing else changes. Would catch the cover marks lost in a client \
+style or reaching statics outside a cover."""
+tier = "quick"
+tags = ["covered-sun", "roofs", "britain"]
+styles = ["classic"]
+map = 0
+x = 1546
+y = 1756
+z = 15
+zoom = 2.0
+settings = { style = { covered_sun = 0.0 } }
+
+[[fixture]]
+name = "britain-house-doorway-covered-sun"
+guards = """The plaster house with the thatched roof at 1500-1512,1562-1575 (map 1, Trammel) seen from the street, its \
+south doorway at 1506,1575: in UOD-Painterly the rugs at z20 inside, under the thatch at z42-54, keep covered_sun of the \
+sun's direct light (render/statics/static_cover.rs, 2026-12-12), while the walls, the window and the roof keep the \
+sun. Would catch the room's floor lit as the street, or the facade shaded."""
+tier = "quick"
+tags = ["covered-sun", "roofs", "britain"]
+styles = ["painterly"]
+map = 1
+x = 1508
+y = 1581
+z = 20
+
+[[fixture]]
 name = "britain-barn-thatch-kr-grunge-zoom-4"
 guards = """The thatched barn at 1568,1740 (map 0, Felucca) at zoom 4 in KR-like: its roof (art 1447 to 1449, which the \
 KR client grunges) keeps the straw's even tone. The client grunge's blotches (texture 01000045, one repeat every 16 \

@@ -174,6 +174,11 @@ pub fn sys_push_land_uniforms_if_dirty(
         u.sync_mobile_sharpening();
         u.dirty = true;
     }
+    // And the sun under a cover.
+    if u.effects.covered_sun_cut != mesh_material::covered_sun_cut(u.covered_sun) {
+        u.sync_covered_sun();
+        u.dirty = true;
+    }
     if !u.dirty {
         return;
     }

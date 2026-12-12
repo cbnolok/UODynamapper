@@ -71,6 +71,16 @@ fn static_takes_land_grade(is_wet_flags: u32) -> bool {
     return (is_wet_flags & STATIC_FLAG_LAND_GRADE) != 0u;
 }
 
+// SpriteInstance and GroundTileInstance is_wet_flags bit: a floor or roof the z-view's cut draws covers the static in
+// its cell (statics/static_cover.rs). Keep in sync with STATIC_FLAG_COVERED in static_batches.rs.
+const STATIC_FLAG_COVERED: u32 = 1u << 28u;
+
+// The share of the sun's direct light a static keeps: under a cover all but `covered_sun_cut`, the complement of the
+// style's `covered_sun`, else all of it.
+fn art_sun_share(is_wet_flags: u32, covered_sun_cut: f32) -> f32 {
+    return select(1.0, 1.0 - covered_sun_cut, (is_wet_flags & STATIC_FLAG_COVERED) != 0u);
+}
+
 // The static local light at a unit quad corner (x, z), from the instance's four packed corners
 // (statics_collect.rs `static_local_light_corners`); the vertex shaders pass it on for the rasterizer to interpolate.
 fn art_local_light_at_corner(corners: array<u32, 4>, corner: vec2<f32>) -> vec4<f32> {
@@ -136,6 +146,9 @@ fn apply_art_surface_shading(
     depth_class: u32,
     light_direction: vec3<f32>,
     light_color: vec3<f32>,
+    // The share of the sun's direct light the static keeps (`art_sun_share`): it scales the sun's colour and its
+    // Lambert term, so 0 leaves the static as the side turned away from the sun, ambient and local lights as they are.
+    sun_share: f32,
     atmosphere_tint: vec3<f32>,
     enable_art_fake_normals: u32,
     art_shadow_strength: f32,
@@ -159,6 +172,7 @@ fn apply_art_surface_shading(
     let contact_strength = clamp(art_contact_shadow_strength, 0.0, 1.0);
     let mottle_strength = clamp(art_mottle_strength, 0.0, 1.5);
     let light_static = clamp(light_decal_intensity, 0.0, 2.0) * local_light_intensity;
+    let sun_color = light_color * sun_share;
 
     let vertical_light = clamp(1.0 - shading_uv.y, 0.0, 1.0);
     let lower_occlusion = smoothstep(0.18, 1.0, shading_uv.y);
@@ -173,7 +187,7 @@ fn apply_art_surface_shading(
     // Global light catch belongs to its own strength control. Local-light
     // intensity must not brighten every sprite when the collector is empty.
     // 0.5 preserves the existing response at neutral interaction intensity 1.
-    out_rgb += rgb * light_color * vertical_light * plain_catch * 0.5;
+    out_rgb += rgb * sun_color * vertical_light * plain_catch * 0.5;
     // Atmosphere tint uses `lower_occlusion` (a per-V-coordinate gradient) which is
     // only meaningful on an upright billboard. On flat floor/ground/background tiles
     // it would darken/tint by an arbitrary vertical gradient, so skip it there.
@@ -187,7 +201,7 @@ fn apply_art_surface_shading(
     if (enable_art_fake_normals == 1u) {
         let N = art_fake_normal(shading_uv, depth_class, is_ground_art);
         let L = normalize(light_direction);
-        let lambert = max(dot(N, L), 0.0);
+        let lambert = max(dot(N, L), 0.0) * sun_share;
         let wrap = max(lambert * 0.75 + 0.25, 0.0);
         let top_catch = pow(max(1.0 - shading_uv.y, 0.0), 1.7);
         let contact = smoothstep(0.38, 1.0, shading_uv.y);
@@ -260,7 +274,7 @@ fn apply_art_surface_shading(
             edge_profile = side_plane * 0.35;
         }
 
-        let warm_key = light_color * (0.42 + 0.78 * wrap) * highlight_strength * depth_scale * plane_catch_profile;
+        let warm_key = sun_color * (0.42 + 0.78 * wrap) * highlight_strength * depth_scale * plane_catch_profile;
         let cool_shadow = mix(vec3<f32>(1.0), atmosphere_tint, tint_strength * (0.45 + 0.35 * contact));
         let contact_shadow = ground_contact * contact_strength * contact_scale;
         let shadow_cut = 1.0 - (
@@ -271,7 +285,7 @@ fn apply_art_surface_shading(
 
         out_rgb = rgb * cool_shadow * shadow_cut;
         out_rgb += rgb * warm_key * (0.25 + 0.75 * top_catch);
-        out_rgb += light_color * edge_catch * highlight_strength * 0.22;
+        out_rgb += sun_color * edge_catch * highlight_strength * 0.22;
         out_rgb += rgb * local_light_rgba.rgb * local_light_rgba.a * light_static * local_light_profile
             * art_local_light_catch(shading_uv, flat_art);
         let foot_contact_noise = 1.0 + (noise_2d(world_pos.xz * 0.8 + shading_uv * 11.0) - 0.5) * 0.24 * mottle_strength;

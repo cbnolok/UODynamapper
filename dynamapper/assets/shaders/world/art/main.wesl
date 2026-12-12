@@ -56,7 +56,7 @@ import package::shaders::world::art::client_grunge::{client_grunges, client_grun
     apply_client_grunge};
 import package::shaders::world::art::hue::{apply_static_hue, apply_ec_sprite_hue, STATIC_HUE_FLAG_APPLY, STATIC_HUE_FLAG_EC_SPRITE};
 import package::shaders::world::art::shading::{apply_art_surface_shading, art_local_light_at_corner, STATIC_FLAG_FLAT_ART,
-    static_takes_land_grade,
+    static_takes_land_grade, art_sun_share,
     ART_FLAT_SHADING_UV};
 import package::shaders::world::art::surface_blend::static_surface_coverage;
 import package::shaders::world::ec_item_water::{ec_item_is_water, sample_ec_item_water};
@@ -1000,6 +1000,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             inst.depth_class,
             scene.light_direction,
             global_light.light_color,
+            art_sun_share(inst.is_wet_flags, effects.covered_sun_cut),
             global_light.atmosphere_tint,
             effects.enable_art_fake_normals,
             effects.art_shadow_strength,

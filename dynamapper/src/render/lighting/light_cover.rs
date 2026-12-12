@@ -156,8 +156,9 @@ pub fn floor_covers_light(light_z: i16, cover_cell: &[CoverStatic], max_z: i32) 
     cover_cell.iter().any(|item| covers_as_floor(item, light_z, max_z))
 }
 
-/// Whether `item` is a floor or roof over a light at `light_z`, below the z limit `max_z` (`floor_covers_light`).
-fn covers_as_floor(item: &CoverStatic, light_z: i16, max_z: i32) -> bool {
+/// Whether `item` is a floor or roof over a light at `light_z`, below the z limit `max_z` (`floor_covers_light`), or
+/// over a static there (`statics::static_cover`).
+pub(crate) fn covers_as_floor(item: &CoverStatic, light_z: i16, max_z: i32) -> bool {
     item.flags & FLOOR_FLAGS != 0 && static_covers_light(item.flags, item.z, light_z, max_z)
 }
 

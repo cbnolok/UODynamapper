@@ -7,6 +7,7 @@ default_preset = "classic.morning"
 [classic]
 light_cover = "uod"
 mobile_sharpening = 1.0
+covered_sun = 1.0
 
 [classic.morning]
 global_lighting = 1.02
@@ -375,6 +376,7 @@ elevation_degrees = 60.50379
 land_texture_variation = true
 light_cover = "uod"
 mobile_sharpening = 1.0
+covered_sun = 1.0
 
 [enhanced.local_lights]
 source = "light_sprites"
@@ -755,6 +757,7 @@ land_texture_variation = true
 light_cover = "uod"
 player_floor_rule = "kr"
 mobile_sharpening = 1.0
+covered_sun = 1.0
 
 [kr.local_lights]
 source = "light_sprites"
@@ -1123,6 +1126,7 @@ land_texture_variation = true
 light_cover = "uod"
 player_floor_rule = "kr"
 mobile_sharpening = 1.0
+covered_sun = 0.4
 
 [painterly.local_lights]
 source = "light_sprites"

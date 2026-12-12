@@ -17,6 +17,7 @@ mod static_chunk_builder;
 pub mod statics_draw;
 pub mod client_grunge;
 mod static_surface;
+mod static_cover;
 pub(crate) mod transparent_order;
 #[cfg(test)]
 mod shading_tests;

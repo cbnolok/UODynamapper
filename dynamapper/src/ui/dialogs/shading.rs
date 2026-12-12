@@ -311,8 +311,10 @@ fn apply_render_preset(
     u.sync_land_texture_variation();
     if let Some(slots) = style_slots {
         u.mobile_sharpening = slots.mobile_sharpening;
+        u.covered_sun = slots.covered_sun;
     }
     u.sync_mobile_sharpening();
+    u.sync_covered_sun();
     u.sun = preset.sun;
     u.active_preset = period.key(style.preset_group);
     u.dirty = true;
@@ -1309,7 +1311,8 @@ fn standard_art_controls(ui: &mut egui::Ui, u: &mut UniformState) -> bool {
     changed |= slider_s(ui, "Light Catch", &mut effects.art_highlight_strength, 0.0..=1.0, tips::ART_LIGHT_CATCH);
     changed |= slider_s(ui, "Atmosphere Tint", &mut effects.art_depth_tint_strength, 0.0..=1.0, tips::ART_ATMOSPHERE_TINT);
     changed |= toggle_slider(ui, true, "Client Grunge", &mut effects.enable_client_grunge, &mut effects.client_grunge_strength, 0.0..=1.0, tips::CLIENT_GRUNGE);
-    // One setting for the style at every time of day, in every style.
+    // One setting for the style at every time of day, in every style, as is the sun under a cover.
+    changed |= slider_s(ui, "Sun Under Cover", &mut u.covered_sun, COVERED_SUN_RANGE, tips::COVERED_SUN);
     changed |= slider_s(ui, "Mobile Sharpening Scale", &mut u.mobile_sharpening, MOBILE_SHARPENING_RANGE,
         tips::MOBILE_SHARPENING);
     changed
@@ -1515,6 +1518,7 @@ mod tests {
             light_cover: LightCover::ClassicUo,
             player_floor_rule: None,
             mobile_sharpening: crate::render::terrain::mesh_material::MOBILE_SHARPENING_OFF,
+            covered_sun: crate::render::terrain::mesh_material::COVERED_SUN_FULL,
             sun: SunAngles::default(),
             dirty: false,
             saved_snapshot: None,
@@ -1540,6 +1544,7 @@ mod tests {
             light_cover: LightCover::ClassicUo,
             player_floor_rule: None,
             mobile_sharpening: crate::render::terrain::mesh_material::MOBILE_SHARPENING_OFF,
+            covered_sun: crate::render::terrain::mesh_material::COVERED_SUN_FULL,
             local_lights: None,
             morning: preset(base),
             afternoon: preset(base + 1.0),

@@ -6,7 +6,8 @@ use crate::{
     },
     render::terrain::mesh_material::{
         ClientLocalLights, ClientNightLighting, LandMaterialUniformsPresets, LandRenderStylePresetsPerMode,
-        LandShaderModePresets, LOCAL_LIGHT_INTENSITY_RANGE, MOBILE_SHARPENING_RANGE, TONE_CURVE_PROFILE,
+        LandShaderModePresets, COVERED_SUN_RANGE, LOCAL_LIGHT_INTENSITY_RANGE, MOBILE_SHARPENING_RANGE,
+        TONE_CURVE_PROFILE,
     },
     app::system_sets::StartupSystems,
     prelude::*,
@@ -213,6 +214,13 @@ fn mobile_sharpening_range_problem(strength: f32) -> Option<String> {
     })
 }
 
+/// A style's sun under a cover outside `COVERED_SUN_RANGE`.
+fn covered_sun_range_problem(share: f32) -> Option<String> {
+    (!COVERED_SUN_RANGE.contains(&share)).then(|| {
+        format!("{share} is outside {}..={}", COVERED_SUN_RANGE.start(), COVERED_SUN_RANGE.end())
+    })
+}
+
 /// A style's local lights with both intensities brought into their range.
 fn clamp_local_lights(local_lights: ClientLocalLights) -> ClientLocalLights {
     let (min, max) = (*LOCAL_LIGHT_INTENSITY_RANGE.start(), *LOCAL_LIGHT_INTENSITY_RANGE.end());
@@ -253,12 +261,16 @@ fn normalize_client_lighting(
 /// but Classic and none in Classic, and Classic and UOD-Painterly alone `global_lighting`, with every value in range;
 /// KR-like, alone, `client_shadows`; KR-like and UOD-Painterly,
 /// alone, `player_floor_rule`; KR-like, Enhanced and UOD-Painterly, alone, their `local_lights`, in range; every
-/// group but Classic, alone, its `land_texture_variation`; and every group its `mobile_sharpening` in range.
+/// group but Classic, alone, its `land_texture_variation`; and every group its `mobile_sharpening` and `covered_sun`
+/// in range.
 fn validate_preset_lighting(presets: &LandShaderModePresets) -> eyre::Result<()> {
     let mut problems = Vec::new();
     for (group, slots) in preset_groups(presets) {
         if let Some(problem) = mobile_sharpening_range_problem(slots.mobile_sharpening) {
             problems.push(format!("`{group}.mobile_sharpening`: {problem}"));
+        }
+        if let Some(problem) = covered_sun_range_problem(slots.covered_sun) {
+            problems.push(format!("`{group}.covered_sun`: {problem}"));
         }
         match (preset_group_has_land_texture_variation(group), slots.land_texture_variation) {
             (true, None) => problems.push(format!("missing `{group}.land_texture_variation`")),
@@ -324,7 +336,8 @@ fn validate_preset_lighting(presets: &LandShaderModePresets) -> eyre::Result<()>
 
 /// Bring a leniently read land.toml in line with `validate_preset_lighting`: drop the dimming settings a group does not
 /// use, fill those it lacks from `defaults` and clamp out-of-range values; likewise `client_shadows`,
-/// `local_lights`, `land_texture_variation`, `player_floor_rule` and `mobile_sharpening`. Returns a warning per change.
+/// `local_lights`, `land_texture_variation`, `player_floor_rule`, `mobile_sharpening` and `covered_sun`. Returns a
+/// warning per change.
 ///
 /// A land.toml saved before the night composite keeps `global_lighting` in KR-like and Enhanced; it is dropped there.
 /// One saved before Classic and UOD-Painterly dimmed by the light level lacks their `client_lighting`: it is filled
@@ -344,6 +357,10 @@ fn normalize_cached_preset_lighting(
         if let Some(problem) = mobile_sharpening_range_problem(slots.mobile_sharpening) {
             slots.mobile_sharpening = slots.mobile_sharpening.clamp(*MOBILE_SHARPENING_RANGE.start(), *MOBILE_SHARPENING_RANGE.end());
             warnings.push(format!("{file_name}: `{group}.mobile_sharpening` clamped: {problem}"));
+        }
+        if let Some(problem) = covered_sun_range_problem(slots.covered_sun) {
+            slots.covered_sun = slots.covered_sun.clamp(*COVERED_SUN_RANGE.start(), *COVERED_SUN_RANGE.end());
+            warnings.push(format!("{file_name}: `{group}.covered_sun` clamped: {problem}"));
         }
         if preset_group_has_land_texture_variation(group) {
             if slots.land_texture_variation.is_none() {
@@ -641,7 +658,7 @@ pub fn build_save_presets(u: &UniformState, base: &LandShaderModePresets) -> Lan
 }
 
 /// Capture the live shader values in their active mode × time-of-day slot, and the style's local lights, land
-/// texture variation, light cover, player floor rule and mobile sharpening in its group.
+/// texture variation, light cover, player floor rule, mobile sharpening and sun under a cover in its group.
 ///
 /// The UI calls this before changing presets so edits are not discarded when the
 /// next slot is applied. Disk persistence remains tied to closing the shader panel.
@@ -652,6 +669,7 @@ pub fn store_active_preset(presets: &mut LandShaderModePresets, u: &UniformState
         slots.light_cover = u.light_cover;
         slots.player_floor_rule = u.player_floor_rule;
         slots.mobile_sharpening = u.mobile_sharpening;
+        slots.covered_sun = u.covered_sun;
     }
     if let Some(slot) = get_preset_slot_mut(presets, &u.active_preset) {
         slot.effects = u.effects;
@@ -757,6 +775,7 @@ pub fn reset_preset_to_factory(
     let factory_light_cover = factory_slots.map(|slots| slots.light_cover);
     let factory_player_floor_rule = factory_slots.and_then(|slots| slots.player_floor_rule);
     let factory_mobile_sharpening = factory_slots.map(|slots| slots.mobile_sharpening);
+    let factory_covered_sun = factory_slots.map(|slots| slots.covered_sun);
     if let Some(slots) = group.and_then(|group| get_preset_group_mut(presets, group)) {
         slots.local_lights = factory_local_lights;
         slots.land_texture_variation = factory_land_texture_variation;
@@ -766,6 +785,9 @@ pub fn reset_preset_to_factory(
         }
         if let Some(mobile_sharpening) = factory_mobile_sharpening {
             slots.mobile_sharpening = mobile_sharpening;
+        }
+        if let Some(covered_sun) = factory_covered_sun {
+            slots.covered_sun = covered_sun;
         }
     }
     true
@@ -788,6 +810,7 @@ fn clone_mode(m: &LandRenderStylePresetsPerMode) -> LandRenderStylePresetsPerMod
         light_cover: m.light_cover,
         player_floor_rule: m.player_floor_rule,
         mobile_sharpening: m.mobile_sharpening,
+        covered_sun: m.covered_sun,
         local_lights: m.local_lights,
         morning: clone_slot(&m.morning),
         afternoon: clone_slot(&m.afternoon),
@@ -837,6 +860,7 @@ fn uniform_state_from_presets(source: &LandShaderModePresets) -> UniformState {
     let light_cover = style.map_or(source.classic.light_cover, |slots| slots.light_cover);
     let player_floor_rule = style.and_then(|slots| slots.player_floor_rule);
     let mobile_sharpening = style.map_or(source.classic.mobile_sharpening, |slots| slots.mobile_sharpening);
+    let covered_sun = style.map_or(source.classic.covered_sun, |slots| slots.covered_sun);
     let mut state = UniformState {
         effects: preset.effects,
         lighting: preset.lighting,
@@ -849,6 +873,7 @@ fn uniform_state_from_presets(source: &LandShaderModePresets) -> UniformState {
         light_cover,
         player_floor_rule,
         mobile_sharpening,
+        covered_sun,
         sun: preset.sun,
         dirty: true,
         saved_snapshot: None,
@@ -857,6 +882,7 @@ fn uniform_state_from_presets(source: &LandShaderModePresets) -> UniformState {
     state.sync_local_light_intensity();
     state.sync_land_texture_variation();
     state.sync_mobile_sharpening();
+    state.sync_covered_sun();
     state.saved_snapshot = Some(state.snapshot());
     state
 }
@@ -900,6 +926,7 @@ mod tests {
             light_cover: LightCover::ClassicUo,
             player_floor_rule: None,
             mobile_sharpening: crate::render::terrain::mesh_material::MOBILE_SHARPENING_OFF,
+            covered_sun: crate::render::terrain::mesh_material::COVERED_SUN_FULL,
             local_lights: None,
             morning: slot(base_mode, base_global, 1.0),
             afternoon: slot(base_mode, base_global + 0.1, 1.1),
@@ -1394,6 +1421,52 @@ mod tests {
         let mut saved = load.value;
         saved.default_preset = "enhanced.morning".to_string();
         assert_eq!(uniform_state_from_presets(&saved).effects.mobile_sharpening, STRENGTH);
+    }
+
+    /// Classic, Enhanced and KR-like ship with the open sun under a cover and UOD-Painterly with less; a cache from
+    /// before it gets the defaults, with a warning, one out of range is clamped, and a style's share is written and read
+    /// back and reaches the shaders' uniform.
+    #[test]
+    fn covered_sun_ships_per_style_and_is_filled_clamped_and_kept() {
+        use crate::render::terrain::mesh_material::{covered_sun_cut, COVERED_SUN_FULL};
+        const SHARE: f32 = 0.25;
+        for (name, text) in [("shader_presets.toml", BUNDLED_FACTORY_PRESETS), ("land.toml", BUNDLED_LAND_SETTINGS)] {
+            let presets = parse(text).expect("bundled");
+            for (group, slots) in preset_groups(&presets) {
+                let open_sun = group != PAINTERLY_PRESET_GROUP;
+                assert_eq!(slots.covered_sun == COVERED_SUN_FULL, open_sun, "{name} {group}");
+                assert!(COVERED_SUN_RANGE.contains(&slots.covered_sun), "{name} {group}");
+            }
+        }
+
+        let bundled = parse(BUNDLED_LAND_SETTINGS).expect("bundled");
+        let mut older: toml::Table = toml::from_str(BUNDLED_LAND_SETTINGS).expect("bundled");
+        older[PAINTERLY_PRESET_GROUP].as_table_mut().expect("painterly").remove("covered_sun");
+        let older = toml::to_string(&older).expect("serialize");
+        let load = uocf::utils::config_toml::parse_app_state("land.toml", &older, &bundled).expect("lenient load");
+        assert_eq!(load.warnings, ["land.toml: missing key `painterly.covered_sun` filled from the default"]);
+        assert_eq!(load.value.painterly.covered_sun, bundled.painterly.covered_sun);
+
+        let mut cached = clone_presets(&bundled);
+        cached.kr.covered_sun = *COVERED_SUN_RANGE.end() * 2.0;
+        assert_eq!(normalize_cached_preset_lighting(&mut cached, &bundled, "land.toml").len(), 1);
+        assert_eq!(cached.kr.covered_sun, *COVERED_SUN_RANGE.end());
+
+        let mut on_enhanced = clone_presets(&bundled);
+        on_enhanced.default_preset = "enhanced.night".to_string();
+        let mut state = uniform_state_from_presets(&on_enhanced);
+        assert_eq!(state.effects.covered_sun_cut, 0.0);
+        state.covered_sun = SHARE;
+        state.sync_covered_sun();
+        assert_eq!(state.effects.covered_sun_cut, covered_sun_cut(SHARE));
+        let written = toml::to_string_pretty(&build_save_presets(&state, &bundled)).expect("serialize");
+        let load = uocf::utils::config_toml::parse_app_state("land.toml", &written, &bundled).expect("lenient load");
+        assert!(load.warnings.is_empty(), "{:?}", load.warnings);
+        assert_eq!(load.value.enhanced.covered_sun, SHARE);
+        assert_eq!(load.value.classic.covered_sun, COVERED_SUN_FULL);
+        let mut saved = load.value;
+        saved.default_preset = "enhanced.morning".to_string();
+        assert_eq!(uniform_state_from_presets(&saved).effects.covered_sun_cut, covered_sun_cut(SHARE));
     }
 
     /// Every style has its light cover, Dynamapper's rule by default, in both bundled files.

@@ -60,7 +60,7 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
     let strength = cases[index.x * 3u + 1u];
     let kind = cases[index.x * 3u + 2u];
     let rgb = apply_art_surface_shading(vec3<f32>({ART_GREY:?}), place.xy, vec3<f32>(place.z, 0.0, place.w),
-        u32(kind.y), vec3<f32>(-1.0, 2.5, -1.0), vec3<f32>(1.0), vec3<f32>(1.0), 0u, strength.x, strength.w, 0.0,
+        u32(kind.y), vec3<f32>(-1.0, 2.5, -1.0), vec3<f32>(1.0), 1.0, vec3<f32>(1.0), 0u, strength.x, strength.w, 0.0,
         strength.y, strength.z, 0.0, 0.0, 0.0, vec4<f32>(0.0), false, kind.x > 0.5);
     result[index.x] = vec4<f32>(rgb, 0.0);
 }}

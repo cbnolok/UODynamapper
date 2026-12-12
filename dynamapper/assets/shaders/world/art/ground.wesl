@@ -35,7 +35,7 @@ import package::shaders::world::art::client_grunge::{client_grunges, client_grun
     apply_client_grunge};
 import package::shaders::world::art::hue::apply_static_hue;
 import package::shaders::world::art::shading::{apply_art_surface_shading, art_local_light_at_corner, ART_FLAT_SHADING_UV,
-    static_takes_land_grade};
+    static_takes_land_grade, art_sun_share};
 import package::shaders::world::projection::camera_relative_world_to_clip;
 
 struct GroundVertexOutput {
@@ -199,6 +199,7 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
             inst.depth_class,
             scene.light_direction,
             global_light.light_color,
+            art_sun_share(inst.is_wet_flags, effects.covered_sun_cut),
             global_light.atmosphere_tint,
             effects.enable_art_fake_normals,
             effects.art_shadow_strength,

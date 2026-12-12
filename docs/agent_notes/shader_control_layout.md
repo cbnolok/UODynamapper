@@ -12,7 +12,9 @@ follow what each control acts on:
   Normal Maps. Water animation also moves static water in the art shaders, and
   the caption says so.
 - Standard art and KR-style art: two columns of art sprite sliders. The standard
-  column ends with Mobile Sharpening Scale, the style's multiplier (0 to 2, 1
+  column ends with Sun Under Cover, the style's share (0 to 1, 1 the open sun) of
+  the sun's direct light on the statics under a floor or roof
+  (`render/statics/static_cover.rs`), and Mobile Sharpening Scale, the style's multiplier (0 to 2, 1
   as shipped) of the creatures' per-body sharpening from
   `runtime_specs/mobiles/Sharpening.kdl` (the only control there that acts on
   mobiles, and its header says so).

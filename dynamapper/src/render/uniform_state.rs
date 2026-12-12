@@ -41,6 +41,9 @@ pub struct UniformState {
     /// every style.
     /// `effects.mobile_sharpening` follows it.
     pub mobile_sharpening: f32,
+    /// The share of the sun's direct light the statics under a floor or roof keep, of the active preset's style, not
+    /// of its slot, in every style. `effects.covered_sun_cut` follows it.
+    pub covered_sun: f32,
     pub sun: SunAngles,              // static light direction (maps to scene.light_direction)
     pub dirty: bool,                 // when true, push to GPU materials this frame
     /// Snapshot of the last values saved to disk (for undo). `None` until first save.
@@ -64,6 +67,7 @@ pub struct UniformSnapshot {
     pub light_cover: LightCover,
     pub player_floor_rule: Option<PlayerFloorRule>,
     pub mobile_sharpening: f32,
+    pub covered_sun: f32,
     pub sun: SunAngles,
 }
 
@@ -82,6 +86,7 @@ impl UniformState {
             light_cover: self.light_cover,
             player_floor_rule: self.player_floor_rule,
             mobile_sharpening: self.mobile_sharpening,
+            covered_sun: self.covered_sun,
             sun: self.sun,
         }
     }
@@ -99,6 +104,7 @@ impl UniformState {
         self.light_cover = snap.light_cover;
         self.player_floor_rule = snap.player_floor_rule;
         self.mobile_sharpening = snap.mobile_sharpening;
+        self.covered_sun = snap.covered_sun;
         self.sun = snap.sun;
         self.dirty = true;
     }
@@ -150,6 +156,11 @@ impl UniformState {
     pub fn sync_mobile_sharpening(&mut self) {
         self.effects.mobile_sharpening = self.mobile_sharpening;
     }
+
+    /// Bring `effects.covered_sun_cut` in line with `covered_sun`.
+    pub fn sync_covered_sun(&mut self) {
+        self.effects.covered_sun_cut = crate::render::terrain::mesh_material::covered_sun_cut(self.covered_sun);
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +179,7 @@ impl UniformState {
             light_cover: LightCover::ClassicUo,
             player_floor_rule: None,
             mobile_sharpening: crate::render::terrain::mesh_material::MOBILE_SHARPENING_OFF,
+            covered_sun: crate::render::terrain::mesh_material::COVERED_SUN_FULL,
             sun: SunAngles::default(),
             dirty: false,
             saved_snapshot: None,

@@ -331,6 +331,7 @@ fn poll_control(
                             "light_cover": state.light_cover, "light_cover_rule": format!("{:?}", state.light_cover_rule()),
                             "player_floor_rule": state.player_floor_rule,
                             "mobile_sharpening": state.mobile_sharpening,
+                            "covered_sun": state.covered_sun,
                             "local_light_intensity": state.effects.local_light_intensity,
                             "fog_clouds": state.lighting.fog_clouds, "uniforms_dirty": state.dirty})),
                         "static_lights": static_lights.as_ref().map(|lights| json!({"instances": lights.0.len(),

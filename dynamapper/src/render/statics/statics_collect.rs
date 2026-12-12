@@ -46,8 +46,8 @@ use super::static_source::{
 };
 use super::static_batches::{
     CLIENT_SHADOW_FLAG_CASTS, CLIENT_SHADOW_FLAG_WALL, GroundTileInstance, RenderStaticChunkBatches,
-    RenderStaticInstances, RenderStaticLandInstances, STATIC_FLAG_CAP_MEETS_FLOOR, STATIC_FLAG_FLAT_ART,
-    STATIC_HUE_FLAG_EC_SPRITE, SpriteInstance, StaticBatchBand, StaticChunkBatch, StaticChunkBatchKey, StaticPickTile,
+    RenderStaticInstances, RenderStaticLandInstances, STATIC_FLAG_CAP_MEETS_FLOOR, STATIC_FLAG_COVERED,
+    STATIC_FLAG_FLAT_ART, STATIC_HUE_FLAG_EC_SPRITE, SpriteInstance, StaticBatchBand, StaticChunkBatch, StaticChunkBatchKey, StaticPickTile,
     StaticRenderTile, cave_instance_flags, static_hue_payload, static_sprite_opacity,
 };
 use super::static_chunk_cache::{
@@ -55,6 +55,7 @@ use super::static_chunk_cache::{
     StaticChunkRenderCache, aggregate_cached_visible_static_stats, should_skip_unchanged_incomplete_static_retry,
     static_atlas_retry_signature, static_light_signature,
 };
+use super::static_cover::{covered_statics, static_covers};
 
 /// Tileart flags that cast no shadow: the client tests 0x10004200 (Surface, Roof and its bit 14, which is EC's
 /// Rotated; our tilemeta keeps EC's 64-bit layout, where bit 14 is the classic ArticleA) and EC adds NoShadow.
@@ -487,6 +488,8 @@ struct StaticChunkBuildState {
     pick_tiles: Vec<StaticPickTile>,
     /// What the z-view's cut reads of each of the `pick_tiles`, which assembling the chunk tests.
     cuts: Vec<StaticCut>,
+    /// The tiledata height of each of the `pick_tiles`, which tells what holds up a cover (`static_covers`).
+    heights: Vec<i8>,
     sprite_pick_indices: Vec<(f64, usize)>,
     ground_pick_indices: Vec<(f64, usize)>,
     /// The art pages of the sprites and of the ground instances: an instance's `layer` holds its page's slot here
@@ -1120,6 +1123,7 @@ fn emit_static_render_tile(
         let index = build.pick_tiles.len();
         build.pick_tiles.push(StaticPickTile { tile: render_tile, is_wet: info.is_wet_flags & 1 != 0 });
         build.cuts.push(cut);
+        build.heights.push(tilemeta.map_or(0, |meta| meta.height));
         if before.0 < build.sprite_instances.len() {
             let inst = build.sprite_instances.last().unwrap();
             build.sprite_pick_indices.push((static_depth_key(inst.tile_x, inst.tile_y,
@@ -1798,6 +1802,7 @@ fn finish_rebuilt_static_chunk(
         sprite_instances: build.sprite_instances,
         ground_instances: build.ground_instances,
         pick_tiles: build.pick_tiles,
+        covers: static_covers(&build.cuts, &build.heights),
         cuts: build.cuts,
         sprite_pick_indices: sorted_indices(build.sprite_pick_indices),
         ground_pick_indices: sorted_indices(build.ground_pick_indices),
@@ -1844,13 +1849,15 @@ fn bind_chunk_pages(pages: &[ArtPageKey], atlas: &mut ArtPageAtlasSet, sources: 
 }
 
 /// Appends the `instances` `drawn` (by index) to `output`, their page slots replaced by the layers `layers` binds them
-/// to. Returns the indices of the instances appended when some were left out, by `drawn` or for want of their pages
-/// (`None` when none were), and how many lacked their pages.
+/// to, and `STATIC_FLAG_COVERED` added to the `flags` of those `covered` (by index). Returns the indices of the
+/// instances appended when some were left out, by `drawn` or for want of their pages (`None` when none were), and how
+/// many lacked their pages.
 fn append_drawn_instances<T: Copy>(
     instances: &[T],
     layers: &[Option<u32>],
-    layer: fn(&mut T) -> &mut u32,
+    (layer, flags): (fn(&mut T) -> &mut u32, fn(&mut T) -> &mut u32),
     drawn: impl Fn(usize) -> bool,
+    covered: impl Fn(usize) -> bool,
     output: &mut Vec<T>,
 ) -> (Option<Vec<u32>>, usize) {
     let mut kept: Option<Vec<u32>> = None;
@@ -1862,6 +1869,9 @@ fn append_drawn_instances<T: Copy>(
         match bound.filter(|_| drawn(index)) {
             Some(bound) => {
                 *slot = bound;
+                if covered(index) {
+                    *flags(&mut instance) |= STATIC_FLAG_COVERED;
+                }
                 output.push(instance);
                 if let Some(kept) = &mut kept {
                     kept.push(index as u32);
@@ -1897,6 +1907,7 @@ fn append_static_batch_bands(key: StaticChunkBatchKey, start: u32, cached: &[Sta
 
 /// Appends the chunk's instances to the outputs, on the atlas layers of their pages, but those `z_view` cuts: an
 /// instance whose page is not resident yet is left out, its page requested, until an assembly after the page arrives.
+/// The instances under a cover `z_view` draws are marked (`covered_statics`).
 fn append_cached_static_chunk_outputs(
     chunk_key: StaticChunkBatchKey,
     chunk: &CachedStaticChunk,
@@ -1908,12 +1919,15 @@ fn append_cached_static_chunk_outputs(
     assembled_picks: &mut [HashMap<StaticChunkBatchKey, Vec<u32>>; 2],
     slow_stats: &mut StaticCollectSlowStats,
 ) {
+    let covered = covered_statics(&chunk.covers, &chunk.cuts, z_view);
+    let is_covered = |pick: usize| covered.as_ref().is_some_and(|covered| covered[pick]);
     if !chunk.sprite_instances.is_empty() {
         let start = sprite_output.0.len() as u32;
         let layers = bind_chunk_pages(&chunk.sprite_pages, sprite_atlas, sources);
         let drawn = |index: usize| !chunk.cuts[chunk.sprite_pick_indices[index]].hides(z_view);
-        let (kept, unbound) = append_drawn_instances(&chunk.sprite_instances, &layers, |instance| &mut instance.layer,
-            drawn, &mut sprite_output.0);
+        let (kept, unbound) = append_drawn_instances(&chunk.sprite_instances, &layers,
+            (|instance| &mut instance.layer, |instance| &mut instance.is_wet_flags), drawn,
+            |index| is_covered(chunk.sprite_pick_indices[index]), &mut sprite_output.0);
         let count = sprite_output.0.len() as u32 - start;
         slow_stats.copied_sprite_instances += count as usize;
         slow_stats.atlas_hits += count as usize;
@@ -1932,8 +1946,9 @@ fn append_cached_static_chunk_outputs(
         let start = ground_output.0.len() as u32;
         let layers = bind_chunk_pages(&chunk.ground_pages, ground_atlas, sources);
         let drawn = |index: usize| !chunk.cuts[chunk.ground_pick_indices[index]].hides(z_view);
-        let (kept, unbound) = append_drawn_instances(&chunk.ground_instances, &layers, |instance| &mut instance.layer,
-            drawn, &mut ground_output.0);
+        let (kept, unbound) = append_drawn_instances(&chunk.ground_instances, &layers,
+            (|instance| &mut instance.layer, |instance| &mut instance.is_wet_flags), drawn,
+            |index| is_covered(chunk.ground_pick_indices[index]), &mut ground_output.0);
         let count = ground_output.0.len() as u32 - start;
         slow_stats.copied_ground_instances += count as usize;
         slow_stats.atlas_hits += count as usize;
@@ -3706,25 +3721,27 @@ mod tests {
     }
 
     /// Assembling replaces the page slots with the pages' layers, leaves out the instances of pages not resident and
-    /// those cut, and says which instances it kept, which picking follows.
+    /// those cut, marks those under a cover, and says which instances it kept, which picking follows.
     #[test]
     fn assembly_binds_page_slots_and_leaves_out_unresident_pages_and_cut_statics() {
         let instance = |layer, tile_x| SpriteInstance { layer, tile_x, ..SpriteInstance::zeroed() };
         let instances = [instance(NO_ART_PAGE_SLOT, 0.0), instance(1, 1.0), instance(2, 2.0), instance(1, 3.0)];
         fn layer(instance: &mut SpriteInstance) -> &mut u32 { &mut instance.layer }
+        fn flags(instance: &mut SpriteInstance) -> &mut u32 { &mut instance.is_wet_flags }
         let mut output = vec![instance(9, -1.0)];
-        assert_eq!(append_drawn_instances(&instances, &[Some(0), Some(7), Some(5)], layer, |_| true, &mut output),
-            (None, 0));
+        assert_eq!(append_drawn_instances(&instances, &[Some(0), Some(7), Some(5)], (layer, flags), |_| true,
+            |index| index == 2, &mut output), (None, 0));
         assert_eq!(output.iter().map(|i| i.layer).collect::<Vec<_>>(), [9, 0, 7, 5, 7]);
+        assert_eq!(output.iter().map(|i| i.is_wet_flags).collect::<Vec<_>>(), [0, 0, 0, STATIC_FLAG_COVERED, 0]);
 
         let mut output = Vec::new();
-        let (kept, unbound) = append_drawn_instances(&instances, &[Some(0), Some(7), None], layer, |_| true,
-            &mut output);
+        let (kept, unbound) = append_drawn_instances(&instances, &[Some(0), Some(7), None], (layer, flags), |_| true,
+            |_| false, &mut output);
         assert_eq!((kept.clone(), unbound), (Some(vec![0, 1, 3]), 1));
         assert_eq!(output.iter().map(|i| (i.layer, i.tile_x)).collect::<Vec<_>>(), [(0, 0.0), (7, 1.0), (7, 3.0)]);
         let mut cut_output = Vec::new();
-        assert_eq!(append_drawn_instances(&instances, &[Some(0), Some(7), Some(5)], layer, |index| index != 0,
-            &mut cut_output), (Some(vec![1, 2, 3]), 0));
+        assert_eq!(append_drawn_instances(&instances, &[Some(0), Some(7), Some(5)], (layer, flags), |index| index != 0,
+            |_| false, &mut cut_output), (Some(vec![1, 2, 3]), 0));
 
         let key = StaticChunkBatchKey { map_id: 0, gx: 0, gy: 0, scale: 1 };
         let pick = |graphic| StaticPickTile { tile: StaticRenderTile { graphic, world_x: 0.0, world_z: 0.0, z: 0,
