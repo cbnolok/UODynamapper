@@ -433,10 +433,12 @@ pub fn run_bevy_app() -> ExitCode {
         sys_log_plugin_registry_tree.in_set(StartupSystems::Done),
     );
 
-    // Before the idle evictions of world data (Update), so that it gives back what the check before freed.
+    // Before the idle evictions of world data (Update), so that it gives back what the check before freed, and what a
+    // map switch that has settled by this check freed.
     app.add_systems(
         PreUpdate,
-        allocator::sys_return_freed_world_data
+        (allocator::sys_note_settled_map_switch, allocator::sys_return_freed_world_data)
+            .chain()
             .run_if(bevy::time::common_conditions::on_timer(crate::world::IDLE_WORLD_DATA_CHECK_INTERVAL)),
     );
 

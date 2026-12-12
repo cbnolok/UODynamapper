@@ -16,11 +16,11 @@ mod prelude;
 #[macro_use]
 pub mod util_lib;
 
-//Use Mimalloc only when Bevy is compiled as a static library (not with bevy/dynamic_linking enabled).
-//  When Bevy is compiled as a shared library, it gets its own copy of the Rust standard library
-//  with the system allocator. The #[global_allocator] only applies to the main binary's allocation context.
-
-#[cfg(not(feature = "bevy_development_opts"))]
+// mimalloc in every build (`app::allocator` gives its free pages back). With Bevy linked as a shared library (the
+// `dynamic_linking` feature) the code in libstd and libbevy_dylib doesn't allocate through this: the loader binds their
+// `__rust_alloc` to libstd's own, which calls malloc, and memory crosses between them and the binary. So that feature
+// turns on mimalloc's `override`, which serves malloc from the binary too (`app::allocator`'s test checks it; without
+// the override the test binary crashes at once).
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 //static GLOBAL_ALLOCATOR: jemallocator::Jemalloc = jemallocator::Jemalloc;

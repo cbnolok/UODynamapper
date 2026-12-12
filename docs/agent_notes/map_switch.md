@@ -200,9 +200,9 @@ mobiles, two in view and one at Britain; still for 68 s, then 72 s at Malas's Lu
 - RSS did not fall: the freed blocks and chunks went back to the allocator, which kept their pages. `smaps_rollup`'s
   Anonymous stayed at 934.9 MiB from 5 s after the teleport to the return at zoom 12, with no LazyFree, and stayed as
   flat with `MIMALLOC_PURGE_DELAY=0`: these runs, and the map switches' above, were of builds with the default
-  features, whose `bevy_development_opts` leave out mimalloc (`main.rs`), so the allocator was glibc's. At zoom 12 the
-  anonymous memory is 15 MiB less than on 0540b28b at Minoc and 25 MiB less at Luna (one launch each; two launches of
-  0540b28b differ by 68 MiB). Since 2026-12-11 the allocator gives the pages back (below).
+  features, whose `bevy_development_opts` then left out mimalloc (`main.rs`), so the allocator was glibc's. At zoom 12
+  the anonymous memory is 15 MiB less than on 0540b28b at Minoc and 25 MiB less at Luna (one launch each; two launches
+  of 0540b28b differ by 68 MiB). Since 2026-12-11 the allocator gives the pages back (below).
 
 A walk on Trammel's open ground (2111, 790, zoom 1; `walk_check.py` east, north, west and south) stalls nowhere and has
 no static chunk build pending at any 1 s poll, its worst frame 20 ms. Meanwhile the eviction drops the blocks the walk
@@ -223,10 +223,10 @@ identical. The harness's quick tier against `gpubake-final-q`: 116 identical, 27
 - The world data an eviction frees is small next to it: at zoom 12 the live memory falls 14 MiB for 16,770 blocks and
   1,840 package chunks. Most of what comes back is what the startup and the switch freed and the allocator kept.
 - Now an eviction that freed something notes it (`app/allocator.rs`), and the check after it, 5 s later and after
-  the static chunk builds' own eviction job, spawns one job at `Priority::Idle` that calls `mi_collect(true)`, or
-  glibc's `malloc_trim(0)` in builds with `bevy_development_opts`; the main thread swaps a flag. The forced collect
-  purges every arena from any thread: after it, collects on the main thread, the four pool threads and Bevy's three
-  task pools gave back 0-1.7 MiB each.
+  the static chunk builds' own eviction job, spawns one job at `Priority::Idle` that calls `mi_collect(true)` (until
+  2026-12-12 glibc's `malloc_trim(0)` in builds with `bevy_development_opts`); the main thread swaps a flag. The
+  forced collect purges every arena from any thread: after it, collects on the main thread, the four pool threads and
+  Bevy's three task pools gave back 0-1.7 MiB each.
 
 RssAnon (MiB), one launch each:
 
@@ -248,6 +248,40 @@ walk above: the worst frame 20 ms, no build pending, collects of
 0.06-4.6 ms, the view identical 68 s after. A build with `bevy_development_opts` (glibc) at zoom 12 keeps 787-795 MiB
 at Luna instead of 917, its trims taking 1.8-8.4 ms, no frame near one longer than the still view's. The harness's
 quick tier against `gpubake-final-q`: 119 identical, 24 within, 0 changed.
+
+**After a map switch, and in every build** (2026-12-12). mimalloc is the allocator of every build now, the default
+features' too (`main.rs`), so the forced collect is the only way back. A map switch asks for it as an eviction does:
+at each idle world data check, `sys_note_settled_map_switch` waits for the view of the map switched to to settle (the
+land chunk sync has nothing queued and every land chunk has its mesh; the statics' last collection, on that map, has
+no chunk to build and every art page resident), then notes it and the same check collects. The first map counts as a
+switch too, for what the startup freed, which before came back only with the first idle eviction, never in a still
+view; a switch's freed pages came back only with the eviction of the static chunks out of view, a check later.
+
+Release builds with the shipped features against e0c74742, interleaved launches: Classic, Britain (map 0, 1472, 1714)
+still 70 s, Luna (map 3, 992, 528) 75 s, back to Britain. RssAnon (MiB), two launches at zoom 12 and three at zoom 1:
+
+| | zoom 12 before | zoom 12 after | zoom 1 before | zoom 1 after |
+|---|---|---|---|---|
+| Britain, still | 853-858 | 863-883, then 762 from the first check, 5 s in | 626-636 | 626-627, then 572-576 |
+| Luna, 5 s after the teleport | 849-850 | 703 | 649-651 | 577-580 |
+| Luna, 10-60 s | 705-709 | 703 | 577-585 | 576-580 |
+| back at Britain, 10 s | 772-776 | 775 | 582-583 | 577-580 |
+
+The collects take 7.8-11.3 ms at zoom 12 and 5.6-7.4 at zoom 1 at the first check, 5 s in (100-121 MiB and 50-54 MiB
+given back), 2.7-5.4 ms 1.7 s after the teleport (zoom 1: 2.3-2.7 ms at 2.3-2.4 s), where before the first came
+6.7-7.2 s after it and took 18.6-18.8 ms (zoom 1: 8.7-9.4 ms), and 0.1-10.3 ms 0.9-1.9 s after the return (before
+0.1-10.7 ms at 5.9-6.9 s). They run on the pool at idle priority. The longest frames 1-5 s after the teleport to Luna
+are 21.9-24.3 ms at zoom 12 (before 22.9-24.1; the still view up to 23.7) and 20.1-21.6 at zoom 1 (20.1-22.3); in the
+5 s after the return at zoom 12, where the collect falls 0.9 s in, right after the load, 65.9-71.2 ms against 64.7 (on
+2026-12-11 six launches had 58-74 ms), at zoom 1 20.7-23.0 against 20.5-21.6. The return re-faults nothing
+measurable: ready in 0.65-0.70 s at zoom 12 (before 0.65-0.66), and at zoom 1, polled every 0.03 s, in 0.262 s against
+0.273; polled every 0.1 s, as the other runs, two launches each read 0.36-0.37 s against 0.25, one poll apart.
+
+The default features' dev profile build, one launch at zoom 12: 890 MiB at Britain, 769 after the startup's collect
+(15.5 ms), 709-710 at Luna from 3 s after the teleport, 778 back, the return ready in 0.85 s; it follows the shipped
+build's 762, 703 and 775 (no glibc build ran this route). The harness's quick tier on it: against `gpubake-final-q`
+101 identical, 22 within, 20 changed (the zoom-20 fixtures, as on dev); against `far-zoom-r3` 121 identical, 22
+within, 0 changed.
 
 **Session position.** A launch from the run that ended on Trammel's Minoc mine (started on Felucca) starts there:
 `last_p` holds `m = 1` and the first status reports `[2557, 499, 0, 1]`.
