@@ -525,6 +525,12 @@ bevy-lint:
     @echo "Running Bevy lints..."
     bevy lint --package dynamapper
 
+# Build dynamapper's debug binary with Bevy linked as a shared library (the `dynamic_linking` feature, Linux only so
+# far). Run it after changing features, the allocator, Cargo dependencies or link settings (ENGINEERING.md).
+check-dynamic-linking:
+    @echo "Building dynamapper with Bevy linked as a shared library..."
+    cargo build -p dynamapper --features dynamic_linking
+
 # Check that the standalone shell scripts are portable POSIX sh (ENGINEERING.md, "Shell scripts").
 check-shell:
     git ls-files -z '*.sh' | xargs -0 shellcheck -s sh

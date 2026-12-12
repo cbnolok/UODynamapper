@@ -76,6 +76,8 @@ uot-gpu-compute = { path = "../lib/support/uot-gpu-compute" }
 wgpu.workspace = true
 wgpu-profiler = { workspace = true, optional = true }
 workspace-hack.workspace = true
+# Only for the `dynamic_linking` feature, which links the system's libzstd through it.
+zstd-sys = { version = "2", default-features = false, optional = true }
 
 [dependencies.bevy]
 version = "0.20"
@@ -259,11 +261,20 @@ trace_tracy = ["bevy/trace_tracy", "bevy/trace_tracy_memory"]
 # Bevy's per-system spans for the span trace (app/span_trace.rs, enabled at run time by DYNAMAPPER_SPAN_TRACE);
 # they cost every frame, so builds stay without them unless asked.
 span_trace = ["bevy/trace"]
+# Bevy built and linked as a shared library (libbevy_dylib, with libstd shared too), for slightly quicker incremental
+# dev builds on Linux (`just check-dynamic-linking`, ENGINEERING.md).
+# - The code in libstd and libbevy_dylib allocates through libstd's default allocator, malloc, not through the
+#   binary's #[global_allocator] (main.rs), and memory crosses between the two: mimalloc overrides malloc here, so every
+#   allocation goes to the one mimalloc.
+# - libbevy_dylib holds Bevy's copy of the zstd C library but exports none of its functions, which the zstd-safe
+#   generics our crates instantiate call: the system's libzstd serves both instead (zstd-sys's pkg-config).
+# - Not in `default`: features can't be per target, and on Windows a DLL exports at most 65535 symbols, which
+#   libbevy_dylib exceeds (the linker complains that there are too many exported symbols).
+dynamic_linking = ["bevy/dynamic_linking", "mimalloc/override", "dep:zstd-sys", "zstd-sys/pkg-config"]
 # --
-# Keep dynamic linking enabled by default for local/dev builds (faster compile)
-# but allow CI to disable it by building with `--no-default-features`.
+# Bevy's development checks for local/dev builds; CI and releases leave them out by building with
+# `--no-default-features`.
 bevy_development_opts = [
-  #"bevy/dynamic_linking", # it doesn't work on windows because the linker complains that there are too much exported symbols
   #bevy_dev_tools
   "bevy/glam_assert",
   "bevy/track_location",

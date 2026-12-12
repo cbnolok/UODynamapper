@@ -44,7 +44,10 @@ cargo test --workspace                           # all tests
 just build-local-workspace-release               # release (stable)
 just build-local-workspace-release-nightly       # release (nightly, best optimization)
 just bevy-lint                                   # Bevy-specific lints
+just check-dynamic-linking                       # debug build with Bevy as a shared library (Linux)
 ```
+
+**Dynamic linking** (`--features dynamic_linking`, Linux only so far): Bevy is built and linked as a shared library (libbevy_dylib, with libstd shared too), so a debug rebuild of dynamapper links faster, though with mold not by much (main.rs touched: 6.8-7.1 s instead of 7.4-7.5 s, 2026-12-12); it is in no default build. Run `just check-dynamic-linking` after changing features, the allocator, Cargo dependencies or link settings: such a change can break its link, or give its libraries an allocator of their own, while every other build passes. The binary finds the two libraries through its rpath (`dynamapper/build.rs`), so the preview helper and the harness can run it; it needs the system's libzstd development files (pkg-config's `libzstd`).
 
 **Cargo target directory**: keep the one configured in `.cargo/config.toml`. Never pass `CARGO_TARGET_DIR` or `--target-dir`.
 
