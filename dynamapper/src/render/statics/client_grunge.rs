@@ -12,7 +12,9 @@
 //! warning, and a white texture that leaves the colour as it is.
 //!
 //! Farther out than the client's view the grunge fades to the bound texture's mean ([`ClientGrungeMean`]), made here
-//! once when the texture is built.
+//! once when the texture is built. Each grunged static is marked architecture or not by its tile data flags
+//! ([`client_grunge_fades`]), so the shader can keep the plants' full grunge (CLIENT_GRUNGE_PLANTS_KEEP_FULL in
+//! art/client_grunge.wesl, off: every grunged static fades).
 
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::content::{TexAuxEcPackageRes, TexLandKrPackageRes};
@@ -22,9 +24,22 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use udd_assets::tilemeta::CLIENT_GRUNGE_TEXTURE_ID;
+use uocf::enhanced::tileart::TaeFlag;
 
 /// `SpriteInstance::is_wet_flags` bit: the KR client grunges this static. Kept in sync with art/client_grunge.wesl.
 pub(crate) const STATIC_FLAG_CLIENT_GRUNGE: u32 = 1 << 10;
+/// `SpriteInstance` and `GroundTileInstance::is_wet_flags` bit, beside `STATIC_FLAG_CLIENT_GRUNGE`: the grunged static
+/// is architecture ([`client_grunge_fades`]), whose grunge fades out past the client's view even when the shader keeps
+/// the plants' full grunge (CLIENT_GRUNGE_PLANTS_KEEP_FULL, off). Kept in sync with art/client_grunge.wesl.
+pub(crate) const STATIC_FLAG_CLIENT_GRUNGE_FADES: u32 = 1 << 27;
+/// The tile data flags of the architecture, whose grunge fades out past the client's view whatever the plants': roofs,
+/// walls, floors and the other surfaces, bridges, and doors and gates (the grunged items with Door and none of the
+/// others are 124 gates and doors). Over the 34,897 items the KR client grunges, 12,039 carry one of them and none of
+/// the 2,422 Foliage items; the only plants among them are nine ground plants with Surface, the flowers 0x0D29, the
+/// morning glories 0x0D34, the grasses 0x0CB9, 0x0CBA, 0x0CBC, 0x0CBD, 0x0D32 and 0x0D33 and the cactus 0x0D2A (the
+/// tile data of tilemeta.uddp, 2026-12-12).
+const CLIENT_GRUNGE_FADING_FLAGS: u64 = TaeFlag::Roof.bits() | TaeFlag::Wall.bits() | TaeFlag::Surface.bits()
+    | TaeFlag::Bridge.bits() | TaeFlag::Door.bits();
 
 /// The texture with no grunge: one white texel, so the multiply leaves the colour as it is.
 const NO_GRUNGE_SIDE: u32 = 1;
@@ -75,6 +90,16 @@ impl ClientGrungeMean {
         let channels = (texels.len() / RGBA_BYTES * RGB_CHANNELS) as f64;
         Self((sum as f64 / (channels * f64::from(u8::MAX))) as f32)
     }
+}
+
+/// Whether the grunge of a static with these tile data `flags` fades out past the client's view
+/// (art/client_grunge.wesl) even when the shader keeps the plants' full grunge: the architecture's
+/// ([`CLIENT_GRUNGE_FADING_FLAGS`]), whose blotches swamp the straw and grain of a roof or a wall as they shrink.
+/// With CLIENT_GRUNGE_PLANTS_KEEP_FULL on, the plants (trees with their trunks, leaves, palms, ferns, grasses,
+/// flowers) and the other grunged statics, such as crates and barrels, keep the client's grunge at every zoom, as the
+/// KR client draws them; it is off, every grunged static fading (the user's choice, 2026-12-12).
+pub(crate) fn client_grunge_fades(flags: u64) -> bool {
+    flags & CLIENT_GRUNGE_FADING_FLAGS != 0
 }
 
 /// The packages the grunge texture can come from, in order.
@@ -162,6 +187,35 @@ mod tests {
         assert_eq!(image.data.as_deref(), Some(NO_GRUNGE_TEXEL.as_slice()));
         assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
         assert_eq!(ClientGrungeMean::of(&image), ClientGrungeMean(NO_GRUNGE_MEAN));
+    }
+
+    /// The grunge fades on the architecture alone: the flags of grunged items in tilemeta.uddp's tile data, named by
+    /// those that matter here (the article and ArtUsed flags left out).
+    #[test]
+    fn the_grunge_fades_on_the_architecture_alone() {
+        const ARCHITECTURE: [(&str, u64); 6] = [
+            ("thatch roof 0x05A8: NoShoot, Roof", 0x1400_6000),
+            ("wooden wall 0x00A7: Wall, Impassable, NoShoot", 0x6050),
+            ("wooden plank 0x07CD, a walkway top: Background, Surface, NoShoot", 0x6201),
+            ("wooden gate 0x0839: Impassable, Door", 0x2000_4040),
+            ("wooden logs 0x04C1: Background, Surface, Bridge, NoShoot, Rotated", 0x4_0400_2601),
+            ("Bridge alone", TaeFlag::Bridge.bits()),
+        ];
+        const KEPT: [(&str, u64); 7] = [
+            ("tree trunk 0x0CCA: Background, Impassable", 0x4041),
+            ("leaves 0x0CCE: Impassable, Foliage", 0x2_0040),
+            ("walnut tree 0x0CE3: Background, Impassable, AlphaBlend", 0x8_0000_4041),
+            ("cattails 0x0CB8: AlphaBlend", 0x8_0000_0000),
+            ("crate 0x0E3D: Impassable, Container, ArtUsed", 0x420_4040),
+            ("barrel 0x0FAE: Impassable, Container", 0x20_4040),
+            ("no flags", 0),
+        ];
+        for (item, flags) in ARCHITECTURE {
+            assert!(client_grunge_fades(flags), "{item}");
+        }
+        for (item, flags) in KEPT {
+            assert!(!client_grunge_fades(flags), "{item}");
+        }
     }
 
     /// The mean is of the red, green and blue bytes as the shader samples them, alpha left out.

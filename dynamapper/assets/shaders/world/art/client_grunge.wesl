@@ -33,7 +33,8 @@
 // contrast at every zoom while the straw and grain under them shrink on screen: from zoom 2 out they dominated a
 // thatched roof, and at zoom 4 they read as dark cloudy smudges. A grunged static keeps its mean brightness, the
 // texture's mean darkening it evenly. m is made once on the CPU when the texture is built (client_grunge.rs
-// ClientGrungeMean) and reaches the shaders as effects.client_grunge_mean.
+// ClientGrungeMean) and reaches the shaders as effects.client_grunge_mean. The fade falls on every grunged static, the
+// plants with the architecture; CLIENT_GRUNGE_PLANTS_KEEP_FULL, off, keeps it to the architecture when turned on.
 // ============================================================================
 
 import bevy_pbr::render::mesh_view_bindings::view;
@@ -44,6 +45,15 @@ import package::shaders::world::srgb::{encode_srgb, decode_srgb};
 // SpriteInstance and GroundTileInstance is_wet_flags bit; keep in sync with STATIC_FLAG_CLIENT_GRUNGE in
 // client_grunge.rs.
 const STATIC_FLAG_CLIENT_GRUNGE: u32 = 1024u;
+// SpriteInstance and GroundTileInstance is_wet_flags bit: the grunged static is architecture, by its tile data's Roof,
+// Wall, Surface, Bridge or Door flag (client_grunge.rs client_grunge_fades); keep in sync with
+// STATIC_FLAG_CLIENT_GRUNGE_FADES in client_grunge.rs.
+const STATIC_FLAG_CLIENT_GRUNGE_FADES: u32 = 1u << 27u;
+// On, the grunge fades on the architecture alone (STATIC_FLAG_CLIENT_GRUNGE_FADES) and the plants and the other grunged
+// statics, such as crates and barrels, keep the client's grunge at every zoom, as the KR client draws them: the trees'
+// trunks and leaves, the shrubs and the ferns keep their blotches farther out. Off, every grunged static fades: the
+// user chose the fade for the plants too (2026-12-12).
+const CLIENT_GRUNGE_PLANTS_KEEP_FULL: bool = false;
 // The client camera's right and up axes on the ground (X, Z): the columns of Rz(-π/2) Rx(0.001 - π/4) Rz(-0.05),
 // FUN_0045ae50 with 0x00b86f10 (0.001) and 0x00b87004 (-0.05). The camera looks almost straight down, 45 degrees
 // round, rolled by -0.05.
@@ -64,6 +74,12 @@ const CLIENT_GRUNGE_FADE_END_ZOOM: f32 = 4.0;
 // Whether an instance's is_wet_flags say the KR client grunges the static.
 fn client_grunges(is_wet_flags: u32) -> bool {
     return (is_wet_flags & STATIC_FLAG_CLIENT_GRUNGE) != 0u;
+}
+
+// Whether an instance's is_wet_flags say it is architecture, whose grunge fades out past the client's view whatever
+// CLIENT_GRUNGE_PLANTS_KEEP_FULL.
+fn client_grunge_fades(is_wet_flags: u32) -> bool {
+    return (is_wet_flags & STATIC_FLAG_CLIENT_GRUNGE_FADES) != 0u;
 }
 
 // The grunge UV of a vertex `from_anchor` world units from the static's base point `anchor`: the instance's
@@ -88,10 +104,13 @@ fn client_grunge_uv(anchor: vec3<f32>, from_anchor: vec3<f32>) -> vec2<f32> {
 
 // The colour times the grunge at `uv`, on its 8-bit encoding; strength 0 leaves it as it is. At `render_zoom` past
 // CLIENT_GRUNGE_FADE_START_ZOOM the grunge fades to `mean`, its texture's mean, all of it from
-// CLIENT_GRUNGE_FADE_END_ZOOM.
-fn apply_client_grunge(rgb: vec3<f32>, uv: vec2<f32>, strength: f32, mean: f32, render_zoom: f32,
+// CLIENT_GRUNGE_FADE_END_ZOOM; with CLIENT_GRUNGE_PLANTS_KEEP_FULL, only when it `fades` (client_grunge_fades), the
+// others keeping the client's at every zoom.
+fn apply_client_grunge(rgb: vec3<f32>, uv: vec2<f32>, strength: f32, mean: f32, render_zoom: f32, fades: bool,
     grunge_texture: texture_2d<f32>, grunge_sampler: sampler) -> vec3<f32> {
-    let fade = smoothstep(CLIENT_GRUNGE_FADE_START_ZOOM, CLIENT_GRUNGE_FADE_END_ZOOM, render_zoom);
+    let keeps_full = CLIENT_GRUNGE_PLANTS_KEEP_FULL && !fades;
+    let fade = select(smoothstep(CLIENT_GRUNGE_FADE_START_ZOOM, CLIENT_GRUNGE_FADE_END_ZOOM, render_zoom), 0.0,
+        keeps_full);
     var grunge = vec3<f32>(mean);
     if (fade < 1.0) {
         // From the texel toward the mean, so the client's view (fade 0) keeps the texel to the bit.

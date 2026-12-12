@@ -22,7 +22,7 @@ use crate::content::{
     MapPlanesRes, TexArtCcPackageRes, TexArtEcPackageRes, TexLandEcPackageRes, TileMetaPackageRes, TexAuxEcPackageRes,
 };
 use crate::prelude::*;
-use super::client_grunge::STATIC_FLAG_CLIENT_GRUNGE;
+use super::client_grunge::{client_grunge_fades, STATIC_FLAG_CLIENT_GRUNGE, STATIC_FLAG_CLIENT_GRUNGE_FADES};
 use super::static_batches::STATIC_FLAG_CC_WATER_FILL;
 use super::static_batch_bounds::{StaticBandBounds, StaticBatchBounds};
 use bevy::prelude::*;
@@ -475,8 +475,9 @@ struct StaticTileRenderInfo<'a> {
     client_shadow_flags: u32,
     /// The tile's height in UO z units above the client's ground below it (`client_shadow_ground_z`).
     client_shadow_height: f32,
-    /// `STATIC_FLAG_CLIENT_GRUNGE` when the KR client grunges the item, else 0: or'ed into the sprite's flags.
-    client_grunge_flag: u32,
+    /// `STATIC_FLAG_CLIENT_GRUNGE` when the KR client grunges the item, with `STATIC_FLAG_CLIENT_GRUNGE_FADES` when it
+    /// is architecture, else 0 (`client_grunge_flags`): or'ed into the sprite's flags.
+    client_grunge_flags: u32,
 }
 
 #[derive(Default)]
@@ -1095,7 +1096,7 @@ fn emit_static_render_tile(
         base_world_y: (render_tile.z as f32) * frame.height_scale,
         client_shadow_flags: client_shadow_flags(tilemeta),
         client_shadow_height: (i32::from(render_tile.z) - ground_z) as f32,
-        client_grunge_flag: client_grunge_flag(tilemeta_package, render_tile.graphic),
+        client_grunge_flags: client_grunge_flags(tilemeta_package, render_tile.graphic, flags),
     };
 
     let before = (build.sprite_instances.len(), build.ground_instances.len());
@@ -1195,10 +1196,12 @@ fn client_shadow_ground_z(z: i16, land_z: Option<i16>, surface_tops: impl Iterat
         .fold(land, i32::max)
 }
 
-/// `STATIC_FLAG_CLIENT_GRUNGE` when the KR client grunges `graphic`, by item id whatever art draws it.
-fn client_grunge_flag(tilemeta: Option<&udd_assets::tilemeta::TileMetaPackage>, graphic: u16) -> u32 {
+/// `STATIC_FLAG_CLIENT_GRUNGE` when the KR client grunges `graphic`, by item id whatever art draws it, with
+/// `STATIC_FLAG_CLIENT_GRUNGE_FADES` when its tile data `flags` make it architecture, whose grunge fades out past the
+/// client's view even when the shader keeps the plants' full grunge (`client_grunge_fades`); else 0.
+fn client_grunge_flags(tilemeta: Option<&udd_assets::tilemeta::TileMetaPackage>, graphic: u16, flags: u64) -> u32 {
     if tilemeta.is_some_and(|package| package.item_has_client_grunge(u32::from(graphic))) {
-        STATIC_FLAG_CLIENT_GRUNGE
+        STATIC_FLAG_CLIENT_GRUNGE | if client_grunge_fades(flags) { STATIC_FLAG_CLIENT_GRUNGE_FADES } else { 0 }
     } else {
         0
     }
@@ -1577,7 +1580,7 @@ fn emit_ground_static_instance(
         tile_y,
         priority_z_units,
         sort_bias_ordinal: 0,
-        is_wet_flags: info.is_wet_flags | info.client_grunge_flag,
+        is_wet_flags: info.is_wet_flags | info.client_grunge_flags,
         texture_stretch,
         hue_id,
         hue_flags,
@@ -1673,7 +1676,7 @@ fn emit_billboard_static_instance(
         tile_y,
         priority_z_units,
         sort_bias_ordinal: 0,
-        is_wet_flags: info.is_wet_flags | info.client_grunge_flag | if flat_art { STATIC_FLAG_FLAT_ART } else { 0 },
+        is_wet_flags: info.is_wet_flags | info.client_grunge_flags | if flat_art { STATIC_FLAG_FLAT_ART } else { 0 },
         hue_id,
         hue_flags: hue_flags | if billboard_source == ClientTextureSource::Ec { STATIC_HUE_FLAG_EC_SPRITE } else { 0 },
         flat_quad,
@@ -1762,7 +1765,7 @@ fn emit_cc_surface_like_flat_static_instance(
         tile_y,
         priority_z_units,
         sort_bias_ordinal: 0,
-        is_wet_flags: info.is_wet_flags | info.client_grunge_flag | water_fill,
+        is_wet_flags: info.is_wet_flags | info.client_grunge_flags | water_fill,
         hue_id,
         hue_flags,
         flat_quad: FLAT_QUAD_CC_FLAT,

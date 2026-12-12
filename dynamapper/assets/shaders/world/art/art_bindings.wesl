@@ -24,6 +24,7 @@ struct SpriteInstance {
     // Tiledata flags: bit 0 = is_wet (animated water UV distortion).
     // Bit 1 = static/map surface blend; bits 2..9 = NW,N,NE,W,E,SW,S,SE neighbors.
     // Bit 10 = the KR client grunges the static (STATIC_FLAG_CLIENT_GRUNGE, client_grunge.wesl).
+    // Bit 27 = the grunged static is architecture (STATIC_FLAG_CLIENT_GRUNGE_FADES, CLIENT_GRUNGE_PLANTS_KEEP_FULL).
     is_wet_flags: u32,
     hue_id: u32,
     hue_flags: u32,

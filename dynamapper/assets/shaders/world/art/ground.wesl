@@ -31,7 +31,8 @@ import package::shaders::world::art::art_ground_bindings::{
     HEIGHT_SCALE, DEPTH_CLASS_FOLIAGE, DEPTH_CLASS_ROOF, PASS_MODE_OPAQUE,
     GROUND_FLAG_EC_WATER_MATERIAL
 };
-import package::shaders::world::art::client_grunge::{client_grunges, client_grunge_uv, apply_client_grunge};
+import package::shaders::world::art::client_grunge::{client_grunges, client_grunge_fades, client_grunge_uv,
+    apply_client_grunge};
 import package::shaders::world::art::hue::apply_static_hue;
 import package::shaders::world::art::shading::{apply_art_surface_shading, art_local_light_at_corner, ART_FLAT_SHADING_UV,
     static_takes_land_grade};
@@ -186,8 +187,8 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
     // The KR client grunges a static's hued colour (client_grunge.wesl), as in art/main.wesl.
     if (effects.enable_client_grunge == 1u && client_grunges(inst.is_wet_flags)) {
         shaded = vec4<f32>(apply_client_grunge(shaded.rgb, in.client_grunge_uv, effects.client_grunge_strength,
-            effects.client_grunge_mean, scene_frame.render_zoom, client_grunge_texture, client_grunge_sampler),
-            shaded.a);
+            effects.client_grunge_mean, scene_frame.render_zoom, client_grunge_fades(inst.is_wet_flags),
+            client_grunge_texture, client_grunge_sampler), shaded.a);
     }
     // The transparent pass blends straight RGB, as art/main.wesl does.
     if (!use_ec_water_material) {

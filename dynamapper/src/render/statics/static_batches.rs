@@ -107,6 +107,8 @@ pub struct SpriteInstance {
     /// Bit 11: `STATIC_FLAG_FLAT_ART`, the upright card shows flat art (art/shading.wesl).
     /// Bit 24: `STATIC_FLAG_CAP_MEETS_FLOOR`, a wall with a floor on its top in the farther row (art/depth.wesl).
     /// Bit 25: `STATIC_FLAG_LAND_GRADE`, the static continues the land and takes its grading (art/shading.wesl).
+    /// Bit 27: `STATIC_FLAG_CLIENT_GRUNGE_FADES`, the grunged static is architecture, whose grunge fades out past the
+    /// client's view even with the plants' full grunge (CLIENT_GRUNGE_PLANTS_KEEP_FULL, art/client_grunge.wesl).
     pub is_wet_flags: u32,
     pub hue_id: u32,
     pub hue_flags: u32,
@@ -155,6 +157,8 @@ pub struct GroundTileInstance {
     /// Bit 0: is_wet (IsWet tiledata flag → animated water UV distortion in ground shader).
     /// Bit 10: `STATIC_FLAG_CLIENT_GRUNGE`, the KR client grunges the static (art/client_grunge.wesl).
     /// Bit 25: `STATIC_FLAG_LAND_GRADE`, the static continues the land and takes its grading (art/shading.wesl).
+    /// Bit 27: `STATIC_FLAG_CLIENT_GRUNGE_FADES`, the grunged static is architecture, whose grunge fades out past the
+    /// client's view even with the plants' full grunge (CLIENT_GRUNGE_PLANTS_KEEP_FULL, art/client_grunge.wesl).
     pub is_wet_flags: u32,
     pub texture_stretch: f32,
     pub hue_id: u32,

@@ -56,14 +56,18 @@ UOD-Painterly share shading mode 2 and the KR post-process profile and differ on
   `canonical_statics_that_continue_the_land_take_its_style`. Fixtures: `britain-shop-counter-keeps-its-colour`, `minoc-hall-tables-zview`, `minoc-grass-land-like-statics`,
   `yew-forest-canopy`.
 - **The client grunge fades out past the KR client's view.** KR-like's grunge, the KR client's multiply of the
-  statics it grunges (walls and thatched roofs) by its noise texture, one repeat every 16 tiles, is the client's at
-  zoom 1 and fades from there to the texture's mean, flat from zoom 4: its blotches keep their contrast at every zoom
-  while the straw and grain under them shrink, so from zoom 2 out they dominated the thatch and at zoom 4 read as
-  dark cloudy smudges. The mean, made once when the texture is built (KR's 0.840, the Enhanced Client's stand-in
-  0.898), keeps a grunged static's mean brightness. Source: user, 2026-12-12 (KR-like's thatched roofs looked bad from
-  zoom 2 out; zoom 1 matches the KR screenshots). Code: `apply_client_grunge`, `CLIENT_GRUNGE_FADE_START_ZOOM`,
-  `CLIENT_GRUNGE_FADE_END_ZOOM` (`sh/art/client_grunge.wesl`), `ClientGrungeMean` (`art/client_grunge.rs`). Tests:
-  `the_mean_is_of_the_colour_bytes_as_sampled`, `canonical_grunge_textures_have_the_measured_means`. Fixture:
+  statics it grunges (walls, roofs, floors, trees, plants and many small items) by its noise texture, one repeat
+  every 16 tiles, is the client's at zoom 1 and fades from there to the texture's mean, flat from zoom 4, on every
+  grunged static, the plants included: its blotches keep their contrast at every zoom while the straw and grain under
+  them shrink, so from zoom 2 out they dominated the thatch and at zoom 4 read as dark cloudy smudges. The mean, made
+  once when the texture is built (KR's 0.840, the Enhanced Client's stand-in 0.898), keeps a grunged static's mean
+  brightness. A rule keeping the plants' and the other non-architecture statics' full grunge, the fade on the Roof,
+  Wall, Surface, Bridge and Door statics alone, is built and off (`CLIENT_GRUNGE_PLANTS_KEEP_FULL`). Source: user,
+  2026-12-12 (KR-like's thatched roofs looked bad from zoom 2 out; zoom 1 matches the KR screenshots; the plants fade
+  too). Code: `apply_client_grunge`, `CLIENT_GRUNGE_FADE_START_ZOOM`, `CLIENT_GRUNGE_FADE_END_ZOOM`,
+  `CLIENT_GRUNGE_PLANTS_KEEP_FULL` (`sh/art/client_grunge.wesl`), `ClientGrungeMean`, `client_grunge_fades`
+  (`art/client_grunge.rs`). Tests: `the_mean_is_of_the_colour_bytes_as_sampled`,
+  `canonical_grunge_textures_have_the_measured_means`, `the_grunge_fades_on_the_architecture_alone`. Fixture:
   `britain-barn-thatch-kr-grunge-zoom-4`.
 - **Projected shadows follow the sun and the casters' shapes.** UOD-Painterly's sprite shadows lie on the plane of
   the caster's base and lean away from the sun: a point h world units up falls h × Length × (the sun's run over the

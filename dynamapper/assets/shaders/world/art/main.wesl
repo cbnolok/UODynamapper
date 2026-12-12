@@ -52,7 +52,8 @@ import package::shaders::world::art::mobile_inner_edges::{MobileInnerLineSum, mo
     mobile_inner_contrast, mobile_inner_line, mobile_inner_line_shade, mobile_inner_line_offset, mobile_inner_line_step,
     mobile_inner_line_start, mobile_inner_line_add, mobile_inner_line_ruled_out, mobile_inner_line_is_near,
     MOBILE_INNER_LINE_TAPS};
-import package::shaders::world::art::client_grunge::{client_grunges, client_grunge_uv, apply_client_grunge};
+import package::shaders::world::art::client_grunge::{client_grunges, client_grunge_fades, client_grunge_uv,
+    apply_client_grunge};
 import package::shaders::world::art::hue::{apply_static_hue, apply_ec_sprite_hue, STATIC_HUE_FLAG_APPLY, STATIC_HUE_FLAG_EC_SPRITE};
 import package::shaders::world::art::shading::{apply_art_surface_shading, art_local_light_at_corner, STATIC_FLAG_FLAT_ART,
     static_takes_land_grade,
@@ -936,8 +937,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     // The KR client grunges a static's hued colour (client_grunge.wesl).
     if (effects.enable_client_grunge == 1u && client_grunges(inst.is_wet_flags)) {
         shaded = vec4<f32>(apply_client_grunge(shaded.rgb, in.client_grunge_uv, effects.client_grunge_strength,
-            effects.client_grunge_mean, scene_frame.render_zoom, client_grunge_texture, client_grunge_sampler),
-            shaded.a);
+            effects.client_grunge_mean, scene_frame.render_zoom, client_grunge_fades(inst.is_wet_flags),
+            client_grunge_texture, client_grunge_sampler), shaded.a);
     }
     // The transparent pass blends straight RGB (src * a + dst * (1 - a)), fractional edges and explicitly translucent
     // art alike, as the Enhanced and KR clients blend their sprites (SRCALPHA / INVSRCALPHA). Until 2026-11-22 the
