@@ -395,6 +395,23 @@ x = 1334
 y = 1741
 z = 20
 
+[[fixture]]
+name = "britain-wooden-fort-arrow-slits"
+guards = """The crenellated wooden fort at 1536-1551,1735-1751 (map 0, Felucca), seen from the street south of it: the \
+upper storey's arrow slits, half walls 0x0011 and 0x0012 at z35 under battlements 0x0015 and 0x0016 at z55, show the \
+upper floor's boards at z35 one row in (0x04B6), as the clients' and ClassicUO's draw order does, and the flat roof at \
+z55 (0x04A9, and 0x04AE over the wall cells) stays inside the battlements. From zoom 4 out the floor in the slits \
+reads as the roof poking out under the battlements (2026-12-12; the same boards, lit alike): not a defect. Would \
+catch the roof's surfaces covering the slits (an Enhanced surface's camera quad reaches past its cell, \
+EC_ITEM_QUAD_MARGIN_UV) or a draw order that drops the floor behind them."""
+tier = "full"
+tags = ["draw-order", "roofs", "britain"]
+map = 0
+x = 1546
+y = 1756
+z = 15
+zoom = 2.0
+
 # ---------------------------------------------------------------------------------------------------------------
 # Minoc
 # ---------------------------------------------------------------------------------------------------------------
