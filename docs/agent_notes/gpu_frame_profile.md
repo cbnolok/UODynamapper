@@ -1220,7 +1220,8 @@ launches of each build per style, interleaved (dev, change, dev, change).
   0.1 s moving, 0.5 s idle), whose `art.digest` hashed every collected static instance with SipHash, 79-83 ms over
   Britain's 1.27 million at zoom 25 (60 ms over 0.97 million at zoom 20), in every style; Classic's frames are short
   enough that its 6 % stayed above the p90. Frames with no request had none. The digest is now kept until the
-  instances change and hashed with foldhash (25-31 ms when it is recomputed).
+  instances change and hashed with foldhash (25-31 ms when it is recomputed), and the static light and light sprite
+  digests (2.3 and 2.5 ms in Enhanced) until their lights change: a `status` takes 0.2-0.3 ms.
 - Left, both exact and not measured: the uniform in a storage buffer written in place (no material write at all, now
   one every 3-4 steps); each cell's lights sorted by strength, so a cell's scoring stops at its first light whose
   bound cannot beat the 16th.

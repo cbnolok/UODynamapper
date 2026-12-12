@@ -32,9 +32,10 @@ instance in output order without its art page placement, so two runs that
 collected the same statics report the same digest however the land and the art
 loaded: compare it between a fresh launch and a live switch, or two teleport
 orders, to catch a statics cache that kept a chunk built from stale land.
-It is kept until the instances change: a `status` after a change hashes them again
-on the main thread (25-31 ms over Britain's 1.27 million at zoom 25), so a client
-timing frames should not poll while statics stream in.
+It is kept until the instances change, as the light digests below are: a `status`
+after a change hashes them again on the main thread (25-31 ms over Britain's 1.27
+million at zoom 25, 2-3 ms each light set), so a client timing frames should not
+poll while statics stream in.
 `land_invalidated_chunks` counts the cached statics chunks rebuilt so far
 because tile atlas cells they read changed (the cost of land arriving after the
 statics; a full flush shows as every cached chunk at once). A terrain-only wait captured an empty bridge

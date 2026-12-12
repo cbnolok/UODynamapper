@@ -91,6 +91,16 @@ struct ControlSwitch {
     frame: u64,
 }
 
+/// The status reply's digests, each kept until what it hashes changes: hashing every collected static instance (tens
+/// of milliseconds at the far zooms) or light (2-3 ms each set at zoom 25) on every request would add to the frames a
+/// polling client measures.
+#[derive(Default)]
+struct StatusDigests {
+    art: Option<u64>,
+    static_lights: Option<u64>,
+    light_sprites: Option<u64>,
+}
+
 #[derive(Resource)]
 struct ControlSocket {
     socket: UnixDatagram,
@@ -178,7 +188,7 @@ fn poll_control(
         Option<Res<crate::render::assets::land::cache::LandTextureCache>>),
     mut input: ResMut<ControlInput>,
     pointer: Res<InjectedPointer>,
-    locals: (Local<Option<(PathBuf, f64)>>, Local<ControlSwitch>, Local<Option<u64>>),
+    locals: (Local<Option<(PathBuf, f64)>>, Local<ControlSwitch>, Local<StatusDigests>),
     time: Res<Time<Real>>,
     mut control_settings: ControlSettings,
     render_state: (
@@ -198,13 +208,17 @@ fn poll_control(
     let (static_lights, art_stats, sprite_atlas, ground_atlas, picking, terrain_cursor, light_sprites, z_view,
         caves, static_instances, mobiles) = render_state;
     let (windows, inspect_text, land_chunks, land_meshes, chunk_sync, land_cache) = view;
-    let (mut capture_pending, mut switch, mut art_digest) = locals;
-    // `status.art.digest` hashes every collected static instance: tens of milliseconds at the far zooms, which a
-    // client polling the status would add to the frames it measures. It is kept until the instances change.
+    let (mut capture_pending, mut switch, mut digests) = locals;
     if static_instances.0.as_ref().is_none_or(|sprites| sprites.is_changed())
         || static_instances.1.as_ref().is_none_or(|ground| ground.is_changed())
     {
-        *art_digest = None;
+        digests.art = None;
+    }
+    if static_lights.as_ref().is_none_or(|lights| lights.is_changed()) {
+        digests.static_lights = None;
+    }
+    if light_sprites.as_ref().is_none_or(|sprites| sprites.is_changed()) {
+        digests.light_sprites = None;
     }
     if capture_pending.as_ref().is_some_and(|(path, started)|
         path.exists() || time.elapsed_secs_f64() - started > CAPTURE_PENDING_SECONDS) {
@@ -285,7 +299,7 @@ fn poll_control(
                         "pending_pages": sprite_atlas.as_ref().map_or(0, |a| a.pending_page_count())
                             + ground_atlas.as_ref().map_or(0, |a| a.pending_page_count()),
                         "digest": static_instances.0.as_ref().zip(static_instances.1.as_ref()).map(|(sprites, ground)|
-                            format!("{:016x}", *art_digest.get_or_insert_with(|| crate::render::statics::
+                            format!("{:016x}", *digests.art.get_or_insert_with(|| crate::render::statics::
                                 static_batches::static_instances_digest(&sprites.0, &ground.0)))),
                     }));
                     Ok(json!({"ok": true, "position": position, "rendered_position": rendered,
@@ -317,9 +331,11 @@ fn poll_control(
                             "local_light_intensity": state.effects.local_light_intensity,
                             "fog_clouds": state.lighting.fog_clouds, "uniforms_dirty": state.dirty})),
                         "static_lights": static_lights.as_ref().map(|lights| json!({"instances": lights.0.len(),
-                            "digest": format!("{:016x}", lights.digest())})),
+                            "digest": format!("{:016x}",
+                                *digests.static_lights.get_or_insert_with(|| lights.digest()))})),
                         "client_light_sprites": light_sprites.as_ref().map(|sprites| json!({"instances": sprites.instances.len(),
-                            "digest": format!("{:016x}", sprites.digest())})),
+                            "digest": format!("{:016x}",
+                                *digests.light_sprites.get_or_insert_with(|| sprites.digest()))})),
                         "z_view": z_view.as_ref().map(|limit| json!({"max_z": limit.0.max_z,
                             "max_ground_z": limit.0.max_ground_z, "hide_roofs": limit.0.hide_roofs,
                             "roof_layer": limit.0.roof_layer,
