@@ -18,9 +18,7 @@ use windows::Win32::Graphics::Dxgi::{
 
 const FONT_SIZE: f32 = 11.0;
 
-// How often to refresh the sysinfo data. Read at this interval from sysinfo,
-// refreshing every frame would be expensive and unnecessary.
-const METRICS_REFRESH_INTERVAL_SEC: f32 = 1.0 / 4.0;
+/// How often the overlay's text and the process metrics it shows are refreshed.
 const TEXT_REFRESH_INTERVAL_SEC: f32 = 1.0;
 const BYTES_PER_MIB: f32 = 1024.0 * 1024.0;
 
@@ -53,9 +51,9 @@ pub struct ProcessMetrics {
     vram_probe: VramProbe,
 }
 
-/// The process's VRAM, read by a background job at each refresh, unless the last read still runs: reading a DRM fd's fdinfo makes the driver
-/// walk every buffer object of the client, which took 11 ms a read on amdgpu in a city walk (2026-11-19), a long frame
-/// four times a second when it ran in the frame.
+/// The process's VRAM, read by a background job at each refresh, unless the last read still runs: reading a DRM fd's
+/// fdinfo makes the driver walk every buffer object of the client, which took 11 ms a read on amdgpu in a city walk
+/// (2026-11-19), a long frame at every refresh when it ran in the frame.
 #[derive(Default)]
 struct VramProbe {
     mib: Arc<AtomicU32>,
@@ -83,7 +81,7 @@ impl VramProbe {
 
 impl Default for ProcessMetrics {
     fn default() -> Self {
-        let sys = sysinfo::System::new_all();
+        let sys = System::new();
         let pid = sysinfo::get_current_pid().expect("Failed to get PID");
 
         Self {
@@ -246,17 +244,16 @@ impl Plugin for PerformanceOverlayPlugin {
             )
             .add_systems(
                 Update,
-                sys_refresh_process_metrics
-                    .run_if(in_state(AppState::InGame))
-                    .run_if(on_real_timer(Duration::from_secs_f32(METRICS_REFRESH_INTERVAL_SEC))),
-            )
-            .add_systems(
-                Update,
-                update_performance_text
+                (sys_refresh_process_metrics.run_if(overlay_visible), update_performance_text)
+                    .chain()
                     .run_if(in_state(AppState::InGame))
                     .run_if(on_real_timer(Duration::from_secs_f32(TEXT_REFRESH_INTERVAL_SEC))),
             );
     }
+}
+
+fn overlay_visible(settings: Res<Settings>) -> bool {
+    settings.app.performance.perf_stats_overlay_visible()
 }
 
 #[derive(Component)]
@@ -309,7 +306,8 @@ pub fn setup_overlay_performance(
         });
 }
 
-/// Polls the sysinfo library to get up-to-date CPU and RAM usage for the current process.
+/// Polls the sysinfo library to get up-to-date CPU and RAM usage for the current process. Only for the overlay, shown:
+/// the VRAM read alone took about 4 % of a core at four a second.
 pub fn sys_refresh_process_metrics(
     _settings: Res<Settings>,
     mut metrics: ResMut<ProcessMetrics>,
