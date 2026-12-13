@@ -4,6 +4,7 @@ pub mod background;
 mod bevy_log_filter;
 mod span_trace;
 pub mod paths;
+mod serial_schedules;
 pub mod system_sets;
 
 use crate::{
@@ -319,32 +320,6 @@ pub fn run_bevy_app() -> ExitCode {
             }),
     );
 
-    /* -- Set single threaded executor for every Bevy schedule
-    {
-        for sched in [
-            Update.intern(),
-            PreUpdate.intern(),
-            PostUpdate.intern(),
-            FixedUpdate.intern(),
-            FixedPreUpdate.intern(),
-            FixedPostUpdate.intern(),
-        ] {
-            app.edit_schedule(sched, |schedule| {
-                schedule.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
-            });
-        }
-
-        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
-            use bevy::render;
-            for sched in [render::Render.intern(), render::ExtractSchedule.intern()] {
-                render_app.edit_schedule(sched, |schedule| {
-                    schedule.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
-                });
-            }
-        }
-    }
-    */
-
     {
         let mut registry = crate::util_lib::tracked_plugin::plugin_registry()
             .lock()
@@ -448,6 +423,7 @@ pub fn run_bevy_app() -> ExitCode {
     // Manually add complex plugins or plugin tuples.
     add_diagnostics_plugins(&mut app, &settings_data.world_rendering.diagnostics);
 
+    app.add_plugins(serial_schedules::SerialSchedulesPlugin);
     let result = app.run();
 
     match result {
