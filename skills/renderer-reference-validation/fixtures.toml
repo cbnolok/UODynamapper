@@ -492,6 +492,22 @@ y = 1740
 z = 0
 zoom = 4.0
 
+[[fixture]]
+name = "britain-barn-thatch-pixel-art-box-zoom-2-5"
+guards = """The thatched barn of britain-barn-thatch-kr-grunge-zoom-4 (map 0, Felucca) at zoom 2.5, where a screen \
+pixel spans 2.5 texels of the Classic art and 3.75 of the Enhanced: under the pixel-art filter (Classic, Enhanced) the \
+roof's straw (art 1447 to 1449) reads as the even mean of a 3x3 box of its nearest texels over the pixel \
+(art_page_pixel_art_box, pixel_art_filters.wesl, 2026-12-13), not as single texels that speckle and crawl as the view \
+moves; KR-like and UOD-Painterly take the KR client's filter. Would catch the box lost, applied to the wrong art or \
+zooms, or skipped for texels the transparent pass draws. The crawl itself only shows in motion."""
+tier = "quick"
+tags = ["roofs", "pixel-art-box", "zoom", "britain"]
+map = 0
+x = 1568
+y = 1740
+z = 0
+zoom = 2.5
+
 # ---------------------------------------------------------------------------------------------------------------
 # Minoc
 # ---------------------------------------------------------------------------------------------------------------

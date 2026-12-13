@@ -17,10 +17,11 @@ import package::shaders::postprocess::grunge::{apply_texture_visual_grunge, visu
 import package::shaders::postprocess::kr_color_wash::apply_kr_color_wash;
 import package::shaders::postprocess::tonemapping::{tonemap_with_curve};
 import package::shaders::world::land::noise::noise_2d;
-import package::shaders::world::pixel_art_filters::{pixel_art_atlas_nearest_uv, pixel_art_atlas_texel};
+import package::shaders::world::pixel_art_filters::{pixel_art_atlas_nearest_uv, pixel_art_atlas_texel,
+    pixel_art_box_applies};
 import package::shaders::world::client_filter::{TEXTURE_FILTER_CLIENT_BILINEAR, client_sprite_mip_box};
 import package::shaders::world::art::atlas_pages::{ArtPage, art_page, art_page_varying, art_page_sample,
-    art_page_atlas_size, art_page_client_filtered};
+    art_page_atlas_size, art_page_client_filtered, art_page_pixel_art_box};
 import package::shaders::world::ec_item_quad::{ec_item_quad_world, EC_ITEM_QUAD_MARGIN_UV};
 import package::shaders::world::ec_item_surface::{apply_ec_item_surface, ec_item_surface_record};
 import package::shaders::world::ec_liquid::{ec_liquid_texture_uv, ec_liquid_world_uv};
@@ -797,6 +798,11 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     }
     let atlas_size = art_page_atlas_size(art_atlas, art_atlas_enhanced, page);
     let sample_uv = pixel_art_atlas_nearest_uv(uv, inst.uv_min, inst.uv_max, atlas_size);
+    // The alpha test's cutoff (below), taken before the sampling so that the pixel-art box can skip the texels the
+    // test discards.
+    let blend_surface = (inst.is_wet_flags & 2u) != 0u && (effects.terrain_transition_flags & 2u) == 0u;
+    let alpha_cutoff = select(sprite_params.alpha_cutoff, 0.9999,
+        surface_header.x != 0u || blend_surface || filter_wide_water || inst.color_rgba.a < 0.9999);
     var color: vec4<f32>;
     if (as_dot) {
         let stats = art_stats(inst.art_stats);
@@ -830,6 +836,28 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
                 surface_repeats, sprite_uv_dx, sprite_uv_dy, scene_frame.client_view_scale, in.instance_index);
         } else {
             color = sprite_page_tap(page, sample_uv, in.instance_index);
+            // Short of ART_LEVELS_START_ZOOM, where an upright art takes its levels' colour (below), once a screen pixel
+            // spans two of its texels or more its colour is the box of nearest texels over the pixel
+            // (art_page_pixel_art_box, pixel_art_filters.wesl): its alpha stays its texel's, and the colour is hued as
+            // the levels' is. The client's filter has a box of its own (client_filter.wesl). The box is taken here,
+            // before the alpha test, where few values are live: taken after it, the box raised the registers of the
+            // art's pixel shader in every style (KR-like's, which never draws it, included) and of the KR client
+            // shadow's. The transparent pass draws the opaque pass's instances again and keeps only the texels under
+            // the cutoff, so there the box skips the texels the alpha test discards (their alpha is the texel's and
+            // only blend_surface lowers it after the sampling), which otherwise took the box in both passes.
+            @if(!MOBILE_FRAMES && !STATIC_PICK) {
+                if (color.a > 0.0 && scene_frame.render_zoom < ART_LEVELS_START_ZOOM && inst.flat_quad == 0u
+                    && !is_wet && (sprite_params.pass_mode == PASS_MODE_OPAQUE || blend_surface
+                        || color.a * inst.color_rgba.a < alpha_cutoff)
+                    && pixel_art_box_applies(sprite_uv_dx * atlas_size, sprite_uv_dy * atlas_size)) {
+                    let box = art_page_pixel_art_box(art_atlas, art_atlas_enhanced, art_atlas_sampler, page, uv,
+                        inst.uv_min, inst.uv_max, sprite_uv_dx, sprite_uv_dy, atlas_size);
+                    // Where no tap of the box has alpha (a lone texel), the texel's own colour.
+                    if (box.a > 0.0) {
+                        color = vec4<f32>(box.rgb, color.a);
+                    }
+                }
+            }
         }
         // Item surfaces (flat_quad 2 and 3) and their boundary coverage below come only from the Enhanced art
         // package, so they follow the art source, never the preset: every preset draws the authored coverage masks
@@ -854,7 +882,6 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         let edge = min(uv_in_tile_for_shading, vec2<f32>(1.0) - uv_in_tile_for_shading);
         color.a *= smoothstep(0.0, 1.0, min(edge.x / fade.x, edge.y / fade.y));
     }
-    let blend_surface = (inst.is_wet_flags & 2u) != 0u && (effects.terrain_transition_flags & 2u) == 0u;
     if (blend_surface) {
         color.a *= static_surface_coverage(uv_in_tile_for_shading, (inst.is_wet_flags >> 2u) & 255u);
     }
@@ -870,8 +897,6 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     // Preserve fractional coverage and explicit material opacity in the blended
     // pass. Testing image alpha alone would make translucent legacy art opaque.
     let visible_alpha = color.a * inst.color_rgba.a;
-    let alpha_cutoff = select(sprite_params.alpha_cutoff, 0.9999,
-        surface_header.x != 0u || blend_surface || filter_wide_water || inst.color_rgba.a < 0.9999);
     var pass_mode = sprite_params.pass_mode;
     @if(STATIC_PICK)
     pass_mode = pick_pass();
@@ -928,6 +953,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     // hued as the texel it stands for (by its luma, hue.wesl; Enhanced art through that texel's hue mask), which is
     // not the mean of the hued texels; the statics' hue does not model PartialHue (its clients hue only an art's grey
     // texels), nor does the levels'.
+    // Nearer in, under the pixel-art filter, an upright art's colour is a box of its nearest texels (above).
     @if(!MOBILE_FRAMES) {
         if (scene_frame.render_zoom >= ART_LEVELS_START_ZOOM && inst.flat_quad == 0u && !is_wet && !as_dot
             && inst.art_stats != ART_STATS_NONE) {

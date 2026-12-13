@@ -3,7 +3,9 @@
 // Enhanced ones at their own page size and format. An instance's layer carries which of them its page lies in.
 // ============================================================================
 
-import package::shaders::world::client_filter::client_filtered_atlas_rect;
+import package::shaders::world::client_filter::{client_filtered_atlas_rect, client_premultiplied, client_straight};
+import package::shaders::world::pixel_art_filters::{pixel_art_atlas_nearest_uv, pixel_art_box_tap_offset,
+    PIXEL_ART_BOX_TAPS_PER_AXIS};
 
 // Set on an instance's layer when its page lies in the Enhanced atlas (`ART_LAYER_ENHANCED_ATLAS_BIT` in art.rs).
 const ART_LAYER_ENHANCED_ATLAS_BIT: u32 = 0x80000000u;
@@ -55,4 +57,38 @@ fn art_page_client_filtered(classic_atlas: texture_2d_array<f32>, enhanced_atlas
     }
     return client_filtered_atlas_rect(classic_atlas, page.layer, uv, uv_min, uv_max, wrap, uv_dx, uv_dy,
         client_view_scale);
+}
+
+// The pixel-art box of `atlas`'s layer `layer` (art_page_pixel_art_box).
+fn pixel_art_box_rect(atlas: texture_2d_array<f32>, atlas_sampler: sampler, layer: i32, uv: vec2<f32>,
+    uv_min: vec2<f32>, uv_max: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>, atlas_size: vec2<f32>) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
+    for (var y = 0u; y < PIXEL_ART_BOX_TAPS_PER_AXIS; y++) {
+        for (var x = 0u; x < PIXEL_ART_BOX_TAPS_PER_AXIS; x++) {
+            let tap_uv = uv + pixel_art_box_tap_offset(x) * uv_dx + pixel_art_box_tap_offset(y) * uv_dy;
+            sum += client_premultiplied(textureSampleLevel(atlas, atlas_sampler,
+                pixel_art_atlas_nearest_uv(tap_uv, uv_min, uv_max, atlas_size), layer, 0.0));
+        }
+    }
+    return sum;
+}
+
+// The pixel-art filter's box on a sprite's rectangle `uv_min`..`uv_max` of the page (pixel_art_filters.wesl
+// PIXEL_ART_BOX_MIN_FOOTPRINT_TEXELS): the mean of PIXEL_ART_BOX_TAPS_PER_AXIS squared nearest texels spread over the
+// pixel's footprint along its screen axes, `uv_dx` and `uv_dy` (the derivatives of `uv`, atlas-normalized), each kept
+// inside the rectangle as pixel_art_atlas_nearest_uv keeps a texel. The texels blend premultiplied, so a transparent
+// texel lends no colour (the Classic art's are black); the result is straight alpha, transparent where no tap has
+// alpha.
+fn art_page_pixel_art_box(classic_atlas: texture_2d_array<f32>, enhanced_atlas: texture_2d_array<f32>,
+    atlas_sampler: sampler, page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, uv_max: vec2<f32>, uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>, atlas_size: vec2<f32>) -> vec4<f32> {
+    var sum: vec4<f32>;
+    if (page.enhanced) {
+        sum = pixel_art_box_rect(enhanced_atlas, atlas_sampler, page.layer, uv, uv_min, uv_max, uv_dx, uv_dy,
+            atlas_size);
+    } else {
+        sum = pixel_art_box_rect(classic_atlas, atlas_sampler, page.layer, uv, uv_min, uv_max, uv_dx, uv_dy,
+            atlas_size);
+    }
+    return client_straight(sum / f32(PIXEL_ART_BOX_TAPS_PER_AXIS * PIXEL_ART_BOX_TAPS_PER_AXIS));
 }

@@ -51,3 +51,27 @@ fn pixel_art_atlas_nearest_uv(
 fn pixel_art_atlas_texel(uv: vec2<f32>, atlas_size: vec2<f32>) -> vec2<f32> {
     return floor(round(uv * atlas_size * NEAREST_SUBTEXEL_STEPS) / NEAREST_SUBTEXEL_STEPS);
 }
+
+// Once a screen pixel spans this many texels of an art or more, along the longer of its screen axes, the nearest texel
+// alone speckles: a texel between darker ones (a thatched roof's straw) comes and goes as the view moves. There the
+// art's colour is the mean of a box of nearest texels over the pixel (art/atlas_pages.wesl art_page_pixel_art_box),
+// as the client's filter takes a box of bilinear taps on a sprite from the same footprint
+// (CLIENT_FILTER_MIN_SPRITE_BOX_FOOTPRINT_TEXELS, client_filter.wesl). Classic art spans two texels a pixel at zoom 2,
+// the Enhanced art (1.5 times the texels a tile) about zoom 1.33.
+const PIXEL_ART_BOX_MIN_FOOTPRINT_TEXELS: f32 = 2.0;
+// The nearest texels the box takes along each screen axis: PIXEL_ART_BOX_TAPS_PER_AXIS squared taps in all. Two left
+// the Enhanced art, which spans about three texels a pixel short of zoom 4, crawling where the view moves.
+const PIXEL_ART_BOX_TAPS_PER_AXIS: u32 = 3u;
+
+// Whether a pixel whose texel position moves by `dx_texels` and `dy_texels` per screen pixel takes the box.
+fn pixel_art_box_applies(dx_texels: vec2<f32>, dy_texels: vec2<f32>) -> bool {
+    return max(length(dx_texels), length(dy_texels)) >= PIXEL_ART_BOX_MIN_FOOTPRINT_TEXELS;
+}
+
+// The box's tap `tap` along one screen axis, as a share of the pixel's footprint along it from the pixel's centre: the
+// centres of the footprint's PIXEL_ART_BOX_TAPS_PER_AXIS equal parts. Three taps lie at the centre and a third of the
+// footprint either side; two would lie a quarter either side, where the client's box puts its taps
+// (CLIENT_FILTER_BOX_TAP_OFFSET, client_filter.wesl).
+fn pixel_art_box_tap_offset(tap: u32) -> f32 {
+    return (f32(tap) + 0.5) / f32(PIXEL_ART_BOX_TAPS_PER_AXIS) - 0.5;
+}
