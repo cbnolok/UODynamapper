@@ -9,9 +9,10 @@ use crate::input::camera_input::{sys_camera_zoom, sys_free_camera_movement};
 use crate::prelude::*;
 use crate::util_lib::math::Between;
 use bevy::anti_alias::{fxaa::Fxaa, smaa::Smaa};
-use bevy::camera::{CameraUpdateSystems, ScalingMode};
+use bevy::camera::{CameraOutputMode, CameraUpdateSystems, ScalingMode};
 use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
 use bevy::prelude::*;
+use bevy::render::render_resource::BlendState;
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::Window;
 
@@ -206,6 +207,8 @@ fn sys_setup_cam(
             //bevy::core_pipeline::prepass::DepthPrepass,
             Camera {
                 order: 0, // Render world first
+                // The UI camera draws on the same main texture and writes it to the window.
+                output_mode: CameraOutputMode::Skip,
                 ..default()
             },
             projection,
@@ -223,7 +226,12 @@ fn sys_setup_cam(
             Camera {
                 order: 10,                           // Render UI after world (on top)
                 clear_color: ClearColorConfig::None, // Don't clear, just overlay
-                //is_active: false,                    // TEMP: disabled for perf testing
+                // The only write to the window, the world with the UI over it (the world camera skips its own), so
+                // this camera must stay active. Bevy would alpha-blend it, not being the window's first camera.
+                output_mode: CameraOutputMode::Write {
+                    blend_state: Some(BlendState::REPLACE),
+                    clear_color: ClearColorConfig::Default,
+                },
                 ..default()
             },
             IsDefaultUiCamera,

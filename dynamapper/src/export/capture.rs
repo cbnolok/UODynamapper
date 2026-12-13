@@ -5,7 +5,7 @@ use crate::render::view::camera::{ORTHO_SIZE_FACTOR, ORTHO_WIDTH_SCALE_FACTOR, P
 use crate::world::teleport::teleport_player;
 use bevy::prelude::*;
 use bevy::{
-    camera::{ImageRenderTarget, RenderTarget, ScalingMode},
+    camera::{CameraOutputMode, ImageRenderTarget, RenderTarget, ScalingMode},
     image::Image,
     render::{
         render_resource::{TextureFormat, TextureUsages},
@@ -43,6 +43,8 @@ pub(super) fn setup_export_camera(job: &ExportJob, scene: &mut ExportScene) -> e
     let (mut camera, mut projection, _, mut target, _) =
         scene.camera.single_mut().map_err(|error| eyre::eyre!("world camera: {error}"))?;
     camera.clear_color = ClearColorConfig::Custom(Color::BLACK);
+    // On the window the UI camera writes the world's picture; here the world camera has the target to itself.
+    camera.output_mode = CameraOutputMode::default();
     *target = RenderTarget::Image(ImageRenderTarget { handle: handle.clone(), scale_factor: 1.0 });
     let Projection::Orthographic(ortho) = &mut *projection else {
         eyre::bail!("the export needs the orthographic camera");
