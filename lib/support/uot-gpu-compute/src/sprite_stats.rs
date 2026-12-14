@@ -1,7 +1,8 @@
 //! The statistics of the sprites of an atlas, read on the GPU from its texels: over a sprite's opaque texels (alpha at
 //! least the pass's `min_alpha`), their alpha-weighted mean colour, their bounding box, and the share of that box they
-//! cover; and the sprite's levels, its copies shrunk by 2^`SPRITE_FIRST_LEVEL` to 2^`SPRITE_LAST_LEVEL`, each texel the
-//! mean of its block of the sprite's own texels by the same rule, so that no neighbour on the atlas leaks in.
+//! cover; whether the sprite is a cutout, its every texel opaque or of alpha 0; and the sprite's levels, its copies
+//! shrunk by 2^`SPRITE_FIRST_LEVEL` to 2^`SPRITE_LAST_LEVEL`, each texel the mean of its block of the sprite's own
+//! texels by the same rule, so that no neighbour on the atlas leaks in.
 //! Dynamapper keeps a record per art sprite and the levels of each page's sprites, computed as each atlas page is
 //! uploaded: its art shader draws the far-zoom art from the levels and sizes the radar dots by the box and the
 //! coverage. The records and levels stay on the GPU; the shaders that read them decode the layouts
@@ -181,6 +182,12 @@ mod tests {
         let value = value.clamp(0.0, 1.0);
         let encoded = if value <= 0.0031308 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 };
         (encoded * 255.0).round() as u8
+    }
+
+    /// Whether a sprite's record has it for a cutout.
+    fn cutout(record: &[u32]) -> bool {
+        assert!(record[6] <= 1 && record[7] == 0, "{record:?}");
+        record[6] == 1
     }
 
     /// A sprite's record decoded: mean, coverage, box min, box max, levels start, width and height.
@@ -388,6 +395,10 @@ mod tests {
         assert!(close(coverage, 1.0) && box_min == [0.0; 2] && box_max == [1.0; 2],
             "coverage {coverage}, box {box_min:?} {box_max:?}");
         assert_eq!((levels_start, size), (starts[2] + LEVELS_BASE, [40, 30]));
+
+        // Sprite 0 has a texel under the cut; sprites 2 and 3 have none, sprite 3 a hole and translucent texels over
+        // the cut.
+        assert_eq!([2, 4, 1, 3].map(|index| cutout(record(index))), [false, false, true, true]);
 
         let shared = decode(record(4));
         assert_eq!(&record(4)[..4], &record(2)[..4], "the same rectangle has the same statistics");

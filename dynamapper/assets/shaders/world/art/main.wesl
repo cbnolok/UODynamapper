@@ -34,7 +34,7 @@ import package::shaders::world::art::art_bindings::{
     item_surface_atlas, item_surface_lookup, item_surface_sampler,
     INV_SQRT_2, BILLBOARD_RIGHT_XZ, FLAT_QUAD_FORWARD_XZ, HEIGHT_SCALE, DEPTH_CLASS_REGULAR,
     DEPTH_CLASS_FOLIAGE, DEPTH_CLASS_ROOF, PASS_MODE_OPAQUE,
-    PASS_MODE_SHADOW, PASS_MODE_CLIENT_SHADOW
+    PASS_MODE_TRANSPARENT, PASS_MODE_SHADOW, PASS_MODE_CLIENT_SHADOW
 };
 import package::shaders::world::art::client_shadow::{client_shadow_casts, client_shadow_world_offset,
     client_shadow_logical_offset, CLIENT_SHADOW_TIE_LEVEL_OFFSET};
@@ -69,8 +69,8 @@ import package::shaders::world::art::depth::{sprite_priority_view_z, cell_priori
 import package::shaders::world::art::mobile_ground::mobile_ground_hit;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
-import package::shaders::world::art::art_stats::{art_stats, art_stats_dot_card, art_level_color, art_levels_color,
-    ART_STATS_NONE, ART_FIRST_LEVEL, ART_LAST_LEVEL};
+import package::shaders::world::art::art_stats::{art_stats, art_stats_cutout, art_stats_dot_card, art_level_color,
+    art_levels_color, ART_STATS_NONE, ART_FIRST_LEVEL, ART_LAST_LEVEL};
 
 // What the fragment shader takes from the vertex. The rest of the instance (its colour, page, depth class and wetness)
 // it reads from the instance itself, which it loads anyway: handed on, they cost the vertex stage two more attribute
@@ -104,6 +104,10 @@ const PROJECTED_SHADOW_PRIORITY_Z_OFFSET: f32 = -0.5;
 const PROJECTED_SHADOW_GROUND_LIFT: f32 = 0.012;
 // static_batches.rs: an opaque Classic water diamond keeps the sea's sampling.
 const STATIC_FLAG_CC_WATER_FILL: u32 = 1u << 26u;
+// The ground surface blend (static_batches.rs `is_wet_flags`, bit 1).
+const STATIC_FLAG_GROUND_BLEND: u32 = 1u << 1u;
+// The alpha from which an instance counts as opaque: one under it draws all its texels in the transparent pass.
+const OPAQUE_INSTANCE_MIN_ALPHA: f32 = 0.9999;
 // The widest coverage fade of an Enhanced-art surface at its camera quad's boundary, in screen pixels.
 const EC_SURFACE_EDGE_FADE_PIXELS: f32 = 1.5;
 // The zoom (scene_frame.render_zoom, larger is farther out; in the default view, the art's pixels a screen pixel
@@ -141,8 +145,17 @@ fn upright_card(inst: SpriteInstance) -> vec4<f32> {
     return vec4<f32>(inst.local_min, inst.local_max);
 }
 
-// Every corner of a non-caster lands on this one clip point: zero-area triangles draw nothing.
-const SHADOW_CULLED_POSITION: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+// Whether the opaque pass draws all there is of `inst`, so that the transparent pass, which draws the same instances
+// again for the texels under the cutoff, has none of it to draw: an upright opaque card of a cutout art
+// (art/art_stats.wesl) read by its nearest texels. The client's filter makes texels under the cutoff at any edge.
+fn opaque_pass_draws_all(inst: SpriteInstance) -> bool {
+    return inst.flat_quad == 0u && inst.art_stats != ART_STATS_NONE && inst.color_rgba.a >= OPAQUE_INSTANCE_MIN_ALPHA
+        && (inst.is_wet_flags & STATIC_FLAG_GROUND_BLEND) == 0u
+        && effects.art_texture_filter != TEXTURE_FILTER_CLIENT_BILINEAR && art_stats_cutout(inst.art_stats);
+}
+
+// Every corner of a card not drawn lands on this one clip point: zero-area triangles draw nothing.
+const CULLED_POSITION: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 
 // Whether the projected shadow of `inst` is a wall's (art/projected_shadow.wesl): a billboard of the light scene's
 // wall class, which stands on its cell's south and east edges.
@@ -271,7 +284,14 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> ArtVertex
     if ((sprite_params.pass_mode == PASS_MODE_CLIENT_SHADOW && !client_shadow_casts(inst))
         || (sprite_params.pass_mode == PASS_MODE_SHADOW && !projected_shadow_casts(inst.depth_class, inst.flat_quad,
             inst.client_shadow_flags))) {
-        out.position = SHADOW_CULLED_POSITION;
+        out.position = CULLED_POSITION;
+    }
+    // Picking (gpu_picking.rs) and the light scene (light_scene.rs) draw the opaque texels too from the transparent
+    // pass's batches, with its material.
+    @if(!STATIC_PICK && !LIGHT_SCENE) {
+        if (sprite_params.pass_mode == PASS_MODE_TRANSPARENT && opaque_pass_draws_all(inst)) {
+            out.position = CULLED_POSITION;
+        }
     }
     out.uv = mix(inst.uv_min, inst.uv_max, corner);
     if (radar_dot(inst) && inst.art_stats != ART_STATS_NONE) {
@@ -800,9 +820,11 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     let sample_uv = pixel_art_atlas_nearest_uv(uv, inst.uv_min, inst.uv_max, atlas_size);
     // The alpha test's cutoff (below), taken before the sampling so that the pixel-art box can skip the texels the
     // test discards.
-    let blend_surface = (inst.is_wet_flags & 2u) != 0u && (effects.terrain_transition_flags & 2u) == 0u;
+    let blend_surface = (inst.is_wet_flags & STATIC_FLAG_GROUND_BLEND) != 0u
+        && (effects.terrain_transition_flags & 2u) == 0u;
     let alpha_cutoff = select(sprite_params.alpha_cutoff, 0.9999,
-        surface_header.x != 0u || blend_surface || filter_wide_water || inst.color_rgba.a < 0.9999);
+        surface_header.x != 0u || blend_surface || filter_wide_water
+            || inst.color_rgba.a < OPAQUE_INSTANCE_MIN_ALPHA);
     var color: vec4<f32>;
     if (as_dot) {
         let stats = art_stats(inst.art_stats);

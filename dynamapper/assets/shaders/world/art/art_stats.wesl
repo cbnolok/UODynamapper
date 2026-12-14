@@ -1,8 +1,9 @@
 // ============================================================================
 // art::art_stats — The art sprites' statistics and levels, measured on the GPU as their pages upload (art.rs
 //                  ART_STATS_BUFFER and ART_LEVELS_BUFFER, uot-gpu-compute sprite_stats.wgsl) over the texels the
-//                  alpha test keeps: their mean colour, their bounding box and the share of it they cover, and the
-//                  sprite's levels, its copies shrunk by 2^ART_FIRST_LEVEL to 2^ART_LAST_LEVEL.
+//                  alpha test keeps: their mean colour, their bounding box and the share of it they cover, whether
+//                  the sprite has no other texels but empty ones, and the sprite's levels, its copies shrunk by
+//                  2^ART_FIRST_LEVEL to 2^ART_LAST_LEVEL.
 // ============================================================================
 
 import package::shaders::world::art::art_bindings::{art_stats_records, art_levels};
@@ -41,6 +42,12 @@ fn art_stats(record: u32) -> ArtStats {
     return ArtStats(vec3<f32>(red_green, blue_coverage.x), blue_coverage.y, unpack2x16unorm(packed.z),
         unpack2x16unorm(packed.w), placement.x,
         vec2<u32>(placement.y & ART_SIZE_MASK, placement.y >> ART_HEIGHT_SHIFT));
+}
+
+// Whether the sprite of the record `record` is a cutout: its every texel passes the alpha test or has alpha 0. False
+// while the sprite is not measured.
+fn art_stats_cutout(record: u32) -> bool {
+    return art_stats_records[record * ART_STATS_RECORD_VECTORS + 1u].z != 0u;
 }
 
 // A radar dot's card, as (min, max), in the upright card `local_min`..`local_max` of its art: the art's opaque box

@@ -465,7 +465,7 @@ mod tests {
     }
 
     /// The four vertices main.wesl's vertex stage puts out for `instance` in `pass` and `view`, or none where it
-    /// collapses them (`SHADOW_CULLED_POSITION`). A port of the vertex stage, with client_shadow.wesl and
+    /// collapses them (`CULLED_POSITION`). A port of the vertex stage, with client_shadow.wesl and
     /// projected_shadow.wesl.
     fn shader_vertices(instance: &SpriteInstance, pass: Pass, view: &View) -> Option<[Vec3; 4]> {
         let anchor = Vec3::new(instance.world_x, instance.world_y, instance.world_z);

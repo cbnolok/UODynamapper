@@ -1,7 +1,8 @@
 // The statistics of sprites of an atlas (sprite_stats.rs), a workgroup a sprite, over the texels whose alpha is at
 // least MIN_ALPHA (the opaque ones): their alpha-weighted mean colour, their bounding box, and the share of the box
-// they cover; and the sprite's levels, its shrunk copies, each texel the mean of a square block of the sprite's own
-// texels by the same rule. The texels are read as stored, so an sRGB atlas gives a linear mean.
+// they cover; whether the sprite is a cutout; and the sprite's levels, its shrunk copies, each texel the mean of a
+// square block of the sprite's own texels by the same rule. The texels are read as stored, so an sRGB atlas gives a
+// linear mean.
 
 struct Job {
     layer: u32,
@@ -27,7 +28,8 @@ override MIN_ALPHA: f32;
 // A sprite's record (`SPRITE_STATS_RECORD_BYTES`), two vectors. The first: the mean's red and green, then its blue
 // and the coverage, as f16 pairs; the box's top left corner and its bottom right one (exclusive), as unorm16 pairs of
 // the sprite's width and height. The second: where its levels start in `levels`, its width and height as a u16 pair,
-// and two zero words. A sprite without an opaque texel has a record of zeros.
+// 1 for a cutout (a sprite whose every texel is opaque or of alpha 0) or 0, and a zero word. A sprite without an
+// opaque texel has a record of zeros.
 @group(0) @binding(2) var<storage, read_write> records: array<vec4<u32>>;
 // The sprites' levels (`sprite_level_texels`): levels FIRST_LEVEL to LAST_LEVEL in turn, each row by row; level k is
 // ceil(width / 2^k) by ceil(height / 2^k) texels, texel (x, y) the block of the sprite's texels from (x, y) * 2^k,
@@ -67,6 +69,8 @@ var<workgroup> colour_sums: array<vec4<f32>, WORKGROUP_SIZE>;
 var<workgroup> block_colours: array<vec4<f32>, WORKGROUP_SIZE>;
 var<workgroup> block_counts: array<u32, WORKGROUP_SIZE>;
 var<workgroup> opaque_count: atomic<u32>;
+// The texels with some alpha that are not opaque.
+var<workgroup> partial_count: atomic<u32>;
 var<workgroup> box_min_x: atomic<u32>;
 var<workgroup> box_min_y: atomic<u32>;
 var<workgroup> box_max_x: atomic<u32>;
@@ -123,6 +127,7 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     let job = jobs[job_index];
     if (lane == 0u) {
         atomicStore(&opaque_count, 0u);
+        atomicStore(&partial_count, 0u);
         atomicStore(&box_min_x, NO_TEXEL);
         atomicStore(&box_min_y, NO_TEXEL);
         atomicStore(&box_max_x, 0u);
@@ -141,6 +146,7 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
 
     var sum = vec4<f32>(0.0);
     var count = 0u;
+    var partial = 0u;
     var low = vec2<u32>(NO_TEXEL);
     var high = vec2<u32>(0u);
     for (var first_tile = 0u; first_tile < tile_count; first_tile += PASS_TILES) {
@@ -160,6 +166,8 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
                             block_count += 1u;
                             low = min(low, texel_at);
                             high = max(high, texel_at);
+                        } else if (texel.a > 0.0) {
+                            partial += 1u;
                         }
                     }
                 }
@@ -213,6 +221,9 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     }
 
     colour_sums[lane] = sum;
+    if (partial > 0u) {
+        atomicAdd(&partial_count, partial);
+    }
     if (count > 0u) {
         atomicAdd(&opaque_count, count);
         atomicMin(&box_min_x, low.x);
@@ -242,7 +253,8 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
             let sprite_size = vec2<f32>(size);
             stats = vec4<u32>(pack2x16float(mean.rg), pack2x16float(vec2<f32>(mean.b, coverage)),
                 pack2x16unorm(vec2<f32>(box_min) / sprite_size), pack2x16unorm(vec2<f32>(box_max) / sprite_size));
-            placement = vec4<u32>(job.levels, job.width | (job.height << 16u), 0u, 0u);
+            placement = vec4<u32>(job.levels, job.width | (job.height << 16u),
+                select(0u, 1u, atomicLoad(&partial_count) == 0u), 0u);
         }
         records[job.record * RECORD_VECTORS] = stats;
         records[job.record * RECORD_VECTORS + 1u] = placement;
