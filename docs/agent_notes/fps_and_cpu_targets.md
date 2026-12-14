@@ -96,6 +96,6 @@ Battery timings with the changes in, so a pass here is a pass on AC; a miss may 
 The perspective and fullscreen rows give the slower of the two places, Britain.
 
 UOD-Painterly will not reach 60 fps fullscreen nor 144 in perspective on this GPU with its pixels kept: it needs less
-than half its time, its land shader alone takes three quarters of the frame, and the exact savings there are nearly
+than half its time, its opaque pass, mostly land, takes three quarters of the frame, and the exact savings there are nearly
 spent ([gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)). What is left changes the picture (a render
 scale, or fewer blur taps), which is the user's choice.
