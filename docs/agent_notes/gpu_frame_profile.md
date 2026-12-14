@@ -17,9 +17,10 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   - Classic: 1.2-3.4 ms.
 
   Per land fragment, the EC land costs 5 ns at zoom 1 (12 ns in UOD-Painterly) and 17-19 ns at zoom 4.9 and 50 (27
-  ns). Classic's costs 1.1-1.8 ns. The perspective city's opaque pass costs 2.6-7.5 ms more than the orthographic
-  one's with 10 % more fragments, probably the distant land (not probed). The land is the land registers work's
-  subject, not this note's.
+  ns). Classic's costs 1.1-1.8 ns. The perspective city's opaque pass cost 2.6-7.5 ms more than the orthographic
+  one's with 10 % more fragments: the land behind the statics, which the GPU rejected before shading in the
+  orthographic camera alone ([fixed](fps_and_cpu_targets.md#the-perspective-cameras-near-plane)). The land is the
+  land registers work's subject, not this note's.
 - **UOD-Painterly's land costs 2.0-2.7 times Enhanced's**, for its effects: the blur is 30-37 % of its opaque pass,
   the passes after the lead one 38-45 %. The blur kernel's taps in groups of three and the grunge field made once a
   fragment take 12-14 % off that pass, the groups as a loop 3.6-4.7 % more, pixel-identical; KR-like's GPU stays
@@ -463,6 +464,8 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
    - It becomes worth doing once items 1 and 2 make zoom 50 CPU-bound. Exact if the batches keep
      `ClientLightSpriteOrder`'s order. The code cost is medium to large.
 7. **Classic's transparent pass at zoom 50** (10.8 ms, almost all vertex work).
+   - Done 2026-12-14, per art, by a flag the GPU measures from the decoded page
+     ([fps_and_cpu_targets.md](fps_and_cpu_targets.md#classics-transparent-pass)).
    - A card whose decoded art has no texel between 0 and the cutoff draws nothing in it.
    - Classic art is binary, but its BC7 pages decode a few ghost texels with a little alpha
      ([atlas_page_compression.md](atlas_page_compression.md)), so skipping is not proven exact. It needs a per-art

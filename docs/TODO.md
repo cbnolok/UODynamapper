@@ -141,9 +141,10 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
 - CPU, zoom 50: a Bevy compute-pool thread spends 24 ms of each Enhanced frame and 7.7 ms of each Classic frame on
   the statics (release, ec10c900); with the statics off, Enhanced is GPU-bound again. Profile what that thread runs
   first.
-- CPU, Classic at zoom 1: the frame (3.8-3.9 ms) is CPU-bound against 2.2-3.0 ms of GPU, and the night's changes made
-  it 0.05-0.1 ms longer while the GPU time fell 9-16 %. Unexplained; the row-band entities (8bb49060) and the stack
-  cache's per-frame chunk choice (6f111f5f) are the candidates.
+- The frame rate and CPU targets ([fps_and_cpu_targets.md](agent_notes/fps_and_cpu_targets.md), 2026-12-14): time them
+  on AC with that note's changes in (orthographic, perspective, fullscreen, the CPU at the 60 fps cap). Open: the CPU
+  at the cap (5.6-7.0 ms a frame on battery against 4.2), KR-like in perspective and fullscreen if AC does not settle
+  them, and UOD-Painterly's GPU, which needs a visual trade-off the user chooses.
 - CPU, a zoom's material modifications: since the scene frame buffer (2026-12-10,
   [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#the-scenes-frame-values)), a zoom from 1 to 12 and back
   still modifies the land or the art materials in 6-15 of its 999 frames, all on the first way out. Traced
@@ -170,8 +171,6 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
 - GPU: smaller `SpriteInstance`s (item 5): 144 B read once per quad per pass, 236 MB a pass at zoom 50. Packing the
   small integer fields (`layer`, `depth_class`, `flat_quad`, `hue_flags`, the shadow flags) is lossless; perhaps
   1 ms a pass at zoom 50. The Rust struct and three shaders.
-- GPU: Classic's transparent pass at zoom 50 (item 7) could skip cards with no texel between 0 and the cutoff, but
-  BC7 decodes ghost texels with a little alpha, so it needs a per-art flag from the decoded pages.
 - GPU, KR-like: the client filter's mip box still costs about 1.1 ms of GPU at zoom 4.9 (item 4 of the profile),
   where the art spans 2.5 texels a pixel and more. No exact form was cheaper, and the separable 3 x 3 window changed
   28 % of that view and was slower.
