@@ -43,6 +43,13 @@ const LOGICAL_POINT_MARGIN: f32 = 3.0;
 /// it and the scene's map, and is replaced once the needed range is this many times narrower.
 const RANGE_SLACK: f32 = 1.0 / 8.0;
 const RANGE_MAX_EXCESS: f32 = 1.5;
+/// The lens's near plane, as a share of the view depth of the nearest point the camera can show. The nearer the plane,
+/// the smaller the slice of the depth the map is left with, and the GPU rejects the land behind the statics
+/// (land/main.wesl `fragment`) by a coarse depth: AMD keeps 14 bits of it. With the lens's own near plane, 0.1 in front
+/// of a camera 128 units away at zoom 1, the whole view took about a thousandth of the depth and nothing was rejected
+/// (2026-12-14). Half the way leaves room for the triangles that cross the screen's edge, whose corners past the plane
+/// would cut them.
+const NEAR_PLANE_SHARE: f32 = 0.5;
 /// The bits of an f32 below its exponent.
 const F32_MANTISSA_MASK: u32 = (1 << (f32::MANTISSA_DIGITS - 1)) - 1;
 /// The view's corners in normalized device coordinates.
@@ -52,8 +59,8 @@ const VIEW_CORNERS: [Vec2; 4] = [Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Ve
 /// the camera), in place of the infinite projection's near / t (`IsometricPerspective::get_clip_from_view`). At the
 /// player it is tangent to the map, so the cube meets the land and the art where they are drawn; past the player it
 /// stays above it, so every real point the map covers stays in front of the far plane; its near plane is never
-/// farther than the lens's own. Where the tangent would reach a constant above 0 (the range runs past twice the
-/// player's distance) the constant is 0 instead, and the row meets the map at the player: a constant above 0 would put
+/// farther than half the way to the nearest point the camera can show (`near_plane_limit`). Where the tangent would
+/// reach a constant above 0 (the range runs past twice the player's distance) the constant is 0 instead, and the row meets the map at the player: a constant above 0 would put
 /// the far plane behind the camera, which `Camera::viewport_to_world` and the free camera's footprint unproject.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct DepthRow {
@@ -156,6 +163,25 @@ impl PerspectiveView {
         (depth_origin(self.world_from_view.translation(), axis), axis)
     }
 
+    /// The rays through the view's corners that meet the heights the camera can show (`shown_heights`): how far each
+    /// rises per unit of view depth, and the view depths it lies between them at.
+    fn corner_depths(&self) -> impl Iterator<Item = (f32, (f32, f32))> + '_ {
+        let (low, high) = shown_heights(self.z_band);
+        let half_view = Vec2::new(self.tan_half_fov * self.aspect_ratio, self.tan_half_fov / ORTHO_WIDTH_SCALE_FACTOR);
+        VIEW_CORNERS.into_iter().filter_map(move |corner| {
+            let rise = (self.world_from_view.rotation() * (corner * half_view).extend(-1.0)).y;
+            slab_depths(self.world_from_view.translation().y, rise, low, high, self.near, self.far)
+                .map(|depths| (rise, depths))
+        })
+    }
+
+    /// How near the fitted lens's near plane may come: NEAR_PLANE_SHARE of the way to the nearest point the camera can
+    /// show, which lies on a corner ray, and never nearer than the lens's own.
+    fn near_plane_limit(&self) -> f32 {
+        let nearest = self.corner_depths().map(|(_, (first, _))| first).reduce(f32::min).unwrap_or(self.near);
+        (NEAR_PLANE_SHARE * nearest).max(self.near)
+    }
+
     /// The view z, from the depth origin, of everything the camera can show: the real points of the land, the art and
     /// the mobiles, which the lens rasterises, between the map's lowest land and the tallest sprite on its highest
     /// (`shown_heights`), and the logical points their pixels take (art/depth.wesl), at the cell under each point, a
@@ -165,18 +191,14 @@ impl PerspectiveView {
         let (origin, axis) = self.origin();
         let camera = self.world_from_view.translation();
         let camera_view_z = axis.dot(camera - origin);
-        let (low, high) = shown_heights(self.z_band);
-        let half_view = Vec2::new(self.tan_half_fov * self.aspect_ratio, self.tan_half_fov / ORTHO_WIDTH_SCALE_FACTOR);
         let logical_reach = logical_height_reach(self.z_band) * axis.y.abs();
         let mut range: Option<ViewZRange> = None;
-        for corner in VIEW_CORNERS {
-            let ray = self.world_from_view.rotation() * (corner * half_view).extend(-1.0);
-            let Some(depths) = slab_depths(camera.y, ray.y, low, high, self.near, self.far) else { continue };
+        for (rise, depths) in self.corner_depths() {
             for depth in [depths.0, depths.1] {
                 let real = camera_view_z - depth;
                 // A logical point lies at its logical height over its pixel's point: lower by the point's height
                 // less that, along the view axis.
-                let logical = real - (camera.y + depth * ray.y) * axis.y;
+                let logical = real - (camera.y + depth * rise) * axis.y;
                 let point = ViewZRange {
                     far: real.min(logical - logical_reach),
                     near: real.max(logical + logical_reach),
@@ -197,7 +219,7 @@ impl PerspectiveView {
 
     /// The scene's map over `range` (view z from the depth origin) and the lens's row fitted to it at the player's
     /// view depth, clamped into the range and in front of the near plane. The range maps onto 0 to a power of two,
-    /// the highest at which the row's near plane stays at or in front of the lens's own; a power of two puts the
+    /// the highest at which the row's near plane stays at or in front of `near_plane_limit`; a power of two puts the
     /// coarsest units in the last place on the nearest half, the same share of the range at any height.
     pub(crate) fn fit(&self, range: ViewZRange) -> DepthFit {
         let (origin, axis) = self.origin();
@@ -210,7 +232,7 @@ impl PerspectiveView {
         // The row's near plane is numerator / (1 - constant): scale t_f^2 or less for the tangent (constant <= 0),
         // scale (focus - far) t_f for the row through the focus, the larger where it is taken.
         let behind_focus = (focus_view_z - range.far).max(focus_depth);
-        let top = power_of_two_at_most((self.near * width / (focus_depth * behind_focus)).min(1.0));
+        let top = power_of_two_at_most((self.near_plane_limit() * width / (focus_depth * behind_focus)).min(1.0));
         let scale = top / width;
         let offset = -range.far * scale;
         let tangent_constant = scale * (camera_view_z - 2.0 * focus_depth) + offset;
@@ -431,7 +453,7 @@ mod tests {
                     }
                 }
                 let near_plane = fit.row.numerator / (1.0 - fit.row.constant);
-                assert!(near_plane <= view.near, "{case}: near plane {near_plane}");
+                assert!(near_plane <= view.near_plane_limit(), "{case}: near plane {near_plane}");
                 let player_depth = axis.dot(camera - view.player);
                 let linear = |depth: f32| fit.mapping.x * axis.dot(camera - axis * depth - origin) + fit.mapping.y;
                 let lens = |depth: f32| fit.row.constant + fit.row.numerator / depth;
@@ -446,6 +468,20 @@ mod tests {
                     assert!((slope + fit.mapping.x).abs() <= 1e-2 * fit.mapping.x, "{case}: slope {slope}");
                 }
             }
+        }
+    }
+
+    /// At zoom 1 the rows of cells are steps apart in the 14 bits AMD's coarse depth keeps, by which the GPU rejects the
+    /// land behind the statics before shading it (NEAR_PLANE_SHARE).
+    #[test]
+    fn the_rows_are_apart_in_the_coarse_depth() {
+        const COARSE_DEPTH_STEPS: f32 = (1 << 14) as f32;
+        const MIN_STEPS_PER_ROW: f32 = 8.0;
+        for player_z in TEST_PLAYER_Z {
+            let (view, _) = follow_view(1.0, player_z, MapZBounds::CLIENT_FILES);
+            let fit = view.fit(PerspectiveDepth::default().keep(view.needed_range().unwrap()));
+            let row_depth = fit.mapping.x * view.origin().1.x;
+            assert!(row_depth * COARSE_DEPTH_STEPS >= MIN_STEPS_PER_ROW, "player z {player_z}: {fit:?}");
         }
     }
 
