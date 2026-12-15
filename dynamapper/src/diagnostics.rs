@@ -593,7 +593,7 @@ fn per_view_means(diag: &Diagnostic, since: Instant) -> Vec<f64> {
 }
 
 /// A span's name for the log: a generic's type path cut to its last segment, so Bevy's fullscreen passes
-/// (`fullscreen_material_pass<path::FogPostProcessUniform>`) read as `fullscreen_material_pass<FogPostProcessUniform>`.
+/// (`fullscreen_material_pass<path::Material>`) read as `fullscreen_material_pass<Material>`.
 fn short_span_name(span: &str) -> String {
     match (span.find('<'), span.rfind("::")) {
         (Some(open), Some(last)) if last > open => format!("{}{}", &span[..=open], &span[last + 2..]),

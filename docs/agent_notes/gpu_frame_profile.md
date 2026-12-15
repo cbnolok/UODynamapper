@@ -58,7 +58,7 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   - KR-like's art with the client filter cost 4.3 + 3.8 ms at zoom 1, against Enhanced's 1.5 + 0.65; most of it
     was the filter's wrap, now cheaper (item 4). Its mip box is gone where the art spans under two texels a pixel,
     0.6 ms off the city for 0.04 % of its pixels (item 4).
-  - UOD-Painterly's fog costs 1.5 ms.
+  - UOD-Painterly's fog cost 1.5 ms, now 0.36 at 1900x1000 (item 8).
   - Shadow cards cost 0.2-0.5 ms.
   - The night adds 0.6-0.7 ms of GPU.
   - Classic's frame at zoom 1 is CPU-bound (5.2-5.7 ms against 2.9-3.7 of GPU).
@@ -476,6 +476,13 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
    - Items 1 and 2 take most of this pass's cost anyway.
 8. **UOD-Painterly's fog**, 1.5 ms at every view: a fullscreen pass of eight fbm evaluations, ALU-bound. No exact
    reduction found: a lower resolution or fewer octaves change the image.
+   - Done 2026-12-15, a change to the picture the user accepted: the density is computed at half resolution
+     (`fog_density`, one texel per 2x2 pixels) and mixed in per pixel, upsampled bilinearly (`fog_composite`).
+   - Fog GPU ms, Britain, two launches alternating: 0.92 -> 0.36 at 1900x1000 (frame 12.2 -> 11.3-11.65), 2.32 ->
+     0.91 at 2880x1692 (frame 28.8 -> 27.3-27.7); the Minoc mountains' frame 10.2 -> 9.5-9.6.
+   - From zoom 0.5 to 2 a pixel moves by at most 2 levels. At far zooms (20, the wide views) the wisps are a few
+     pixels wide and come out softer: a fifth of the pixels move by more than 4 levels, at most 29.
+   - Not worth adding: a table of the noise's lattice gradients. It would speed only the density pass, 0.23 ms.
 
 **Not worth doing:**
 - **NGG culling** (`RADV_PERFTEST=nggc`, a driver switch): it cuts the clipper's input from 3.24 to 0.7-0.9 M at

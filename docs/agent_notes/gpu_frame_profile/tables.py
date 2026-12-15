@@ -18,7 +18,7 @@ VIEW_NAMES = {('city-britain', 'perspective'): 'city-britain, perspective'}
 PASS_COLUMNS = (('opaque', ('main_opaque_pass_3d',)), ('transparent', ('main_transparent_pass_3d',)),
                 ('light scene', ('light_scene',)), ('light sprites', ('deferred_light_sprites',)),
                 ('night composite', ('client_night_composite',)), ('upscaling', ('upscaling',)),
-                ('fog', ('fullscreen_material_pass<FogPostProcessUniform>',)))
+                ('fog', ('fullscreen_material_pass<FogPostProcessUniform>', 'fog_density', 'fog_composite')))
 PIXELS = 1900 * 1000
 
 

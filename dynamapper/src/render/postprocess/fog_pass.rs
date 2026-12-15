@@ -1,13 +1,17 @@
 // render::postprocess::fog_pass — the drifting fog: soft cloud banks over the whole frame.
 //
-// A fullscreen pass after tonemapping mixes the frame toward the fog colour by the density of a domain-warped
-// gradient-noise layer (`fog_pass.wesl`). The layer lies on the camera plane, anchored to the map the way the KR
-// client anchors its night map (`client_night::camera_plane_position`): it pans with the world, not with the screen,
-// and the wind moves it slowly over the map. A second, slower warp layer makes the banks change shape as they drift.
-// The client night composite runs after this pass, so the fog darkens with the night as the rest of the frame does.
+// Two fullscreen passes after tonemapping (`fog_pass.wesl`) mix the frame toward the fog colour by the density of a
+// domain-warped gradient-noise layer. The layer lies on the camera plane, anchored to the map the way the KR client
+// anchors its night map (`client_night::camera_plane_position`): it pans with the world, not with the screen, and the
+// wind moves it slowly over the map. A second, slower warp layer makes the banks change shape as they drift. The
+// client night composite runs after these passes, so the fog darkens with the night as the rest of the frame does.
 //
+// - The density pass evaluates the noise into a half-resolution texture (`FOG_DENSITY_TEXEL_PIXELS`), and the
+//   composite pass reads it back bilinearly at each pixel and mixes the colour there. The noise (eight gradient-noise
+//   lookups) is most of the fog's cost, and its finest octave spans tens of pixels, so evaluating it once per two by
+//   two pixels gives the same banks for a quarter of the cost.
 // - `FogPostProcessUniform` is a `ShaderType` component on the `PlayerCamera` entity, extracted to the GPU each frame,
-//   while the fog is on: without it the pass does not run.
+//   while the fog is on: without it neither pass runs.
 // - `sys_sync_fog_uniform` builds it from `UniformState`, the camera and the virtual time (`fog_uniform`), and
 //   removes it when the fog is off.
 //
@@ -19,18 +23,27 @@ use crate::render::terrain::mesh_material::GlobalLightingUniforms;
 use crate::render::uniform_state::UniformState;
 use crate::render::view::camera::{PlayerCamera, RenderZoom};
 use crate::prelude::*;
-use bevy::core_pipeline::{
-    fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin},
-    tonemapping::tonemapping,
-    Core3dSystems,
-};
-use bevy::ecs::schedule::ScheduleConfigs;
-use bevy::ecs::system::BoxedSystem;
+use bevy::core_pipeline::{tonemapping::tonemapping, Core3d, Core3dSystems, FullscreenShader};
+use bevy::ecs::error::BevyError;
 use bevy::math::DVec2;
 use bevy::prelude::*;
-use bevy::render::extract_component::ExtractComponent;
-use bevy::render::render_resource::ShaderType;
-use bevy::shader::ShaderRef;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::extract_component::{
+    ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
+};
+use bevy::render::render_resource::{
+    binding_types::{sampler, texture_2d, uniform_buffer},
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, Canonical,
+    ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState, Operations, PipelineCache,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, Specializer, SpecializerKey, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, Variants,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::texture::{CachedTexture, TextureCache};
+use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 // ---- Settings --------------------------------------------------------------
 
@@ -61,6 +74,15 @@ pub const FOG_NOISE_PERIOD_CELLS: f64 = 64.0;
 /// How fast the warp layer drifts against the cloud layer: slower, so the banks change shape as they move.
 pub const FOG_WARP_DRIFT_RATIO: f64 = 0.55;
 
+// ---- Rendering -------------------------------------------------------------
+
+/// The frame's pixels a density texel covers along each axis: the density pass runs at half resolution. Matches
+/// `FOG_DENSITY_TEXEL_PIXELS` in fog_pass.wesl, which documents the texel's place on the frame.
+const FOG_DENSITY_TEXEL_PIXELS: u32 = 2;
+/// The density texture: one filterable float channel, the density 0..1.
+const FOG_DENSITY_FORMAT: TextureFormat = TextureFormat::R16Float;
+const FOG_PASS_SHADER: &str = "shaders/world/effects/fog_pass.wesl";
+
 // ---- Plugin ----------------------------------------------------------------
 
 pub struct FogPostProcessPlugin {
@@ -71,14 +93,30 @@ impl_tracked_plugin!(FogPostProcessPlugin);
 impl Plugin for FogPostProcessPlugin {
     fn build(&self, app: &mut App) {
         log_plugin_build(self);
-        app.add_plugins(FullscreenMaterialPlugin::<FogPostProcessUniform>::default())
-            .add_systems(Update, sys_sync_fog_uniform);
+        app.add_plugins((
+            ExtractComponentPlugin::<FogPostProcessUniform>::default(),
+            UniformComponentPlugin::<FogPostProcessUniform>::default(),
+        ))
+        .add_systems(Update, sys_sync_fog_uniform);
+
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .add_systems(RenderStartup, init_fog_pipelines)
+            .add_systems(Render, prepare_fog_views.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Core3d,
+                // Run after tonemapping so fog is applied on the fully composed frame.
+                // Upscaling (the final blit) runs after the whole `PostProcess` set.
+                fog_passes.in_set(Core3dSystems::PostProcess).in_set(FogPassSystems).after(tonemapping),
+            );
     }
 }
 
 // ---- Uniform ---------------------------------------------------------------
 
-/// The fog pass's parameters, on the player camera only while the fog is on (`fog_uniform`).
+/// The fog passes' parameters, on the player camera only while the fog is on (`fog_uniform`).
 ///
 /// Must match the `FogPostProcessUniform` struct in `fog_pass.wesl`.
 #[derive(Component, ExtractComponent, Clone, Copy, ShaderType, Default, Debug, PartialEq)]
@@ -94,21 +132,9 @@ pub struct FogPostProcessUniform {
     pub offsets: Vec4,
 }
 
-/// The fog pass's place in `Core3d`, for passes that must run after it (the client night composite).
+/// The fog passes' place in `Core3d`, for passes that must run after them (the client night composite).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FogPassSystems;
-
-impl FullscreenMaterial for FogPostProcessUniform {
-    fn fragment_shader() -> ShaderRef {
-        "shaders/world/effects/fog_pass.wesl".into()
-    }
-
-    fn schedule_configs(system: ScheduleConfigs<BoxedSystem>) -> ScheduleConfigs<BoxedSystem> {
-        // Run after tonemapping so fog is applied on the fully composed frame.
-        // Upscaling (the final blit) runs after the whole `PostProcess` set.
-        system.in_set(Core3dSystems::PostProcess).in_set(FogPassSystems).after(tonemapping)
-    }
-}
 
 /// The unit vector the wind blows along on the map (x = UO x, z = UO y): bearing 0 north (decreasing UO y), 90 east.
 pub fn fog_wind_direction(bearing_degrees: f32) -> DVec2 {
@@ -154,7 +180,7 @@ pub fn fog_uniform(
 // ---- System ----------------------------------------------------------------
 
 /// Keeps the `FogPostProcessUniform` on the `PlayerCamera` current while the fog is on, and removes it when the fog is
-/// off, so the fullscreen pass, which would pass every pixel through unchanged, does not run.
+/// off, so the fullscreen passes, which would pass every pixel through unchanged, do not run.
 ///
 /// The drift reads the virtual clock, the one every animation reads: it advances by each frame's own delta, so the
 /// fog moves evenly at any frame rate and the frame limiter's sleeps do not make it jump.
@@ -185,6 +211,244 @@ fn sys_sync_fog_uniform(
         }
         (None, None) => {}
     }
+}
+
+// ---- Render world ----------------------------------------------------------
+
+#[derive(Resource)]
+struct FogPipelines {
+    density_layout: BindGroupLayoutDescriptor,
+    density: CachedRenderPipelineId,
+    composite_layout: BindGroupLayoutDescriptor,
+    composite: Variants<RenderPipeline, FogCompositeSpecializer>,
+    density_sampler: Sampler,
+}
+
+/// The composite writes the view's main texture, in its format.
+struct FogCompositeSpecializer;
+
+#[derive(PartialEq, Eq, Hash, Clone, Copy, SpecializerKey)]
+struct FogCompositeKey {
+    target_format: TextureFormat,
+}
+
+impl Specializer<RenderPipeline> for FogCompositeSpecializer {
+    type Key = FogCompositeKey;
+
+    fn specialize(
+        &self,
+        key: Self::Key,
+        descriptor: &mut RenderPipelineDescriptor,
+    ) -> Result<Canonical<Self::Key>, BevyError> {
+        descriptor.fragment_mut()?.set_target(
+            0,
+            ColorTargetState { format: key.target_format, blend: None, write_mask: ColorWrites::ALL },
+        );
+        Ok(key)
+    }
+}
+
+/// A fog view's composite pipeline and its density texture for this frame.
+#[derive(Component)]
+struct FogView {
+    composite_pipeline: CachedRenderPipelineId,
+    density: CachedTexture,
+}
+
+fn init_fog_pipelines(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    fullscreen_shader: Res<FullscreenShader>,
+    pipeline_cache: Res<PipelineCache>,
+    render_device: Res<RenderDevice>,
+) {
+    let shader = asset_server.load(FOG_PASS_SHADER);
+    let frame = texture_2d(TextureSampleType::Float { filterable: false });
+    let uniform = uniform_buffer::<FogPostProcessUniform>(true);
+    let density_layout = BindGroupLayoutDescriptor::new(
+        "fog_density_bind_group_layout",
+        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (frame, uniform)),
+    );
+    let composite_layout = BindGroupLayoutDescriptor::new(
+        "fog_composite_bind_group_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                frame,
+                uniform,
+                // The density and its bilinear sampler.
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+            ),
+        ),
+    );
+    let density = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("fog_density_pipeline".into()),
+        layout: vec![density_layout.clone()],
+        vertex: fullscreen_shader.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader: shader.clone(),
+            entry_point: Some("density".into()),
+            targets: vec![Some(ColorTargetState {
+                format: FOG_DENSITY_FORMAT,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+            ..default()
+        }),
+        ..default()
+    });
+    let composite = RenderPipelineDescriptor {
+        label: Some("fog_composite_pipeline".into()),
+        layout: vec![composite_layout.clone()],
+        vertex: fullscreen_shader.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader,
+            entry_point: Some("composite".into()),
+            targets: vec![Some(ColorTargetState {
+                format: TextureFormat::Rgba8UnormSrgb,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+            ..default()
+        }),
+        ..default()
+    };
+    // Clamped at the edges, where the last texels' centres lie on or within half a texel of the frame's edge.
+    let density_sampler = render_device.create_sampler(&SamplerDescriptor {
+        label: Some("fog_density_sampler"),
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        ..default()
+    });
+    commands.insert_resource(FogPipelines {
+        density_layout,
+        density,
+        composite_layout,
+        composite: Variants::new(FogCompositeSpecializer, composite),
+        density_sampler,
+    });
+}
+
+/// Give each view with the fog its composite pipeline and a density texture of half its size, rounded up
+/// (`FOG_DENSITY_TEXEL_PIXELS`).
+fn prepare_fog_views(
+    mut commands: Commands,
+    pipeline_cache: Res<PipelineCache>,
+    mut pipelines: ResMut<FogPipelines>,
+    mut texture_cache: ResMut<TextureCache>,
+    render_device: Res<RenderDevice>,
+    views: Query<(Entity, &ExtractedCamera, &ExtractedView, Has<FogPostProcessUniform>)>,
+) -> Result<(), BevyError> {
+    for (entity, camera, view, has_fog) in &views {
+        let Some(size) = camera.physical_target_size.filter(|_| has_fog) else {
+            commands.entity(entity).remove::<FogView>();
+            continue;
+        };
+        let composite_pipeline =
+            pipelines.composite.specialize(&pipeline_cache, FogCompositeKey { target_format: view.target_format })?;
+        let density = texture_cache.get(
+            &render_device,
+            TextureDescriptor {
+                label: Some("fog_density_texture"),
+                size: Extent3d {
+                    width: size.x.div_ceil(FOG_DENSITY_TEXEL_PIXELS),
+                    height: size.y.div_ceil(FOG_DENSITY_TEXEL_PIXELS),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: FOG_DENSITY_FORMAT,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        );
+        commands.entity(entity).insert(FogView { composite_pipeline, density });
+    }
+    Ok(())
+}
+
+/// The density pass into the view's density texture, then the composite into the frame.
+fn fog_passes(
+    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<FogPostProcessUniform>, &FogView)>,
+    pipeline_cache: Res<PipelineCache>,
+    pipelines: Res<FogPipelines>,
+    uniforms: Res<ComponentUniforms<FogPostProcessUniform>>,
+    render_device: Res<RenderDevice>,
+    mut ctx: RenderContext,
+) {
+    let (view_target, uniform_index, fog_view) = view.into_inner();
+    let (Some(density_pipeline), Some(composite_pipeline)) = (
+        pipeline_cache.get_render_pipeline(pipelines.density),
+        pipeline_cache.get_render_pipeline(fog_view.composite_pipeline),
+    ) else {
+        return;
+    };
+    let Some(uniform_binding) = uniforms.uniforms().binding() else {
+        return;
+    };
+    // Their GPU times in the render diagnostics (`log_render_breakdown`), as Bevy's fullscreen passes record theirs.
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+
+    let density_bind_group = render_device.create_bind_group(
+        "fog_density_bind_group",
+        &pipeline_cache.get_bind_group_layout(&pipelines.density_layout),
+        &BindGroupEntries::sequential((view_target.main_texture_view(), uniform_binding.clone())),
+    );
+    let density_pass = RenderPassDescriptor {
+        label: Some("fog_density_pass"),
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: &fog_view.density.default_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations::default(),
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    };
+    {
+        let mut render_pass = ctx.command_encoder().begin_render_pass(&density_pass);
+        let pass_span = diagnostics.pass_span(&mut render_pass, "fog_density");
+        render_pass.set_pipeline(density_pipeline);
+        render_pass.set_bind_group(0, &density_bind_group, &[uniform_index.index()]);
+        render_pass.draw(0..3, 0..1);
+        pass_span.end(&mut render_pass);
+    }
+
+    let post_process = view_target.post_process_write();
+    let composite_bind_group = render_device.create_bind_group(
+        "fog_composite_bind_group",
+        &pipeline_cache.get_bind_group_layout(&pipelines.composite_layout),
+        &BindGroupEntries::sequential((
+            post_process.source,
+            uniform_binding,
+            &fog_view.density.default_view,
+            &pipelines.density_sampler,
+        )),
+    );
+    let composite_pass = RenderPassDescriptor {
+        label: Some("fog_composite_pass"),
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: post_process.destination,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations::default(),
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    };
+    let mut render_pass = ctx.command_encoder().begin_render_pass(&composite_pass);
+    let pass_span = diagnostics.pass_span(&mut render_pass, "fog_composite");
+    render_pass.set_pipeline(composite_pipeline);
+    render_pass.set_bind_group(0, &composite_bind_group, &[uniform_index.index()]);
+    render_pass.draw(0..3, 0..1);
+    pass_span.end(&mut render_pass);
 }
 
 #[cfg(test)]
