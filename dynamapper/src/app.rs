@@ -150,6 +150,17 @@ fn custom_render_plugin_settings(enable_wireframe: bool) -> bevy::render::Render
     }
 }
 
+/// What Bevy's UI takes from the disabled sprite plugins: the image events its render extracts each frame
+/// (`SpriteAssetEvents`), by which a changed image gets a new bind group. The texture atlas layouts an image node may
+/// name stay: the winit plugin adds them for the custom cursors.
+fn add_ui_sprite_dependencies(app: &mut App) {
+    if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+        render_app
+            .init_resource::<bevy::sprite_render::SpriteAssetEvents>()
+            .add_systems(bevy::render::ExtractSchedule, bevy::sprite_render::extract_sprite_events);
+    }
+}
+
 /// Nothing renders deferred and no camera has a prepass. Bevy 0.20 reads `prepass_enabled` nowhere (each material
 /// decides its own prepass), so this drops only the deferred lighting plugin and its per-frame systems; the prepass
 /// plugins stay, as `MaterialPlugin` adds them itself.
@@ -312,6 +323,11 @@ pub fn run_bevy_app() -> ExitCode {
             // Bloom, depth of field, motion blur and the effect stack (chromatic aberration, lens distortion,
             // vignette): none is used. MSAA's writeback, which this plugin also adds, is added back below.
             .disable::<bevy::post_process::PostProcessPlugin>()
+            // Nothing draws Bevy's sprites, 2D meshes, tilemaps or 2D text, nor spawns its scenes: their systems ran
+            // every frame for nothing. What Bevy's UI takes from the sprites is added back below.
+            .disable::<bevy::sprite::SpritePlugin>()
+            .disable::<bevy::sprite_render::SpriteRenderPlugin>()
+            .disable::<bevy::scene::ScenePlugin>()
             .set(ImagePlugin::default_nearest())
             .set(AssetPlugin {
                 watch_for_changes_override: Some(true),
@@ -336,6 +352,7 @@ pub fn run_bevy_app() -> ExitCode {
     // camera, with the same sample count and without clearing, so its multisampled texture must first receive the
     // world camera's output, the night composite and the fog included, or the UI pass would overwrite them.
     app.add_plugins(bevy::post_process::msaa_writeback::MsaaWritebackPlugin);
+    add_ui_sprite_dependencies(&mut app);
 
     app.insert_resource(custom_wireframe_config(wireframe_enabled));
     if wireframe_enabled {
