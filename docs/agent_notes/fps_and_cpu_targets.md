@@ -183,8 +183,8 @@ diagnostics on as in the timings above; the CPU row from its own section).
 | Target | Classic | Enhanced | KR-like | UOD-Painterly |
 |---|---|---|---|---|
 | Orthographic, 2.5 ms (Classic's) | met (2.08) | - | - | - |
-| Perspective, 6.9 ms | met (2.17) | met (3.97) | met (6.19, the mountains 5.95) | 11.61 |
-| Fullscreen, 16.7 ms | met (4.6) | met (9.55) | met (15.69, the mountains 15.2) | 28.9 |
+| Perspective, 6.9 ms | met (2.17) | met (3.97) | met (6.19, the mountains 5.95) | 10.93 (11.61 before the fog's change) |
+| Fullscreen, 16.7 ms | met (4.6) | met (9.55) | met (15.69, the mountains 15.2) | 27.4 (28.9 before) |
 | CPU at the cap, 4.2 ms | met (2.8) | met (3.0) | met (3.5) | met (4.1-4.2) |
 
 KR-like's 6.97 and 17.34 ms of 2026-12-14 were taken while the laptop ran about 10 % slower (Timings of the two); the
@@ -192,3 +192,8 @@ same build (de7539db) takes 6.2 and 15.7 ms now, as dev does. UOD-Painterly will
 in perspective on this GPU with its look kept: it needs about 42 % less time, and its opaque pass, mostly land, takes
 three quarters of the frame ([gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)). What is left changes
 the picture (a render scale, fewer effects), which is the user's choice.
+
+UOD-Painterly's two figures are dev 32620db1's, after its fog went to half resolution (0.6 ms off at 1900x1000, 1.5 ms
+fullscreen; [gpu_frame_profile.md](gpu_frame_profile.md) item 8). The user declined a render scale, cheaper effects
+and a land baked into a texture (2026-12-15), so these two targets stay unmet; no tighter land depth bound keeps
+every pixel ([hidden_pixel_work.md](hidden_pixel_work.md)).
