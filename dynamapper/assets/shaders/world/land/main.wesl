@@ -40,8 +40,8 @@ import package::shaders::world::land::normals::{get_geometric_normal_local, get_
 import package::shaders::world::land::bump::{land_derived_bump_tilt, land_bump_light_ratio};
 import package::shaders::postprocess::color_grading::{grade_color_vibrant};
 import package::shaders::postprocess::global_lighting::{apply_global_lighting_rgb};
-import package::shaders::postprocess::grunge::{apply_texture_shadow_aware_land_grunge, apply_texture_visual_grunge,
-  kr_land_grunge_procedural, visual_grunge_uv};
+import package::shaders::postprocess::grunge::{apply_kr_shadow_aware_land_grunge, apply_texture_visual_grunge,
+  apply_visual_grunge_value, grunge_value, visual_grunge_uv};
 import package::shaders::postprocess::kr_color_wash::apply_kr_color_wash;
 import package::shaders::postprocess::tonemapping::{tonemap_with_curve};
 import package::shaders::world::land::sampling::{
@@ -644,7 +644,7 @@ fn land_sun_share(cell: vec2<i32>) -> f32 {
   return select(1.0, 1.0 - effects.covered_sun_cut, land_cell_covered(cell));
 }
 
-// kr_grunge: the fragment's kr_land_grunge_procedural, made by compose_land once for all passes.
+// kr_grunge: the fragment's grunge value in the KR profile (grunge_value), made by compose_land once for all passes.
 // overlay: a pass over the lead (compose_land), a transition's fringe: its texture takes no blur, sharpening or bump,
 // whose cost each pass paid again for a fringe that is mostly blended away (UOD-Painterly's frame 0.5 ms less at
 // 1900 x 1000, 1.5 ms fullscreen; docs/agent_notes/gpu_frame_profile.md, "Lighter overlays").
@@ -828,35 +828,21 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
     );
   }
   if (LAND_GRUNGE) {
-    let raw_ndotl = max(dot(normalize(Nw), normalize(L)), 0.0);
-    let slope_shadow = clamp(1.0 - dot(normalize(Nw), vec3<f32>(0.0, 1.0, 0.0)), 0.0, 1.0);
-    let grunge_shadow = clamp((1.0 - raw_ndotl) * 0.82 + slope_shadow * 0.28, 0.0, 1.0);
-    let visual_grunge = textureSample(visual_grunge_texture, tex_small_sampler, visual_grunge_uv(in.world_position.xz, visual_profile)).rgb;
-    if (use_classic_flat_wet_land_art || use_ec_liquid) {
+    if (visual_profile != 2u) {
+      let visual_grunge = textureSample(visual_grunge_texture, tex_small_sampler,
+        visual_grunge_uv(in.world_position.xz, visual_profile)).rgb;
+      base_albedo = apply_texture_visual_grunge(base_albedo, in.world_position.xz, effects.grunge_strength,
+        visual_profile, visual_grunge, grunge_field_texture, grunge_field_sampler);
+    } else if (use_classic_flat_wet_land_art || use_ec_liquid) {
       // Flat CC terrain water and flat CC art water are one material with two
       // geometry owners. Do not inject terrain-normal shadow deposits on only
       // one side of their boundary.
-      base_albedo = apply_texture_visual_grunge(
-        base_albedo,
-        in.world_position.xz,
-        effects.grunge_strength,
-        visual_profile,
-        visual_grunge,
-        grunge_field_texture,
-        grunge_field_sampler,
-      );
+      base_albedo = apply_visual_grunge_value(base_albedo, effects.grunge_strength, visual_profile, kr_grunge);
     } else {
-      base_albedo = apply_texture_shadow_aware_land_grunge(
-        base_albedo,
-        in.world_position.xz,
-        effects.grunge_strength,
-        visual_profile,
-        grunge_shadow,
-        visual_grunge,
-        kr_grunge,
-        grunge_field_texture,
-        grunge_field_sampler,
-      );
+      let raw_ndotl = max(dot(normalize(Nw), normalize(L)), 0.0);
+      let slope_shadow = clamp(1.0 - dot(normalize(Nw), vec3<f32>(0.0, 1.0, 0.0)), 0.0, 1.0);
+      let grunge_shadow = clamp((1.0 - raw_ndotl) * 0.82 + slope_shadow * 0.28, 0.0, 1.0);
+      base_albedo = apply_kr_shadow_aware_land_grunge(base_albedo, effects.grunge_strength, grunge_shadow, kr_grunge);
     }
   }
   if (visual_profile == 2u) {
@@ -1064,11 +1050,13 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
       bank_cell = bank.cell;
     }
   }
-  // The KR profile's grunge field (UOD-Painterly's presets): two reads of the baked, periodic grunge field texture at
-  // the world position, the same for every pass.
+  // The KR profile's grunge value (UOD-Painterly's presets: the visual grunge texture and two reads of the baked,
+  // periodic grunge field texture at the world position), the same for every pass.
   var kr_grunge = 0.0;
   if (LAND_GRUNGE && effects.post_process_profile == 2u) {
-    kr_grunge = kr_land_grunge_procedural(in.world_position.xz, grunge_field_texture, grunge_field_sampler);
+    let visual_grunge = textureSample(visual_grunge_texture, tex_small_sampler,
+      visual_grunge_uv(in.world_position.xz, 2u)).rgb;
+    kr_grunge = grunge_value(in.world_position.xz, 2u, visual_grunge, grunge_field_texture, grunge_field_sampler);
   }
   // The passes: the lead, the second, then the layers first + 1 to count - 1.
   let pass_count = LAND_FIXED_PASS_COUNT + select(0u, count - first - 1u, count > first + 1u);

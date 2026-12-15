@@ -103,6 +103,15 @@ fn art_saturate(c: vec3<f32>, saturation: f32) -> vec3<f32> {
     return mix(vec3<f32>(luma), c, saturation);
 }
 
+// 1 + (noise_2d(p) - 0.5) * scale * strength, a mottle around 1. The presets' mottle strength is 0, where the noise
+// would be multiplied by 0: it is read only under a positive strength, and the result is the same 1 bit for bit.
+fn art_mottle_noise(p: vec2<f32>, scale: f32, strength: f32) -> f32 {
+    if (strength > 0.0) {
+        return 1.0 + (noise_2d(p) - 0.5) * scale * strength;
+    }
+    return 1.0;
+}
+
 fn art_fake_normal(uv_in_tile: vec2<f32>, depth_class: u32, is_ground_art: bool) -> vec3<f32> {
     let center = uv_in_tile - vec2<f32>(0.5);
     var side_slope = clamp(center.x * 1.65, -0.9, 0.9);
@@ -177,7 +186,7 @@ fn apply_art_surface_shading(
     let vertical_light = clamp(1.0 - shading_uv.y, 0.0, 1.0);
     let lower_occlusion = smoothstep(0.18, 1.0, shading_uv.y);
     let side_contact = 1.0 - smoothstep(0.0, 0.18, min(shading_uv.x, 1.0 - shading_uv.x));
-    let contact_noise = 1.0 + (noise_2d(world_pos.xz * 0.25) - 0.5) * 0.16 * mottle_strength;
+    let contact_noise = art_mottle_noise(world_pos.xz * 0.25, 0.16, mottle_strength);
 
     // The plain shading, without Fake Normals; the fake-normal block below starts over from `rgb`.
     let plain_shadow = art_plain_amount(shadow_strength, ART_PLAIN_SHADOW_MAX_AMOUNT);
@@ -221,7 +230,7 @@ fn apply_art_surface_shading(
         var edge_profile = 0.0;
         var side_falloff_profile = 0.0;
         let side_plane = smoothstep(0.18, 0.5, abs(shading_uv.x - 0.5));
-        let dapple = 1.0 + (noise_2d(world_pos.xz * 1.7 + shading_uv * 17.0) - 0.5) * mottle_strength;
+        let dapple = art_mottle_noise(world_pos.xz * 1.7 + shading_uv * 17.0, 1.0, mottle_strength);
         if (depth_class == ART_DEPTH_CLASS_FOLIAGE) {
             depth_scale = 1.12;
             contact_scale = 1.28;
@@ -288,7 +297,7 @@ fn apply_art_surface_shading(
         out_rgb += sun_color * edge_catch * highlight_strength * 0.22;
         out_rgb += rgb * local_light_rgba.rgb * local_light_rgba.a * light_static * local_light_profile
             * art_local_light_catch(shading_uv, flat_art);
-        let foot_contact_noise = 1.0 + (noise_2d(world_pos.xz * 0.8 + shading_uv * 11.0) - 0.5) * 0.24 * mottle_strength;
+        let foot_contact_noise = art_mottle_noise(world_pos.xz * 0.8 + shading_uv * 11.0, 0.24, mottle_strength);
         let foot_contact = smoothstep(0.68, 1.0, shading_uv.y) * foot_contact_noise * foot_contact_profile;
         out_rgb *= 1.0 - foot_contact * contact_strength * (0.10 + 0.10 * shadow_strength);
         let art_temperature_strength = clamp(kr_art_temperature_strength, 0.0, 1.5);

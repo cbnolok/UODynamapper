@@ -1156,6 +1156,25 @@ Frames: Britain -0.14 ms, the mountains +0.25, fullscreen -0.79. Packing the ble
 left 128/96/80/80; carrying only the albedo and normal 96/96/80/72, too few values for the liquids, decals and snow.
 The unlit-overlay probe's gain (above) is the ceiling only for a version that carries the colour alone.
 
+### Effects at zero strength
+
+2026-12-15 night, on dev c33f8ab2, every pixel kept. Three effects read noise whose term the shipped presets multiply
+by 0, and the grunge read its texture again in every pass:
+
+- The art's mottle (`art_mottle_strength` 0 in every preset): its three noises (`art_mottle_noise`) are read only
+  under a positive strength.
+- The KR land shadow mottle (`kr_land_shadow_mottle_strength` 0 in KR-like's presets): its noise only with a depth.
+- UOD-Painterly's land grunge: the visual grunge texture's read joins the field's, once a fragment before the passes
+  (`grunge_value`); a pass weathers its colour with the value (`apply_kr_shadow_aware_land_grunge`, and
+  `apply_visual_grunge_value` on the liquids).
+
+The four large land pipelines keep 96/72/72/96 VGPRs. Two launches each in turn, perspective 1900 x 1000, frame ms:
+UOD-Painterly 9.79 -> 9.38 in Britain, 8.26 -> 8.15 at the mountains; KR-like 6.97 -> 6.81 and 6.54 -> 6.47.
+The quick tier against dev: 125 captures identical, 27 within (at most 2 levels, no pixel more than 4).
+
+Not kept: the colour wash's two noises made once before the passes too. UOD-Painterly gained (24.51 -> 23.62 ms
+fullscreen), but KR-like's land went to 128 VGPRs (8 waves) and 0.44-0.65 ms slower, as in the hoist above.
+
 ## The materials' CPU work a frame
 
 2026-12-10, on dev 22cb1a24, against copies of it with the changes; Classic and Enhanced, Britain, orthographic

@@ -225,10 +225,14 @@ fn shade_mode2_kr_fragment(base_albedo_in: vec3<f32>,
   let crease_shadow = smoothstep(0.08, 0.42, slope_steepness) * (0.35 + 0.65 * shadow_mask);
   color *= 1.0 - crease_shadow * 0.12 * relief_shadow_strength;
 
-  let shadow_mottle = noise_2d(world_pos.xz * KR_SHADOW_MOTTLE_FREQUENCY);
+  // Without depth (KR-like's presets) the mottle would scale the colour by exactly 1: its noise is not read.
   let mottle_strength = effects.kr_land_shadow_mottle_strength;
-  let mottle_mask = max(shadow_mask, kr_shadow_mottle_lit_reach(mottle_strength));
-  color *= 1.0 - mottle_mask * (1.0 - shadow_mottle) * kr_shadow_mottle_depth(mottle_strength);
+  let mottle_depth = kr_shadow_mottle_depth(mottle_strength);
+  if (mottle_depth > 0.0) {
+    let shadow_mottle = noise_2d(world_pos.xz * KR_SHADOW_MOTTLE_FREQUENCY);
+    let mottle_mask = max(shadow_mask, kr_shadow_mottle_lit_reach(mottle_strength));
+    color *= 1.0 - mottle_mask * (1.0 - shadow_mottle) * mottle_depth;
+  }
 
   // Rim (colored + neutral, headroom-gated)
   if (rim_strength > 0.001) {
