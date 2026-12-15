@@ -191,8 +191,8 @@ style, so the GPU items below now pay there.
   - Not taken: the KR client shadow's alpha through the hardware's bilinear taps, 0.16-0.19 ms less at zooms 12 and
     19 (one launch), within a level; it needs a linear sampler for the art atlases.
 - GPU, UOD-Painterly's land ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#uod-painterlys-land)): the
-  colour wash's, mottle's and light decals' per-fragment work made once before the passes, if registers come free.
-  Parked: the land tile's fields packed (branch `parked/land-tile-packing`), exact but Enhanced about 1 % slower, for
+  colour wash's, mottle's and light decals' per-fragment work made once before the passes was tried 2026-12-15:
+  UOD-Painterly 2.5 % faster, KR-like 7-10 % and Enhanced 5 % slower (a wave less each); not taken. Parked: the land tile's fields packed (branch `parked/land-tile-packing`), exact but Enhanced about 1 % slower, for
   1 register after the blur groups.
 - Land pipelines per render style ([shader_compile_progress.md](agent_notes/shader_compile_progress.md#implemented)),
   left out: the cave mouth veil's blended land pipelines and the debug override's keys still compile when first drawn;

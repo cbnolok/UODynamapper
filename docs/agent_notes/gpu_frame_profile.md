@@ -1069,12 +1069,13 @@ city): 0 pixels changed.
 - Groups of 2, 2, 2 and 3, or of 4 and 5: probe statistics only (shader_compile_progress.md).
 - The nine taps as a loop over one call site: 1,356 instructions fewer than the groups' loop, but each tap's read waits
   for the one before, and UOD-Painterly is 0.45-0.80 ms (2.6-3.6 %) slower than dev in every view.
-- The colour wash's noise, the mottle's and the light decals' loop made once before the passes, like the grunge
-  field: each carries its values (the decals' colour and weight, 4 registers) through the pass loop, and the shader
-  is within 2 registers of the 8 waves' limit. Not tried.
-
-**What is left.**
-- The wash, mottle and decals above, if registers come free.
+- The colour wash's noise, the KR shadow mottle's and the light decals' terms made once before the passes, like the
+  grunge field (2026-12-15, after the pre-blurred textures; a `LandFragmentFields` struct handed to `shade_land`,
+  exact by construction): 7 more values through the pass loop. UOD-Painterly's variant stayed at 96 VGPRs (demand 87
+  to 94) and took 0.25-0.35 ms less (12.12 to 11.80 ms in Britain, 10.11 to 9.85 at the mountains, 3 launches each
+  in turn); KR-like's went from 96 to 128 (demand 95 to 102, 10 waves to 8) and took 0.4-0.65 ms more (6.51 to 6.94,
+  5.95 to 6.58), Enhanced's from 72 to 80 and 0.2 ms more (3.99 to 4.20). Keeping it for UOD-Painterly's variant
+  alone would need a second path for each effect, chosen by the pipeline key; not taken.
 
 ## The materials' CPU work a frame
 
