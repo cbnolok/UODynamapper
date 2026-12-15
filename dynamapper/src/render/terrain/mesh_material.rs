@@ -38,6 +38,11 @@ pub struct LandMaterialExtension {
     #[texture(109, dimension = "2d_array", visibility(vertex, fragment))]
     pub land_page_atlas: Handle<Image>,
 
+    /// The blurred copies of the Enhanced pages' base textures (page_atlas.rs `LandPageAtlas::blur_levels`), which
+    /// UOD-Painterly's blur reads.
+    #[texture(120, dimension = "2d_array", visibility(fragment))]
+    pub land_blur_levels: Handle<Image>,
+
     /// Lookup texture for mapping land texture ids to physical atlas coordinates.
     #[texture(110, sample_type = "u_int", visibility(vertex, fragment))]
     pub land_page_lookup: Handle<Image>,
@@ -166,6 +171,11 @@ impl LandMaterialKey {
             sharpening: effects.sharpening_amount > 0.0,
             cheap_path: false,
         }
+    }
+
+    /// Whether the land drawn with this key blurs, so that its textures' blurred copies are made.
+    pub fn blurs(self) -> bool {
+        self.blur
     }
 
     /// The key as the shader defs that compile it in.

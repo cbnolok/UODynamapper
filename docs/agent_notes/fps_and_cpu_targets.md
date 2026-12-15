@@ -1,6 +1,7 @@
 # Frame rate and CPU targets
 
-2026-12-13 and 14, from dev c154a9b7. The goal: reach docs/TODO.md's frame rates and a CPU target, every pixel kept.
+2026-12-13 and 14, from dev c154a9b7. The goal: reach docs/TODO.md's frame rates and a CPU target, every pixel kept but
+where the user chose otherwise (UOD-Painterly's blur).
 
 ## Targets
 
@@ -16,8 +17,8 @@ Measured on the Radeon 880M laptop (Ryzen AI 9 365, boost off), shipped-feature 
 (2542,488).
 
 **Two sets of clocks.** The baseline was timed on AC. Everything after it was timed on battery, in the low-power
-profile, where the same build takes about a fifth longer. Compare a change with its own "before" only. The targets are
-still to be timed on AC with all the changes in.
+profile, where the same build takes about a fifth longer. Compare a change with its own "before" only. The blur and the registers were timed on AC
+(their sections below), the CPU at the cap still is not.
 
 ## What was done
 
@@ -76,6 +77,59 @@ The pass's batches are also drawn, with its material, by the light scene and by 
 too; the cull is compiled out of both. The first build culled them in the light scene and changed the walls' shadows
 in every Classic night view, which the harness caught.
 
+### UOD-Painterly's blur
+
+UOD-Painterly blurs its land a little (`enable_blur`, strength 0.28, radius half a pixel). The blur took nine taps of the
+texture around each tap of the texture variation, the largest share of its land's time. It now reads blurred copies
+of each texture, made once: `uot-gpu-compute` `tile_levels` shrinks a texture by 2 four times, each texel the 4 x 4
+before it under the tent 1 3 3 1, in linear light, wrapping around the texture's own edges so that its neighbours on
+the page never leak in. The copies are a texture of half the page atlas's size with four mips (RGBA8, about a third more
+than the atlas's own layers), made on the GPU as each page is uploaded and again when the atlas grows, and only while
+the land drawn blurs: in the other styles the binding holds an 8 x 8 placeholder (`LandPageAtlas::set_blurring`).
+
+The shader (`blurred_albedo`) takes the level whose texel spans twice the radius, half a level nearer
+(`BLUR_LEVEL_BIAS`), and mixes the two levels around it; level 0 is the texture itself. A simulation on the CPU of 24
+Enhanced textures chose the bias: against the nine taps, a mean difference of 0.6 to 1.7 levels, at most about 35 on a
+few texels, and up to 6 % softer at the farthest zooms. The first build faded the blur out below level 1 instead of
+reading the texture there, which let the detail layer of a layered material show through at zoom 0.5 (3.4 % of the
+pixels more than 8 levels off); with level 0 none are. Against the nine taps in Britain, the Minoc mountains and the
+open field at zooms 0.5, 1 and 2 the mean difference is under one level. The user approved it from lossless videos
+(2026-12-14).
+
+Only the Enhanced and Kingdom Reborn land has copies: UOD-Painterly drawn with the Classic land source keeps that land
+unblurred.
+
+### The land shader's registers
+
+The land pixel shader needed 128 VGPRs in UOD-Painterly and KR-like (8 waves) and 96 in Enhanced (10). Reading RADV's
+statistics of the shader on the GPU for each edit, these brought it to 96 (10 waves) and 72 (14 waves), every picture
+kept (the harness's quick tier, 152 views: none more than 1 level apart, bar one perspective night view that is unstable
+by itself):
+
+- An EC material's base texture is sampled through its own lookup slot, as its detail texture is: the tile's generic
+  path held the missing, Classic-art and texmap branches live.
+- The base and detail slots are read inside the variation's tap loop, and the blur reads its own slot, so that none is
+  live across the loop.
+- The variation's colour sum folds the plain tap in as it comes (`LandVariationColorSum`), three registers fewer.
+- The EC transitions and the cave mouth make the fragment's cell from its world point; the second pass makes its alpha
+  from the bank's weight in the pass loop; the variation's triangle is a bool.
+
+Tried and dropped: one sampling loop over the base and detail layers (more registers), the quarter turn kept as a
+cosine and sine, the cell floored in the neighbour loop (no change).
+
+### Timings of the two
+
+AC, the `balanced` profile, 2026-12-14 evening, after a system update (kernel 7.3.8, Mesa 26.2.8): the laptop also
+became about 10 % slower for good in the middle of the evening, cause unknown, so only runs taken in turn are compared.
+Medians of three runs, frame ms, Britain / mountains.
+
+| | Orthographic | Perspective | Fullscreen |
+|---|---|---|---|
+| UOD-Painterly, both changes | 16.07 → 13.38 / 14.60 → 11.09 | 15.71 → 12.87 / 14.49 → 10.98 | 39.56 → 31.86 / 37.05 → 27.93 |
+| KR-like, the registers | 7.55 → 7.22 / 7.03 → 6.50 | 7.35 → 6.97 / 7.06 → 6.55 | 18.40 → 17.34 / 17.91 → 16.70 |
+| Enhanced, the registers | 4.31 → 4.01 / 4.23 → 3.81 | 4.25 → 3.98 / 4.13 → 3.78 | 10.38 → 9.61 / 10.26 → 9.31 |
+| Classic, the registers | 2.09 → 2.06 / 1.82 → 1.78 | - | - |
+
 ### Walking
 
 Ten seconds north over the open field (2111,810 to 2111,589, map 1), orthographic, battery, two launches each, c154a9b7
@@ -84,18 +138,16 @@ against all the changes: Classic 3.25 → 2.12 ms (308 → 471 fps) and 5.1 → 
 
 ## Where the targets stand
 
-Battery timings with the changes in, so a pass here is a pass on AC; a miss may not be one.
+On AC after the changes above (frame ms, Britain, the slower place; the CPU row is still the battery's).
 
 | Target | Classic | Enhanced | KR-like | UOD-Painterly |
 |---|---|---|---|---|
-| Orthographic, 2.5 ms (Classic's) | 2.56 city, 2.18 mountains | - | - | - |
-| Perspective, 6.9 ms | met (3.45) | met (5.34) | 8.39 | 18.47 |
-| Fullscreen, 16.7 ms (before the cutout change) | met (7.74) | met (13.33) | 20.65; 16.70 on AC before any change | 42.23; 35.94 on AC before |
+| Orthographic, 2.5 ms (Classic's) | met (2.06) | - | - | - |
+| Perspective, 6.9 ms | met (3.45 on battery) | met (3.98) | 6.97, the mountains 6.55 | 12.87 |
+| Fullscreen, 16.7 ms | met (7.74 on battery) | met (9.61) | 17.34, the mountains 16.70 | 31.86 |
 | CPU at the cap, 4.2 ms | 6.45 | 6.4 | 5.6 | 7.0 |
 
-The perspective and fullscreen rows give the slower of the two places, Britain.
-
-UOD-Painterly will not reach 60 fps fullscreen nor 144 in perspective on this GPU with its pixels kept: it needs less
-than half its time, its opaque pass, mostly land, takes three quarters of the frame, and the exact savings there are nearly
-spent ([gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)). What is left changes the picture (a render
-scale, or fewer blur taps), which is the user's choice.
+KR-like is within 4 % of its targets. UOD-Painterly will not reach 60 fps fullscreen nor 144 in perspective on this GPU
+with its look kept: it needs well under half its time, and its opaque pass, mostly land, takes three quarters of the
+frame ([gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)). What is left changes the picture (a render
+scale), which is the user's choice.

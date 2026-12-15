@@ -935,6 +935,10 @@ on 2 and 10). The harness's quick tier against `gpubake-final-q`: 117 identical,
 
 ## UOD-Painterly's land
 
+Since 2026-12-14 the blur reads pre-blurred copies of each texture instead of nine taps, and the land shader needs 96
+VGPRs instead of 128 ([fps_and_cpu_targets.md](fps_and_cpu_targets.md#uod-painterlys-blur)): what follows measured the
+nine taps.
+
 2026-12-07, on dev f4e7fbf4, the cuts checked again on 1e950060. The question: UOD-Painterly's land costs 2.0-2.7
 times Enhanced's per fragment; where does that go, and what comes off while keeping every pixel? Timed with
 `gp_measure.py` at 1900 x 1000, orthographic but for one perspective view, on the opaque pass (the land and the opaque

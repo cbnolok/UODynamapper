@@ -1,8 +1,8 @@
 // ============================================================================
 // land::sampling — Texture sampling helpers for terrain tile albedo.
 //
-//  Provides direct texture sampling, optional 9-tap blur (blurred_albedo), and unsharp-mask
-//  sharpening (apply_sharpening), plus gradient-stable variants for the blur.
+//  Provides direct texture sampling, an optional blur from pre-blurred copies (blurred_albedo), and unsharp-mask
+//  sharpening (apply_sharpening).
 // ============================================================================
 //
 // EC land texture world-space tiling
@@ -29,7 +29,7 @@
 
 
 import package::shaders::world::common_bindings::{LandEffectsUniform};
-import package::shaders::world::land::land_bindings::{TileUniform, tex_small, tex_big, land_page_atlas, land_page_lookup, land_page_lookup_texel, LAND_PAGE_LOOKUP_TILE_CAPACITY, LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, tex_small_sampler, scene_frame, classic_land_art_atlas, classic_land_art_lookup, texture_variation, LAND_TEXTURE_VARIATION_MATERIAL_CAPACITY,
+import package::shaders::world::land::land_bindings::{TileUniform, tex_small, tex_big, land_page_atlas, land_blur_levels, LAND_BLUR_LEVELS, land_page_lookup, land_page_lookup_texel, LAND_PAGE_LOOKUP_TILE_CAPACITY, LAND_PAGE_LOOKUP_PAGE_INDEX_MASK, tex_small_sampler, scene_frame, classic_land_art_atlas, classic_land_art_lookup, texture_variation, LAND_TEXTURE_VARIATION_MATERIAL_CAPACITY,
   LAND_LINEAR_FILTERING, LAND_TEXTURE_FILTER, LAND_TEXTURE_VARIATION, LAND_CC_TRANSITIONS};
 import package::shaders::world::pixel_art_filters::{pixel_art_uv_iq, pixel_art_uv_iq_grad};
 import package::shaders::world::client_filter::{client_filtered_rect_sampled, TEXTURE_FILTER_CLIENT_BILINEAR};
@@ -40,6 +40,7 @@ import package::shaders::world::ec_liquid::{ec_liquid_slot, ec_liquid_sample, ec
 // Width in pixels of one Classic Client isometric tile — the world-unit
 // denominator shared by both CC and EC coordinate systems.
 const CC_TILE_PX: f32 = 44.0;
+const LAND_PAGE_LOOKUP_ROLE_BASE: u32 = 0u;
 const LAND_PAGE_LOOKUP_ROLE_DETAIL: u32 = 1u;
 const LAND_PAGE_LOOKUP_ROLE_MASK: u32 = 2u;
 const LAND_PAGE_LOOKUP_ROLE_NORMAL: u32 = 3u;
@@ -114,10 +115,13 @@ fn read_ec_lookup_slot(payload: u32, role: u32) -> LandLookupSlot {
   );
 }
 
-fn ec_slot_world_uv(world_xz: vec2<f32>, slot: LandLookupSlot) -> vec2<f32> {
+fn ec_slot_stretch(slot: LandLookupSlot) -> f32 {
   let tile_w = max(f32(slot.texture_extent.x), 1.0);
-  let stretch = select(tile_w / CC_TILE_PX, slot.texture_stretch, slot.texture_stretch > 0.0);
-  return fract(world_xz / stretch);
+  return select(tile_w / CC_TILE_PX, slot.texture_stretch, slot.texture_stretch > 0.0);
+}
+
+fn ec_slot_world_uv(world_xz: vec2<f32>, slot: LandLookupSlot) -> vec2<f32> {
+  return fract(world_xz / ec_slot_stretch(slot));
 }
 
 fn sample_ec_lookup_slot_rgba(uv: vec2<f32>, slot: LandLookupSlot, world: LandGradients) -> vec4<f32> {
@@ -198,6 +202,8 @@ const LAND_VARIATION_LUMA_WEIGHTS: vec3<f32> = vec3<f32>(0.299, 0.587, 0.114);
 const LAND_VARIATION_MIN_WEIGHT: f32 = 0.002;
 // The smallest sum of luminance weights a blend divides by.
 const LAND_VARIATION_WEIGHT_EPSILON: f32 = 1e-6;
+// A colour sum's weight once the plain tap, the last, is in it.
+const LAND_VARIATION_RESOLVED: f32 = -1.0;
 // Added to the grid ids of the mask's grid, so that its offsets are not the colours'; added to a grid id for its
 // quarter turn, so that the turn is not its offset.
 const LAND_VARIATION_MASK_SALT: vec2<i32> = vec2<i32>(15485863, 32452843);
@@ -240,7 +246,7 @@ struct LandVariation {
 struct LandVariationFrame {
   // The skewed grid cell, and whether the point is in its upper triangle (1) or its lower one (0).
   cell: vec2<i32>,
-  upper: i32,
+  upper: bool,
   // The hex vertices' weights, summing to 1.
   weights: vec3<f32>,
   fade: f32,
@@ -339,10 +345,10 @@ fn land_variation_frame(world_xz: vec2<f32>, edge: f32, salt: vec2<i32>, variati
   // The point's triangle, lower (s 0) or upper (s 1), and its barycentric weights for the vertices
   // cell + (s, s), cell + (s, 1 - s) and cell + (1 - s, s).
   let z = 1.0 - f.x - f.y;
-  let s = select(0.0, 1.0, z < 0.0);
+  frame.upper = z < 0.0;
+  let s = select(0.0, 1.0, frame.upper);
   let s2 = 2.0 * s - 1.0;
   let barycentric = vec3<f32>(-z * s2, s - f.y * s2, s - f.x * s2);
-  frame.upper = i32(s);
   let sharpened = pow(max(barycentric, vec3<f32>(0.0)), vec3<f32>(LAND_VARIATION_WEIGHT_EXPONENT));
   frame.weights = sharpened / (sharpened.x + sharpened.y + sharpened.z);
   return frame;
@@ -355,7 +361,7 @@ fn land_variation_tap(frame: LandVariationFrame, i: u32) -> LandVariationTap {
   if (i == LAND_VARIATION_PLAIN_TAP) {
     return tap;
   }
-  let s = frame.upper;
+  let s = select(0, 1, frame.upper);
   let vertex_id = frame.cell + vec2<i32>(select(s, 1 - s, i == 2u), select(s, 1 - s, i == 1u));
   let vertex = vec2<f32>(vertex_id);
   let centre = vec2<f32>(vertex.x + 0.5 * vertex.y, vertex.y / LAND_VARIATION_SKEW_Y) * frame.edge;
@@ -416,26 +422,30 @@ fn land_variation_luma_weight(color: vec3<f32>) -> f32 {
 
 // Accumulates the colours of a frame's taps: the hex vertices by their weights and luminance, the plain tap apart.
 struct LandVariationColorSum {
-  varied: vec3<f32>,
-  varied_weight: f32,
-  plain: vec3<f32>,
+  color: vec3<f32>,
+  weight: f32,
 }
 
-fn land_variation_add_color(sum: ptr<function, LandVariationColorSum>, tap: LandVariationTap, color: vec3<f32>) {
+fn land_variation_add_color(sum: ptr<function, LandVariationColorSum>, tap: LandVariationTap, color: vec3<f32>,
+    frame: LandVariationFrame) {
   if (tap.plain) {
-    (*sum).plain = color;
-    return;
+    (*sum).color = land_variation_faded_color(*sum, frame) + color * (1.0 - frame.fade);
+    (*sum).weight = LAND_VARIATION_RESOLVED;
+  } else {
+    let weight = tap.share * land_variation_luma_weight(color);
+    (*sum).color += color * weight;
+    (*sum).weight += weight;
   }
-  let weight = tap.share * land_variation_luma_weight(color);
-  (*sum).varied += color * weight;
-  (*sum).varied_weight += weight;
+}
+
+// The hex vertices' colour by the weight the zoom fade gives them; black without one.
+fn land_variation_faded_color(sum: LandVariationColorSum, frame: LandVariationFrame) -> vec3<f32> {
+  return select(vec3<f32>(0.0), sum.color / max(sum.weight, LAND_VARIATION_WEIGHT_EPSILON), sum.weight > 0.0) * frame.fade;
 }
 
 // The varied colour faded with the plain one; the plain colour exactly when the variation is off.
 fn land_variation_resolve_color(sum: LandVariationColorSum, frame: LandVariationFrame) -> vec3<f32> {
-  let varied = select(vec3<f32>(0.0), sum.varied / max(sum.varied_weight, LAND_VARIATION_WEIGHT_EPSILON),
-    sum.varied_weight > 0.0);
-  return varied * frame.fade + sum.plain * (1.0 - frame.fade);
+  return select(land_variation_faded_color(sum, frame), sum.color, sum.weight == LAND_VARIATION_RESOLVED);
 }
 
 // The blend mask's value at a world point, through the mask's own grid when the material varies.
@@ -460,34 +470,35 @@ fn ec_material_mask_value_varied(world_xz: vec2<f32>, mask: LandLookupSlot, worl
 // taps (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves").
 fn sample_ec_material_albedo(world_xz: vec2<f32>, tile: TileUniform, world: LandGradients,
     quantize_cells: f32) -> vec3<f32> {
-  let detail = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_DETAIL);
   let mask = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_MASK);
-  let layered = detail.present && mask.present;
+  let layered = mask.present && read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_DETAIL).present;
   let variation = land_texture_variation(tile);
   var mask_value = 1.0;
   if (layered) {
     mask_value = ec_material_mask_value_varied(world_xz, mask, world, variation);
   }
   let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0), variation);
-  var sum = LandVariationColorSum(vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
+  var sum = LandVariationColorSum(vec3<f32>(0.0), 0.0);
   // One base and one detail sample site: every land sample inlines its filter, so fewer call sites compile faster.
   for (var i = land_variation_first_tap(frame); i < land_variation_end_tap(frame); i++) {
     if (land_variation_tap_active(frame, i)) {
       let tap = land_variation_tap(frame, i);
       let p = land_variation_tap_point(tap, world_xz);
       let gradients = land_variation_tap_gradients(tap, world);
-      var uv = ec_world_uv(p, tile);
+      let base = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_BASE);
+      var uv = ec_slot_world_uv(p, base);
       if (i == LAND_VARIATION_PLAIN_TAP && quantize_cells > 0.0) {
         uv = (floor(uv * quantize_cells) + vec2<f32>(0.5)) / quantize_cells;
       }
-      var color = sample_ec_tile_albedo(uv, tile, ec_tile_gradients(gradients, tile));
+      var color = sample_ec_lookup_slot(uv, base, gradients);
       if (layered) {
+        let detail = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_DETAIL);
         let detail_color = sample_ec_lookup_slot(ec_slot_world_uv(p, detail), detail, gradients);
         // The client's SetupFourStages: item0 · a + item1 · (1 − a), a = the blend item alpha
         // (base = item 0, detail = item 1).
         color = mix(detail_color, color, mask_value);
       }
-      land_variation_add_color(&sum, tap, color);
+      land_variation_add_color(&sum, tap, color, frame);
     }
   }
   return land_variation_resolve_color(sum, frame);
@@ -677,15 +688,6 @@ fn sample_tile_albedo_filtered(uv: vec2<f32>, tile: TileUniform, gradients: Land
   return sample_tile_albedo(uv, tile, gradients);
 }
 
-// As sample_tile_albedo_filtered, for an EC material's base texture, which is always on the EC page atlas:
-// one client branch instead of three.
-fn sample_ec_tile_albedo(uv: vec2<f32>, tile: TileUniform, gradients: LandGradients) -> vec3<f32> {
-  if (LAND_TEXTURE_FILTER == TEXTURE_FILTER_CLIENT_BILINEAR) {
-    return sample_page_tile_albedo_client(uv, tile, gradients);
-  }
-  return sample_tile_albedo(uv, tile, gradients);
-}
-
 // The KR client's filter (client_filter.wesl) on a page-atlas tile texture. EC page textures repeat across the
 // world, so their taps wrap; a CC atlas slot holds one tile's texture and its taps clamp to the slot.
 // `gradients` are the screen derivatives of `uv`.
@@ -715,8 +717,7 @@ fn sample_tile_albedo_client(uv: vec2<f32>, tile: TileUniform, gradients: LandGr
     gradients.dx * vec2<f32>(dims), gradients.dy * vec2<f32>(dims), scene_frame.client_view_scale).rgb;
 }
 
-// Gradient-stable tap: explicit dPdx/dPdy keep LOD consistent across multi-tap
-// blur kernels, matching the mip chosen at the center tap.
+// Gradient-stable tap: explicit dPdx/dPdy, taken before material-dependent branches.
 // NOTE: the WGSL signature is textureSampleGrad(tex, sampler, uv, layer, ddx, ddy).
 fn sample_tile_albedo_grad(uv: vec2<f32>, tile: TileUniform, ddx_uv: vec2<f32>, ddy_uv: vec2<f32>) -> vec3<f32> {
   let layer: i32 = i32(tile.texture_layer);
@@ -793,7 +794,7 @@ fn apply_sharpening(color: vec3<f32>, uv: vec2<f32>, tile: TileUniform, amount: 
   let off = max(fw.x, fw.y);
 
   let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0), land_texture_variation(tile));
-  var sum = LandVariationColorSum(vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
+  var sum = LandVariationColorSum(vec3<f32>(0.0), 0.0);
   // One call site in a loop: every land sample inlines its texture reads.
   for (var i = land_variation_first_tap(frame); i < land_variation_end_tap(frame); i++) {
     if (land_variation_tap_active(frame, i)) {
@@ -804,7 +805,7 @@ fn apply_sharpening(color: vec3<f32>, uv: vec2<f32>, tile: TileUniform, amount: 
       let s2 = sample_tile_albedo(tap_uv - vec2<f32>(off, 0.0), tile, tap_gradients);
       let s3 = sample_tile_albedo(tap_uv + vec2<f32>(0.0, off), tile, tap_gradients);
       let s4 = sample_tile_albedo(tap_uv - vec2<f32>(0.0, off), tile, tap_gradients);
-      land_variation_add_color(&sum, tap, (s1 + s2 + s3 + s4) * 0.25);
+      land_variation_add_color(&sum, tap, (s1 + s2 + s3 + s4) * 0.25, frame);
     }
   }
 
@@ -812,118 +813,68 @@ fn apply_sharpening(color: vec3<f32>, uv: vec2<f32>, tile: TileUniform, amount: 
   return color + (color - neighbor_avg) * amount;
 }
 
-// Cheap per-tile random in [0,1) for blur kernel decorrelation, from the world tile alone: the layer a texture lies on
-// (its land atlas page or texmap array layer) depends on the package's layout and the residency order, and seeding
-// from it turned UOD-Painterly's blur differently when only the Kingdom Reborn land's layout changed (2026-11-16).
-fn rand01_from_tile(ix: i32, iz: i32) -> f32 {
-  let p = vec2<f32>(f32(ix), f32(iz));
-  return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-}
+// The blur's radius in texels is read from the level whose texel spans twice it, this many levels nearer: the bias under
+// which a tap of the two nearest levels comes closest to the nine taps of the texture it replaced
+// (docs/agent_notes/fps_and_cpu_targets.md, "UOD-Painterly's blur").
+const BLUR_LEVEL_BIAS: f32 = -0.5;
 
-// 9-tap blur with radius in *screen pixels* via the continuous EC footprint
-// (or the existing per-tile fwidth for Classic textures).
-// LOD is kept stable by using the same gradients for all taps.
-// Kernel direction is randomly rotated per tile to decorrelate tiling artifacts.
-fn blurred_albedo(uv: vec2<f32>, tile: TileUniform, radius_in_pixels: f32, world_xz: vec2<f32>, gradients: LandGradients) -> vec3<f32> {
-  // Approximate one screen pixel in UV space for this fragment
-  var fw: vec2<f32>;
-  if (tile.texture_size == 2u) { fw = abs(gradients.dx) + abs(gradients.dy); }
-  else { fw = fwidth(uv); }
-  let px_uv = max(fw.x, fw.y) + 1e-6;
+// `base` blurred by `strength` with a radius in *screen pixels* on the continuous EC footprint: mixed with the tile's
+// texture read from its blurred copies (land_blur_levels, uot-gpu-compute tile_levels.rs) at the two levels nearest the
+// radius, the texture itself being level 0.
+// Only the Enhanced and Kingdom Reborn textures have copies: the others keep `base`.
+fn blurred_albedo(base: vec3<f32>, plain_xz: vec2<f32>, tile: TileUniform, radius_in_pixels: f32, strength: f32,
+    world_xz: vec2<f32>, world: LandGradients) -> vec3<f32> {
+  var color = base;
+  if (tile.texture_size == LAND_SOURCE_EC_ATLAS) {
+    let slot = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_BASE);
+    let stretch = ec_slot_stretch(slot);
+    // A quarter turn swaps the gradients' axes: the level holds for every tap of the variation.
+    let footprint = (abs(world.dx / stretch) + abs(world.dy / stretch)) * vec2<f32>(slot.texture_extent);
+    // The Blur Radius slider starts at this floor (BLUR_RADIUS_MIN_PIXELS in mesh_material.rs).
+    let radius = max(radius_in_pixels, BLUR_RADIUS_MIN_PIXELS) * max(footprint.x, footprint.y);
+    let level = clamp(log2(max(2.0 * radius, BLUR_MIN_SPAN_TEXELS)) + BLUR_LEVEL_BIAS, 0.0, f32(LAND_BLUR_LEVELS));
 
-  // Ensure at least half-pixel radius so it's *noticeable* even at low zoom.
-  // The Blur Radius slider starts at this floor (BLUR_RADIUS_MIN_PIXELS in mesh_material.rs).
-  let r = max(radius_in_pixels, BLUR_RADIUS_MIN_PIXELS) * px_uv;
-
-  // Keep LOD stable for all taps
-  var ddx_uv: vec2<f32>;
-  var ddy_uv: vec2<f32>;
-  if (tile.texture_size == 2u) { ddx_uv = gradients.dx; ddy_uv = gradients.dy; }
-  else { ddx_uv = dpdx(uv); ddy_uv = dpdy(uv); }
-
-  // Decorrelation: derive a tiny rotation per tile (+tiny world jitter)
-  let jitter = rand01_from_tile(i32(floor(world_xz.x)), i32(floor(world_xz.y)))
-             + fract(world_xz.x * 0.173 + world_xz.y * 0.271) * 0.125;
-  let ang = (jitter * 6.2831853); // 2π
-  let ca = cos(ang);
-  let sa = sin(ang);
-  let rot = mat2x2<f32>(ca, -sa, sa, ca);
-
-  // With the land texture variation, each tap of the colour layers' frame blurs around its own point with its turned
-  // gradients, so that the plain tiling does not show through. A quarter turn swaps the gradients' axes: the radius
-  // holds for every tap.
-  let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0), land_texture_variation(tile));
-  var sum = LandVariationColorSum(vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
-  // One call site in a loop: every land sample inlines its texture reads.
-  for (var i = land_variation_first_tap(frame); i < land_variation_end_tap(frame); i++) {
-    if (land_variation_tap_active(frame, i)) {
-      let tap = land_variation_tap(frame, i);
-      let tap_uv = select(ec_world_uv(land_variation_tap_point(tap, world_xz), tile), uv, tap.plain);
-      let tap_gradients = land_variation_tap_gradients(tap, LandGradients(ddx_uv, ddy_uv));
-      land_variation_add_color(&sum, tap, blurred_albedo_kernel(tap_uv, tile, r, rot, tap_gradients.dx, tap_gradients.dy));
+    // With the land texture variation, each tap of the colour layers' frame reads the copies around its own point, so
+    // that the plain tiling does not show through.
+    let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0), land_texture_variation(tile));
+    var sum = LandVariationColorSum(vec3<f32>(0.0), 0.0);
+    // One call site in a loop: every land sample inlines its texture reads.
+    for (var i = land_variation_first_tap(frame); i < land_variation_end_tap(frame); i++) {
+      if (land_variation_tap_active(frame, i)) {
+        let tap = land_variation_tap(frame, i);
+        let tap_uv = ec_slot_world_uv(select(land_variation_tap_point(tap, world_xz), plain_xz, tap.plain), slot);
+        land_variation_add_color(&sum, tap, sample_blur_levels(tap_uv, slot, level), frame);
+      }
     }
+    color = mix(base, land_variation_resolve_color(sum, frame), strength);
   }
-  return land_variation_resolve_color(sum, frame);
+  return color;
 }
 
-// blurred_albedo_kernel's weights, normalized (slightly stronger than a plain kernel, to make the effect pop): the
-// centre, each of the four taps on the turned axes, each of the four on the diagonals.
-const BLUR_KERNEL_WEIGHT_CENTRE: f32 = 0.20;
-const BLUR_KERNEL_WEIGHT_AXIS: f32 = 0.12;
-const BLUR_KERNEL_WEIGHT_DIAGONAL: f32 = 0.08;
-// blurred_albedo_kernel's nine taps go in this many groups of three.
-const BLUR_KERNEL_GROUPS: u32 = 3u;
+// Keeps the logarithm of a blur that spans no texel finite: short of the first level whatever the bias.
+const BLUR_MIN_SPAN_TEXELS: f32 = 0.5;
 
-// Three taps of blurred_albedo_kernel: their uvs and their weights.
-struct BlurKernelGroup {
-  u0: vec2<f32>,
-  u1: vec2<f32>,
-  u2: vec2<f32>,
-  weights: vec3<f32>,
+// An Enhanced texture's blurred copies at `uv`, between the two levels around `level`; level 0 is the texture itself. A texture starts at its own
+// texel of each level (uot-gpu-compute tile_levels.rs level_origin), so each is read on its own.
+fn sample_blur_levels(uv: vec2<f32>, slot: LandLookupSlot, level: f32) -> vec3<f32> {
+  let nearer = min(u32(level), LAND_BLUR_LEVELS - 1u);
+  var nearer_color: vec3<f32>;
+  if (nearer == 0u) {
+    nearer_color = textureSampleLevel(land_page_atlas, tex_small_sampler, blur_level_uv(uv, slot, nearer),
+      i32(slot.texture_layer), 0.0).rgb;
+  } else {
+    nearer_color = textureSampleLevel(land_blur_levels, tex_small_sampler, blur_level_uv(uv, slot, nearer),
+      i32(slot.texture_layer), f32(nearer - 1u)).rgb;
+  }
+  let farther_color = textureSampleLevel(land_blur_levels, tex_small_sampler, blur_level_uv(uv, slot, nearer + 1u),
+    i32(slot.texture_layer), f32(nearer)).rgb;
+  return texture_color_rgb(mix(nearer_color, farther_color, level - f32(nearer)));
 }
 
-// Group `group` of blurred_albedo_kernel's taps around uv: the centre and the taps on the turned axes, then the
-// diagonals, each clamped to [0,1] so that no tap bleeds across the tile's edges if the sampler wraps.
-fn blurred_albedo_kernel_group(uv: vec2<f32>, r: f32, rot: mat2x2<f32>, group: u32) -> BlurKernelGroup {
-  if (group == 0u) {
-    return BlurKernelGroup(
-      clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)),
-      clamp(uv + rot * vec2<f32>( r, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)),
-      clamp(uv + rot * vec2<f32>(-r, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)),
-      vec3<f32>(BLUR_KERNEL_WEIGHT_CENTRE, BLUR_KERNEL_WEIGHT_AXIS, BLUR_KERNEL_WEIGHT_AXIS));
-  }
-  if (group == 1u) {
-    return BlurKernelGroup(
-      clamp(uv + rot * vec2<f32>(0.0,  r), vec2<f32>(0.0), vec2<f32>(1.0)),
-      clamp(uv + rot * vec2<f32>(0.0, -r), vec2<f32>(0.0), vec2<f32>(1.0)),
-      clamp(uv + rot * vec2<f32>( r,  r), vec2<f32>(0.0), vec2<f32>(1.0)),
-      vec3<f32>(BLUR_KERNEL_WEIGHT_AXIS, BLUR_KERNEL_WEIGHT_AXIS, BLUR_KERNEL_WEIGHT_DIAGONAL));
-  }
-  return BlurKernelGroup(
-    clamp(uv + rot * vec2<f32>(-r,  r), vec2<f32>(0.0), vec2<f32>(1.0)),
-    clamp(uv + rot * vec2<f32>( r, -r), vec2<f32>(0.0), vec2<f32>(1.0)),
-    clamp(uv + rot * vec2<f32>(-r, -r), vec2<f32>(0.0), vec2<f32>(1.0)),
-    vec3<f32>(BLUR_KERNEL_WEIGHT_DIAGONAL, BLUR_KERNEL_WEIGHT_DIAGONAL, BLUR_KERNEL_WEIGHT_DIAGONAL));
-}
-
-// blurred_albedo's 9-tap kernel of radius r (uv units), turned by rot, around uv.
-fn blurred_albedo_kernel(uv: vec2<f32>, tile: TileUniform, r: f32, rot: mat2x2<f32>, ddx_uv: vec2<f32>, ddy_uv: vec2<f32>) -> vec3<f32> {
-  // The taps go in groups of three: a group's uvs, its three samples with nothing between them, so that their source
-  // branches merge and the three texture reads are in flight together, then their colours added in the order of one
-  // weighted sum (from zero, which adds nothing to the first product). The nine colours summed at the end were the
-  // land pixel shader's peak of registers, too many for 8 waves, and summed as each was sampled the taps waited for
-  // every read in turn. The groups are a loop over one copy of the three samples: written out, each group inlined
-  // its own (docs/agent_notes/shader_compile_progress.md, "The land pipeline at 8 waves" and "The blur kernel in
-  // groups of three").
-  var sum = vec3<f32>(0.0);
-  for (var group = 0u; group < BLUR_KERNEL_GROUPS; group++) {
-    let taps = blurred_albedo_kernel_group(uv, r, rot, group);
-    let s0 = sample_tile_albedo_grad(taps.u0, tile, ddx_uv, ddy_uv);
-    let s1 = sample_tile_albedo_grad(taps.u1, tile, ddx_uv, ddy_uv);
-    let s2 = sample_tile_albedo_grad(taps.u2, tile, ddx_uv, ddy_uv);
-    sum += s0 * taps.weights.x;
-    sum += s1 * taps.weights.y;
-    sum += s2 * taps.weights.z;
-  }
-  return sum;
+// Where `uv` of a texture lies on level `level` of the copies, kept inside the texture's own texels.
+fn blur_level_uv(uv: vec2<f32>, slot: LandLookupSlot, level: u32) -> vec2<f32> {
+  let origin = vec2<f32>((slot.texture_origin + (1u << level) - 1u) >> vec2<u32>(level));
+  let extent = vec2<f32>(slot.texture_extent >> vec2<u32>(level));
+  let dims = vec2<f32>(textureDimensions(land_page_atlas) >> vec2<u32>(level));
+  return (origin + clamp(uv * extent, vec2<f32>(0.5), extent - 0.5)) / dims;
 }

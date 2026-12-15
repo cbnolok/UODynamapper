@@ -364,6 +364,7 @@ fn blend_ec_terrain_transitions(
   base_color: vec3<f32>,
   current_tile: TileUniform,
   world_tile: vec2<i32>,
+  world_point: vec2<f32>,
   uv_in_tile: vec2<f32>,
   world_gradients: LandGradients,
 ) -> vec3<f32> {
@@ -389,7 +390,7 @@ fn blend_ec_terrain_transitions(
     }
     // The fragment's world point, made here from its cell rather than passed in, so that it is not live through the
     // loop: the same value as shade_land's world_xz.
-    let world_xz = vec2<f32>(world_tile) + uv_in_tile;
+    let world_xz = floor(world_point) + uv_in_tile;
     let neighbor = ec_transition_neighbor_color(
       current_tile,
       atlas_read_meta(world_tile.x + offset.x, world_tile.y + offset.y),
@@ -658,7 +659,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   var disable_sharpen = false;
 
   if (zoom > 10.0) {
-    enable_blur = false;   // skip 9-tap blur
+    enable_blur = false;   // skip the blur
     disable_sharpen = true; // skip sharpening (4 extra taps)
   }
   // Water animation: disable at high zoom where individual tiles are sub-pixel.
@@ -743,6 +744,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
           base_albedo,
           tile,
           world_tile,
+          in.world_position.xz,
           uv_in_tile,
           world_gradients,
         );
@@ -757,9 +759,8 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
         land_uv_gradients(tile, world_gradients, cc_transitions));
     }
     if (enable_blur && blur_strength > 0.001 && blur_radius > 0.0) {
-      let blurred = blurred_albedo(land_sample_uv(in, uv_in_tile, tile), tile, blur_radius,
-        vec2<f32>(in.world_position.x, in.world_position.z), land_uv_gradients(tile, world_gradients, cc_transitions));
-      base_albedo = mix(base_albedo, blurred, clamp(blur_strength, 0.0, 1.0));
+      base_albedo = blurred_albedo(base_albedo, floor(in.world_position.xz) + uv_in_tile, tile, blur_radius,
+        clamp(blur_strength, 0.0, 1.0), in.world_position.xz, world_gradients);
     }
     if (!disable_sharpen && LAND_SHARPENING && effects.sharpening_amount > 0.0) {
       base_albedo = apply_sharpening(base_albedo, land_sample_uv(in, uv_in_tile, tile), tile, effects.sharpening_amount,
@@ -1005,7 +1006,6 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
     use_cheap_path: bool,
     cache: EcTerrainCache, stack: ptr<function, EcTerrainStack>, cached: bool, composed: bool, ec_transitions: bool) -> vec3<f32> {
   let count = select(0u, cache.count, composed);
-  var second_alpha = 0.0;
   var first = 0u;
   var liquid_material = 0xffffffffu;
   var bank_weight = 0.0;
@@ -1046,16 +1046,14 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
       // An all-liquid chunk can meet a bank across its edge without having
       // a local solid base pass. Only that case needs the neighboring material.
       lead_from_bank = true;
-      // Above 0 exactly while the bank weighs less than 1.
-      second_alpha = 1.0 - bank_weight;
     }
   } else if (!ec_transitions && tile.texture_size == 2u && (tile.is_wet == 1u || (tile.terrain_flags & 4u) != 0u)) {
     // Disabling neighbor smoothing must not put level lava back onto raised
     // mountain quads. Keep the height/shore guard, using one dry bank material.
     let bank = ec_liquid_bank(in.world_position.xyz, tile, ec_coverage_params(tile.texture_payload).x, 1.0);
-    if (bank.weight > 0.0) {
+    bank_weight = bank.weight;
+    if (bank_weight > 0.0) {
       bank_cell = bank.cell;
-      second_alpha = bank.weight;
     }
   }
   // The KR profile's grunge field (UOD-Painterly's presets): two fbm of the world position, the same for every pass.
@@ -1087,10 +1085,11 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
       layer_index = first;
       ordered_coverage = composed;
     } else if (pass_index == LAND_SECOND_PASS) {
-      if (!(second_alpha > 0.0)) { continue; }
+      // Composed, over a lead from the bank, above 0 while the bank weighs less than 1; else the bank itself.
+      alpha = select(bank_weight, select(0.0, 1.0 - bank_weight, lead_from_bank), composed);
+      if (!(alpha > 0.0)) { continue; }
       from_bank = !composed;
       layer_index = 0u;
-      alpha = second_alpha;
     }
     var pass_tile: TileUniform;
     var grime_mask = 256u;
@@ -1229,7 +1228,7 @@ fn cave_mouth_opening_flags(flags: u32) -> bool {
 // How far, in tiles and at most one, the point `world_xz` of the opening's cell `cell` lies from the land around the
 // opening: the nearest of its eight neighbours that is not the opening.
 fn cave_mouth_edge_distance(world_xz: vec2<f32>, cell: vec2<i32>) -> f32 {
-  let f = world_xz - vec2<f32>(cell);
+  let f = world_xz - floor(world_xz);
   var nearest = 1.0;
   for (var dz = -1; dz <= 1; dz++) {
     for (var dx = -1; dx <= 1; dx++) {

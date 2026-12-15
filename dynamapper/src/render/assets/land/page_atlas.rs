@@ -23,6 +23,8 @@ use bevy::render::Extract;
 use color_eyre::eyre;
 use udd_assets::tex_art_cc::PagePixelFormat;
 use udd_assets::{tex_land_cc::TexLandCcPackage, tex_land_ec::TexLandEcPackage};
+use uot_gpu_compute::tile_levels::{TileLevels, TILE_LEVELS, TILE_LEVELS_FORMAT};
+use uot_gpu_compute::SourceRect;
 
 use super::liquid_bump_mean::{liquid_bump_mean, LayerTexels};
 use super::{
@@ -38,6 +40,9 @@ use crate::render::assets::art::{ArtPageAtlas, ArtPageKey, RenderArtPageWork};
 const LOOKUP_RECORD_BYTES: usize = 16;
 /// The lookup's texel rows: every role's records, `LAND_PAGE_LOOKUP_WIDTH` to a row.
 const LOOKUP_HEIGHT: u32 = (LAND_PAGE_LOOKUP_TILE_CAPACITY * LAND_PAGE_LOOKUP_ROLE_COUNT).div_ceil(LAND_PAGE_LOOKUP_WIDTH);
+/// The last field of a slot's record holds its width in this many low bits, its height above them.
+const LOOKUP_EXTENT_BITS: u32 = u16::BITS;
+const LOOKUP_EXTENT_MASK: u32 = u16::MAX as u32;
 /// The bytes of the lookup.
 pub(super) const LOOKUP_BYTES: usize = (LAND_PAGE_LOOKUP_WIDTH * LOOKUP_HEIGHT) as usize * LOOKUP_RECORD_BYTES;
 // A texel row holds the records of one role, so a row's page fields are all slots' or none.
@@ -125,6 +130,9 @@ struct LandAtlasPage {
     texel_values: Arc<[PageTexelValue]>,
     /// The lookup records whose page field names the page.
     entries: Vec<u32>,
+    /// The slots of its base textures, whose blurred copies the land's blur reads (`LandPageAtlas::blur_levels`): x, y,
+    /// width and height.
+    blur_slots: Vec<[u32; 4]>,
     /// Its layer, from the moment it is given one: it is uploaded once `ArtPageAtlas::page_layer` returns it.
     layer: Option<u32>,
     last_used: Option<Instant>,
@@ -135,6 +143,16 @@ struct LandAtlasPage {
 pub struct LandPageAtlas {
     layers: ArtPageAtlas,
     texture_format: TextureFormat,
+    /// The blurred copies of the Enhanced pages' base textures (`uot_gpu_compute::tile_levels`), a layer a layer of the
+    /// atlas: made on the GPU as a page is uploaded, and again for every page when the atlas grows or the blur turns on.
+    /// A placeholder of one small layer while the land drawn does not blur (`set_blurring`).
+    blur_levels: Handle<Image>,
+    /// Whether the land drawn blurs, so that the copies are made.
+    blurring: bool,
+    /// The slots whose copies this frame makes (`stage`).
+    staged_blur_tiles: Vec<SourceRect>,
+    /// The atlas grew or the blur turned on since the last `stage`: the copies of every page are made again.
+    blur_all: bool,
     lookup: Handle<Image>,
     /// The page lookup as written, each page field naming its page; the GPU's names the page's layer.
     lookup_bytes: Vec<u8>,
@@ -169,6 +187,7 @@ impl LandPageAtlas {
             source: Arc::new(source),
             texel_values: texel_values.into(),
             entries: Vec::new(),
+            blur_slots: Vec::new(),
             layer: None,
             last_used: None,
             pinned: false,
@@ -185,6 +204,11 @@ impl LandPageAtlas {
                     continue;
                 };
                 state.entries.push(role * LAND_PAGE_LOOKUP_TILE_CAPACITY + row);
+                let slot = [values[1], values[2], values[3] & LOOKUP_EXTENT_MASK, values[3] >> LOOKUP_EXTENT_BITS];
+                let halves = slot[2..].iter().all(|side| side.is_multiple_of(1 << TILE_LEVELS));
+                if role == LAND_PAGE_LOOKUP_ROLE_BASE && !texture_format.is_srgb() && halves && !state.blur_slots.contains(&slot) {
+                    state.blur_slots.push(slot);
+                }
                 if !row_pages[start..].contains(&(page as u16)) {
                     row_pages.push(page as u16);
                 }
@@ -205,6 +229,10 @@ impl LandPageAtlas {
         let mut atlas = Self {
             layers,
             texture_format,
+            blur_levels: create_blur_levels_image(images, UVec2::ZERO, BLUR_PLACEHOLDER_LAYERS),
+            blurring: false,
+            staged_blur_tiles: Vec::new(),
+            blur_all: false,
             lookup: Handle::default(),
             lookup_bytes,
             pages,
@@ -234,6 +262,10 @@ impl LandPageAtlas {
 
     pub fn page_atlas(&self) -> Handle<Image> {
         self.layers.gpu_handle.clone()
+    }
+
+    pub fn blur_levels(&self) -> Handle<Image> {
+        self.blur_levels.clone()
     }
 
     pub fn lookup(&self) -> Handle<Image> {
@@ -359,22 +391,30 @@ impl LandPageAtlas {
         evicted
     }
 
-    /// Grows the atlas into a new image when its pages asked to (`request_rows`), returning the image to bind.
-    pub fn take_growth(&mut self, images: &mut Assets<Image>) -> Option<Handle<Image>> {
-        let layers = self.layers.take_resize_request().filter(|&layers| layers > self.layers.active_layers)?;
-        let handle = create_atlas_image(images, UVec2::new(self.layers.page_width, self.layers.page_height), layers,
-            self.texture_format);
+    /// Grows the atlas into a new image when its pages asked to (`request_rows`), with new blurred copies: whether it
+    /// did, its images then to bind.
+    pub fn take_growth(&mut self, images: &mut Assets<Image>) -> bool {
+        let Some(layers) = self.layers.take_resize_request().filter(|&layers| layers > self.layers.active_layers) else {
+            return false;
+        };
+        let extent = UVec2::new(self.layers.page_width, self.layers.page_height);
+        let handle = create_atlas_image(images, extent, layers, self.texture_format);
+        if self.blurring {
+            self.blur_levels = create_blur_levels_image(images, extent, layers);
+            self.blur_all = true;
+        }
         console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
             "The land page atlas grows to {layers} of its {} page(s) ({:.1} MiB).", self.pages.len(),
             (layers as usize * self.layer_bytes()) as f64 / BYTES_PER_MIB));
-        self.layers.apply_resize(handle.clone(), layers);
-        Some(handle)
+        self.layers.apply_resize(handle, layers);
+        true
     }
 
     /// Hands this frame's page uploads and layer copies to the extraction, writes the lookup values the pages decoded
     /// since the last call read from their texels, and the lookup rows whose page fields or values changed.
     pub fn stage(&mut self) {
         self.layers.stage_for_extract();
+        self.stage_blur_tiles();
         // After the uploads: a page's values are sent before its upload, so every page staged has its values.
         let received: Vec<_> = self.texel_value_receiver.lock().unwrap().try_iter().collect();
         for (entry, record) in received.into_iter().flatten() {
@@ -393,6 +433,40 @@ impl LandPageAtlas {
                 bytes.extend(self.gpu_lookup_row(last));
             }
             self.staged_lookup_rows.push((first, bytes.into()));
+        }
+    }
+
+    /// Makes the blurred copies of every page from the next `stage` on while `blurring`, else drops them for the
+    /// placeholder: whether that changed the image to bind.
+    pub fn set_blurring(&mut self, images: &mut Assets<Image>, blurring: bool) -> bool {
+        if blurring == self.blurring {
+            return false;
+        }
+        self.blurring = blurring;
+        self.blur_all = blurring;
+        self.blur_levels = if blurring {
+            let extent = UVec2::new(self.layers.page_width, self.layers.page_height);
+            create_blur_levels_image(images, extent, self.layers.active_layers)
+        } else {
+            create_blur_levels_image(images, UVec2::ZERO, BLUR_PLACEHOLDER_LAYERS)
+        };
+        true
+    }
+
+    /// The slots whose blurred copies to make: those of the pages uploaded this frame, or of every page with a layer once
+    /// the atlas grew (one still being read is copied again as it is uploaded).
+    fn stage_blur_tiles(&mut self) {
+        let uploaded: Vec<u32> = self.layers.extract_staging.iter().map(|upload| upload.layer).collect();
+        let all = std::mem::take(&mut self.blur_all);
+        self.staged_blur_tiles.clear();
+        if !self.blurring {
+            return;
+        }
+        for page in &self.pages {
+            if let Some(layer) = page.layer.filter(|layer| all || uploaded.contains(layer)) {
+                self.staged_blur_tiles.extend(page.blur_slots.iter()
+                    .map(|&[x, y, width, height]| SourceRect { layer, x, y, width, height }));
+            }
         }
     }
 
@@ -437,6 +511,30 @@ fn create_atlas_image(images: &mut Assets<Image>, extent: UVec2, layers: u32, fo
     images.add(image)
 }
 
+/// The layers of the blurred copies' placeholder, made at the smallest size that holds every level.
+const BLUR_PLACEHOLDER_LAYERS: u32 = 1;
+
+/// The image of the blurred copies of an atlas of `extent` and `layers` layers (`uot_gpu_compute::tile_levels`),
+/// uninitialised.
+fn create_blur_levels_image(images: &mut Assets<Image>, extent: UVec2, layers: u32) -> Handle<Image> {
+    use bevy::render::render_resource::TextureUsages;
+
+    let side = |side: u32| (side / 2).max(1 << (TILE_LEVELS - 1));
+    let mut image = Image::new_uninit(
+        Extent3d { width: side(extent.x), height: side(extent.y), depth_or_array_layers: layers },
+        TextureDimension::D2,
+        TILE_LEVELS_FORMAT,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.mip_level_count = TILE_LEVELS;
+    image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING;
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    images.add(image)
+}
+
 /// The render world's share of the land page atlases (the one bound and the one a source switch loads), by lookup
 /// image: the layer copies of their growths and the page uploads, then the lookup rows to write.
 #[derive(Resource, Default)]
@@ -448,7 +546,14 @@ struct LandAtlasWork {
     lookup: Handle<Image>,
     layers: RenderArtPageWork,
     lookup_rows: Vec<(u32, Arc<[u8]>)>,
+    blur_levels: Handle<Image>,
+    /// The slots whose blurred copies to make once the layers' work is done.
+    blur_tiles: Vec<SourceRect>,
 }
+
+/// The pass that makes the blurred copies (`uot_gpu_compute::tile_levels`), compiled with the first page.
+#[derive(Resource, Default)]
+pub struct RenderLandBlurLevels(Option<TileLevels>);
 
 pub fn sys_extract_land_page_work(
     cache: Extract<Option<Res<super::cache::LandTextureCache>>>,
@@ -463,13 +568,20 @@ pub fn sys_extract_land_page_work(
         work.lookup = atlas.lookup();
         work.layers.extend_from(&atlas.layers);
         work.lookup_rows.extend(atlas.staged_lookup_rows.iter().cloned());
+        if work.blur_levels != atlas.blur_levels {
+            // A growth stages the copies of every page again, in the new image.
+            work.blur_levels = atlas.blur_levels();
+            work.blur_tiles.clear();
+        }
+        work.blur_tiles.extend(&atlas.staged_blur_tiles);
     }
 }
 
-/// Each atlas's layer copies and page uploads (`art::RenderArtPageWork`), and its lookup rows once its lookup is on the
-/// GPU.
+/// Each atlas's layer copies and page uploads (`art::RenderArtPageWork`), the blurred copies of the pages uploaded, and
+/// its lookup rows once its lookup is on the GPU.
 pub fn sys_render_land_page_work(
     mut work: ResMut<RenderLandPageWork>,
+    mut blur: ResMut<RenderLandBlurLevels>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
@@ -478,6 +590,16 @@ pub fn sys_render_land_page_work(
 
     for work in work.0.values_mut() {
         work.layers.run(Some(&work.atlas), &gpu_images, &render_device, &render_queue, None);
+        if !work.blur_tiles.is_empty() && work.layers.is_done()
+            && let (Some(atlas), Some(levels)) = (gpu_images.get(&work.atlas), gpu_images.get(&work.blur_levels)) {
+            let device = render_device.wgpu_device();
+            let pass = blur.0.get_or_insert_with(|| TileLevels::new(device));
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("land_blur_levels") });
+            // The uploads written above land before the commands submitted after them.
+            pass.record(device, &render_queue, &mut encoder, &atlas.texture_view, &levels.texture, &work.blur_tiles);
+            render_queue.submit([encoder.finish()]);
+            work.blur_tiles.clear();
+        }
         let Some(lookup) = gpu_images.get(&work.lookup) else { continue };
         let row_bytes = LAND_PAGE_LOOKUP_WIDTH * LOOKUP_RECORD_BYTES as u32;
         for (first, bytes) in work.lookup_rows.drain(..) {

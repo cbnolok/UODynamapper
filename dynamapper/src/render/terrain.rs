@@ -409,6 +409,7 @@ mod tests {
                 texarray_small: Handle::default(),
                 texarray_big: Handle::default(),
                 land_page_atlas: Handle::default(),
+                land_blur_levels: Handle::default(),
                 land_page_lookup: Handle::default(),
                 tile_meta_atlas: Handle::default(),
                 atlas_params: Default::default(),

@@ -10,7 +10,7 @@ pub(crate) mod page_atlas;
 mod liquid_sampling_tests;
 
 use crate::render::terrain::coverage;
-use crate::render::terrain::mesh_material::LandCustomMeshMaterial;
+use crate::render::terrain::mesh_material::{LandCustomMeshMaterial, LandMaterialKey};
 use crate::render::terrain::CHUNK_STORAGE_BLOCKS_DIM;
 use crate::app::system_sets::*;
 use crate::prelude::*;
@@ -1040,6 +1040,7 @@ impl Plugin for LandTextureCachePlugin {
         render_app.init_resource::<cache::RenderTextureArrayUploads>();
         // The land page atlases' layer copies, page uploads and lookup rows (page_atlas.rs).
         render_app.init_resource::<page_atlas::RenderLandPageWork>();
+        render_app.init_resource::<page_atlas::RenderLandBlurLevels>();
         render_app.add_systems(bevy::render::ExtractSchedule, page_atlas::sys_extract_land_page_work);
         render_app.add_systems(bevy::render::Render,
             page_atlas::sys_render_land_page_work.in_set(bevy::render::RenderSystems::Queue));
@@ -1377,6 +1378,7 @@ fn sys_advance_land_page_switch(
     let atlas = cache_r.incoming_land_pages.take().expect("a switch in progress");
     if let Some(mut mat) = materials.get_mut(&shared_mat.0) {
         mat.extension.land_page_atlas = atlas.page_atlas();
+        mat.extension.land_blur_levels = atlas.blur_levels();
         mat.extension.land_page_lookup = atlas.lookup();
     }
     cache_r.land_pages = Some(atlas);
@@ -1394,8 +1396,8 @@ fn sys_advance_land_page_switch(
     }
 }
 
-/// Grows the land page atlases that asked to (binding the grown image of the bound one), and hands their page uploads,
-/// layer copies and lookup rows to the extraction. Every frame, before the land chunks ask for pages: a page uploaded
+/// Grows the land page atlases that asked to (binding the grown image of the bound one), makes their blurred copies
+/// while the land drawn blurs, and hands their page uploads, layer copies and lookup rows to the extraction. Every frame, before the land chunks ask for pages: a page uploaded
 /// by the last frame's extraction is resident to them.
 fn sys_stage_land_pages(
     mut cache_r: ResMut<cache::LandTextureCache>,
@@ -1404,15 +1406,19 @@ fn sys_stage_land_pages(
     shared_mat: Option<Res<crate::render::terrain::draw_mesh::SharedLandMaterial>>,
 ) {
     let cache = &mut *cache_r;
+    let blurring = shared_mat.as_ref().and_then(|shared_mat| materials.get(&shared_mat.0))
+        .is_some_and(|mat| LandMaterialKey::from_effects(&mat.extension.effects_uniform).blurs());
     if let Some(atlas) = cache.land_pages.as_mut() {
-        if let Some(handle) = atlas.take_growth(&mut images)
+        if (atlas.set_blurring(&mut images, blurring) | atlas.take_growth(&mut images))
             && let Some(mut mat) = shared_mat.as_ref().and_then(|shared_mat| materials.get_mut(&shared_mat.0)) {
-            mat.extension.land_page_atlas = handle;
+            mat.extension.land_page_atlas = atlas.page_atlas();
+            mat.extension.land_blur_levels = atlas.blur_levels();
         }
         atlas.stage();
     }
     if let Some(atlas) = cache.incoming_land_pages.as_mut() {
-        let _ = atlas.take_growth(&mut images);
+        atlas.set_blurring(&mut images, blurring);
+        atlas.take_growth(&mut images);
         atlas.stage();
     }
 }
@@ -1513,6 +1519,7 @@ pub fn sys_setup_terrain_cache(
 
     let land_pages = create_land_page_atlas(&mut images, land_shader_source_from_cache(&land_texture_cache));
     let (land_page_atlas, land_page_lookup) = (land_pages.page_atlas(), land_pages.lookup());
+    let land_blur_levels = land_pages.blur_levels();
     land_texture_cache.land_pages = Some(land_pages);
 
     let classic_land_art_images = create_classic_land_art_images(
@@ -1616,6 +1623,7 @@ pub fn sys_setup_terrain_cache(
                 texarray_small: handle_small,
                 texarray_big: handle_big,
                 land_page_atlas,
+                land_blur_levels,
                 land_page_lookup,
                 tile_meta_atlas: atlas_image_handle,
                 atlas_params: params,
@@ -2147,16 +2155,11 @@ mod tests {
         assert!(!lookup_slot_has_extent([0, 0, 0, 64 << u16::BITS]));
     }
 
-    /// The land blur's per-tile kernel rotation is seeded by the world tile alone (STYLE_RULES §5, 84b61085), not by
-    /// the layer its texture lies on, which follows the package layout and the residency order.
+    /// The shader reads as many blurred copies as the pass makes.
     #[test]
-    fn the_land_blur_rotation_is_seeded_by_the_world_tile_alone() {
-        const SAMPLING_WESL: &str = include_str!("../../../assets/shaders/world/land/sampling.wesl");
-        const TILE_SEED: &str = "rand01_from_tile(i32(floor(world_xz.x)), i32(floor(world_xz.y)))";
-        assert!(SAMPLING_WESL.contains("fn rand01_from_tile(ix: i32, iz: i32) -> f32 {"), "a tile's seed is its cell");
-        let blur = crate::util_lib::wesl_source::wesl_fn_body(SAMPLING_WESL, "blurred_albedo");
-        assert_eq!(blur.matches("rand01_from_tile(").count(), 1);
-        assert!(blur.contains(&format!("let jitter = {TILE_SEED}")), "the rotation's seed is the world tile");
+    fn the_land_blur_reads_every_level() {
+        let levels = format!("const LAND_BLUR_LEVELS: u32 = {}u;", uot_gpu_compute::tile_levels::TILE_LEVELS);
+        assert!(include_str!("../../../assets/shaders/world/land/land_bindings.wesl").contains(&levels), "{levels}");
     }
 
     #[test]
@@ -2284,7 +2287,7 @@ fn fragment() -> @location(0) vec4<f32> {
     let gradients = LandGradients(vec2<f32>(0.01, 0.0), vec2<f32>(0.0, 0.01));
     let uv = vec2<f32>(0.0);
     var color = sample_tile_albedo(uv, tile, gradients) + sample_ec_material_albedo(uv, tile, gradients, 0.0);
-    color = apply_sharpening(color, uv, tile, 0.0, uv, gradients) + blurred_albedo(uv, tile, 0.0, uv, gradients);
+    color = blurred_albedo(apply_sharpening(color, uv, tile, 0.0, uv, gradients), uv, tile, 0.0, 1.0, uv, gradients);
     if (classic_land_art_is_present(0u)) {
         color += sample_classic_land_art(uv, 0u);
     }

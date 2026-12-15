@@ -25,9 +25,9 @@ UV calculation. Differentiating wrapped UVs would also treat a texture repetitio
 as a large footprint rather than a continuous surface.
 
 `pixel_art_uv_iq_grad` uses the supplied UV derivatives for its texel seam width.
-EC atlas samples use explicit texture gradients. Blur uses the same center
-footprint for its radius and all nine taps, instead of differentiating their
-rotated/jittered offsets. Sharpening uses that footprint too. The existing CC
+EC atlas samples use explicit texture gradients. Blur reads the level of its
+texture's blurred copies that the same center footprint gives its radius.
+Sharpening uses that footprint too. The existing CC
 filter remains in its previous path.
 
 This intentionally corrects filtered EC pixels around discontinuities; it does

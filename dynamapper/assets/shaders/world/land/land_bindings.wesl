@@ -113,6 +113,10 @@ const LAND_CHEAP_PATH: bool = constants::LAND_KEY_CHEAP_PATH != 0;
 @group(3) @binding(103) var tile_meta_atlas: texture_2d_array<u32>;
 @group(3) @binding(109) var land_page_atlas: texture_2d_array<f32>;
 @group(3) @binding(110) var land_page_lookup: texture_2d<u32>;
+// The blurred copies of the Enhanced and Kingdom Reborn pages' base textures (page_atlas.rs), sRGB-encoded as they are:
+// level k is mip k - 1, LAND_BLUR_LEVELS of them (uot-gpu-compute tile_levels.rs TILE_LEVELS).
+@group(3) @binding(120) var land_blur_levels: texture_2d_array<f32>;
+const LAND_BLUR_LEVELS: u32 = 4u;
 // Rows per role of land_page_lookup: a row per land id, then an area row per
 // land id (LAND_PAGE_LOOKUP_TILE_CAPACITY in render/assets/land.rs).
 const LAND_PAGE_LOOKUP_TILE_CAPACITY: u32 = 32768u;

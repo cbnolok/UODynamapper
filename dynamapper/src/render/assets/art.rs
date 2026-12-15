@@ -1256,6 +1256,11 @@ impl RenderArtPageWork {
         }
     }
 
+    /// Whether every layer copy and page upload handed over has been made.
+    pub(crate) fn is_done(&self) -> bool {
+        self.layer_copies.is_empty() && self.uploads.is_empty()
+    }
+
     /// The share of each atlas of `set`, by slot.
     fn extend_from_set(works: &mut [Self; ART_ATLAS_SLOTS], set: &ArtPageAtlasSet) {
         for (work, atlas) in works.iter_mut().zip(&set.atlases) {

@@ -143,8 +143,9 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   first.
 - The frame rate and CPU targets ([fps_and_cpu_targets.md](agent_notes/fps_and_cpu_targets.md), 2026-12-14): time them
   on AC with that note's changes in (orthographic, perspective, fullscreen, the CPU at the 60 fps cap). Open: the CPU
-  at the cap (5.6-7.0 ms a frame on battery against 4.2), KR-like in perspective and fullscreen if AC does not settle
-  them, and UOD-Painterly's GPU, which needs a visual trade-off the user chooses.
+  at the cap (5.6-7.0 ms a frame on battery against 4.2), KR-like's Britain in perspective and fullscreen (within 4 %
+  on AC), and UOD-Painterly's GPU, which needs a visual trade-off the user chooses. UOD-Painterly drawn with the Classic
+  land source has no blur since the pre-blurred copies, which only the Enhanced and Kingdom Reborn land has.
 - CPU, a zoom's material modifications: since the scene frame buffer (2026-12-10,
   [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#the-scenes-frame-values)), a zoom from 1 to 12 and back
   still modifies the land or the art materials in 6-15 of its 999 frames, all on the first way out. Traced
