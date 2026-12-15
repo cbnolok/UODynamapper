@@ -1124,10 +1124,15 @@ city): 0 pixels changed.
 2026-12-15, on dev 2c07ee12, a change to the picture the user accepted (they find the plain overlays fit the painterly
 style better). Where a fragment's land stacks layers, every pass after the lead (`shade_land`'s `overlay`: transition
 fringes, and roads or paths drawn over a base) skips the blur, the sharpening and the bump derived from the texture.
-Per overlay pass that is the blurred level's read for each active variation tap (one to three), the sharpening's four
-taps and the bump's four height taps for each variation tap, with their detail and mask reads. Only UOD-Painterly
-blurs, sharpens and bumps its land, so the quick tier changes its captures alone: up to 6.7 % of a capture's pixels
-moved by more than 4 levels, at most 54; overlays come out a little sharper and flatter (detail +5 % at zoom 1-4).
+No shipped preset sharpens the land (`sharpening_amount` 0) or turns its bump on (`enable_normal_maps` 0), so in
+practice an overlay pass skips the blur alone: the blurred level's read for each active variation tap (one to three)
+and its mix, 28 % of the blurred texture in UOD-Painterly's presets (`blur_strength`). Only UOD-Painterly blurs its
+land, so the quick tier changes its captures alone: up to 6.7 % of a capture's pixels moved by more than 4 levels, at
+most 54; overlays come out a little sharper (detail +5 % at zoom 1-4).
+
+With the lead plain too (every pass, a probe: the land with no blur, as `enable_blur` 0 draws it), the frame takes
+another 0.38 ms in Britain (9.38 -> 9.00), 0.63 at the mountains (8.34 -> 7.71) and 1.08 fullscreen (23.61 -> 22.53);
+the land comes out more vivid (detail up to +23 %, mean luminance within 1 level, contrast +1-5 %).
 
 Ceilings and the change, two launches each, alternating, `bin/grunge` (dev's code), Britain and the mountains in
 perspective at 1900 x 1000 and Britain fullscreen (2880 x 1692), frame ms:
