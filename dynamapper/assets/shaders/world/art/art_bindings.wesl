@@ -11,7 +11,8 @@ struct SpriteInstance {
     world_z: f32,
     world_y: f32,
     layer: u32,
-    depth_class: u32,
+    // Six small fields (static_batches.rs `SpriteInstanceBits`), read through the sprite_* functions below.
+    packed: u32,
     base_world_y: f32,
     uv_min: vec2<f32>,
     uv_max: vec2<f32>,
@@ -20,33 +21,71 @@ struct SpriteInstance {
     tile_x: f32,
     tile_y: f32,
     priority_z_units: f32,
-    sort_bias_ordinal: u32,
     // Tiledata flags: bit 0 = is_wet (animated water UV distortion).
     // Bit 1 = static/map surface blend; bits 2..9 = NW,N,NE,W,E,SW,S,SE neighbors.
     // Bit 10 = the KR client grunges the static (STATIC_FLAG_CLIENT_GRUNGE, client_grunge.wesl).
     // Bit 27 = the grunged static is architecture (STATIC_FLAG_CLIENT_GRUNGE_FADES, CLIENT_GRUNGE_PLANTS_KEEP_FULL).
     is_wet_flags: u32,
-    hue_id: u32,
-    hue_flags: u32,
-    // Flat-quad flag: 1 = lay flat in the XZ plane (CC surface-like water statics),
-    // 2 = axis-aligned EC surface, 3 = authored EC camera quad, 0 = billboard.
-    // Branched on in main.wesl vertex.
-    flat_quad: u32,
     texture_stretch: f32,
     material_item_id: u32,
-    // The KR client's static shadow (client_shadow.wesl): CLIENT_SHADOW_FLAG_* bits, and the caster's height in UO
-    // z units above the ground or surface below it.
-    client_shadow_flags: u32,
+    // The KR client's static shadow (client_shadow.wesl): the caster's height in UO z units above the ground or
+    // surface below it.
     client_shadow_height: f32,
+    // The record of the art's statistics in art_stats (art/art_stats.wesl), or ART_STATS_NONE.
+    art_stats: u32,
     // The KR client's base point on the ground, world x and z, for the client grunge (client_grunge.wesl).
     client_grunge_anchor: vec2<f32>,
     // The static local lights at the quad's corners (unit quad corner (x, z) at index x + 2 z), RGBA8 packed for
     // unpack4x8unorm; the vertex shader picks its corner's and the rasterizer interpolates them.
     local_light_corners: array<u32, 4>,
-    // The record of the art's statistics in art_stats (art/art_stats.wesl), or ART_STATS_NONE.
-    art_stats: u32,
-    _pad_art_stats: array<u32, 3>,
     color_rgba: vec4<f32>,
+}
+
+// SpriteInstance.packed: each field at its shift, in its width of bits, one after another from bit 0
+// (static_batches.rs SPRITE_PACKED_*; keep in sync).
+const SPRITE_PACKED_HUE_ID_SHIFT: u32 = 0u;
+const SPRITE_PACKED_HUE_ID_BITS: u32 = 16u;
+const SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT: u32 = 16u;
+const SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS: u32 = 4u;
+const SPRITE_PACKED_DEPTH_CLASS_SHIFT: u32 = 20u;
+const SPRITE_PACKED_DEPTH_CLASS_BITS: u32 = 3u;
+const SPRITE_PACKED_FLAT_QUAD_SHIFT: u32 = 23u;
+const SPRITE_PACKED_FLAT_QUAD_BITS: u32 = 2u;
+const SPRITE_PACKED_HUE_FLAGS_SHIFT: u32 = 25u;
+const SPRITE_PACKED_HUE_FLAGS_BITS: u32 = 2u;
+const SPRITE_PACKED_CLIENT_SHADOW_FLAGS_SHIFT: u32 = 27u;
+const SPRITE_PACKED_CLIENT_SHADOW_FLAGS_BITS: u32 = 2u;
+
+// The static's hue, 0 for none.
+fn sprite_hue_id(inst: SpriteInstance) -> u32 {
+    return extractBits(inst.packed, SPRITE_PACKED_HUE_ID_SHIFT, SPRITE_PACKED_HUE_ID_BITS);
+}
+
+// The draw order's tie level (art/depth.wesl): 1..8 for an upright sprite, 0 for a flat quad.
+fn sprite_sort_bias_ordinal(inst: SpriteInstance) -> u32 {
+    return extractBits(inst.packed, SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT, SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS);
+}
+
+// The static's DEPTH_CLASS_*.
+fn sprite_depth_class(inst: SpriteInstance) -> u32 {
+    return extractBits(inst.packed, SPRITE_PACKED_DEPTH_CLASS_SHIFT, SPRITE_PACKED_DEPTH_CLASS_BITS);
+}
+
+// Flat-quad flag: 1 = lay flat in the XZ plane (CC surface-like water statics),
+// 2 = axis-aligned EC surface, 3 = authored EC camera quad, 0 = billboard.
+// Branched on in main.wesl vertex.
+fn sprite_flat_quad(inst: SpriteInstance) -> u32 {
+    return extractBits(inst.packed, SPRITE_PACKED_FLAT_QUAD_SHIFT, SPRITE_PACKED_FLAT_QUAD_BITS);
+}
+
+// STATIC_HUE_FLAG_* bits (hue.wesl).
+fn sprite_hue_flags(inst: SpriteInstance) -> u32 {
+    return extractBits(inst.packed, SPRITE_PACKED_HUE_FLAGS_SHIFT, SPRITE_PACKED_HUE_FLAGS_BITS);
+}
+
+// The KR client's static shadow: CLIENT_SHADOW_FLAG_* bits (client_shadow.wesl).
+fn sprite_client_shadow_flags(inst: SpriteInstance) -> u32 {
+    return extractBits(inst.packed, SPRITE_PACKED_CLIENT_SHADOW_FLAGS_SHIFT, SPRITE_PACKED_CLIENT_SHADOW_FLAGS_BITS);
 }
 
 // A mobile frame's crossfade (`FrameCrossfade`, render/mobiles/in_between.rs), in the 0..1 coordinates of an atlas

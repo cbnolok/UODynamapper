@@ -11,8 +11,8 @@ use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bytemuck::{Pod, Zeroable};
-use crate::render::statics::static_batches::{cave_instance_flags, SpriteInstance, CLIENT_SHADOW_FLAG_CASTS,
-    STATIC_HUE_FLAG_EC_SPRITE};
+use crate::render::statics::static_batches::{cave_instance_flags, SpriteInstance, SpriteInstanceBits,
+    CLIENT_SHADOW_FLAG_CASTS, STATIC_HUE_FLAG_EC_SPRITE};
 use crate::render::assets::art::ART_STATS_NONE;
 use crate::render::lighting::static_lights::RenderStaticLightInstances;
 use crate::render::scene::SceneStateData;
@@ -488,7 +488,14 @@ fn mobile_instance(
         world_z,
         world_y: translation.y + STATIC_ART_Y_BIAS,
         layer: frames.layer,
-        depth_class: StaticDepthClass::Regular.encoded(),
+        packed: SpriteInstanceBits {
+            hue_id: 0,
+            sort_bias_ordinal: tie_level,
+            depth_class: StaticDepthClass::Regular.encoded(),
+            flat_quad: 0,
+            hue_flags: if source == AnimSource::Enhanced { STATIC_HUE_FLAG_EC_SPRITE } else { 0 },
+            client_shadow_flags: CLIENT_SHADOW_FLAG_CASTS,
+        }.pack(),
         base_world_y: translation.y,
         uv_min: frames.uv_min.to_array(),
         uv_max: frames.uv_max.to_array(),
@@ -497,20 +504,14 @@ fn mobile_instance(
         tile_x,
         tile_y,
         priority_z_units,
-        sort_bias_ordinal: tie_level,
         is_wet_flags: cave_flags,
-        hue_id: 0,
-        hue_flags: if source == AnimSource::Enhanced { STATIC_HUE_FLAG_EC_SPRITE } else { 0 },
-        flat_quad: 0,
         texture_stretch: 0.0,
         material_item_id: 0,
-        client_shadow_flags: CLIENT_SHADOW_FLAG_CASTS,
         client_shadow_height: 0.0,
+        art_stats: ART_STATS_NONE,
         client_grunge_anchor: [world_x, world_z],
         local_light_corners: local_lights.map_or([0; 4], |(lights, map_id)| static_art_billboard_local_light_corners(
             true, lights, map_id, world_x, world_z, translation.y, bounds, false)),
-        art_stats: ART_STATS_NONE,
-        _pad_art_stats: [0; 3],
         color_rgba: OPAQUE_COLOR,
     };
     MobileSpriteInstance { sprite, crossfade: frames.crossfade, ceiling, ground, frame_filter: filter }
@@ -556,11 +557,11 @@ mod tests {
 
     #[test]
     fn the_shader_reads_a_mobile_instance_as_wgsl_lays_it_out() {
-        // A SpriteInstance (160 bytes, aligned to its vec4), a FrameCrossfade (48), a MobileCeiling (16), a
+        // A SpriteInstance (128 bytes, aligned to its vec4), a FrameCrossfade (48), a MobileCeiling (16), a
         // MobileGroundHeader (32: ground.rs) and a MobileFrameFilter (48), on a 16-byte stride.
-        const WGSL_SPRITE_INSTANCE_SIZE: usize = 160;
+        const WGSL_SPRITE_INSTANCE_SIZE: usize = 128;
         const WGSL_MOBILE_CEILING_SIZE: usize = 16;
-        const WGSL_MOBILE_SPRITE_INSTANCE_SIZE: usize = 304;
+        const WGSL_MOBILE_SPRITE_INSTANCE_SIZE: usize = 272;
         assert_eq!(std::mem::size_of::<SpriteInstance>(), WGSL_SPRITE_INSTANCE_SIZE);
         assert_eq!(std::mem::size_of::<MobileCeiling>(), WGSL_MOBILE_CEILING_SIZE);
         assert_eq!(std::mem::size_of::<MobileSpriteInstance>(), WGSL_MOBILE_SPRITE_INSTANCE_SIZE);

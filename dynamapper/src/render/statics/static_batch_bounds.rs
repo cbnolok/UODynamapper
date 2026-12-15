@@ -242,22 +242,23 @@ impl StaticBatchBounds {
         let anchor = Vec3::new(instance.world_x, instance.world_y, instance.world_z);
         let local_min = Vec2::from(instance.local_min);
         let local_max = Vec2::from(instance.local_max);
-        let corners = QUAD_CORNERS.map(|corner| anchor + static_quad_corner_offset(instance.flat_quad, local_min,
-            local_max, corner));
+        let corners = QUAD_CORNERS.map(|corner| anchor + static_quad_corner_offset(instance.flat_quad(),
+            local_min, local_max, corner));
         for corner in corners {
             self.quads.add_point(frame.transform_point3(corner));
         }
         // An EC camera quad takes its screen quad in the orthographic isometric view, its horizontal cell in the
         // others: both.
-        if instance.flat_quad == FLAT_QUAD_EC_CAMERA {
+        if instance.flat_quad() == FLAT_QUAD_EC_CAMERA {
             self.quads.add_sphere(frame.transform_point3(anchor + EC_CAMERA_QUAD_ORIGIN_OFFSET),
                 ec_camera_quad_reach());
         }
         if projected_shadow_casts(instance) {
             self.add_projected_shadow(instance, &corners, frame);
         }
-        if instance.client_shadow_flags & CLIENT_SHADOW_FLAG_CASTS != 0 && instance.flat_quad == FLAT_QUAD_BILLBOARD {
-            let wall = instance.client_shadow_flags & CLIENT_SHADOW_FLAG_WALL != 0;
+        if instance.client_shadow_flags() & CLIENT_SHADOW_FLAG_CASTS != 0
+            && instance.flat_quad() == FLAT_QUAD_BILLBOARD {
+            let wall = instance.client_shadow_flags() & CLIENT_SHADOW_FLAG_WALL != 0;
             let centre = if wall { anchor + CLIENT_SHADOW_WALL_SHIFT } else { anchor };
             self.client_shadows.add_sphere(frame.transform_point3(centre), client_shadow_reach(local_min, local_max,
                 instance.client_shadow_height, wall));
@@ -268,7 +269,7 @@ impl StaticBatchBounds {
     /// each point at the base's height and leaning by its height above it, as far as a foliage caster's.
     fn add_projected_shadow(&mut self, instance: &SpriteInstance, corners: &[Vec3; 4], frame: &Affine3A) {
         let ground_y = instance.base_world_y + PROJECTED_SHADOW_GROUND_LIFT;
-        if instance.flat_quad == FLAT_QUAD_BILLBOARD && instance.is_wet_flags & STATIC_FLAG_LIGHT_WALL != 0 {
+        if instance.flat_quad() == FLAT_QUAD_BILLBOARD && instance.is_wet_flags & STATIC_FLAG_LIGHT_WALL != 0 {
             // `round` in the shader: the cells either way of a half.
             let cell = Vec2::from(instance.client_grunge_anchor) - WALL_SHADOW_CELL_FROM_ANCHOR;
             let tiledata_height = (instance.is_wet_flags >> STATIC_LIGHT_HEIGHT_SHIFT) & STATIC_LIGHT_HEIGHT_MASK;
@@ -302,10 +303,10 @@ fn quad_point(min: Vec2, max: Vec2, corner: Vec2) -> Vec2 {
 /// projected_shadow.wesl `projected_shadow_casts`: the regular statics and foliage standing up that the KR client
 /// casts a shadow for.
 fn projected_shadow_casts(instance: &SpriteInstance) -> bool {
-    (instance.depth_class == StaticDepthClass::Regular.encoded()
-        || instance.depth_class == StaticDepthClass::Foliage.encoded())
-        && instance.flat_quad < FLAT_QUAD_EC_SURFACE
-        && instance.client_shadow_flags & CLIENT_SHADOW_FLAG_CASTS != 0
+    (instance.depth_class() == StaticDepthClass::Regular.encoded()
+        || instance.depth_class() == StaticDepthClass::Foliage.encoded())
+        && instance.flat_quad() < FLAT_QUAD_EC_SURFACE
+        && instance.client_shadow_flags() & CLIENT_SHADOW_FLAG_CASTS != 0
 }
 
 /// How far an EC camera quad's corners lie from its origin, in any camera: its screen quad spans the camera's right
@@ -340,6 +341,7 @@ fn client_shadow_reach(local_min: Vec2, local_max: Vec2, height: f32, wall: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::static_batches::SpriteInstanceBits;
     use super::super::static_placement::{FLAT_QUAD_CC_FLAT, STATIC_BILLBOARD_RIGHT_XZ};
     use crate::render::view::camera::PlayerCamera;
     use crate::util_lib::wesl_source::{wesl_const, wesl_f32_const, wesl_fn_body};
@@ -471,9 +473,9 @@ mod tests {
         let anchor = Vec3::new(instance.world_x, instance.world_y, instance.world_z);
         let local_min = Vec2::from(instance.local_min);
         let local_max = Vec2::from(instance.local_max);
-        let camera_quad = instance.flat_quad == FLAT_QUAD_EC_CAMERA && view.camera_quads;
+        let camera_quad = instance.flat_quad() == FLAT_QUAD_EC_CAMERA && view.camera_quads;
         let vertex = |corner: Vec2| -> Vec3 {
-            let world = anchor + static_quad_corner_offset(instance.flat_quad, local_min, local_max, corner);
+            let world = anchor + static_quad_corner_offset(instance.flat_quad(), local_min, local_max, corner);
             match pass {
                 Pass::ProjectedShadow { sun, length } => projected_shadow_vertex(instance, world, corner, sun, length),
                 Pass::ClientShadow => anchor + client_shadow_offset(instance, view, corner),
@@ -487,8 +489,8 @@ mod tests {
         };
         let casts = match pass {
             Pass::ProjectedShadow { .. } => projected_shadow_casts(instance),
-            Pass::ClientShadow => instance.client_shadow_flags & CLIENT_SHADOW_FLAG_CASTS != 0
-                && instance.flat_quad == FLAT_QUAD_BILLBOARD,
+            Pass::ClientShadow => instance.client_shadow_flags() & CLIENT_SHADOW_FLAG_CASTS != 0
+                && instance.flat_quad() == FLAT_QUAD_BILLBOARD,
             Pass::Quads => true,
         };
         casts.then(|| QUAD_CORNERS.map(vertex))
@@ -506,7 +508,7 @@ mod tests {
             -sun.xz() / light_xz * length * ratio
         };
         let ground_y = instance.base_world_y + PROJECTED_SHADOW_GROUND_LIFT;
-        if instance.flat_quad == FLAT_QUAD_BILLBOARD && instance.is_wet_flags & STATIC_FLAG_LIGHT_WALL != 0 {
+        if instance.flat_quad() == FLAT_QUAD_BILLBOARD && instance.is_wet_flags & STATIC_FLAG_LIGHT_WALL != 0 {
             let cell = (Vec2::from(instance.client_grunge_anchor) - WALL_SHADOW_CELL_FROM_ANCHOR).round();
             let tiledata_height = (instance.is_wet_flags >> STATIC_LIGHT_HEIGHT_SHIFT) & STATIC_LIGHT_HEIGHT_MASK;
             let height = if tiledata_height > 0 {
@@ -519,7 +521,7 @@ mod tests {
                 quad_point(cell + reach.min(Vec2::ZERO), cell + WALL_SHADOW_CELL_SIZE + reach.max(Vec2::ZERO), corner);
             return Vec3::new(ground.x, ground_y, ground.y);
         }
-        let profile = if instance.depth_class == StaticDepthClass::Foliage.encoded() {
+        let profile = if instance.depth_class() == StaticDepthClass::Foliage.encoded() {
             PROJECTED_SHADOW_FOLIAGE_PROFILE
         } else {
             1.0
@@ -544,7 +546,7 @@ mod tests {
         let height = (high.y - low.y).abs() / VIEW_PIXEL_ASPECT;
         let h = instance.client_shadow_height;
         let drop = h * CLIENT_Z_UNIT;
-        let wall = instance.client_shadow_flags & CLIENT_SHADOW_FLAG_WALL != 0;
+        let wall = instance.client_shadow_flags() & CLIENT_SHADOW_FLAG_WALL != 0;
         let mut u0 = low.y.min(high.y) / VIEW_PIXEL_ASPECT + drop;
         if wall {
             u0 -= CLIENT_SHADOW_WALL_DROP;
@@ -608,15 +610,18 @@ mod tests {
                 world_x: anchor.x,
                 world_z: anchor.y,
                 world_y: base + cases.range((0.0, ANCHOR_RISE)),
-                depth_class: cases.pick(&classes),
+                packed: SpriteInstanceBits {
+                    depth_class: cases.pick(&classes),
+                    flat_quad: cases.pick(&[FLAT_QUAD_BILLBOARD, FLAT_QUAD_BILLBOARD, FLAT_QUAD_CC_FLAT,
+                        FLAT_QUAD_EC_SURFACE, FLAT_QUAD_EC_CAMERA]),
+                    client_shadow_flags: cases.pick(&[0, CLIENT_SHADOW_FLAG_CASTS,
+                        CLIENT_SHADOW_FLAG_CASTS | CLIENT_SHADOW_FLAG_WALL]),
+                    ..default()
+                }.pack(),
                 base_world_y: base,
                 local_min,
                 local_max,
                 is_wet_flags: if wall { STATIC_FLAG_LIGHT_WALL | tiledata_height << STATIC_LIGHT_HEIGHT_SHIFT } else { 0 },
-                flat_quad: cases.pick(&[FLAT_QUAD_BILLBOARD, FLAT_QUAD_BILLBOARD, FLAT_QUAD_CC_FLAT,
-                    FLAT_QUAD_EC_SURFACE, FLAT_QUAD_EC_CAMERA]),
-                client_shadow_flags: cases.pick(&[0, CLIENT_SHADOW_FLAG_CASTS,
-                    CLIENT_SHADOW_FLAG_CASTS | CLIENT_SHADOW_FLAG_WALL]),
                 client_shadow_height: cases.pick(&[0.0, client_shadow_height]),
                 client_grunge_anchor: anchor.to_array(),
                 ..bytemuck::Zeroable::zeroed()
@@ -679,9 +684,11 @@ mod tests {
     /// A batch of no caster has no shadow box, and so no shadow entity; nor has the overview's radar dots.
     #[test]
     fn a_batch_without_casters_has_no_shadow_box() {
-        let dot = SpriteInstance { local_max: [1.0, 1.0], flat_quad: FLAT_QUAD_BILLBOARD,
-            depth_class: StaticDepthClass::Regular.encoded(), ..bytemuck::Zeroable::zeroed() };
-        let bounds = StaticBatchBounds::of_sprites(&[dot, SpriteInstance { flat_quad: FLAT_QUAD_EC_SURFACE, ..dot }]);
+        let bits = SpriteInstanceBits { flat_quad: FLAT_QUAD_BILLBOARD,
+            depth_class: StaticDepthClass::Regular.encoded(), ..default() };
+        let dot = SpriteInstance { local_max: [1.0, 1.0], packed: bits.pack(), ..bytemuck::Zeroable::zeroed() };
+        let surface = SpriteInstanceBits { flat_quad: FLAT_QUAD_EC_SURFACE, ..bits };
+        let bounds = StaticBatchBounds::of_sprites(&[dot, SpriteInstance { packed: surface.pack(), ..dot }]);
         assert!(!bounds.quads.is_empty());
         assert!(bounds.projected_shadows(SHADOW_LENGTHS[1]).aabb().is_none());
         assert!(bounds.client_shadows.aabb().is_none());

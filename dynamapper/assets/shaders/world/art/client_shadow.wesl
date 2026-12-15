@@ -28,10 +28,11 @@
 // ============================================================================
 
 import bevy_pbr::render::mesh_view_bindings::view;
-import package::shaders::world::art::art_bindings::{SpriteInstance, BILLBOARD_RIGHT_XZ};
+import package::shaders::world::art::art_bindings::{SpriteInstance, BILLBOARD_RIGHT_XZ, sprite_flat_quad,
+    sprite_client_shadow_flags};
 import package::shaders::world::art::client_camera::CLIENT_Z_UNIT;
 
-// SpriteInstance.client_shadow_flags; keep in sync with statics_collect.rs.
+// sprite_client_shadow_flags; keep in sync with static_batches.rs.
 const CLIENT_SHADOW_FLAG_CASTS: u32 = 1u;
 const CLIENT_SHADOW_FLAG_WALL: u32 = 2u;
 // The lean θ, 0x00b87170 (= π / 16, 11.25 degrees).
@@ -55,7 +56,8 @@ const CLIENT_SHADOW_TIE_LEVEL_OFFSET: f32 = 1.0;
 const CLIENT_SHADOW_BILLBOARD: u32 = 0u;
 
 fn client_shadow_casts(inst: SpriteInstance) -> bool {
-    return (inst.client_shadow_flags & CLIENT_SHADOW_FLAG_CASTS) != 0u && inst.flat_quad == CLIENT_SHADOW_BILLBOARD;
+    return (sprite_client_shadow_flags(inst) & CLIENT_SHADOW_FLAG_CASTS) != 0u
+        && sprite_flat_quad(inst) == CLIENT_SHADOW_BILLBOARD;
 }
 
 fn client_shadow_rotate(p: vec2<f32>) -> vec2<f32> {
@@ -86,7 +88,7 @@ fn client_shadow_world_offset(inst: SpriteInstance, corner: vec2<f32>) -> vec3<f
     let height = abs(high.y - low.y) / pixel_aspect;
     let h = inst.client_shadow_height;
     let drop = h * CLIENT_Z_UNIT;
-    let wall = (inst.client_shadow_flags & CLIENT_SHADOW_FLAG_WALL) != 0u;
+    let wall = (sprite_client_shadow_flags(inst) & CLIENT_SHADOW_FLAG_WALL) != 0u;
     var u0 = min(low.y, high.y) / pixel_aspect + drop;
     if (wall) {
         u0 = u0 - CLIENT_SHADOW_WALL_DROP;
@@ -111,7 +113,7 @@ fn client_shadow_world_offset(inst: SpriteInstance, corner: vec2<f32>) -> vec3<f
 // The shadow's priority point relative to its caster's, in world units. The wall shift moves the client's quad along
 // the view as well as on screen, so a wall's shadow sorts as if cast from the cell one tile west and one tile north.
 fn client_shadow_logical_offset(inst: SpriteInstance) -> vec3<f32> {
-    if ((inst.client_shadow_flags & CLIENT_SHADOW_FLAG_WALL) != 0u) {
+    if ((sprite_client_shadow_flags(inst) & CLIENT_SHADOW_FLAG_WALL) != 0u) {
         return CLIENT_SHADOW_WALL_SHIFT;
     }
     return vec3<f32>(0.0);

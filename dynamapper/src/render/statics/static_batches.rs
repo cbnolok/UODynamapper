@@ -91,7 +91,9 @@ pub struct SpriteInstance {
     pub world_z: f32,        // tile_y + y_offset
     pub world_y: f32,        // z * height_scale (isometric altitude)
     pub layer: u32,          // atlas page layer
-    pub depth_class: u32,    // encoded StaticDepthClass for future logical-depth policy
+    /// The six small fields of `SpriteInstanceBits` (`SpriteInstanceBits::pack`), read through the accessors below and
+    /// art/art_bindings.wesl's `sprite_*` functions. Takes the former `depth_class` slot.
+    pub packed: u32,
     pub base_world_y: f32,   // raw tile-base height for logical depth
     pub uv_min: [f32; 2],    // normalized UV
     pub uv_max: [f32; 2],    // normalized UV
@@ -102,8 +104,6 @@ pub struct SpriteInstance {
     pub tile_y: f32,
     /// ClassicUO's priority z (`resolve_priority_z_units`).
     pub priority_z_units: f32,
-    /// The draw order's tie level (`assign_sprite_tie_levels`): 1..8 for an upright sprite, 0 for a flat quad.
-    pub sort_bias_ordinal: u32,
     /// Tiledata flags packed for the GPU.
     /// Bit 0: is_wet (`static_tile_renders_wet` → animated water UV distortion in sprite shader).
     /// Bit 1: ground surface blend; bits 2..9: NW,N,NE,W,E,SW,S,SE same-material neighbors.
@@ -115,30 +115,122 @@ pub struct SpriteInstance {
     /// client's view even with the plants' full grunge (CLIENT_GRUNGE_PLANTS_KEEP_FULL, art/client_grunge.wesl).
     /// Bit 28: `STATIC_FLAG_COVERED`, a drawn floor or roof covers the static (art/shading.wesl).
     pub is_wet_flags: u32,
-    pub hue_id: u32,
-    pub hue_flags: u32,
-    /// Flat-quad flag: 1 = lay this instance flat in the XZ plane (CC surface-like
-    /// water statics), 2 = axis-aligned EC surface, 3 = authored EC camera quad,
-    /// 0 = upright billboard.
-    /// See main.wesl.
-    pub flat_quad: u32,
     pub texture_stretch: f32,
     pub material_item_id: u32,
-    /// The KR client's static shadow: `CLIENT_SHADOW_FLAG_*` bits (art/client_shadow.wesl).
-    pub client_shadow_flags: u32,
     /// The caster's height in UO z units above the client's ground below it; 0 takes the shadow's h = 0 branch.
     pub client_shadow_height: f32,
+    /// The record of the art's statistics (`art::ResolvedArtSprite::stats`, art/art_stats.wesl), or
+    /// `art::ART_STATS_NONE`: a radar dot's size and colour, the far-zoom art's colour (its levels).
+    pub art_stats: u32,
     /// The KR client's base point of the static on the ground, (tile x + 0.5, tile y + 1.5) in world x and z: the
     /// client grunge maps from it (art/client_grunge.wesl). Takes the former `_pad_client_shadow` slot.
     pub client_grunge_anchor: [f32; 2],
     /// The static local lights at the quad's four corners, in `ART_QUAD_CORNERS` order, each RGBA8 packed
     /// (`static_local_light_corners`); the shaders interpolate them across the quad.
     pub local_light_corners: [u32; 4],
-    /// The record of the art's statistics (`art::ResolvedArtSprite::stats`, art/art_stats.wesl), or
-    /// `art::ART_STATS_NONE`: a radar dot's size and colour, the far-zoom art's colour (its levels).
-    pub art_stats: u32,
-    pub _pad_art_stats: [u32; 3],
     pub color_rgba: [f32; 4], // for dot mode
+}
+
+// `SpriteInstance::packed`: each field of `SpriteInstanceBits` at its shift, in its width of bits, one after another
+// from bit 0 (bits 29..31 free). Kept in sync with art/art_bindings.wesl.
+const SPRITE_PACKED_HUE_ID_SHIFT: u32 = 0;
+const SPRITE_PACKED_HUE_ID_BITS: u32 = u16::BITS;
+const SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT: u32 = SPRITE_PACKED_HUE_ID_SHIFT + SPRITE_PACKED_HUE_ID_BITS;
+const SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS: u32 = 4;
+const SPRITE_PACKED_DEPTH_CLASS_SHIFT: u32 = SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT + SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS;
+const SPRITE_PACKED_DEPTH_CLASS_BITS: u32 = 3;
+const SPRITE_PACKED_FLAT_QUAD_SHIFT: u32 = SPRITE_PACKED_DEPTH_CLASS_SHIFT + SPRITE_PACKED_DEPTH_CLASS_BITS;
+const SPRITE_PACKED_FLAT_QUAD_BITS: u32 = 2;
+const SPRITE_PACKED_HUE_FLAGS_SHIFT: u32 = SPRITE_PACKED_FLAT_QUAD_SHIFT + SPRITE_PACKED_FLAT_QUAD_BITS;
+const SPRITE_PACKED_HUE_FLAGS_BITS: u32 = 2;
+const SPRITE_PACKED_CLIENT_SHADOW_FLAGS_SHIFT: u32 = SPRITE_PACKED_HUE_FLAGS_SHIFT + SPRITE_PACKED_HUE_FLAGS_BITS;
+const SPRITE_PACKED_CLIENT_SHADOW_FLAGS_BITS: u32 = 2;
+
+/// The field of `bits` bits at `shift` of a packed word.
+const fn packed_field(packed: u32, shift: u32, bits: u32) -> u32 {
+    (packed >> shift) & ((1 << bits) - 1)
+}
+
+/// `value` laid at `shift` in a packed word, in `bits` bits; `name` says which field outgrew them.
+fn pack_field(value: u32, shift: u32, bits: u32, name: &str) -> u32 {
+    debug_assert!(value < 1 << bits, "SpriteInstance {name} {value} does not fit {bits} bits");
+    (value & ((1 << bits) - 1)) << shift
+}
+
+/// The small fields of a `SpriteInstance`, which `pack` lays into its `packed` word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SpriteInstanceBits {
+    /// The static's hue, 0 for none (`static_hue_payload`, a u16 hue id).
+    pub hue_id: u32,
+    /// The draw order's tie level (`assign_sprite_tie_levels`): 1..8 for an upright sprite, 0 for a flat quad.
+    pub sort_bias_ordinal: u32,
+    /// The encoded `StaticDepthClass` (`StaticDepthClass::encoded`).
+    pub depth_class: u32,
+    /// `FLAT_QUAD_*`: 1 = lay this instance flat in the XZ plane (CC surface-like water statics), 2 = axis-aligned EC
+    /// surface, 3 = authored EC camera quad, 0 = upright billboard. See main.wesl.
+    pub flat_quad: u32,
+    /// `STATIC_HUE_FLAG_*` bits (art/hue.wesl).
+    pub hue_flags: u32,
+    /// The KR client's static shadow: `CLIENT_SHADOW_FLAG_*` bits (art/client_shadow.wesl).
+    pub client_shadow_flags: u32,
+}
+
+impl SpriteInstanceBits {
+    /// The `SpriteInstance::packed` word of these fields; each must fit its width.
+    pub(crate) fn pack(self) -> u32 {
+        pack_field(self.hue_id, SPRITE_PACKED_HUE_ID_SHIFT, SPRITE_PACKED_HUE_ID_BITS, "hue_id")
+            | pack_field(self.sort_bias_ordinal, SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT,
+                SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS, "sort_bias_ordinal")
+            | pack_field(self.depth_class, SPRITE_PACKED_DEPTH_CLASS_SHIFT, SPRITE_PACKED_DEPTH_CLASS_BITS,
+                "depth_class")
+            | pack_field(self.flat_quad, SPRITE_PACKED_FLAT_QUAD_SHIFT, SPRITE_PACKED_FLAT_QUAD_BITS, "flat_quad")
+            | pack_field(self.hue_flags, SPRITE_PACKED_HUE_FLAGS_SHIFT, SPRITE_PACKED_HUE_FLAGS_BITS, "hue_flags")
+            | pack_field(self.client_shadow_flags, SPRITE_PACKED_CLIENT_SHADOW_FLAGS_SHIFT,
+                SPRITE_PACKED_CLIENT_SHADOW_FLAGS_BITS, "client_shadow_flags")
+    }
+}
+
+// The CPU reads the depth class, the flat quad and the shadow flags back; the other fields only the shaders and the
+// tests.
+impl SpriteInstance {
+    /// The fields of `packed`.
+    #[cfg(test)]
+    pub(crate) fn bits(&self) -> SpriteInstanceBits {
+        SpriteInstanceBits {
+            hue_id: self.hue_id(),
+            sort_bias_ordinal: self.sort_bias_ordinal(),
+            depth_class: self.depth_class(),
+            flat_quad: self.flat_quad(),
+            hue_flags: self.hue_flags(),
+            client_shadow_flags: self.client_shadow_flags(),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn hue_id(&self) -> u32 {
+        packed_field(self.packed, SPRITE_PACKED_HUE_ID_SHIFT, SPRITE_PACKED_HUE_ID_BITS)
+    }
+    #[cfg(test)]
+    pub(crate) fn sort_bias_ordinal(&self) -> u32 {
+        packed_field(self.packed, SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT, SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS)
+    }
+    pub(crate) fn depth_class(&self) -> u32 {
+        packed_field(self.packed, SPRITE_PACKED_DEPTH_CLASS_SHIFT, SPRITE_PACKED_DEPTH_CLASS_BITS)
+    }
+    pub(crate) fn flat_quad(&self) -> u32 {
+        packed_field(self.packed, SPRITE_PACKED_FLAT_QUAD_SHIFT, SPRITE_PACKED_FLAT_QUAD_BITS)
+    }
+    #[cfg(test)]
+    pub(crate) fn hue_flags(&self) -> u32 {
+        packed_field(self.packed, SPRITE_PACKED_HUE_FLAGS_SHIFT, SPRITE_PACKED_HUE_FLAGS_BITS)
+    }
+    pub(crate) fn client_shadow_flags(&self) -> u32 {
+        packed_field(self.packed, SPRITE_PACKED_CLIENT_SHADOW_FLAGS_SHIFT, SPRITE_PACKED_CLIENT_SHADOW_FLAGS_BITS)
+    }
+    pub(crate) fn set_sort_bias_ordinal(&mut self, sort_bias_ordinal: u32) {
+        let field = ((1 << SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS) - 1) << SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT;
+        self.packed = (self.packed & !field) | pack_field(sort_bias_ordinal, SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT,
+            SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS, "sort_bias_ordinal");
+    }
 }
 
 #[repr(C)]
@@ -242,4 +334,59 @@ pub struct RenderStaticChunkBatches {
     /// The `sprite` and `ground` batches' bands, which the draw entities take.
     pub sprite_bands: Vec<StaticBatchBand>,
     pub ground_bands: Vec<StaticBatchBand>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util_lib::wesl_source::wesl_const;
+
+    const ART_BINDINGS_WESL: &str = include_str!("../../../assets/shaders/world/art/art_bindings.wesl");
+
+    /// The shaders read `SpriteInstance::packed` where `SpriteInstanceBits::pack` lays its fields, and each field
+    /// keeps its widest value apart from the others.
+    #[test]
+    fn the_shaders_read_the_packed_fields_where_they_are_packed() {
+        for (name, value) in [
+            ("SPRITE_PACKED_HUE_ID_SHIFT", SPRITE_PACKED_HUE_ID_SHIFT),
+            ("SPRITE_PACKED_HUE_ID_BITS", SPRITE_PACKED_HUE_ID_BITS),
+            ("SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT", SPRITE_PACKED_SORT_BIAS_ORDINAL_SHIFT),
+            ("SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS", SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS),
+            ("SPRITE_PACKED_DEPTH_CLASS_SHIFT", SPRITE_PACKED_DEPTH_CLASS_SHIFT),
+            ("SPRITE_PACKED_DEPTH_CLASS_BITS", SPRITE_PACKED_DEPTH_CLASS_BITS),
+            ("SPRITE_PACKED_FLAT_QUAD_SHIFT", SPRITE_PACKED_FLAT_QUAD_SHIFT),
+            ("SPRITE_PACKED_FLAT_QUAD_BITS", SPRITE_PACKED_FLAT_QUAD_BITS),
+            ("SPRITE_PACKED_HUE_FLAGS_SHIFT", SPRITE_PACKED_HUE_FLAGS_SHIFT),
+            ("SPRITE_PACKED_HUE_FLAGS_BITS", SPRITE_PACKED_HUE_FLAGS_BITS),
+            ("SPRITE_PACKED_CLIENT_SHADOW_FLAGS_SHIFT", SPRITE_PACKED_CLIENT_SHADOW_FLAGS_SHIFT),
+            ("SPRITE_PACKED_CLIENT_SHADOW_FLAGS_BITS", SPRITE_PACKED_CLIENT_SHADOW_FLAGS_BITS),
+        ] {
+            assert_eq!(wesl_const(ART_BINDINGS_WESL, name), format!("{value}u"), "{name}");
+        }
+        assert!(SPRITE_PACKED_CLIENT_SHADOW_FLAGS_SHIFT + SPRITE_PACKED_CLIENT_SHADOW_FLAGS_BITS <= u32::BITS);
+        let widest = SpriteInstanceBits {
+            hue_id: u32::from(u16::MAX),
+            sort_bias_ordinal: (1 << SPRITE_PACKED_SORT_BIAS_ORDINAL_BITS) - 1,
+            depth_class: (1 << SPRITE_PACKED_DEPTH_CLASS_BITS) - 1,
+            flat_quad: (1 << SPRITE_PACKED_FLAT_QUAD_BITS) - 1,
+            hue_flags: STATIC_HUE_FLAG_APPLY | STATIC_HUE_FLAG_EC_SPRITE,
+            client_shadow_flags: CLIENT_SHADOW_FLAG_CASTS | CLIENT_SHADOW_FLAG_WALL,
+        };
+        let instance = SpriteInstance { packed: widest.pack(), ..SpriteInstance::zeroed() };
+        assert_eq!(instance.bits(), widest);
+        for alone in [
+            SpriteInstanceBits { hue_id: widest.hue_id, ..default() },
+            SpriteInstanceBits { sort_bias_ordinal: widest.sort_bias_ordinal, ..default() },
+            SpriteInstanceBits { depth_class: widest.depth_class, ..default() },
+            SpriteInstanceBits { flat_quad: widest.flat_quad, ..default() },
+            SpriteInstanceBits { hue_flags: widest.hue_flags, ..default() },
+            SpriteInstanceBits { client_shadow_flags: widest.client_shadow_flags, ..default() },
+        ] {
+            let instance = SpriteInstance { packed: alone.pack(), ..SpriteInstance::zeroed() };
+            assert_eq!(instance.bits(), alone);
+        }
+        let mut tied = instance;
+        tied.set_sort_bias_ordinal(1);
+        assert_eq!(tied.bits(), SpriteInstanceBits { sort_bias_ordinal: 1, ..widest });
+    }
 }

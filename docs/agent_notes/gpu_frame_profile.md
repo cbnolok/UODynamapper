@@ -450,11 +450,14 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
        within and 0 changed. Not timed.
      - What is left is option 3 of hidden_pixel_work.md, the art's and shadows' depth from the vertex and an early
        depth test, parked on its exact ties: `trearly` and `noshadow` bound it at 4.3 ms of this pass at zoom 12.
-5. **Smaller instances.**
-   - A `SpriteInstance` is 144 B, read once per quad per pass from memory: 236 MB a pass at zoom 50.
-   - Packing its small integer fields would be lossless: `layer`, `depth_class`, `flat_quad`, `hue_flags` and the
-     shadow flags hold a few bits each.
-   - Perhaps 1 ms a pass at zoom 50. Medium code (the Rust struct and three shaders), not measured.
+5. **Smaller instances.** Done 2026-12-15.
+   - A `SpriteInstance` was 160 B (144 before `art_stats`), read once per quad per pass.
+   - Its six small integer fields (`hue_id`, the tie level, `depth_class`, `flat_quad`, `hue_flags`, the KR shadow
+     flags) now share one word (`SpriteInstanceBits`, art_bindings.wesl `sprite_*`), and the struct is 128 B.
+   - Zoom 50 over Trammel, frame ms, two interleaved launches: Classic 8.0 -> 7.6, KR-like 16.05 -> 15.7, Enhanced
+     16.0 -> 15.85, UOD-Painterly 17.0 -> 16.8 (the transparent pass 0.1-0.2 ms less in each). Britain at zoom 1 is
+     unchanged in every style (Classic re-timed in three rounds of opposite order). Lossless: the quick tier gives
+     120 identical, 32 within, 0 changed. `status.art.digest` hashes the instances' bytes, so its values changed.
 6. **Glow entities batched** (CPU; `lightsoff` bounds it).
    - The 40 000-50 000 client light sprites at zoom 50 are one entity each.
    - [bevy_pbr_overhead.md](bevy_pbr_overhead.md) puts their cost at about 3.8 ms of CPU a frame in Enhanced by day,

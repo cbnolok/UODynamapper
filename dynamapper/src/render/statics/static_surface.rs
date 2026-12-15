@@ -134,7 +134,7 @@ pub(super) fn apply_boundary_coverage(
     let mut candidates = Vec::new();
     let mut read: Option<AtlasCells> = None;
     for (index, instance) in instances.iter().enumerate() {
-        if instance.flat_quad < 2 { continue; }
+        if instance.flat_quad() < 2 { continue; }
         let Some(key) = key_for(instance.material_item_id) else { continue; };
         let (x, y) = (instance.world_x as u32, instance.world_z as u32);
         // With the land's terrain read, the land of the cells around the patch decides its sides too.

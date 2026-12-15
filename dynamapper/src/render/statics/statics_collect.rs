@@ -48,7 +48,7 @@ use super::static_batches::{
     CLIENT_SHADOW_FLAG_CASTS, CLIENT_SHADOW_FLAG_WALL, GroundTileInstance, RenderStaticChunkBatches,
     RenderStaticInstances, RenderStaticLandInstances, STATIC_FLAG_CAP_MEETS_FLOOR, STATIC_FLAG_COVERED,
     STATIC_FLAG_FLAT_ART, STATIC_HUE_FLAG_EC_SPRITE, SpriteInstance, StaticBatchBand, StaticChunkBatch, StaticChunkBatchKey, StaticPickTile,
-    StaticRenderTile, cave_instance_flags, static_hue_payload, static_sprite_opacity,
+    SpriteInstanceBits, StaticRenderTile, cave_instance_flags, static_hue_payload, static_sprite_opacity,
 };
 use super::static_chunk_cache::{
     CachedStaticChunk, CachedStaticChunkStats, StaticAssembly, StaticCut, StaticAtlasRetrySignature, StaticChunkCacheConfig,
@@ -1292,7 +1292,7 @@ fn emit_dot_static_tile(
         world_z: info.world_z,
         world_y,
         layer: NO_ART_PAGE_SLOT,
-        depth_class: encoded_depth_class,
+        packed: SpriteInstanceBits { depth_class: encoded_depth_class, flat_quad, ..default() }.pack(),
         base_world_y: info.base_world_y,
         uv_min: [0.0, 0.0],
         uv_max: [0.0, 0.0],
@@ -1301,19 +1301,13 @@ fn emit_dot_static_tile(
         tile_x,
         tile_y,
         priority_z_units,
-        sort_bias_ordinal: 0,
         is_wet_flags: info.is_wet_flags,
-        hue_id: 0,
-        hue_flags: 0,
-        flat_quad,
         texture_stretch: 0.0,
         material_item_id: 0,
-        client_shadow_flags: 0,
         client_shadow_height: 0.0,
+        art_stats: ART_STATS_NONE,
         client_grunge_anchor: [0.0; 2],
         local_light_corners,
-        art_stats: ART_STATS_NONE,
-        _pad_art_stats: [0; 3],
         color_rgba,
     });
 }
@@ -1339,7 +1333,7 @@ fn emit_art_radar_dot(
         world_z: anchored_world_z,
         world_y,
         layer,
-        depth_class: encoded_depth_class,
+        packed: SpriteInstanceBits { depth_class: encoded_depth_class, ..default() }.pack(),
         base_world_y: info.base_world_y,
         local_min: [bounds.local_min_x, bounds.local_min_y],
         local_max: [bounds.local_max_x, bounds.local_max_y],
@@ -1673,7 +1667,15 @@ fn emit_billboard_static_instance(
         world_z: anchored_world_z,
         world_y,
         layer,
-        depth_class: encoded_depth_class,
+        packed: SpriteInstanceBits {
+            hue_id,
+            sort_bias_ordinal: 0,
+            depth_class: encoded_depth_class,
+            flat_quad,
+            hue_flags: hue_flags
+                | if billboard_source == ClientTextureSource::Ec { STATIC_HUE_FLAG_EC_SPRITE } else { 0 },
+            client_shadow_flags: info.client_shadow_flags,
+        }.pack(),
         base_world_y: info.base_world_y,
         uv_min: [resolved.uv_min.x, resolved.uv_min.y],
         uv_max: [resolved.uv_max.x, resolved.uv_max.y],
@@ -1682,19 +1684,13 @@ fn emit_billboard_static_instance(
         tile_x,
         tile_y,
         priority_z_units,
-        sort_bias_ordinal: 0,
         is_wet_flags: info.is_wet_flags | info.client_grunge_flags | if flat_art { STATIC_FLAG_FLAT_ART } else { 0 },
-        hue_id,
-        hue_flags: hue_flags | if billboard_source == ClientTextureSource::Ec { STATIC_HUE_FLAG_EC_SPRITE } else { 0 },
-        flat_quad,
         texture_stretch,
         material_item_id,
-        client_shadow_flags: info.client_shadow_flags,
         client_shadow_height: info.client_shadow_height,
+        art_stats: resolved.stats,
         client_grunge_anchor: client_grunge_anchor(info.tile),
         local_light_corners,
-        art_stats: resolved.stats,
-        _pad_art_stats: [0; 3],
         color_rgba: [1.0, 1.0, 1.0, static_sprite_opacity(info.tilemeta, resolved.legacy_art && !ec_surface)],
     });
 }
@@ -1762,7 +1758,14 @@ fn emit_cc_surface_like_flat_static_instance(
         world_z: centered_world_z,
         world_y,
         layer,
-        depth_class: encoded_depth_class,
+        packed: SpriteInstanceBits {
+            hue_id,
+            sort_bias_ordinal: 0,
+            depth_class: encoded_depth_class,
+            flat_quad: FLAT_QUAD_CC_FLAT,
+            hue_flags,
+            client_shadow_flags: info.client_shadow_flags,
+        }.pack(),
         base_world_y: info.base_world_y,
         uv_min: [resolved.uv_min.x, resolved.uv_min.y],
         uv_max: [resolved.uv_max.x, resolved.uv_max.y],
@@ -1771,19 +1774,13 @@ fn emit_cc_surface_like_flat_static_instance(
         tile_x,
         tile_y,
         priority_z_units,
-        sort_bias_ordinal: 0,
         is_wet_flags: info.is_wet_flags | info.client_grunge_flags | water_fill,
-        hue_id,
-        hue_flags,
-        flat_quad: FLAT_QUAD_CC_FLAT,
         texture_stretch: 0.0,
         material_item_id: 0,
-        client_shadow_flags: info.client_shadow_flags,
         client_shadow_height: info.client_shadow_height,
+        art_stats: resolved.stats,
         client_grunge_anchor: client_grunge_anchor(info.tile),
         local_light_corners,
-        art_stats: resolved.stats,
-        _pad_art_stats: [0; 3],
         color_rgba: [1.0, 1.0, 1.0, static_sprite_opacity(info.tilemeta, resolved.legacy_art)],
     });
 }
@@ -3472,7 +3469,7 @@ mod tests {
             tie_level_test_sprite(10.0, 20.0, 15.0),
         ];
         assign_sprite_tie_levels(&mut instances);
-        let levels: Vec<u32> = instances.iter().map(|instance| instance.sort_bias_ordinal).collect();
+        let levels: Vec<u32> = instances.iter().map(|instance| instance.sort_bias_ordinal()).collect();
         // Even x: levels 1, 3, 5, 7, the fifth sharing the last.
         assert_eq!(levels, [1, 3, 1, 5, 7, 7]);
         assert!(levels.iter().all(|level| (SPRITE_FIRST_TIE_LEVEL..=TEST_TIE_LEVEL_MAX).contains(level)));
@@ -3482,17 +3479,18 @@ mod tests {
     fn equal_statics_of_neighbouring_cells_differ_by_x_parity_across_chunks() {
         // Bridge planks at raw (2820,991) and (2819,992) occupy adjacent 32-cell chunks: whichever batch draws first,
         // the odd cell's plank is the nearer.
-        let plank = SpriteInstance { depth_class: StaticDepthClass::Background.encoded(),
+        let plank = SpriteInstance {
+            packed: SpriteInstanceBits { depth_class: StaticDepthClass::Background.encoded(), ..default() }.pack(),
             ..tie_level_test_sprite(2820.5, 992.5, 21.0) };
         let mut instances = [plank,
             SpriteInstance { tile_x: 2821.5, ..plank },
             SpriteInstance { tile_x: 2819.5, tile_y: 993.5, ..plank },
             SpriteInstance { tile_x: 2820.5, tile_y: 993.5, ..plank }];
         assign_sprite_tie_levels(&mut instances);
-        assert_eq!(instances.map(|instance| instance.sort_bias_ordinal), [1, 2, 2, 1]);
+        assert_eq!(instances.map(|instance| instance.sort_bias_ordinal()), [1, 2, 2, 1]);
         // Reassembling cached chunks must not accumulate the previous levels.
         assign_sprite_tie_levels(&mut instances);
-        assert_eq!(instances.map(|instance| instance.sort_bias_ordinal), [1, 2, 2, 1]);
+        assert_eq!(instances.map(|instance| instance.sort_bias_ordinal()), [1, 2, 2, 1]);
     }
 
     #[test]
@@ -3524,16 +3522,17 @@ mod tests {
 
     #[test]
     fn flat_quads_keep_tie_level_zero() {
-        let mut instances = [SpriteInstance { flat_quad: FLAT_QUAD_CC_FLAT, ..tie_level_test_sprite(1.0, 2.0, 3.0) },
-            SpriteInstance { flat_quad: FLAT_QUAD_EC_SURFACE, ..tie_level_test_sprite(1.0, 2.0, 3.0) },
+        let flat = |flat_quad| SpriteInstance { packed: SpriteInstanceBits { flat_quad, ..default() }.pack(),
+            ..tie_level_test_sprite(1.0, 2.0, 3.0) };
+        let mut instances = [flat(FLAT_QUAD_CC_FLAT), flat(FLAT_QUAD_EC_SURFACE),
             tie_level_test_sprite(1.0, 2.0, 3.0)];
         assign_sprite_tie_levels(&mut instances);
-        assert_eq!(instances.map(|instance| instance.sort_bias_ordinal), [FLAT_TIE_LEVEL, FLAT_TIE_LEVEL, 2]);
+        assert_eq!(instances.map(|instance| instance.sort_bias_ordinal()), [FLAT_TIE_LEVEL, FLAT_TIE_LEVEL, 2]);
     }
 
     #[test]
     fn sprite_instance_stride_stays_16_byte_aligned() {
-        assert_eq!(std::mem::size_of::<SpriteInstance>(), 160);
+        assert_eq!(std::mem::size_of::<SpriteInstance>(), 128);
     }
 
     #[test]

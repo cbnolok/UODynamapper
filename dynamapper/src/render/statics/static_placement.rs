@@ -404,15 +404,15 @@ pub(super) fn assign_sprite_tie_levels(instances: &mut [SpriteInstance]) {
     let mut next_ranks = HashMap::<(u32, u32, u32), u32>::with_capacity(instances.len());
 
     for instance in instances.iter_mut() {
-        if matches!(instance.flat_quad, FLAT_QUAD_CC_FLAT | FLAT_QUAD_EC_SURFACE) {
-            instance.sort_bias_ordinal = FLAT_TIE_LEVEL;
+        if matches!(instance.flat_quad(), FLAT_QUAD_CC_FLAT | FLAT_QUAD_EC_SURFACE) {
+            instance.set_sort_bias_ordinal(FLAT_TIE_LEVEL);
             continue;
         }
         let cell = (instance.tile_x.to_bits(), instance.tile_y.to_bits(), instance.priority_z_units.to_bits());
         let rank = next_ranks.entry(cell).or_insert(0);
         let parity = (instance.tile_x.floor() as i64).rem_euclid(2) as u32;
-        instance.sort_bias_ordinal =
-            SPRITE_FIRST_TIE_LEVEL + SPRITE_TIE_LEVELS_PER_RANK * (*rank).min(SPRITE_TIE_CELL_RANKS - 1) + parity;
+        instance.set_sort_bias_ordinal(
+            SPRITE_FIRST_TIE_LEVEL + SPRITE_TIE_LEVELS_PER_RANK * (*rank).min(SPRITE_TIE_CELL_RANKS - 1) + parity);
         *rank = rank.saturating_add(1);
     }
 }

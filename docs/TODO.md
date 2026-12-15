@@ -174,9 +174,6 @@ style, so the GPU items below now pay there.
   `NoCpuCulling` on the sprites and the light.mul decals took about 1 ms more off but no light drew (tried
   2026-12-15, not traced why). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to large code,
   and zoom 50 is GPU-bound now, so it waits; in Britain at the 60 fps cap the sprites cost about 0.06 ms.
-- GPU: smaller `SpriteInstance`s (item 5): 144 B read once per quad per pass, 236 MB a pass at zoom 50. Packing the
-  small integer fields (`layer`, `depth_class`, `flat_quad`, `hue_flags`, the shadow flags) is lossless; perhaps
-  1 ms a pass at zoom 50. The Rust struct and three shaders.
 - GPU, KR-like: the client filter's mip box still costs about 1.1 ms of GPU at zoom 4.9 (item 4 of the profile),
   where the art spans 2.5 texels a pixel and more. No exact form was cheaper, and the separable 3 x 3 window changed
   28 % of that view and was slower.
