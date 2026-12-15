@@ -1119,6 +1119,36 @@ city): 0 pixels changed.
   5.95 to 6.58), Enhanced's from 72 to 80 and 0.2 ms more (3.99 to 4.20). Keeping it for UOD-Painterly's variant
   alone would need a second path for each effect, chosen by the pipeline key; not taken.
 
+### Lighter overlays
+
+2026-12-15, on dev 2c07ee12, a change to the picture the user accepted (they find the plain overlays fit the painterly
+style better). Where a fragment's land stacks layers, every pass after the lead (`shade_land`'s `overlay`: transition
+fringes, and roads or paths drawn over a base) skips the blur, the sharpening and the bump derived from the texture.
+Per overlay pass that is the blurred level's read for each active variation tap (one to three), the sharpening's four
+taps and the bump's four height taps for each variation tap, with their detail and mask reads. Only UOD-Painterly
+blurs, sharpens and bumps its land, so the quick tier changes its captures alone: up to 6.7 % of a capture's pixels
+moved by more than 4 levels, at most 54; overlays come out a little sharper and flatter (detail +5 % at zoom 1-4).
+
+Ceilings and the change, two launches each, alternating, `bin/grunge` (dev's code), Britain and the mountains in
+perspective at 1900 x 1000 and Britain fullscreen (2880 x 1692), frame ms:
+
+| tree | city-britain | land-mountains | fullscreen |
+|---|---:|---:|---:|
+| dev | 9.65-9.84 | 8.59-8.67 | 24.7-25.0 |
+| no land (`noland`) | 4.50 | 2.33 | 10.22 |
+| the lead pass only (`onepass`) | 7.17 | 6.17 | 17.21 |
+| overlays unlit: their albedo, no lighting, decals or wash (probe) | -0.85 | -0.68 | -2.59 |
+| overlays unlit and plain (probe) | -1.17 | -1.03 | -3.88 |
+| **overlays plain** (the change) | **9.28 (-0.53)** | **8.21 (-0.46)** | **23.38 (-1.51)** |
+
+**Lighting the land once does not pay.** Blending the layers' surfaces (albedo, bumped normal, bump light, liquid share,
+pre-lit liquid colour, decal albedo, the snow's environment) and lighting the blend once, after the loop, kept the
+instructions (31,676 -> 31,815 in the largest land pixel shader) but those values stay live through every pass's
+texturing, the shader's peak: VGPRs 96/96/72/72 -> 128/128/96/80 in the four large land pipelines (waves 10 -> 8).
+Frames: Britain -0.14 ms, the mountains +0.25, fullscreen -0.79. Packing the blend into 16-bit pairs (9 registers)
+left 128/96/80/80; carrying only the albedo and normal 96/96/80/72, too few values for the liquids, decals and snow.
+The unlit-overlay probe's gain (above) is the ceiling only for a version that carries the colour alone.
+
 ## The materials' CPU work a frame
 
 2026-12-10, on dev 22cb1a24, against copies of it with the changes; Classic and Enhanced, Britain, orthographic

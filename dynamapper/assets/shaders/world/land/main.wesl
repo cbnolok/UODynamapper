@@ -645,7 +645,10 @@ fn land_sun_share(cell: vec2<i32>) -> f32 {
 }
 
 // kr_grunge: the fragment's kr_land_grunge_procedural, made by compose_land once for all passes.
-fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, grime_mask: u32,
+// overlay: a pass over the lead (compose_land), a transition's fringe: its texture takes no blur, sharpening or bump,
+// whose cost each pass paid again for a fringe that is mostly blended away (UOD-Painterly's frame 0.5 ms less at
+// 1900 x 1000, 1.5 ms fullscreen; docs/agent_notes/gpu_frame_profile.md, "Lighter overlays").
+fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, world_gradients: LandGradients, surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, overlay: bool, grime_mask: u32,
     kr_grunge: f32) -> vec3<f32> {
   let shading_mode   = LAND_SHADING_MODE;
   let visual_profile = effects.post_process_profile;
@@ -658,7 +661,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   var enable_blur    = LAND_BLUR;
   var disable_sharpen = false;
 
-  if (zoom > 10.0) {
+  if (zoom > 10.0 || overlay) {
     enable_blur = false;   // skip the blur
     disable_sharpen = true; // skip sharpening (4 extra taps)
   }
@@ -802,8 +805,9 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   // Liquids keep a flat surface: their light must match the water statics along their edges, the Enhanced liquid
   // perturbs its own colour, and a water texture's luminance draws waves, not relief. Classic shading and the
   // clients' per-vertex model scale their vertex light by `bump_light`; the per-pixel models light Nw directly.
+  // An overlay (a transition's fringe over the lead) keeps the surface normal too, as it skips the blur.
   var bump_light = 1.0;
-  if (LAND_NORMAL_MAPS && !use_ec_liquid && tile.is_wet == 0u && !reviewed_liquid) {
+  if (LAND_NORMAL_MAPS && !overlay && !use_ec_liquid && tile.is_wet == 0u && !reviewed_liquid) {
     let bump_strength = clamp(effects.land_normal_map_strength, 0.0, 1.0);
     Nw = normalize(Nw + bump_strength * land_derived_bump_tilt(in.world_position.xz, tile, world_gradients));
     if (shading_mode == 0u || land_light.terrain_shading_model == TERRAIN_SHADING_CLIENT_PER_VERTEX) {
@@ -1113,7 +1117,7 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
       pass_tile = atlas_read_meta(source_cell.x, source_cell.y);
     }
     let pass_color = shade_land(in, pass_tile, ordered_coverage, world_gradients, surface_normal, client_shade,
-      use_cheap_path, grime_mask, kr_grunge);
+      use_cheap_path, pass_index != LAND_LEAD_PASS, grime_mask, kr_grunge);
     if (pass_index == LAND_LEAD_PASS) {
       hdr_rgb = pass_color;
     } else {
