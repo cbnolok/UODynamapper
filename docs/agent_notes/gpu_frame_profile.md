@@ -949,6 +949,29 @@ Since 2026-12-14 the blur reads pre-blurred copies of each texture instead of ni
 VGPRs instead of 128 ([fps_and_cpu_targets.md](fps_and_cpu_targets.md#uod-painterlys-blur)): what follows measured the
 nine taps.
 
+**Each effect's cost today** (2026-12-15, dev 32620db1, after the pre-blurred textures and the half-resolution fog):
+UOD-Painterly in Britain at 1900 x 1000, zoom 1, each effect off in the afternoon preset (`land.toml`), two
+alternating launches each; frame and pass GPU ms, the change against the preset as shipped (frame 11.38, opaque 8.34,
+transparent 2.16). All change the picture; savings are not additive, and under about 0.15 ms is noise.
+
+| off | key | frame | opaque | transparent |
+|---|---|---:|---:|---:|
+| every effect below | | -5.43 (5.96) | -4.01 | -0.93 |
+| the grunge, land and art | `enable_grunge` | -1.40 | -1.01 | -0.35 |
+| the art's fake normals | `enable_art_fake_normals` | -0.82 | -0.46 | -0.23 |
+| the blur (pre-blurred copies) | `enable_blur` | -0.59 | -0.78 | +0.05 |
+| the colour wash | `enable_kr_color_wash` | -0.52 | -0.34 | -0.11 |
+| the land's normal mode | `normal_mode` 0 | -0.33 | -0.29 | 0 |
+| the fog (its own passes) | `enable_fog` | -0.31 | 0 | 0 |
+| the static light decals | `light_decal_intensity` 0 | -0.29 | -0.23 | 0 |
+| the KR post profile | `post_process_profile` 0 | -0.29 | -0.16 | -0.07 |
+| the projected art shadows | `enable_art_projected_shadows` | -0.19 | 0 | -0.23 |
+| the relief shadow | `kr_land_relief_shadow_strength` 0 | -0.18 | -0.17 | 0 |
+| bent normals, transition grime, material contrast, gloom, shadow mottle | | 0 to -0.07 | | |
+
+With every effect off the frame takes 5.96 ms, Enhanced's 4.0 plus about 2: the stack of passes and the KR-style
+lighting UOD-Painterly keeps. The grunge is the largest single effect now that the blur reads pre-blurred copies.
+
 2026-12-07, on dev f4e7fbf4, the cuts checked again on 1e950060. The question: UOD-Painterly's land costs 2.0-2.7
 times Enhanced's per fragment; where does that go, and what comes off while keeping every pixel? Timed with
 `gp_measure.py` at 1900 x 1000, orthographic but for one perspective view, on the opaque pass (the land and the opaque
