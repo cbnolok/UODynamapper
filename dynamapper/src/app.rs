@@ -150,10 +150,13 @@ fn custom_render_plugin_settings(enable_wireframe: bool) -> bevy::render::Render
     }
 }
 
-/// What Bevy's UI takes from the disabled sprite plugins: the image events its render extracts each frame
-/// (`SpriteAssetEvents`), by which a changed image gets a new bind group. The texture atlas layouts an image node may
-/// name stay: the winit plugin adds them for the custom cursors.
+/// What Bevy's UI takes from the disabled sprite plugins: the texture atlas layouts an image node may name, and the
+/// image events its render extracts each frame (`SpriteAssetEvents`), by which a changed image gets a new bind group.
 fn add_ui_sprite_dependencies(app: &mut App) {
+    // Added as well by winit's custom cursors, with Bevy's `custom_cursor` feature.
+    if !app.is_plugin_added::<bevy::image::TextureAtlasPlugin>() {
+        app.add_plugins(bevy::image::TextureAtlasPlugin);
+    }
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         render_app
             .init_resource::<bevy::sprite_render::SpriteAssetEvents>()
@@ -328,6 +331,10 @@ pub fn run_bevy_app() -> ExitCode {
             .disable::<bevy::sprite::SpritePlugin>()
             .disable::<bevy::sprite_render::SpriteRenderPlugin>()
             .disable::<bevy::scene::ScenePlugin>()
+            // Of the anti-aliasing plugins, FXAA and SMAA alone are settings (graphics.anti_aliasing): TAA and CAS stay out.
+            .disable::<bevy::anti_alias::AntiAliasPlugin>()
+            .add(bevy::anti_alias::fxaa::FxaaPlugin)
+            .add(bevy::anti_alias::smaa::SmaaPlugin)
             .set(ImagePlugin::default_nearest())
             .set(AssetPlugin {
                 watch_for_changes_override: Some(true),

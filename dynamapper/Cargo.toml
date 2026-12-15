@@ -22,7 +22,8 @@ udd-assets = { path = "../lib/udd-assets", features = ["bc7-encode"] }
 udd-container = { path = "../lib/udd-container" }
 uocf = { path = "../lib/uocf" }
 uot-kdl = { path = "../lib/support/uot-kdl" }
-bevy_egui = { version = "0.43" } #, features = ["immutable_ctx"] }
+# Its default features but picking: Bevy's picking is off (neither `ui_picking` nor `custom_cursor` below). #, "immutable_ctx"
+bevy_egui = { version = "0.43", default-features = false, features = ["manage_clipboard", "open_url", "default_fonts", "render", "bevy_ui"] }
 bytemuck = { version = "1.*", default-features = false, features = ["derive", "aarch64_simd", "avx512_simd"] }
 chrono = { version = "0.4", default-features = false, features = [
   "clock",
@@ -102,7 +103,7 @@ features = [
 
   # --- Picking Implementations ---
   #"sprite_picking", # Provides an implementation for picking sprites
-  "ui_picking", # Provides an implementation for picking UI
+  #"ui_picking", # Provides an implementation for picking UI. Off: egui takes the pointer itself, and no Bevy UI node is interactive.
   #"mesh_picking",       # Provides an implementation for picking meshes
 
   # --- Optional Bevy Internal Crates ---
@@ -131,7 +132,7 @@ features = [
   "async-io",         # Use async-io’s implementation of block_on instead of futures-lite’s implementation.
   "async_executor",   # Uses async-executor as a task execution backend.
   "multi_threaded",   # Enables multithreaded parallelism in the engine.
-  "custom_cursor",    # Enable winit custom cursor support
+  #"custom_cursor",    # Enable winit custom cursor support. Off: no cursor is an image, and it turns Bevy's picking on.
   "critical-section", # critical-section provides the building blocks for synchronization primitives on all platforms.
   #"libm",               # Uses the libm maths library instead of the one provided in std and core.
 
