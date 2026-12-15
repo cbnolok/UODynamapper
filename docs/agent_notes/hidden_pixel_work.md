@@ -933,6 +933,16 @@ The NODRAW and z-cut discards moved to the fragment entry's top, before the grad
   - So the bound's slack costs 0.3-1.3 ms. A tighter bound could recover part of that, for example over fewer cells
     than the 3x3 the prototype reads, or at the vertex's own position. Each would need its own proof that no
     fragment writes a nearer depth.
+- **A tighter land bound than the nearest of the four cells around each vertex** (2026-12-15, on dev b8e06453).
+  - The upper bound of what it could gain, timed with an over-tight bound (the farthest of the four cells, which may
+    reject land that shows): UOD-Painterly 12.2 -> 11.55 ms in Britain and 10.1 -> 9.2 at the mountains, Enhanced 0.12
+    and 0.32 ms less (two launches each, alternating).
+  - No exact bound is tighter. A land fragment takes the depth of the cell its world position floors to, and at zoom 1
+    the cells' edges and corners run through pixel centres, so a triangle's pixels on its square's edges and corners
+    belong to the cells across them, up to two rows nearer. A vertex's bound must cover every cell meeting at it: the
+    four, as today. Vertices of their own per triangle or per cell change nothing, for either diagonal.
+  - Tighter only by giving a triangle's edge pixels its own cell's depth while they show the neighbour's colour: lines
+    of pixels at the statics' bases change order. Not taken.
 - **A CPU proof of the land cells statics cover.**
   - A floor or a roof covers a cell only at some z, shifted by its height, cut by the z-view, lifted in caves, and
     different per style (KR-like's client filter).
