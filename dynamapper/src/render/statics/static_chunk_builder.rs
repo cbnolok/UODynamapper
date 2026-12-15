@@ -22,7 +22,7 @@ use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 use crate::world::IDLE_WORLD_DATA_TIMEOUT;
 use crate::world::z_view::PackageLand;
 use super::static_batches::StaticChunkBatchKey;
-use super::static_chunk_cache::{CachedStaticChunk, StaticChunkRenderCache};
+use super::static_chunk_cache::{static_light_signature, CachedStaticChunk, StaticChunkRenderCache};
 use super::static_lights::RenderStaticLightInstances;
 use super::static_source::{KrStaticShared, StaticSurfaceLikeResolutionCache};
 use super::statics_collect::{StaticCollectFrameConfig, build_static_chunk};
@@ -182,7 +182,10 @@ pub struct StaticChunkBuilder {
     /// The lights sent, by their signature (`static_light_signature`), and the empty lights.
     lights: Option<(u64, Arc<RenderStaticLightInstances>)>,
     no_lights: Arc<RenderStaticLightInstances>,
-    terrain: Option<Arc<[Option<EcTerrainParams>]>>,
+    /// The signature of the lights of a map, kept while the lights stay unchanged (`light_signature`).
+    light_signature: Option<(u32, u64)>,
+    /// The terrain parameters sent, by their `EcTerrainBases::sources_revision`.
+    terrain: Option<(u64, Arc<[Option<EcTerrainParams>]>)>,
 }
 
 impl StaticChunkBuilder {
@@ -204,6 +207,7 @@ impl StaticChunkBuilder {
             sent_stores: HashMap::new(),
             lights: None,
             no_lights: default(),
+            light_signature: None,
             terrain: None,
         }
     }
@@ -221,13 +225,24 @@ impl StaticChunkBuilder {
         }
     }
 
-    /// The terrain parameters of `bases`, the same as sent before while they hold.
-    pub(super) fn terrain(&mut self, bases: Option<&EcTerrainBases>) -> Option<Arc<[Option<EcTerrainParams>]>> {
-        let params = bases?.params.as_slice();
-        if self.terrain.as_deref() != Some(params) {
-            self.terrain = Some(Arc::from(params));
+    /// The signature of the lights of the map `map_id` (`static_light_signature`), worked out again only when the map
+    /// or the lights changed (`lights_changed`), which the collection would otherwise do every frame.
+    pub(super) fn light_signature(&mut self, map_id: u32, lights: &RenderStaticLightInstances, lights_changed: bool)
+        -> u64 {
+        match self.light_signature {
+            Some((map, signature)) if map == map_id && !lights_changed => signature,
+            _ => self.light_signature.insert((map_id, static_light_signature(lights, map_id))).1,
         }
-        self.terrain.clone()
+    }
+
+    /// The terrain parameters of `bases`, the same as sent before while their revision holds.
+    pub(super) fn terrain(&mut self, bases: Option<&EcTerrainBases>) -> Option<Arc<[Option<EcTerrainParams>]>> {
+        let bases = bases?;
+        let revision = bases.sources_revision();
+        if self.terrain.as_ref().is_none_or(|(sent, _)| *sent != revision) {
+            self.terrain = Some((revision, Arc::from(bases.params.as_slice())));
+        }
+        self.terrain.as_ref().map(|(_, params)| params.clone())
     }
 
     /// Sends the builds of the `keys` not current in the cache (`StaticChunkRenderCache::is_current`) nor sent yet, nearest

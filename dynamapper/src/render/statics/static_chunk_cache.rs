@@ -151,6 +151,9 @@ pub struct StaticChunkRenderCache {
     current_tick: u64,
     pub(super) chunks: HashMap<StaticChunkBatchKey, CachedStaticChunk>,
     pub(super) last_visible_chunk_keys: Vec<StaticChunkBatchKey>,
+    /// How many art pages the chunks of the last assembly draw from, once counted on the cached path
+    /// (`aggregate_cached_visible_static_stats`); forgotten with the assembly.
+    pub(super) assembled_page_count: Option<usize>,
     pub(super) last_assembly: Option<StaticAssembly>,
     /// The chunk instances in the outputs, by chunk, of the sprites and the ground, where the last assembly left some
     /// out: their order in the batch's output range.
@@ -220,6 +223,7 @@ impl StaticChunkRenderCache {
             self.config = Some(config);
             self.generation += 1;
             self.last_visible_chunk_keys.clear();
+            self.assembled_page_count = None;
             self.last_assembly = None;
         }
         changed
@@ -319,13 +323,15 @@ pub(super) fn static_atlas_retry_signature(
     }
 }
 
-/// The visible chunks' stats, and how many art pages they draw from.
+/// The visible chunks' stats, and how many art pages they draw from. Called on the cached path alone, whose visible
+/// chunks are those of the last assembly, unchanged: the pages are counted once (`assembled_page_count`).
 pub(super) fn aggregate_cached_visible_static_stats(
     cache: &mut StaticChunkRenderCache,
     visible_chunk_keys: &[StaticChunkBatchKey],
     visible_tick: u64,
 ) -> (CachedStaticChunkStats, usize) {
     let mut aggregate = CachedStaticChunkStats::default();
+    let count_pages = cache.assembled_page_count.is_none();
     let mut pages = std::collections::HashSet::new();
 
     for chunk_key in visible_chunk_keys {
@@ -336,10 +342,12 @@ pub(super) fn aggregate_cached_visible_static_stats(
         aggregate.visited_blocks += chunk.stats.visited_blocks;
         aggregate.source_tiles += chunk.stats.source_tiles;
         aggregate.ground_land_tiles += chunk.stats.ground_land_tiles;
-        pages.extend(chunk.sprite_pages.iter().chain(&chunk.ground_pages).copied());
+        if count_pages {
+            pages.extend(chunk.sprite_pages.iter().chain(&chunk.ground_pages).copied());
+        }
     }
 
-    (aggregate, pages.len())
+    (aggregate, *cache.assembled_page_count.get_or_insert(pages.len()))
 }
 
 /// Whether the last assembly stands though it was incomplete: no chunk arrived and no page moved since (the chunks

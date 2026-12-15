@@ -53,7 +53,7 @@ use super::static_batches::{
 use super::static_chunk_cache::{
     CachedStaticChunk, CachedStaticChunkStats, StaticAssembly, StaticCut, StaticAtlasRetrySignature, StaticChunkCacheConfig,
     StaticChunkRenderCache, aggregate_cached_visible_static_stats, should_skip_unchanged_incomplete_static_retry,
-    static_atlas_retry_signature, static_light_signature,
+    static_atlas_retry_signature,
 };
 use super::static_cover::{chunk_covers, covered_land_cells, covered_statics};
 
@@ -1999,6 +1999,7 @@ fn finish_static_collect_slow_path(
     cache.prune_stale(visible_tick);
     let visible_chunks = visible_chunk_keys.len();
     cache.last_visible_chunk_keys = visible_chunk_keys;
+    cache.assembled_page_count = None;
 
     let path = StaticArtCollectPath::SlowRebuild;
     record_static_collect_path(
@@ -2079,6 +2080,7 @@ pub fn sys_collect_visible_statics(
         // Re-enabling must rebuild the output lists, even if the visible chunks
         // and their cached instances are unchanged.
         cache.last_visible_chunk_keys.clear();
+        cache.assembled_page_count = None;
         cache.last_assembly = None;
         debug_state.last = None;
         return;
@@ -2116,8 +2118,8 @@ pub fn sys_collect_visible_statics(
         terrain_sources_revision: terrain_bases.as_ref().map_or(0, |bases| bases.sources_revision()),
     };
     let (sprite_output, ground_output, batches, cache, builder, land_cover) = &mut outputs;
-    let static_art_local_light_signature =
-        frame.static_art_local_lights.then(|| static_light_signature(&static_lights, frame.map_id));
+    let static_art_local_light_signature = frame.static_art_local_lights
+        .then(|| builder.light_signature(frame.map_id, &static_lights, static_lights.is_changed()));
     let art_pages = (sprite_atlas.geometry(), ground_atlas.geometry());
     let (active_caves, player_cave) = caves.shared();
     let shared = std::sync::Arc::new(StaticBuildShared {
@@ -3859,6 +3861,39 @@ mod tests {
         ]);
 
         assert_ne!(static_light_signature(&first, 1), static_light_signature(&second, 1));
+    }
+
+    /// The builder keeps a map's light signature while the lights stay unchanged, and works it out again when they or
+    /// the map change.
+    #[test]
+    fn the_light_signature_is_kept_while_the_lights_hold() {
+        const OTHER_MAP: u32 = 2;
+        let warm = super::super::static_lights::RenderStaticLightInstances(vec![test_static_light(0, [1.0, 0.72, 0.42])]);
+        let blue = super::super::static_lights::RenderStaticLightInstances(vec![test_static_light(0, [0.25, 0.5, 1.0])]);
+        let mut builder = StaticChunkBuilder::inline();
+        assert_eq!(builder.light_signature(1, &warm, true), static_light_signature(&warm, 1));
+        // Unchanged lights: the kept signature, even given others.
+        assert_eq!(builder.light_signature(1, &blue, false), static_light_signature(&warm, 1));
+        assert_eq!(builder.light_signature(1, &blue, true), static_light_signature(&blue, 1));
+        assert_eq!(builder.light_signature(OTHER_MAP, &blue, false), static_light_signature(&blue, OTHER_MAP));
+    }
+
+    /// The builder sends the same terrain parameters while their revision holds, and new ones after `set_sources` or
+    /// from bases made anew.
+    #[test]
+    fn the_terrain_parameters_are_sent_again_when_their_revision_changes() {
+        use crate::render::terrain::coverage::{EcTerrainBases, EcTerrainSources};
+        let mut images = Assets::default();
+        let mut bases = EcTerrainBases::new(&mut images, UVec2::ONE, EcTerrainSources::none());
+        let mut builder = StaticChunkBuilder::inline();
+        let first = builder.terrain(Some(&bases)).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &builder.terrain(Some(&bases)).unwrap()));
+        bases.set_sources(EcTerrainSources::none());
+        let second = builder.terrain(Some(&bases)).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &second));
+        let made_anew = EcTerrainBases::new(&mut images, UVec2::ONE, EcTerrainSources::none());
+        assert!(!std::sync::Arc::ptr_eq(&second, &builder.terrain(Some(&made_anew)).unwrap()));
+        assert!(builder.terrain(None).is_none());
     }
 
     fn unpack_local_light(packed: u32) -> [f32; 4] {

@@ -128,6 +128,14 @@ pub fn ec_land_shader_flags(package: &TexLandEcPackage, tile_id: u32) -> u16 {
     flags
 }
 
+/// The next `EcTerrainBases::sources_revision`, shared by every instance: bases made anew never repeat the revision
+/// of another's parameters.
+static NEXT_SOURCES_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_sources_revision() -> u64 {
+    NEXT_SOURCES_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Resource)]
 pub struct EcTerrainBases {
     pub image: Handle<Image>,
@@ -137,8 +145,8 @@ pub struct EcTerrainBases {
     map: Option<u32>,
     values: Vec<[u16; 4]>,
     dirty: bool,
-    /// Counts the `set_sources` calls: what the statics read of `params` (art/static_surface.rs) is redrawn when it
-    /// changes.
+    /// Changes with `params`, at `set_sources`, and is never the same in two instances: what the statics read of
+    /// `params` (art/static_surface.rs) is redrawn when it changes.
     sources_revision: u64,
 }
 
@@ -153,7 +161,8 @@ impl EcTerrainBases {
             bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD,
         ));
         let cache = cache::StackCache::new(images);
-        Self { image, params: sources.params, cache, dimensions, map: None, values, dirty: false, sources_revision: 0 }
+        Self { image, params: sources.params, cache, dimensions, map: None, values, dirty: false,
+            sources_revision: next_sources_revision() }
     }
 
     /// The revision of `params`, which changes with the land source drawn.
@@ -166,7 +175,7 @@ impl EcTerrainBases {
     /// the image handles stay bound to the land material.
     pub fn set_sources(&mut self, sources: EcTerrainSources) {
         self.params = sources.params;
-        self.sources_revision += 1;
+        self.sources_revision = next_sources_revision();
         self.cache.clear();
         self.map = None;
         self.values.fill([u16::MAX; 4]);
