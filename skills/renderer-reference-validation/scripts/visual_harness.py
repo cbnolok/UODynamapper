@@ -1184,7 +1184,7 @@ def git_state(tree):
 
 def label_dir(root, label):
     if not NAME_PATTERN.match(label.replace('_', '-').replace('.', '-')):
-        raise HarnessError(f'label "{label}": use letters, digits, "-", "_" and "."')
+        raise HarnessError(f'label "{label}": use lowercase letters, digits, "-", "_" and "."')
     return root / 'labels' / label
 
 

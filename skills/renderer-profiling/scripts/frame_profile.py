@@ -15,7 +15,7 @@ preview lock) and visits the scenes through the control socket. Per scene, after
 - busy: the mean of amdgpu's gpu_busy_percent;
 - cpu_ms: the process's CPU time a frame, from /proc/PID/task/*/schedstat; threads: the busiest threads;
 - long: the frames over 33, 66 and 100 ms (status.long_frames) during the sample.
-Rows append to OUT.json, so interleaved runs can share it. Labels use letters, digits, '-', '_' and '.'.
+Rows append to OUT.json, so interleaved runs can share it. Labels use lowercase letters, digits, '-', '_' and '.'.
 
 `report` prints per label the medians of the frame, the GPU sum and the costliest passes, with the deltas against a
 baseline label. `probe-tree` makes a symlink farm of TREE's dynamapper/assets with chosen files replaced: a tree for

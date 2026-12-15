@@ -73,7 +73,7 @@ The window size in brackets is the real one: check it, since a request the compo
 - `{...}`: frames over 33, 66 and 100 ms during the sample. Then the busiest threads, CPU ms a frame each (the main
   thread carries the binary's file name, here `dev-fog`).
 
-Rows append to the JSON (labels: letters, digits, `-`, `_`, `.`), so interleaved runs share one file. Styles:
+Rows append to the JSON (labels: lowercase letters, digits, `-`, `_`, `.`), so interleaved runs share one file. Styles:
 `classic enhanced kr painterly` (default all four). Scenes (default the first three; all on map 1):
 
 | Scene | Where | Zoom |
