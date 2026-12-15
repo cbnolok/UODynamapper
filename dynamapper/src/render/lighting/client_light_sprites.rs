@@ -39,7 +39,7 @@ use crate::render::statics::static_placement::{
 use crate::render::statics::static_source::{classic_static_visual_kind, StaticArtSourceState, StaticVisualKind};
 use crate::render::statics::statics_collect::static_land_z;
 use crate::render::statics::static_batches::StaticChunkBatchKey;
-use crate::render::statics::transparent_order::ClientLightSpriteOrder;
+use crate::render::statics::transparent_order::{ClientLightSpriteOrder, ClientLightSpriteOrders};
 use crate::render::view::camera::PlayerCamera;
 use crate::render::uniform_state::UniformState;
 use crate::settings::{ClientTextureSource, Settings};
@@ -1078,7 +1078,7 @@ fn plan_client_light_sprite_sync(
     plan
 }
 
-pub fn sys_sync_client_light_sprites(
+pub(crate) fn sys_sync_client_light_sprites(
     mut commands: Commands,
     sprites: Res<RenderClientLightSprites>,
     tex_aux_res: Option<Res<TexAuxEcPackageRes>>,
@@ -1088,6 +1088,7 @@ pub fn sys_sync_client_light_sprites(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<LightClipMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut orders: ResMut<ClientLightSpriteOrders>,
     (mut last_clip_mode, mut last_sources_revision): (Local<Option<LightClipMode>>, Local<Option<u64>>),
     existing_q: Query<(Entity, &ClientLightSpriteDrawn), With<ClientLightSpriteEntity>>,
 ) {
@@ -1116,6 +1117,9 @@ pub fn sys_sync_client_light_sprites(
         for (entity, _) in &existing_q {
             commands.entity(entity).despawn();
         }
+        if !orders.0.is_empty() {
+            orders.0.clear();
+        }
     }
     if tex_aux_res.is_none() {
         return;
@@ -1125,7 +1129,7 @@ pub fn sys_sync_client_light_sprites(
     // draws them in its transparent phase, which Bevy keeps from frame to frame and sorts by depth with a stable sort,
     // and sprites at one depth (many, under the tilted camera) would draw in the order they entered it, which follows
     // the views the launch visited before (the keep's floors, the Britain lamp posts). They draw in their scan order
-    // instead, which `ClientLightSpriteOrder` carries (`transparent_order::stabilize_equal_depth_batches`).
+    // instead, which `ClientLightSpriteOrders` carries (`transparent_order::stabilize_equal_depth_batches`).
     let cache = &mut *cache;
     let mesh = cache.mesh.get_or_insert_with(|| meshes.add(build_client_light_sprite_mesh())).clone();
     let mut wanted = Vec::with_capacity(sprites.instances.len());
@@ -1154,25 +1158,27 @@ pub fn sys_sync_client_light_sprites(
             Transform::from_translation(instance.center).with_rotation(rotation).with_scale(instance.size.extend(1.0)),
             client_light_sprite_tag(instance),
             *drawn,
-            drawn.order,
         )
     };
     for entity in plan.despawn {
         commands.entity(entity).despawn();
+        orders.0.remove(&entity);
     }
     for (entity, index) in plan.update {
         commands.entity(entity).insert(placed(&wanted[index], &wanted_materials[index]));
+        orders.0.insert(entity, wanted[index].order);
     }
     for index in plan.spawn {
         let drawn = &wanted[index];
-        commands.spawn((
+        let entity = commands.spawn((
             Mesh3d(mesh.clone()),
             placed(drawn, &wanted_materials[index]),
             RenderLayers::layer(LIGHT_BUFFER_LAYER),
             NoFrustumCulling,
             drawn.sprite.key,
             ClientLightSpriteEntity,
-        ));
+        )).id();
+        orders.0.insert(entity, drawn.order);
     }
 }
 

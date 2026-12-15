@@ -7,6 +7,8 @@
 use bevy::core_pipeline::core_3d::Transparent3d;
 use bevy::prelude::*;
 use bevy::render::extract_component::ExtractComponent;
+use bevy::render::extract_resource::ExtractResource;
+use bevy::ecs::entity::EntityHashMap;
 use bevy::render::render_phase::{PhaseItem, ViewSortedRenderPhases};
 use bevy::render::sync_world::MainEntity;
 use bevy::math::FloatOrd;
@@ -26,25 +28,32 @@ pub(crate) struct StaticTransparentBatchOrder {
 /// A client light sprite's place in its scan (`client_light_sprites`): its map block, (gy, gx), then its place among
 /// the block's sprites. Where their depths tie the sprites draw in this order, whatever views the launch visited
 /// before; it stays as long as the sprite's block holds the same sprites, so a kept sprite keeps its own.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, ExtractComponent)]
-#[extract_app(bevy::render::RenderApp)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ClientLightSpriteOrder {
     pub block: (u32, u32),
     pub index: u32,
 }
+
+/// Each light sprite entity's `ClientLightSpriteOrder`, kept by `client_light_sprites::sys_sync_client_light_sprites`
+/// as it spawns, updates and despawns them, and copied to the render world when it changes. As a component of each
+/// sprite it would be copied every frame, tens of thousands of them at zoom 50.
+#[derive(Resource, Clone, Default, ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
+pub(crate) struct ClientLightSpriteOrders(pub EntityHashMap<ClientLightSpriteOrder>);
 
 /// The order of tied items: the others first, as they came, then the light sprites in their scan order, then the
 /// static batches by their key.
 pub(super) fn stabilize_equal_depth_batches(
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
     batches: Query<(&MainEntity, &StaticTransparentBatchOrder)>,
-    light_sprites: Query<&ClientLightSpriteOrder>,
+    light_sprites: Option<Res<ClientLightSpriteOrders>>,
 ) {
+    let light_sprites = light_sprites.as_deref().map(|orders| &orders.0);
     let orders: HashMap<_, _> = batches.iter().map(|(entity, order)| (*entity,
         (order.kind, order.key.map_id, order.key.gy, order.key.gx, order.key.scale, order.band))).collect();
     for phase in phases.values_mut() {
         let key = |item: &Transparent3d| (FloatOrd(item.distance), orders.get(&item.entity.1).copied(),
-            light_sprites.get(item.entity.0).ok().copied());
+            light_sprites.and_then(|orders| orders.get(&item.entity.1.id())).copied());
         // Retained phases are normally already canonical. Only a changed tie
         // group needs another sort after Bevy's distance/material-bias ordering.
         if !phase.items.values().map(key).is_sorted() {
@@ -99,6 +108,31 @@ mod tests {
             }),
             indexed: true,
         }
+    }
+
+    /// Light sprites at one depth draw in their scan order, the one the sprite sync kept for them, whatever order they
+    /// entered the phase in; a tied item that is no light sprite draws before them.
+    #[test]
+    fn tied_light_sprites_draw_in_their_scan_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::render::render_phase::SortedRenderPhase;
+        use bevy::render::view::RetainedViewEntity;
+        let mut world = World::new();
+        let [view, first, second, other] = std::array::from_fn(|_| world.spawn_empty().id());
+        let at = |main: Entity| Transparent3d { entity: (main, MainEntity::from(main)), ..item(0..1, None) };
+        let mut phase = SortedRenderPhase::default();
+        for main in [second, other, first] {
+            phase.add_retained(at(main));
+        }
+        let mut phases = ViewSortedRenderPhases::<Transparent3d>::default();
+        phases.insert(RetainedViewEntity::new(MainEntity::from(view), None, 0), phase);
+        world.insert_resource(phases);
+        let order = |index| ClientLightSpriteOrder { block: (0, 0), index };
+        world.insert_resource(ClientLightSpriteOrders([(first, order(0)), (second, order(1))].into_iter().collect()));
+        world.run_system_once(stabilize_equal_depth_batches).unwrap();
+        let phases = world.resource::<ViewSortedRenderPhases<Transparent3d>>();
+        let drawn = phases.values().flat_map(|phase| phase.items.values().map(|item| item.entity.1.id()));
+        assert_eq!(drawn.collect::<Vec<_>>(), [other, first, second]);
     }
 
     /// A phase as Bevy's batching leaves it: a batch of three sprites whose second sprite was queued this frame

@@ -61,8 +61,9 @@ impl Plugin for DrawStaticSpritesPlugin {
         app.add_plugins(bevy::render::extract_component::ExtractComponentPlugin::<
             transparent_order::StaticTransparentBatchOrder,
         >::default());
-        app.add_plugins(bevy::render::extract_component::ExtractComponentPlugin::<
-            transparent_order::ClientLightSpriteOrder,
+        app.init_resource::<transparent_order::ClientLightSpriteOrders>();
+        app.add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
+            transparent_order::ClientLightSpriteOrders,
         >::default());
         app.init_resource::<static_lights::StaticLightMaterialCache>();
         app.add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
