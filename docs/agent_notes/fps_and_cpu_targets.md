@@ -177,16 +177,18 @@ ec10c900. Most of what is left is Bevy's per-entity systems over the light sprit
 
 ## Where the targets stand
 
-On AC after the changes above (frame ms, Britain, the slower place).
+On AC, 2026-12-15, dev 23844f27 (frame ms, Britain, the slower place; two launches each, with the render
+diagnostics on as in the timings above; the CPU row from its own section).
 
 | Target | Classic | Enhanced | KR-like | UOD-Painterly |
 |---|---|---|---|---|
-| Orthographic, 2.5 ms (Classic's) | met (2.06) | - | - | - |
-| Perspective, 6.9 ms | met (3.45 on battery) | met (3.98) | 6.97, the mountains 6.55 | 12.87 |
-| Fullscreen, 16.7 ms | met (7.74 on battery) | met (9.61) | 17.34, the mountains 16.70 | 31.86 |
+| Orthographic, 2.5 ms (Classic's) | met (2.08) | - | - | - |
+| Perspective, 6.9 ms | met (2.17) | met (3.97) | met (6.19, the mountains 5.95) | 11.61 |
+| Fullscreen, 16.7 ms | met (4.6) | met (9.55) | met (15.69, the mountains 15.2) | 28.9 |
 | CPU at the cap, 4.2 ms | met (2.8) | met (3.0) | met (3.5) | met (4.1-4.2) |
 
-KR-like is within 4 % of its targets. UOD-Painterly will not reach 60 fps fullscreen nor 144 in perspective on this GPU
-with its look kept: it needs well under half its time, and its opaque pass, mostly land, takes three quarters of the
-frame ([gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)). What is left changes the picture (a render
-scale), which is the user's choice.
+KR-like's 6.97 and 17.34 ms of 2026-12-14 were taken while the laptop ran about 10 % slower (Timings of the two); the
+same build (de7539db) takes 6.2 and 15.7 ms now, as dev does. UOD-Painterly will not reach 60 fps fullscreen nor 144
+in perspective on this GPU with its look kept: it needs about 42 % less time, and its opaque pass, mostly land, takes
+three quarters of the frame ([gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)). What is left changes
+the picture (a render scale, fewer effects), which is the user's choice.

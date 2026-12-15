@@ -144,8 +144,8 @@ style, so the GPU items below now pay there.
   about 10 ms of CPU a frame.
 - The frame rate and CPU targets ([fps_and_cpu_targets.md](agent_notes/fps_and_cpu_targets.md), 2026-12-14): time them
   on AC with that note's changes in (orthographic, perspective, fullscreen, the CPU at the 60 fps cap). The CPU at the
-  cap is met on AC since 2026-12-15 (2.7-4.2 ms a frame against 4.2, UOD-Painterly in Britain the closest). Open:
-  KR-like's Britain in perspective and fullscreen (within 4 % on AC), and UOD-Painterly's GPU, which needs a visual trade-off the user chooses. UOD-Painterly drawn with the Classic
+  cap is met on AC since 2026-12-15 (2.7-4.2 ms a frame against 4.2, UOD-Painterly in Britain the closest), and so
+  are KR-like's Britain in perspective and fullscreen (6.19 and 15.69 ms). Open: UOD-Painterly's GPU (11.6 and 28.9 ms), which needs a visual trade-off the user chooses. UOD-Painterly drawn with the Classic
   land source has no blur since the pre-blurred copies, which only the Enhanced and Kingdom Reborn land has.
 - CPU, a zoom's material modifications: since the scene frame buffer (2026-12-10,
   [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#the-scenes-frame-values)), a zoom from 1 to 12 and back
