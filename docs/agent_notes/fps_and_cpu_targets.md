@@ -17,8 +17,8 @@ Measured on the Radeon 880M laptop (Ryzen AI 9 365, boost off), shipped-feature 
 (2542,488).
 
 **Two sets of clocks.** The baseline was timed on AC. Everything after it was timed on battery, in the low-power
-profile, where the same build takes about a fifth longer. Compare a change with its own "before" only. The blur and the registers were timed on AC
-(their sections below), the CPU at the cap still is not.
+profile, where the same build takes about a fifth longer. Compare a change with its own "before" only. The blur, the registers and the CPU at the cap
+were timed on AC (their sections below).
 
 ## What was done
 
@@ -136,16 +136,55 @@ Ten seconds north over the open field (2111,810 to 2111,589, map 1), orthographi
 against all the changes: Classic 3.25 → 2.12 ms (308 → 471 fps) and 5.1 → 3.0 ms of CPU a frame; UOD-Painterly 16.88 →
 16.21 ms and 9.5 → 6.7 ms of CPU. Frames over 33 ms: one before, none after.
 
+### The CPU at the cap
+
+2026-12-15, AC, the `balanced` profile, `pg.py --cap 60 --no-diag` (the shipped settings have the render diagnostics
+off), three launches of each build in turn. Profiled with `perf record -e cpu-clock:u --user-callchains --call-graph
+dwarf` on the cargo profile `profiling`, launched through a wrapper (Yama's ptrace scope keeps perf from attaching).
+
+About 11 % of a capped frame's CPU went to the executor between some 870 systems, and many were Bevy's own for
+features nothing uses. Running systems every few frames instead was not taken: input lag, stutter, missed events, and
+the scheduler's cost stays. Taken instead:
+
+- The statics' collection on frames whose view holds still (7ede7827): the terrain parameters followed by their
+  revision, the light signature worked out only when the lights change, the art pages of an unchanged assembly
+  counted once.
+- Bevy's sprite, 2D mesh, tilemap, 2D text and scene plugins off (b814b5a1); the UI keeps the image events it took
+  from the sprite renderer.
+- Bevy's picking, custom cursors, TAA and CAS off (314fe2fd); FXAA and SMAA, the only filters the settings offer, stay.
+- The light sprites' tie order copied to the render world only when the sprites change, not for each sprite on
+  every frame (2dc44791): nothing at the cap in Britain, 1.4-1.6 ms less a frame at zoom 50.
+
+CPU a frame, ms, Britain:
+
+| Style | before (de7539db) | after |
+|---|---:|---:|
+| Classic | 3.22 | 2.76-2.8 |
+| Enhanced | 3.46 | 3.0-3.1 |
+| KR-like | 3.96 | 3.4-3.6 |
+| UOD-Painterly | 4.57 | 4.1-4.2 |
+
+The Minoc mountains, after: Classic 2.7, Enhanced 2.9, KR-like 3.2, UOD-Painterly 3.6.
+
+UOD-Painterly takes 1.4 ms more than Classic at the same clocks: 24 % more instructions a frame (more passes to
+prepare and record, its light sprites), and 0.52 instructions a cycle instead of 0.64. On this APU the CPU shares its memory with a GPU 71 % busy
+instead of 18 %, so less GPU work in UOD-Painterly would lower its CPU time too.
+
+Zoom 50 over Trammel, uncapped: every style is GPU-bound (Classic 124 fps, Enhanced and KR-like 63, UOD-Painterly 60,
+the GPU 98-99 % busy); Enhanced takes about 10 ms of CPU a frame, against 24 ms on one compute-pool thread alone at
+ec10c900. Most of what is left is Bevy's per-entity systems over the light sprites
+([TODO](../TODO.md), batching them).
+
 ## Where the targets stand
 
-On AC after the changes above (frame ms, Britain, the slower place; the CPU row is still the battery's).
+On AC after the changes above (frame ms, Britain, the slower place).
 
 | Target | Classic | Enhanced | KR-like | UOD-Painterly |
 |---|---|---|---|---|
 | Orthographic, 2.5 ms (Classic's) | met (2.06) | - | - | - |
 | Perspective, 6.9 ms | met (3.45 on battery) | met (3.98) | 6.97, the mountains 6.55 | 12.87 |
 | Fullscreen, 16.7 ms | met (7.74 on battery) | met (9.61) | 17.34, the mountains 16.70 | 31.86 |
-| CPU at the cap, 4.2 ms | 6.45 | 6.4 | 5.6 | 7.0 |
+| CPU at the cap, 4.2 ms | met (2.8) | met (3.0) | met (3.5) | met (4.1-4.2) |
 
 KR-like is within 4 % of its targets. UOD-Painterly will not reach 60 fps fullscreen nor 144 in perspective on this GPU
 with its look kept: it needs well under half its time, and its opaque pass, mostly land, takes three quarters of the

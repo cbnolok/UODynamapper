@@ -135,16 +135,17 @@ Older captures apply to their recorded package revisions.
 ### Renderer Performance Follow-Up
 
 The GPU profile and the 2026-12-06 night's work are in [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md); its
-release before/after table says where each view is CPU- or GPU-bound. The CPU items wait for a CPU pass (the user,
-2026-12-07); the GPU items below wait for it too, since their gain is at zoom 50, which is CPU-bound now.
+release before/after table says where each view is CPU- or GPU-bound. Since the CPU pass of 2026-12-15
+([fps_and_cpu_targets.md](agent_notes/fps_and_cpu_targets.md#the-cpu-at-the-cap)) zoom 50 is GPU-bound in every
+style, so the GPU items below now pay there.
 
-- CPU, zoom 50: a Bevy compute-pool thread spends 24 ms of each Enhanced frame and 7.7 ms of each Classic frame on
-  the statics (release, ec10c900); with the statics off, Enhanced is GPU-bound again. Profile what that thread runs
-  first.
+- CPU, zoom 50 (done by 2026-12-15): the compute-pool thread that spent 24 ms of each Enhanced frame on the statics
+  (ec10c900) now spends 0.2-0.3 ms; over Trammel at zoom 50 Enhanced runs at 63 fps with the GPU 98-99 % busy and
+  about 10 ms of CPU a frame.
 - The frame rate and CPU targets ([fps_and_cpu_targets.md](agent_notes/fps_and_cpu_targets.md), 2026-12-14): time them
-  on AC with that note's changes in (orthographic, perspective, fullscreen, the CPU at the 60 fps cap). Open: the CPU
-  at the cap (5.6-7.0 ms a frame on battery against 4.2), KR-like's Britain in perspective and fullscreen (within 4 %
-  on AC), and UOD-Painterly's GPU, which needs a visual trade-off the user chooses. UOD-Painterly drawn with the Classic
+  on AC with that note's changes in (orthographic, perspective, fullscreen, the CPU at the 60 fps cap). The CPU at the
+  cap is met on AC since 2026-12-15 (2.7-4.2 ms a frame against 4.2, UOD-Painterly in Britain the closest). Open:
+  KR-like's Britain in perspective and fullscreen (within 4 % on AC), and UOD-Painterly's GPU, which needs a visual trade-off the user chooses. UOD-Painterly drawn with the Classic
   land source has no blur since the pre-blurred copies, which only the Enhanced and Kingdom Reborn land has.
 - CPU, a zoom's material modifications: since the scene frame buffer (2026-12-10,
   [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#the-scenes-frame-values)), a zoom from 1 to 12 and back
@@ -167,8 +168,12 @@ release before/after table says where each view is CPU- or GPU-bound. The CPU it
   cannot beat the 16th. Not taken: selecting from the player's cell once a step (the nearest cell's lights, not the
   sliding body's).
 - CPU: batch the 40,000-50,000 client light sprites at zoom 50, one entity each today (item 6 of the profile, about
-  3.8 ms of CPU a frame in Enhanced by day). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to
-  large code.
+  3.8 ms of CPU a frame in Enhanced by day). Their tie order is no longer copied for each of them on every frame
+  (2dc44791, 1.5 ms less); Bevy's per-entity systems are what is left (its CPU culling about 15 % of the main
+  thread's samples, the mesh extraction's and the specialization's change checks most of the rest). Bevy's
+  `NoCpuCulling` on the sprites and the light.mul decals took about 1 ms more off but no light drew (tried
+  2026-12-15, not traced why). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to large code,
+  and zoom 50 is GPU-bound now, so it waits; in Britain at the 60 fps cap the sprites cost about 0.06 ms.
 - GPU: smaller `SpriteInstance`s (item 5): 144 B read once per quad per pass, 236 MB a pass at zoom 50. Packing the
   small integer fields (`layer`, `depth_class`, `flat_quad`, `hue_flags`, the shadow flags) is lossless; perhaps
   1 ms a pass at zoom 50. The Rust struct and three shaders.
