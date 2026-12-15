@@ -31,6 +31,7 @@ import package::shaders::world::art::art_bindings::{
     art_atlas_sampler, art_atlas, art_atlas_enhanced, instances, mobile_instances, sprite_params, scene, scene_frame,
     effects, global_light,
     hue_sampler, hue_texture, visual_grunge_texture, client_grunge_texture, client_grunge_sampler,
+    grunge_field_texture, grunge_field_sampler,
     item_surface_atlas, item_surface_lookup, item_surface_sampler,
     sprite_hue_id, sprite_sort_bias_ordinal, sprite_depth_class, sprite_flat_quad, sprite_hue_flags,
     sprite_client_shadow_flags,
@@ -1067,9 +1068,12 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             sprite_flat_quad(inst) != 0u || (inst.is_wet_flags & STATIC_FLAG_FLAT_ART) != 0u,
         ), shaded.a);
     }
+    // UOD-Painterly's grunge: the visual grunge texture mixed with two reads of the baked, periodic grunge field
+    // (postprocess/grunge.wesl).
     if (effects.enable_grunge == 1u) {
         let visual_grunge = textureSample(visual_grunge_texture, art_atlas_sampler, visual_grunge_uv(in.world_pos.xz, effects.post_process_profile)).rgb;
-        shaded = vec4<f32>(apply_texture_visual_grunge(shaded.rgb, in.world_pos.xz, effects.grunge_strength, effects.post_process_profile, visual_grunge), shaded.a);
+        shaded = vec4<f32>(apply_texture_visual_grunge(shaded.rgb, in.world_pos.xz, effects.grunge_strength, effects.post_process_profile, visual_grunge,
+            grunge_field_texture, grunge_field_sampler), shaded.a);
     }
 
     // Flat art has no foot to shade more: the wash reads its centre, as apply_art_surface_shading does.

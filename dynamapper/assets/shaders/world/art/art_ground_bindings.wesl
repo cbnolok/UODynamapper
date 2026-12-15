@@ -69,6 +69,10 @@ struct SpriteParams {
 // The scene's values of the frame, one buffer for the land, art and ground materials (mesh_material.rs
 // SCENE_FRAME_BUFFER).
 @group(3) @binding(119) var<storage, read> scene_frame: SceneFrame;
+// UOD-Painterly's grunge field, the land's (postprocess/grunge.wesl, mesh_material.rs GRUNGE_FIELD_IMAGE): repeating,
+// bilinear.
+@group(3) @binding(120) var grunge_field_texture: texture_2d<f32>;
+@group(3) @binding(121) var grunge_field_sampler: sampler;
 
 const HEIGHT_SCALE: f32 = UO_Z_TO_WORLD_SCALE;
 const DEPTH_CLASS_BACKGROUND: u32 = 1u;

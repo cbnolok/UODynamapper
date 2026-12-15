@@ -156,6 +156,10 @@ pub struct ArtSpriteMaterialExtension {
     /// The scene's values of the frame, the land's (`terrain::mesh_material::SCENE_FRAME_BUFFER`).
     #[storage(119, read_only, visibility(vertex, fragment))]
     pub scene_frame: Handle<ShaderBuffer>,
+    /// UOD-Painterly's grunge field, the land's (`terrain::mesh_material::GRUNGE_FIELD_IMAGE`).
+    #[texture(120, visibility(fragment))]
+    #[sampler(121, visibility(fragment))]
+    pub grunge_field: Handle<Image>,
     /// Whether `instances` are the mobiles' (`MobileSpriteInstance`, render/mobiles/draw.rs), whose frames crossfade:
     /// the pipeline compiles the shader with `MOBILE_FRAMES_SHADER_DEF`. Not a binding.
     pub mobile_frames: bool,
@@ -200,6 +204,10 @@ pub struct ArtGroundMaterialExtension {
     /// The scene's values of the frame, the land's (`terrain::mesh_material::SCENE_FRAME_BUFFER`).
     #[storage(119, read_only, visibility(vertex, fragment))]
     pub scene_frame: Handle<ShaderBuffer>,
+    /// UOD-Painterly's grunge field, the land's (`terrain::mesh_material::GRUNGE_FIELD_IMAGE`).
+    #[texture(120, visibility(fragment))]
+    #[sampler(121, visibility(fragment))]
+    pub grunge_field: Handle<Image>,
 }
 
 #[derive(Resource, Clone)]
@@ -1106,6 +1114,7 @@ pub fn sys_setup_art_page_atlas(
             art_stats: ART_STATS_BUFFER,
             art_levels: ART_LEVELS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
+            grunge_field: terrain::mesh_material::GRUNGE_FIELD_IMAGE,
             mobile_frames: false,
         },
     });
@@ -1142,6 +1151,7 @@ pub fn sys_setup_art_page_atlas(
             art_stats: ART_STATS_BUFFER,
             art_levels: ART_LEVELS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
+            grunge_field: terrain::mesh_material::GRUNGE_FIELD_IMAGE,
             mobile_frames: false,
         },
     });
@@ -1173,6 +1183,7 @@ pub fn sys_setup_art_page_atlas(
             art_stats: ART_STATS_BUFFER,
             art_levels: ART_LEVELS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
+            grunge_field: terrain::mesh_material::GRUNGE_FIELD_IMAGE,
             mobile_frames: false,
         },
     });
@@ -1240,6 +1251,7 @@ pub fn sys_setup_art_page_atlas(
             item_liquid_lookup: item_liquid_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
+            grunge_field: terrain::mesh_material::GRUNGE_FIELD_IMAGE,
         },
     });
 
@@ -1274,6 +1286,7 @@ pub fn sys_setup_art_page_atlas(
             item_liquid_lookup: item_liquid_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
+            grunge_field: terrain::mesh_material::GRUNGE_FIELD_IMAGE,
         },
     });
 
@@ -2019,6 +2032,7 @@ mod tests {
                 item_liquid_lookup: Handle::default(),
                 client_grunge_texture: Handle::default(),
                 scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
+                grunge_field: Handle::default(),
             },
         }
     }

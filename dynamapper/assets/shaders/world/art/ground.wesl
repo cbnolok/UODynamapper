@@ -28,6 +28,7 @@ import package::shaders::world::art::art_ground_bindings::{
     global_light,
     hue_sampler, hue_texture, land_page_atlas, land_page_lookup, visual_grunge_texture,
     item_liquid_atlas, item_liquid_lookup, liquid_sampler, client_grunge_texture, client_grunge_sampler,
+    grunge_field_texture, grunge_field_sampler,
     HEIGHT_SCALE, DEPTH_CLASS_FOLIAGE, DEPTH_CLASS_ROOF, PASS_MODE_OPAQUE,
     GROUND_FLAG_EC_WATER_MATERIAL
 };
@@ -215,9 +216,12 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
             true,
         ), shaded.a);
     }
+    // UOD-Painterly's grunge: the visual grunge texture mixed with two reads of the baked, periodic grunge field
+    // (postprocess/grunge.wesl).
     if (effects.enable_grunge == 1u) {
         let visual_grunge = textureSample(visual_grunge_texture, art_atlas_sampler, visual_grunge_uv(in.world_pos.xz, effects.post_process_profile)).rgb;
-        shaded = vec4<f32>(apply_texture_visual_grunge(shaded.rgb, in.world_pos.xz, effects.grunge_strength, effects.post_process_profile, visual_grunge), shaded.a);
+        shaded = vec4<f32>(apply_texture_visual_grunge(shaded.rgb, in.world_pos.xz, effects.grunge_strength, effects.post_process_profile, visual_grunge,
+            grunge_field_texture, grunge_field_sampler), shaded.a);
     }
     // The ground art lies flat: the wash reads its centre, as apply_art_surface_shading does, not a foot per tile.
     let color_wash_shadow = select(clamp(

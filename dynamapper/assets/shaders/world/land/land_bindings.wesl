@@ -179,6 +179,10 @@ fn land_cell_covered(cell: vec2<i32>) -> bool {
 // The scene's values of the frame, one buffer for the land, art and ground materials (mesh_material.rs
 // SCENE_FRAME_BUFFER).
 @group(3) @binding(119) var<storage, read> scene_frame: SceneFrame;
+// UOD-Painterly's grunge field, shared with the art and ground materials (postprocess/grunge.wesl, mesh_material.rs
+// GRUNGE_FIELD_IMAGE): repeating, bilinear.
+@group(3) @binding(121) var grunge_field_texture: texture_2d<f32>;
+@group(3) @binding(122) var grunge_field_sampler: sampler;
 
 // ============================================================================
 // Grid / chunk constants

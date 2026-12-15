@@ -24,7 +24,7 @@ import package::shaders::world::land::land_bindings::{
   TileUniform, AtlasParams, LandLightingUniforms,
   tex_small_sampler, tex_small, tex_big, tile_meta_atlas,
   land_page_atlas, land_page_lookup,
-  visual_grunge_texture,
+  visual_grunge_texture, grunge_field_texture, grunge_field_sampler,
   ATLAS, scene, scene_frame, effects, global_light, land_light, land_cell_covered,
   TERRAIN_SHADING_CLIENT_PER_VERTEX, TERRAIN_FLAG_BUMP_ENVIRONMENT,
   LAND_SHADING_MODE, LAND_TEXTURE_FILTER, LAND_CC_TRANSITIONS, LAND_EC_TRANSITIONS, LAND_LINEAR_FILTERING, LAND_BLUR,
@@ -838,6 +838,8 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
         effects.grunge_strength,
         visual_profile,
         visual_grunge,
+        grunge_field_texture,
+        grunge_field_sampler,
       );
     } else {
       base_albedo = apply_texture_shadow_aware_land_grunge(
@@ -848,6 +850,8 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
         grunge_shadow,
         visual_grunge,
         kr_grunge,
+        grunge_field_texture,
+        grunge_field_sampler,
       );
     }
   }
@@ -1056,10 +1060,11 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
       bank_cell = bank.cell;
     }
   }
-  // The KR profile's grunge field (UOD-Painterly's presets): two fbm of the world position, the same for every pass.
+  // The KR profile's grunge field (UOD-Painterly's presets): two reads of the baked, periodic grunge field texture at
+  // the world position, the same for every pass.
   var kr_grunge = 0.0;
   if (LAND_GRUNGE && effects.post_process_profile == 2u) {
-    kr_grunge = kr_land_grunge_procedural(in.world_position.xz);
+    kr_grunge = kr_land_grunge_procedural(in.world_position.xz, grunge_field_texture, grunge_field_sampler);
   }
   // The passes: the lead, the second, then the layers first + 1 to count - 1.
   let pass_count = LAND_FIXED_PASS_COUNT + select(0u, count - first - 1u, count > first + 1u);

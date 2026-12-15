@@ -2,32 +2,28 @@
 // postprocess::grunge — Procedural world-space weathering for EC/KR surfaces.
 // ============================================================================
 
-fn grunge_hash(p: vec2<f32>) -> f32 {
-  let p3 = fract(vec3<f32>(p.xyx) * 0.1031);
-  let p3s = p3 + dot(p3, p3.yzx + vec3<f32>(19.19));
-  return fract((p3s.x + p3s.y) * p3s.z);
+// The weathering field is a texture baked once at startup (util_lib/image.rs grunge_field_image): four octaves of value
+// noise over GRUNGE_FIELD_PERIOD noise-space units, which tiles under its repeating, bilinear sampler. A procedural term
+// reads it twice, a coarse and a fine layer; in the KR profile they repeat every ~582 and ~157 tiles, in the other
+// every ~914 and ~247. The land, art and ground materials bind it under their own names and pass it in.
+
+// The noise-space units the field's texture spans before it repeats. Matches GRUNGE_FIELD_PERIOD in
+// util_lib/image.rs.
+const GRUNGE_FIELD_PERIOD: f32 = 32.0;
+
+// The field at noise-space p. A point read from one level, as the noise was: the land reads it in non-uniform branches.
+fn grunge_field(p: vec2<f32>, field: texture_2d<f32>, field_sampler: sampler) -> f32 {
+  return textureSampleLevel(field, field_sampler, p / GRUNGE_FIELD_PERIOD, 0.0).r;
 }
 
-fn grunge_noise(p: vec2<f32>) -> f32 {
-  let i = floor(p);
-  let f = fract(p);
-  let u = f * f * (3.0 - 2.0 * f);
-  let a = grunge_hash(i + vec2<f32>(0.0, 0.0));
-  let b = grunge_hash(i + vec2<f32>(1.0, 0.0));
-  let c = grunge_hash(i + vec2<f32>(0.0, 1.0));
-  let d = grunge_hash(i + vec2<f32>(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-fn grunge_fbm(p: vec2<f32>) -> f32 {
-  var sum = 0.0;
-  var amp = 0.5;
-  var f = 1.0;
-  sum += amp * grunge_noise(p * f); f *= 2.0; amp *= 0.5;
-  sum += amp * grunge_noise(p * f); f *= 2.0; amp *= 0.5;
-  sum += amp * grunge_noise(p * f); f *= 2.0; amp *= 0.5;
-  sum += amp * grunge_noise(p * f);
-  return clamp(sum, 0.0, 1.0);
+// The profile's weathering field at world_xz: the field's coarse layer and a finer one, mixed.
+fn grunge_procedural(world_xz: vec2<f32>, profile: u32, field: texture_2d<f32>, field_sampler: sampler) -> f32 {
+  let is_kr = profile == 2u;
+  let scale = select(0.035, 0.055, is_kr);
+  let p = world_xz * scale + select(vec2<f32>(17.0, -11.0), vec2<f32>(41.0, 23.0), is_kr);
+  let coarse = grunge_field(p, field, field_sampler);
+  let fine = grunge_field(p * 3.7 + vec2<f32>(9.2, -4.6), field, field_sampler);
+  return mix(coarse, fine, select(0.18, 0.35, is_kr));
 }
 
 fn visual_grunge_uv(world_xz: vec2<f32>, profile: u32) -> vec2<f32> {
@@ -43,6 +39,8 @@ fn apply_texture_visual_grunge(
   strength: f32,
   profile: u32,
   texture_rgb: vec3<f32>,
+  field: texture_2d<f32>,
+  field_sampler: sampler,
 ) -> vec3<f32> {
   let s = clamp(strength, 0.0, 1.0);
   if (s <= 0.0001) {
@@ -50,11 +48,7 @@ fn apply_texture_visual_grunge(
   }
 
   let is_kr = profile == 2u;
-  let scale = select(0.035, 0.055, is_kr);
-  let p = world_xz * scale + select(vec2<f32>(17.0, -11.0), vec2<f32>(41.0, 23.0), is_kr);
-  let coarse = grunge_fbm(p);
-  let fine = grunge_fbm(p * 3.7 + vec2<f32>(9.2, -4.6));
-  let procedural = mix(coarse, fine, select(0.18, 0.35, is_kr));
+  let procedural = grunge_procedural(world_xz, profile, field, field_sampler);
   let texture_luma = dot(texture_rgb, vec3<f32>(0.299, 0.587, 0.114));
   let n = mix(texture_luma, procedural, select(0.36, 0.22, is_kr));
 
@@ -72,9 +66,8 @@ fn apply_texture_visual_grunge(
 
 // The KR profile's weathering field over the land at world_xz, which apply_texture_shadow_aware_land_grunge mixes with
 // the texture's luma. It is the same for every pass of a land fragment, so the land makes it once, before its passes.
-fn kr_land_grunge_procedural(world_xz: vec2<f32>) -> f32 {
-  let p = world_xz * 0.055 + vec2<f32>(41.0, 23.0);
-  return mix(grunge_fbm(p), grunge_fbm(p * 3.7 + vec2<f32>(9.2, -4.6)), 0.35);
+fn kr_land_grunge_procedural(world_xz: vec2<f32>, field: texture_2d<f32>, field_sampler: sampler) -> f32 {
+  return grunge_procedural(world_xz, 2u, field, field_sampler);
 }
 
 // kr_procedural is kr_land_grunge_procedural(world_xz), read in the KR profile only.
@@ -86,9 +79,11 @@ fn apply_texture_shadow_aware_land_grunge(
   shadow_factor: f32,
   texture_rgb: vec3<f32>,
   kr_procedural: f32,
+  field: texture_2d<f32>,
+  field_sampler: sampler,
 ) -> vec3<f32> {
   if (profile != 2u) {
-    return apply_texture_visual_grunge(rgb, world_xz, strength, profile, texture_rgb);
+    return apply_texture_visual_grunge(rgb, world_xz, strength, profile, texture_rgb, field, field_sampler);
   }
 
   let s = clamp(strength, 0.0, 1.0);

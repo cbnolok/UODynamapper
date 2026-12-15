@@ -1666,6 +1666,7 @@ pub fn sys_setup_terrain_cache(
                 ec_terrain_stacks,
                 scene_frame: crate::render::terrain::mesh_material::SCENE_FRAME_BUFFER,
                 land_cover: crate::render::terrain::mesh_material::LAND_COVER_BUFFER,
+                grunge_field: crate::render::terrain::mesh_material::GRUNGE_FIELD_IMAGE,
             },
         };
 

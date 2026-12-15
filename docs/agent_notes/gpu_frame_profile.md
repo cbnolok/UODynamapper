@@ -972,6 +972,15 @@ transparent 2.16). All change the picture; savings are not additive, and under a
 With every effect off the frame takes 5.96 ms, Enhanced's 4.0 plus about 2: the stack of passes and the KR-style
 lighting UOD-Painterly keeps. The grunge is the largest single effect now that the blur reads pre-blurred copies.
 
+**The grunge baked** (2026-12-15, a change to the picture the user accepted). Its weathering field, two four-octave
+value-noise fbm a fragment (32 hashes) in the land and the art, is now a 1024² `R8Unorm` texture baked once at startup
+(`util_lib::image::grunge_field_image`, 13 ms) that tiles every 32 noise units (582 and 157 tiles for UOD-Painterly's
+two layers), read twice with a repeating bilinear sampler. Two launches each, alternating, against dev 32620db1: frame
+11.51 -> 10.31 ms in Britain (opaque -0.93, transparent -0.33), 9.56 -> 8.74 at the mountains, 10.21 -> 8.76 at
+mobiles-planter, 27.7 -> 24.7 fullscreen. The pattern is a new one of the same noise: 0.2-0.7 levels on average and
+at most 16 in captures at zoom 0.5 to 4, none over 8; the quick tier changes UOD-Painterly's captures alone, the only
+style whose presets turn the grunge on.
+
 2026-12-07, on dev f4e7fbf4, the cuts checked again on 1e950060. The question: UOD-Painterly's land costs 2.0-2.7
 times Enhanced's per fragment; where does that go, and what comes off while keeping every pixel? Timed with
 `gp_measure.py` at 1900 x 1000, orthographic but for one perspective view, on the opaque pass (the land and the opaque

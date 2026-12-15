@@ -428,6 +428,7 @@ mod tests {
                 ec_terrain_stacks: Handle::default(),
                 scene_frame: mesh_material::SCENE_FRAME_BUFFER,
                 land_cover: mesh_material::LAND_COVER_BUFFER,
+                grunge_field: Handle::default(),
             },
         }
     }
@@ -587,7 +588,7 @@ impl Plugin for DrawLandChunkMeshPlugin {
             // buffer it wrote).
             .add_systems(PostUpdate, mesh_material::sys_write_land_cover.before(bevy::asset::AssetEventSystems))
             .add_systems(First, tile_atlas::sys_clear_atlas_uploads)
-            .add_systems(Startup, setup_base_mesh::setup_land_mesh);
+            .add_systems(Startup, (setup_base_mesh::setup_land_mesh, mesh_material::sys_bake_grunge_field));
 
         let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) else {
             return;

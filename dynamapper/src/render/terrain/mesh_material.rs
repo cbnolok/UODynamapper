@@ -15,6 +15,9 @@ use crate::content::land_texture_variation::{LandTextureVariationMaterials, LAND
 use udd_assets::map_metadata::MapZBounds;
 use crate::render::lighting::client_night::{CLIENT_NIGHT_OVERLAY_STRENGTH, NIGHT_MAP_MEAN};
 use crate::render::lighting::{light_cover::LightCover, static_lights::ClientLocalLightSource};
+use crate::app::system_sets::StartupSystems;
+use crate::util_lib::tracked_plugin::log_system_add_startup;
+use crate::fname;
 
 // ------------- Land material/shader data -------------
 pub type LandCustomMeshMaterial = ExtendedMaterial<StandardMaterial, LandMaterialExtension>;
@@ -116,6 +119,12 @@ pub struct LandMaterialExtension {
     /// `SCENE_FRAME_BUFFER`.
     #[storage(119, read_only, visibility(vertex, fragment))]
     pub scene_frame: Handle<ShaderBuffer>,
+
+    /// UOD-Painterly's grunge field (`GRUNGE_FIELD_IMAGE`), shared with the art and ground materials; repeating,
+    /// bilinear.
+    #[texture(121, visibility(fragment))]
+    #[sampler(122, visibility(fragment))]
+    pub grunge_field: Handle<Image>,
 }
 
 /// The land controls that choose its shader's code rather than its numbers, compiled into the land pipeline as
@@ -339,6 +348,17 @@ impl Default for SceneFrame {
             perspective_depth: Vec2::ZERO,
         }
     }
+}
+
+/// UOD-Painterly's grunge field (`util_lib::image::grunge_field_image`, postprocess/grunge.wesl), which every land, art
+/// and ground material binds; `sys_bake_grunge_field` makes it.
+pub const GRUNGE_FIELD_IMAGE: Handle<Image> = bevy::asset::uuid_handle!("5b8e2c71-0d94-4a3f-8e61-c27f93ab05d8");
+
+/// Bakes the grunge field once, at startup, into `GRUNGE_FIELD_IMAGE`.
+pub fn sys_bake_grunge_field(mut images: ResMut<Assets<Image>>) {
+    log_system_add_startup::<super::DrawLandChunkMeshPlugin>(StartupSystems::SetupSceneStage1, fname!());
+    images.insert(&GRUNGE_FIELD_IMAGE, crate::util_lib::image::grunge_field_image())
+        .expect("a uuid asset id is always valid");
 }
 
 /// The buffer of the scene's `SceneFrame`, which every land, art and ground material binds.
