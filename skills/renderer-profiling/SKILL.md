@@ -1,0 +1,344 @@
+---
+name: renderer-profiling
+description: Measure where the renderer's frame time goes on this machine: GPU- or CPU-bound, per render pass, per effect (probe trees), per CPU thread and function, shader registers and instructions; tell a real gain from noise; make lossless before/after clips for the user's visual review. Use before and after any renderer performance change.
+---
+
+# Renderer profiling
+
+Every command runs from the repository root, with `python3 -I -B`. Each code block sets the shell variables it uses,
+so it can be copied alone (shell variables do not survive between tool calls in most harnesses). Scratch goes under
+`/home/claudio/rust-target/uodynamapper-scratch/`, never `/tmp` (a RAM disk).
+
+The machine: a laptop with a Radeon 880M APU (RADV gfx1150, Mesa, ACO). CPU and GPU share the memory bandwidth, so GPU
+load raises CPU time too. The targets and how they stand: [fps_and_cpu_targets.md](../../docs/agent_notes/fps_and_cpu_targets.md).
+
+## Rules (learned the hard way)
+
+- **Time only shipped-feature release builds.** Default features (glibc and the rest) time differently.
+- **The binary and the tree must match.** Shaders and settings load at run time from `--tree`'s `dynamapper/assets`
+  (the launch copies them). A binary run with another commit's shaders can draw wrongly, for example without statics,
+  and its timings are garbage. `report` warns when a label's statics count (`status.art.emitted_instances`) differs
+  from the baseline's.
+- **Measure on AC power**, and note the platform profile: `cat /sys/class/power_supply/ACAD/online` must print `1`;
+  `cat /sys/firmware/acpi/platform_profile` (normally `balanced`). On battery the same build is about a fifth slower.
+- **Interleave and compare within one session.** Launch A, B, A, B (two rounds at least) into one result file. Never
+  compare against figures from another day or another note.
+- **Keep the machine quiet.** No compiling, no other GPU work while timing. Don't edit a tree's assets while a run
+  uses it. Check before you start and wait on what runs, by PID ([Housekeeping](#housekeeping)).
+- **Noise floor:** about 0.15-0.3 ms at zoom 1 and 2-4 ms at zoom 50. A smaller delta is not a result.
+- **Previews only through the harness:** KDE Desktop 4, isolated settings, the shared preview lock. The scripts below
+  do this for you. Windows at most 1900 wide for 1080p-class tests (a request for 2/3 of the screen comes up
+  maximized); fullscreen tests use `--window 2880x1692`.
+- **Don't poll the control socket's `status` in a tight loop**: it used to stall far-zoom frames. The scripts sample
+  it twice per scene.
+
+## Build what you time
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+mkdir -p "$S/bin"
+cargo build --release -p dynamapper --no-default-features --features linux_wayland,linux_x11
+cp /home/claudio/rust-target/uodynamapper/release/dynamapper "$S/bin/after"
+```
+
+Copy the binary under a name at once: the next build overwrites it. Never pass `CARGO_TARGET_DIR` or `--target-dir`.
+For the "before" binary, build the old commit in its own worktree, which is also its tree:
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+git worktree add --detach "$S/before" OLD_COMMIT
+(cd "$S/before" && cargo build --release -p dynamapper --no-default-features --features linux_wayland,linux_x11)
+cp /home/claudio/rust-target/uodynamapper/release/dynamapper "$S/bin/before"
+```
+
+When a change touches only `dynamapper/assets` (shaders, presets), one binary with two trees is enough. Remove the
+worktree when done: `git worktree remove "$S/before"`.
+
+## The main tool: `frame_profile.py`
+
+[`scripts/frame_profile.py`](scripts/frame_profile.py) `run` makes one launch per style and visits the scenes through
+the control socket. Per scene it waits 3 s after the view is ready, then samples (8 s by default) and logs one line.
+A launch takes about 15 s plus 11 s a scene.
+
+```text
+  classic   city-britain       on                     fps  465.6 ms   2.15 gpu   1.90 busy  97 cpu/f   2.84 cpu%  132 [1900.0, 1000.0] {'over_100ms': 0, 'over_33ms': 0, 'over_66ms': 0} | Render thread=1.52 dev-fog=1.11 Compute Task P=0.18 ...
+```
+
+The window size in brackets is the real one: check it, since a request the compositor maximizes comes up larger.
+
+- `ms`/`fps`: wall clock over the app's frame counter.
+- `gpu`: the sum of every render pass's GPU time (below).
+- `busy`: amdgpu's `gpu_busy_percent`, mean over the sample.
+- `cpu/f`: the process's CPU ms a frame, all threads (`/proc/PID/task/*/schedstat`); `cpu%`: the same in % of a core.
+- `{...}`: frames over 33, 66 and 100 ms during the sample. Then the busiest threads, CPU ms a frame each (the main
+  thread carries the binary's file name, here `dev-fog`).
+
+Rows append to the JSON (labels: letters, digits, `-`, `_`, `.`), so interleaved runs share one file. Styles:
+`classic enhanced kr painterly` (default all four). Scenes (default the first three; all on map 1):
+
+| Scene | Where | Zoom |
+|---|---|---|
+| `city-britain` | Britain, 1496,1628 | 1 |
+| `land-mountains` | Minoc mountains, 2542,488 | 1 |
+| `zoomout-britain` | Britain | 4.9 |
+| `trammel-overview` | 2550,2025 | 50 |
+| `dagger-isle-snow` | 4086,590 | 1 |
+| `city-britain-night` | Britain at night | 1 |
+| `mobiles-planter` | Britain's planter with two mobiles | 1 |
+| `open-field` | west of Yew, 2111,810: the walking field | 1 |
+
+Other options: `--camera perspective`, `--window WxH`, `--cap FPS` (frame limiter on), `--no-diag` (render
+diagnostics off), `--walk` (hold `KeyW` while sampling; use `open-field`), `--toggle KEY=VALUE` (sample each scene again
+after a control-socket `set`), `--env K=V` (extra environment for the app), `--sample S`, `--no-bench` (don't hold the
+shared timing marker: untimed launches only). Launch folders and app logs go under `$HP_SCRATCH`, by default
+`/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling/work/fp-LABEL/`; each row keeps its app log's path
+in `log`.
+
+## Is this frame GPU-bound or CPU-bound?
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/bound.json" --label now \
+  --binary "$S/bin/after" --style classic painterly --scene city-britain zoomout-britain
+```
+
+Read each line's `ms`, `gpu` and `busy`:
+
+- `ms` close to `gpu` and `busy` about 95 % or more: **GPU-bound**. Only GPU savings shorten the frame.
+- `ms` clearly longer than `gpu` and `busy` under about 95 %: **CPU-bound** (or waiting on the CPU). GPU savings show
+  only in part; look at `cpu/f` and the threads ([CPU](#which-cpu-thread-system-or-function-costs-what)).
+- At a frame cap (`--cap 60`) the question is the CPU a frame, not the frame time: use `--cap 60 --no-diag`.
+
+## Which render pass costs what?
+
+The same run. The per-pass GPU times come from timestamp queries (wgpu `TIMESTAMP_QUERY` and
+`TIMESTAMP_QUERY_INSIDE_PASSES`, Bevy's `RenderDiagnosticsPlugin`, and our own `diagnostics.pass_span(...)` for
+passes such as `fog_density`). With `log_render_breakdown` on (the scripts turn it on unless `--no-diag`), the app log
+gets a `Render passes` line every dump: each pass, its GPU ms and pipeline statistics, one figure per view joined by
+`+`. The script keeps each pass's median, first dump dropped. To see them:
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+python3 -I -B skills/renderer-profiling/scripts/frame_profile.py report "$S/bound.json" --passes 12
+```
+
+How to read them:
+
+- **Passes, not draws.** `main_opaque_pass_3d` is one render pass holding the opaque statics and then the land (an
+  alpha-mask phase); Bevy times the pass, not its phases. Split them with probes ([next section](#which-effect-or-shader-feature-costs-what)).
+- `main_transparent_pass_3d` is every blended draw: transparent static cards, KR-like and UOD-Painterly shadow cards,
+  cave veils, mobiles.
+- **Views share span names and are summed.** The world camera, the night light-buffer camera and the UI camera each
+  run `upscaling`; at night both 3D cameras run the main passes.
+- **Not timed:** render-target clears, buffer uploads and copies outside a pass, picking, the mobiles' compute.
+- Render diagnostics cost a little themselves: use `--no-diag` for CPU figures at a cap.
+
+The `gpu-profiling` cargo feature (wgpu-profiler) can also write a Chrome trace of the GPU passes
+(`dynamapper/src/diagnostics/gpu_profiling.rs`); the pass line above is the usual tool.
+
+## Which effect or shader feature costs what?
+
+Time a **probe**: the same binary with a tree that differs in one thing. `probe-tree` makes a symlink farm of a tree's
+`dynamapper/assets` and replaces only the files you change:
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+python3 -I -B skills/renderer-profiling/scripts/frame_profile.py probe-tree "$S/trees/nogrunge" \
+  --set settings/shaders/land.toml:painterly.afternoon.effects.enable_grunge=0
+```
+
+`--set FILE:SECTION.KEY=VALUE` edits one key (the scenes run in the afternoon preset unless they are night scenes; the
+UOD-Painterly effect switches are in `[painterly.afternoon.effects]` of `dynamapper/assets/settings/shaders/land.toml`).
+`--replace REL=FILE` swaps a whole file, such as an edited shader (`--replace shaders/world/land/main.wesl=/path/to/main.wesl`).
+`--tree` picks the source tree (default this checkout). Then interleave base and probe:
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+for round in 1 2; do
+  python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/probe.json" --label base \
+    --binary "$S/bin/after" --style painterly --scene city-britain zoomout-britain
+  python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/probe.json" --label nogrunge \
+    --binary "$S/bin/after" --tree "$S/trees/nogrunge" --style painterly --scene city-britain zoomout-britain
+done
+python3 -I -B skills/renderer-profiling/scripts/frame_profile.py report "$S/probe.json" --baseline base
+```
+
+A world setting the control socket can switch needs no tree: `--toggle enable_statics=false` or
+`--toggle enable_static_lights=false` samples each scene again with it (the allowlist is in
+[the control channel note](../../docs/agent_notes/renderer_control_channel.md#runtime-switches)); `report` shows it as
+`LABEL[KEY=VALUE]`.
+
+- **A probe must change nothing but the thing under test.** Check it with captures of base and probe (untimed;
+  `hp_identity.py` prints per scene the share of pixels off by more than 4 levels), or with the
+  [harness's](../renderer-reference-validation/SKILL.md#regression-harness) `compare` and `--tree`:
+
+  ```sh
+  S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+  HP_SCRATCH="$S" python3 -I -B skills/renderer-profiling/scripts/hp_measure.py run "$S/id-base.json" --label id-base \
+    --binary "$S/bin/after" --tree . --style painterly --scene city-britain land-mountains --capture --no-off --sample 1
+  HP_SCRATCH="$S" python3 -I -B skills/renderer-profiling/scripts/hp_measure.py run "$S/id-nogrunge.json" --label id-nogrunge \
+    --binary "$S/bin/after" --tree "$S/trees/nogrunge" --style painterly --scene city-britain land-mountains --capture --no-off --sample 1
+  python3 -I -B skills/renderer-profiling/scripts/hp_identity.py "$S/id-base.json" "$S/id-nogrunge.json"
+  ```
+
+- **Probe savings are not additive.** Removing the land frees the early depth test for other work; removing the
+  statics also removes their CPU work; a GPU saving in a CPU-bound frame does not shorten it.
+- Patched shader probes from earlier studies: [gpu_frame_profile.md](../../docs/agent_notes/gpu_frame_profile.md#method)
+  and its `gpu_frame_profile/make_trees.py`.
+
+## Which CPU thread, system or function costs what?
+
+1. **Per thread:** every `frame_profile.py` line lists the busiest threads in CPU ms a frame (`Render thread`, the
+   main thread under the binary's name, `Compute Task Po...`, `background-N`). For figures at the cap:
+
+   ```sh
+   S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+   python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/cap.json" --label now \
+     --binary "$S/bin/after" --cap 60 --no-diag --scene city-britain
+   ```
+
+2. **Per function: perf.** Build the `profiling` cargo profile (release with line tables, no LTO; `[profile.profiling]`
+   in `Cargo.toml`) and run it with `--perf DIR`. A wrapper starts the app under `perf record -e cpu-clock:u
+   --user-callchains --call-graph dwarf` with counting off, and the script turns it on only while sampling (Yama's
+   ptrace scope keeps perf from attaching to a running app).
+
+   ```sh
+   S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+   cargo build --profile profiling -p dynamapper --no-default-features --features linux_wayland,linux_x11
+   cp /home/claudio/rust-target/uodynamapper/profiling/dynamapper "$S/bin/prof"
+   python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/perf.json" --label prof \
+     --binary "$S/bin/prof" --style classic --scene city-britain --cap 60 --no-diag --perf "$S/perf"
+   perf report -i "$S/perf/prof-classic-ortho.data" --no-children --sort comm,sym --percent-limit 0.5 --stdio | head -80
+   ```
+
+   The data file is `DIR/LABEL-STYLE-CAMERA.data` (camera cut to 5 letters). `--perf-stat` records instructions and
+   cycles instead (`DIR/....stat`); `--perf-event` changes the event. To see where one function's time goes:
+   `perf script -i FILE.data -F tid,ip,sym > "$S/perf.txt"`, then
+   `python3 -I -B skills/renderer-profiling/scripts/span_trace/perf_callees.py "$S/perf.txt" FUNCTION`.
+
+3. **Per Bevy system: the span trace.** The `span_trace` cargo feature adds Bevy's per-system spans and
+   `DYNAMAPPER_SPAN_TRACE=FILE` writes them; the scripts find long frames and spikes in a walk. Steps:
+   [scripts/span_trace/README.md](scripts/span_trace/README.md). A finished study that used it:
+   [bevy_pbr_overhead.md](../../docs/agent_notes/bevy_pbr_overhead.md#method). The `trace_tracy` feature feeds Tracy,
+   which is not installed here.
+
+## How many registers and instructions does a shader take?
+
+An untimed launch with the driver's statistics on and every cache off, so every pipeline compiles and reports:
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/stats.json" --label stats \
+  --binary "$S/bin/after" --style painterly --scene city-britain --sample 2 --no-bench \
+  --env RADV_DEBUG=shaderstats,nocache --env MESA_SHADER_CACHE_DISABLE=1
+python3 -I -B skills/renderer-profiling/scripts/shader_stats_table.py "$S/stats.json"
+```
+
+The table groups the reports by pipeline, names the scene that first compiled each and shows the big ones
+(`--all` for every shader). Read `VGPRs`, `waves` (subgroups per SIMD: what the VGPRs leave room for; fewer VGPRs only
+help when they cross a step to more waves), `instr` (static instruction count), spills and scratch. `shader_stats.py
+--app-log LOG --output NEW.json --label L` dumps every stage of one app log as JSON (the log's path is in each row's
+`log`).
+
+- The biggest module is not necessarily the one you changed: identify a pipeline by a controlled shader change.
+- Static counts explain a timing, they do not replace it, nor count the instructions run per pixel.
+- A reused pipeline cache entry reports nothing: keep `nocache` and `MESA_SHADER_CACHE_DISABLE=1`.
+- Register pressure per block (`RADV_DEBUG=shaders` with `ACO_DEBUG=liveinfo`):
+  [shader_compile_progress.md](../../docs/agent_notes/shader_compile_progress.md#the-land-pipelines-registers).
+
+## Did my change help, or is it noise?
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+for round in 1 2; do
+  python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/ab.json" --label before \
+    --binary "$S/bin/before" --tree "$S/before" --style classic painterly
+  python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/ab.json" --label after \
+    --binary "$S/bin/after" --style classic painterly
+done
+python3 -I -B skills/renderer-profiling/scripts/frame_profile.py report "$S/ab.json" --baseline before
+```
+
+`report` prints, per style, scene and setup, the median over a label's launches (`n`) of the frame, the GPU sum, busy,
+CPU a frame and the costliest passes, each with its delta against the baseline; `launches max-min` is the spread of
+the frame between a label's launches. It is a gain when the delta is larger than both the spread and the noise floor
+(0.15-0.3 ms at zoom 1, 2-4 ms at zoom 50), and in the same direction in each round. Otherwise run more rounds or call
+it noise. A GPU gain in a CPU-bound frame shows in `GPU sum` and the pass, not in the frame.
+
+After a renderer change, also check the pictures: the quick tier of the
+[renderer-reference-validation](../renderer-reference-validation/SKILL.md#regression-harness) harness, all four
+styles (Classic, Enhanced, KR-like, UOD-Painterly).
+
+## Before/after clips for the user's visual review
+
+The user judges a visual change from lossless clips, not from sheets of stills. Capture the same views with each
+binary and its tree, then make the clips:
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+python3 -I -B skills/renderer-profiling/scripts/capture_views.py before --binary "$S/bin/before" --tree "$S/before" --style painterly
+python3 -I -B skills/renderer-profiling/scripts/capture_views.py after --binary "$S/bin/after" --style painterly
+python3 -I -B skills/renderer-profiling/scripts/before_after_video.py "$S/views/before" "$S/views/after" \
+  --out "$S/clips" --before-name 'BEFORE (fog per pixel)' --after-name 'AFTER (fog at half resolution)'
+```
+
+`capture_views.py` captures stable frames of three views (Britain, the mountains, the open field) at zooms 0.5, 1 and
+2, and a 90-frame zoom sweep over the mountains from 4 to 0.6; `--view NAME:X,Y,Z:ZOOM,...` (repeatable),
+`--sweep X,Y,Z:FROM:TO:FRAMES`, `--no-sweep`, `--time`, `--camera`, `--window` change them. `before_after_video.py`
+writes `before-after.mp4` (each view alternating, then its centre enlarged 3x) and `zoom.mp4` (the sweeps side by
+side), x264 qp0 in yuv444p, and prints per view how much changed. A file sent to the user must stay under 30 MiB:
+the script splits a larger clip into parts (`--max-mib`).
+
+## Housekeeping
+
+- **Before timing**, see what else runs and wait on it by PID, never by a `pgrep -f` pattern that matches your own
+  waiter:
+
+  ```sh
+  ps -eo pid,etime,args | grep -E '[c]argo |[r]ustc |[v]isual_harness|[f]rame_profile|[p]review\.py|[p]g\.py'
+  cat /home/claudio/rust-target/uodynamapper-scratch/BENCHMARK_RUNNING 2>/dev/null
+  while kill -0 PID 2>/dev/null; do sleep 10; done   # PID from the list; run it in the background if sleeps are blocked
+  ```
+
+  Timed launches hold `BENCHMARK_RUNNING` and the harness's preview lock, and wait for each other's; compiles do not.
+  To wait for your own background run, count its rows in the result JSON, not processes.
+- **After previews**, kill the session daemons they leak (about 9 a launch: dbus, xdg portals, at-spi, `sleep`),
+  only orphans whose working folder is under the scratch:
+
+  ```sh
+  S=/home/claudio/rust-target/uodynamapper-scratch
+  for d in /proc/[0-9]*; do
+    case "$(readlink "$d/cwd" 2>/dev/null)" in "$S"/*) ;; *) continue ;; esac
+    [ "$(awk '/^PPid:/ {print $2}' "$d/status" 2>/dev/null)" = 1 ] || continue
+    case "$(cat "$d/comm" 2>/dev/null)" in dbus-*|xdg-*|at-spi*|knighttimed|sleep) kill "${d#/proc/}" ;; esac
+  done
+  ```
+
+- **When done**, remove the launch folders
+  (`rm -r /home/claudio/rust-target/uodynamapper-scratch/renderer-profiling/work`), perf data, probe trees and
+  worktrees (`git worktree remove`) for real, not to the Trash; keep the result JSONs a note quotes.
+
+## Next step: Radeon GPU Profiler
+
+The pass line times whole passes. For per-draw timings, wave occupancy and stalls, the next tool is an RGP capture:
+RADV writes one with `--env MESA_VK_TRACE=rgp` (and `MESA_VK_TRACE_FRAME=N` or `MESA_VK_TRACE_TRIGGER=FILE` to choose the
+frame), opened in AMD's Radeon GPU Profiler. Neither has been set up on this machine yet.
+
+## Scripts
+
+| Script | What |
+|---|---|
+| [`frame_profile.py`](scripts/frame_profile.py) | `run`, `report`, `probe-tree`: everything above |
+| [`capture_views.py`](scripts/capture_views.py) | stills and a zoom sweep of fixed views |
+| [`before_after_video.py`](scripts/before_after_video.py) | lossless before/after mp4s, split under 30 MiB |
+| [`shader_stats_table.py`](scripts/shader_stats_table.py) | RADV statistics of a run, by pipeline, as a table |
+| [`shader_stats.py`](scripts/shader_stats.py) | RADV statistics of one app log, as JSON |
+| [`gp_measure.py`](scripts/gp_measure.py) | the scenes, the pass-line parser and the launch `frame_profile.py` builds on; its own `run` is the older pass-only tool of [gpu_frame_profile.md](../../docs/agent_notes/gpu_frame_profile.md) |
+| [`hp_measure.py`](scripts/hp_measure.py) | the base launch (diagnostics on, uncapped, vsync off, `BENCHMARK_RUNNING`); its own `run` captures frames (`--capture --no-off`, set `HP_SCRATCH`) for pixel identity, as in [hidden_pixel_work.md](../../docs/agent_notes/hidden_pixel_work.md) |
+| [`hp_identity.py`](scripts/hp_identity.py) | pixel identity of `hp_measure.py --capture` results |
+| [`span_trace/`](scripts/span_trace/README.md) | the span trace of a walk: long frames, spikes, perf callees |
+
+The renderer-reference-validation skill's
+[`frame_benchmark.py`](../renderer-reference-validation/scripts/frame_benchmark.py) compares binaries on frame time
+and busy alone; [`scripts/dev-helpers/renderer/benchmark.py`](../../scripts/dev-helpers/renderer/benchmark.py) and
+`pass_timings.py` sample a preview you already run.

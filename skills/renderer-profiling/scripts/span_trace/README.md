@@ -17,7 +17,7 @@ cargo build --profile profiling -p dynamapper --features span_trace
 cp /home/claudio/rust-target/uodynamapper/profiling/dynamapper "$S/dynamapper-trace"   # .cargo/config.toml target-dir
 T="$S/trace" && mkdir -p "$T"
 KEYLOG="$T/keys.log" DYNAMAPPER_SPAN_TRACE="$T/trace.txt" \
-  python3 -I -B scripts/dev-helpers/renderer/span_trace/bench.py run "$T/bench.json" \
+  python3 -I -B skills/renderer-profiling/scripts/span_trace/bench.py run "$T/bench.json" \
   --binary trace="$S/dynamapper-trace" --repetitions 1 --camera orthographic --style kr --motion walk
 ```
 

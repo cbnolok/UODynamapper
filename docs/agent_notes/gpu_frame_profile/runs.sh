@@ -4,7 +4,8 @@
 #   python3 -I -B make_trees.py WORKTREE trees
 # Timed launches take the shared BENCHMARK_RUNNING marker (--bench); the statistics launches do not.
 HERE=$(dirname "$(readlink -f "$0")")
-GP="python3 -I -B $HERE/gp_measure.py run"
+SKILL="$HERE/../../../skills/renderer-profiling/scripts"
+GP="python3 -I -B $SKILL/gp_measure.py run"
 BIN=bin/dynamapper-prof
 SCENES="city-britain zoomout-britain trammel-overview"
 mkdir -p runs
@@ -37,7 +38,7 @@ probe lightsoff --tree trees/base --scene city-britain-night trammel-overview --
 
 # Pixel identity of the vertexid probe (captures, untimed): hp_identity.py runs/identity-base.json
 # runs/identity-vertexid.json. hp_measure.py has no zoomout-britain, so it captures the other two scenes.
-HP="python3 -I -B $HERE/../hidden_pixel_work/hp_measure.py run"
+HP="python3 -I -B $SKILL/hp_measure.py run"
 export HP_SCRATCH="$PWD"
 for tree in base vertexid; do
     $HP "runs/identity-$tree.json" --label "identity-$tree" --binary $BIN --tree "trees/$tree" \
@@ -45,7 +46,7 @@ for tree in base vertexid; do
         >> runs/identity.log 2>&1
 done
 
-# RADV compiler statistics (no timing); stats_table.py reads them from the launch's app.log.
+# RADV compiler statistics (no timing); the skill's shader_stats_table.py reads them from the launch's app.log.
 SCENES="city-britain city-britain-night trammel-overview"
 for style in classic enhanced kr painterly; do
     $GP "runs/stats-$style.json" --label "stats-$style" --binary $BIN --tree trees/base --style "$style" \

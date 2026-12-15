@@ -79,6 +79,8 @@ python3 -I -B scripts/frame_benchmark.py table OUT.json
 
 `@TREE` names the checkout whose shaders the binary runs with (the script's own by default). `--camera` and `--style` narrow a run (default both cameras, Classic cc/cc and KR-like ec/kr; about 25 s per launch). `run` appends to `OUT.json`, so a run can be split or resumed; `table` prints the medians, their ranges and each binary against the first. Build every binary in the same profile and keep the default repetitions: one repetition of two identical debug builds, with other agents capturing, differed by 10 to 67 %.
 
+For per-pass GPU times, CPU time per thread, effect probes, shader statistics and before/after clips, use the sibling [renderer-profiling skill](../renderer-profiling/SKILL.md).
+
 ## Compare and diagnose
 
 View the baseline, changed capture, and relevant original reference images. Compare the affected content, not just overall color or aesthetic similarity. Useful independent dimensions include:

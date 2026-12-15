@@ -5,7 +5,7 @@
 //!
 //! Without the variable no layer is installed and the app pays nothing. Bevy's per-system spans need the `span_trace`
 //! cargo feature (`bevy/trace`), which costs every frame; without it the trace holds the app's own spans and the
-//! backends'. `scripts/dev-helpers/renderer/span_trace/` runs and reads it.
+//! backends'. `skills/renderer-profiling/scripts/span_trace/` runs and reads it.
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::sync::Mutex;

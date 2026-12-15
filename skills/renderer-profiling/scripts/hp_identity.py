@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Pixel identity of prototype captures against the baseline's: hp_identity.py BASE.json PROTO.json ..."""
+"""Pixel identity of a probe's or a change's captures against the baseline's, from `hp_measure.py run --capture`
+results: per scene and style, the share of pixels that moved by more than PIXEL_THRESHOLD levels.
+  hp_identity.py BASE.json OTHER.json ..."""
 import json
 import sys
 from pathlib import Path
@@ -11,6 +13,11 @@ PIXEL_THRESHOLD = 4
 
 
 def main():
+    if sys.argv[1:2] in (['-h'], ['--help']):
+        print(__doc__)
+        sys.exit(0)
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
     base = {(r['scene'], r['style']): r for r in json.load(open(sys.argv[1])) if 'png_on' in r}
     for proto_path in sys.argv[2:]:
         print('##', Path(proto_path).stem)

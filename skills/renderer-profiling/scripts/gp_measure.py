@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""GPU frame profile (docs/agent_notes/gpu_frame_profile.md): per scene and style, the frame time and every render
-pass's GPU time and pipeline statistics ("Render passes" line of the render diagnostics dump).
+"""Per-pass GPU profile: per scene and style, the frame time and every render pass's GPU time and pipeline statistics
+("Render passes" line of the render diagnostics dump). Written for docs/agent_notes/gpu_frame_profile.md; the
+renderer-profiling skill's frame_profile.py builds on its scenes, parser and launch.
 
   gp_measure.py run OUT.json --label L --binary BIN --tree TREE [--style ...] [--scene ...] [--camera C]
                 [--toggle KEY=VALUE ...] [--env K=V ...] [--sample S] [--bench]
@@ -17,10 +18,11 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
 # Launch directories and sockets: HP_SCRATCH (hp_measure.py), by default this study's folder of the shared scratch.
 os.environ.setdefault('HP_SCRATCH', '/home/claudio/rust-target/uodynamapper-scratch/gpu-profile')
-sys.path.insert(0, str(REPO / 'docs/agent_notes/hidden_pixel_work'))
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / 'skills/renderer-reference-validation/scripts'))
 import hp_measure as hp  # noqa: E402
 import visual_harness as vh  # noqa: E402

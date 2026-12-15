@@ -6,7 +6,8 @@ skipped, what is not, what the rest costs, and what each way of skipping it woul
 
 Measured on the Radeon 880M (RADV/ACO), 1900x1000, orthographic, afternoon, with a prototype build. The prototype
 puts every option behind an environment switch; it is not committed, and the parts that matter are quoted
-[below](#prototype-code). The scripts are in [`hidden_pixel_work/`](hidden_pixel_work/):
+[below](#prototype-code). The scripts are in [`hidden_pixel_work/`](hidden_pixel_work/), but for `hp_measure.py` and
+`hp_identity.py`, which moved to the [renderer-profiling skill](../../skills/renderer-profiling/SKILL.md)'s `scripts/`:
 
 - `hp_measure.py` launches the preview on Desktop 4 and visits the scenes. For each scene it samples the frame time,
   the GPU time and the pipeline statistics of each pass, and the prototype's streaming counters. It can also capture

@@ -204,6 +204,10 @@ The server refuses an occupied socket path and only unlinks its own inode during
 normal shutdown. A force-terminated process can leave a stale socket: keep each
 run in its own temporary directory and clean up only that run's owned artifacts.
 
+`benchmark.py` and `pass_timings.py` below work against a preview you already run. For launches of their own, with
+per-pass GPU times, CPU per thread and before/after reports, use the
+[renderer-profiling skill](../../../skills/renderer-profiling/SKILL.md) instead.
+
 `benchmark.py` samples several locations in one running preview and writes a new
 JSON report with the raw status replies and per-fixture median/min/max sampled
 FPS. For example:
@@ -251,27 +255,13 @@ matched fixture windows; a cold shader can leave terrain undrawn after metadata
 submission has completed.
 Metadata readiness alone must not turn such a frame into a benchmark result.
 
-On Mesa RADV, launching the owned preview with `RADV_DEBUG=shaderstats` also
-records compiler statistics in `app.log`. Extract them with:
-
-```sh
-python3 scripts/dev-helpers/renderer/shader_stats.py \
-  --app-log /tmp/my-preview/app.log --output /tmp/renderer-shader-stats.json \
-  --label 'release; KR morning; terrain variant'
-```
-
-This preserves all reported stages and pipeline hashes and prints the five
-largest modules. Identify the terrain pipeline by a controlled shader change;
-the largest module alone is not a source-file identifier. Register allocation,
-scratch allocation and static instruction counts help explain compilation
-changes; they do not replace timed passes or count instructions actually executed
-per fragment. This is an optional driver diagnostic, independent of the portable
-runtime rendering path. Reused pipeline cache entries can omit compiler output;
-keep a timing result usable even when its optional compiler statistics are absent.
+RADV compiler statistics (`RADV_DEBUG=shaderstats`) and their readers are in the
+[renderer-profiling skill](../../../skills/renderer-profiling/SKILL.md).
 
 ## Span trace
 
-[span_trace/](span_trace/README.md) finds where a hitch's time goes: a per-span trace of a benchmark walk
+[span_trace/](../../../skills/renderer-profiling/scripts/span_trace/README.md), in the renderer-profiling skill, finds
+where a hitch's time goes: a per-span trace of a benchmark walk
 (`DYNAMAPPER_SPAN_TRACE`, with Bevy's system spans from the `span_trace` cargo feature), the long frames and spikes in
 it, and the perf callees under a span.
 

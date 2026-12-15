@@ -138,9 +138,11 @@ against all the changes: Classic 3.25 → 2.12 ms (308 → 471 fps) and 5.1 → 
 
 ### The CPU at the cap
 
-2026-12-15, AC, the `balanced` profile, `pg.py --cap 60 --no-diag` (the shipped settings have the render diagnostics
-off), three launches of each build in turn. Profiled with `perf record -e cpu-clock:u --user-callchains --call-graph
-dwarf` on the cargo profile `profiling`, launched through a wrapper (Yama's ptrace scope keeps perf from attaching).
+2026-12-15, AC, the `balanced` profile, `pg.py --cap 60 --no-diag` (now the
+[renderer-profiling skill](../../skills/renderer-profiling/SKILL.md)'s `frame_profile.py`; the shipped settings have
+the render diagnostics off), three launches of each build in turn. Profiled with `perf record -e cpu-clock:u
+--user-callchains --call-graph dwarf` on the cargo profile `profiling`, launched through a wrapper (Yama's ptrace scope
+keeps perf from attaching).
 
 About 11 % of a capped frame's CPU went to the executor between some 870 systems, and many were Bevy's own for
 features nothing uses. Running systems every few frames instead was not taken: input lag, stutter, missed events, and

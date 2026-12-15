@@ -15,6 +15,11 @@ LABEL_CHARS = 110
 # Waits for the GPU or the compositor, not work of the app's.
 GPU_WAITS = ('Surface::get_current_texture', 'Device::wait', 'system:bevy_render::view::window::prepare_windows')
 
+if sys.argv[1:2] in (['-h'], ['--help']):
+    print(__doc__)
+    sys.exit(0)
+if len(sys.argv) < 3:
+    sys.exit(__doc__)
 spans = read_spans(sys.argv[1])
 names = sys.argv[3].split(',') if len(sys.argv) > 3 else None
 for index, walk in enumerate(read_walks(sys.argv[2])):

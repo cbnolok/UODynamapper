@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""RADV shader statistics of a gp_measure.py launch, grouped by pipeline, with the scene that first compiled them.
-  stats_table.py RESULT.json [--min-instructions N] [--all]"""
+"""RADV shader statistics of the launches of a gp_measure.py or frame_profile.py result, grouped by pipeline, with the
+scene that first compiled them, as a Markdown table per launch. The launches must have run with
+RADV_DEBUG=shaderstats,nocache and MESA_SHADER_CACHE_DISABLE=1, or the cached pipelines report nothing.
+  shader_stats_table.py RESULT.json [--min-instructions N] [--all]"""
 import argparse
 import json
 import re
@@ -23,14 +25,20 @@ def blocks(log):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('result', type=Path)
     parser.add_argument('--min-instructions', type=int, default=2000)
     parser.add_argument('--all', action='store_true')
     args = parser.parse_args()
-    rows = json.loads(args.result.read_text())
-    log_path = Path(rows[0]['log'])
-    log = log_path.read_bytes()
+    launches = {}
+    for row in json.loads(args.result.read_text()):
+        launches.setdefault(row['log'], []).append(row)
+    for log_path, rows in launches.items():
+        print(f"\n{rows[0]['label']} {rows[0]['style']}: {log_path}\n")
+        table(Path(log_path).read_bytes(), rows, args)
+
+
+def table(log, rows, args):
     starts = [(row['log_begin'], row['scene']) for row in rows]
 
     def scene_at(offset):

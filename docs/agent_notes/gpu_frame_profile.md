@@ -1383,32 +1383,11 @@ with the veil's two copies; that saves two re-specializations of the land a sess
 
 ## Method
 
-**Per-pass timings.** With `log_render_breakdown`, the diagnostics dump now has a `Render passes` line
-(`diagnostics.rs`, 835c4b78): every span of Bevy's render diagnostics with its GPU time and pipeline statistics
-(vertex shader invocations, clipper invocations and primitives out, fragment shader invocations), one figure per view,
-costliest first. `pass_timings.py` keeps it as `passes_gpu_ms` (fd307b66). The night composite got its own span.
+How the per-pass timings, the frame against GPU time and the compiler statistics are taken and read: the
+[renderer-profiling skill](../../skills/renderer-profiling/SKILL.md).
 
-- **The opaque span holds two phases.** `main_opaque_pass_3d` is one render pass: the opaque phase (the opaque
-  statics, drawn first since option 1 of [hidden_pixel_work.md](hidden_pixel_work.md)) and then the alpha-mask
-  phase (the land). Bevy times the pass, not its phases. Splitting them takes either a timestamp written between the
-  phases inside the pass (`TIMESTAMP_QUERY_INSIDE_PASSES`, which RADV has; a patch to Bevy's opaque pass node) or
-  the phases in two render passes (one more load and store of the colour and depth targets). Here the probes split
-  them instead.
-- **The transparent span** is every blended draw: the statics' transparent cards and, in KR-like and UOD-Painterly,
-  their shadow cards; the cave veils; mobiles.
-- **Views share span names.** The world camera, the light buffer camera (at night) and the UI camera each run
-  `upscaling`, and at night both 3D cameras run the main passes. The line lists the views separately; the totals here
-  sum them. The smoothed `render/*/elapsed_gpu` value of the diagnostics store averages the views, so the old
-  `Render |` summary line under-reported a pass run by two views; it now sums them too.
-- **Not timed:** render-target clears, buffer uploads and copies outside a pass, picking (on demand, not in steady
-  frames), and the mobiles' compute (none in these views).
-
-**Frame time against GPU time.** The frame time is the control socket's `frame_ms`, the GPU time the sum of the
-passes, and "busy" the median of `gpu_busy_percent` (sysfs) while sampling. Where the frame is clearly longer than
-the GPU sum and busy is under about 95 %, the CPU (or a wait on it) bounds the frame, and GPU savings show only in
-part.
-
-**Launches.** gp_measure.py extends hidden_pixel_work's `hp_measure.py`: one preview launch per style on Desktop 4,
+**Launches.** gp_measure.py extends `hp_measure.py` (both now in the skill's scripts): one preview launch per
+style on Desktop 4,
 isolated settings, the scenes visited through the control socket, 3 s of warm-up after the scene is ready and 5 s of
 sampling per scene, the first diagnostics dump of each sample discarded. Each timed launch held the shared `BENCHMARK_RUNNING` marker. Baseline cells are the median of
 two launches; the spread is the difference between them. Probes are one launch each; their savings are against the
@@ -1434,23 +1413,22 @@ Classic and Enhanced only, to fit the time: every style draws the art and ground
 Savings are **not additive**: removing the land lets the GPU's early depth test do other work, removing the statics
 also removes their CPU work, and a probe that shortens the GPU time of a CPU-bound frame does not shorten the frame.
 
-**Compiler statistics.** `RADV_DEBUG=shaderstats,nocache` and `MESA_SHADER_CACHE_DISABLE=true` on separate,
-untimed launches, so every pipeline compiles and is reported; the user's Mesa cache was not touched. `stats_table.py`
-groups the reports by pipeline hash and names the scene that first compiled each.
-
 ## Reproduction
 
+The launch scripts moved to the [renderer-profiling skill](../../skills/renderer-profiling/SKILL.md)'s `scripts/`:
+- `gp_measure.py`: the launches. It reuses `hp_measure.py` and the renderer-reference-validation harness.
+- `shader_stats_table.py` (formerly `stats_table.py`) `RESULT.json`: the compiler statistics of a statistics launch,
+  from its `app.log`.
+- `hp_identity.py`: pixel identity of `hp_measure.py --capture` launches.
+
 In [`gpu_frame_profile/`](gpu_frame_profile/):
-- `gp_measure.py`: the launches. It reuses hidden_pixel_work's `hp_measure.py` and the renderer-reference-validation
-  harness, so it runs from this worktree's layout.
 - `make_trees.py WORKTREE OUT [PROBE ...]`: the probe asset trees (`base` is the unpatched copy).
 - `runs.sh`: every launch, in order, from the scratch folder with the binary in `bin/` (a `cargo build -p
   dynamapper` of the commit above).
 - `tables.py [frame] [pass] [geometry] [probes] [deltas] [detail]`: this note's tables from the result files
   (`deltas` is the probe table above).
-- The `vertexid` pixel identity: `runs.sh`'s capture launches, then hidden_pixel_work's `hp_identity.py
+- The `vertexid` pixel identity: `runs.sh`'s capture launches, then `hp_identity.py
   runs/identity-base.json runs/identity-vertexid.json`.
-- `stats_table.py RESULT.json`: the compiler statistics of a statistics launch, from its `app.log`.
 - [Far zoom](#far-zoom): its probes are patched copies of the assets, like `make_trees.py`'s, with each probe table
   row's change to `land_color` (`land/main.wesl`). The timings are `gp_measure.py` launches and the captures
   `hp_measure.py` launches, both with the zoom 4.9 scene (`zoomout-britain`) added. The miss share counts the

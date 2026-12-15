@@ -36,6 +36,11 @@ def short(symbol):
     return symbol[-SYMBOL_CHARS:]
 
 
+if sys.argv[1:2] in (['-h'], ['--help']):
+    print(__doc__)
+    sys.exit(0)
+if len(sys.argv) < 3:
+    sys.exit(__doc__)
 path, targets = sys.argv[1], sys.argv[2:]
 total = collections.Counter()
 callees = {target: collections.Counter() for target in targets}

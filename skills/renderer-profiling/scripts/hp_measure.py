@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Hidden-pixel measurement (docs/agent_notes/hidden_pixel_work.md): per scene and style, the render diagnostics (pipeline statistics and GPU pass
 times, HPDIAG line of the scratch build) with statics on and off, and optional captures for the marker diffs.
+Also the base of the renderer-profiling skill's launches: HpLaunch (diagnostics on, uncapped, vsync off, extra
+environment), the shared BENCHMARK_RUNNING marker and LaunchArgs.
 
   hp_measure.py run OUT.json --label L --binary BIN --tree TREE [--env K=V ...] [--style ...] [--scene ...]
                 [--capture] [--no-off] [--sample S] [--bench [--owner NAME]]

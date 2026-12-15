@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts/dev-helpers/renderer'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'skills/renderer-profiling/scripts'))
 import shader_stats  # noqa: E402
 
 ROOT = Path(os.environ.get('HP_SCRATCH', '/home/claudio/rust-target/uodynamapper-scratch/hidden-pixels')) / 'work'

@@ -1,5 +1,8 @@
 # Release fixture measurements
 
+Superseded as a method by the [renderer-profiling skill](../../skills/renderer-profiling/SKILL.md); the figures below
+are historical.
+
 Further renderer optimization is deferred at the user's request until the
 desktop workstation profiling session. The recorded hypotheses and minimal
 tests are in [the performance handoff](../reviews/2026-10-29-renderer-performance-handoff.md).
@@ -342,7 +345,7 @@ Raw final data uses `release-kr-passes-lazy-warm-final-*`,
 by `lazy-final-accepted-matrix.json` and `lazy-final-accepted-logs.json`.
 All eight final timing previews verified Desktop 4 and cleanup, with no shader
 validation errors. Reusable compiler-statistic extraction is in
-`scripts/dev-helpers/renderer/shader_stats.py`.
+`skills/renderer-profiling/scripts/shader_stats.py`.
 
 Intermediate single-shading-call, owner-array-pointer, unused-normal-guard and
 mode/profile-specialization candidates were not retained. The single-call version

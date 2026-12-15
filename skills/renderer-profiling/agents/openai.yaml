@@ -1,0 +1,4 @@
+interface:
+  display_name: "Renderer Profiling"
+  short_description: "Measure where the renderer's frame time goes"
+  default_prompt: "Use $renderer-profiling to measure what this renderer change costs or saves."

@@ -15,6 +15,11 @@ TOP_OVERALL = 30
 HIT_US = 5000
 LABEL_CHARS = 120
 
+if sys.argv[1:2] in (['-h'], ['--help']):
+    print(__doc__)
+    sys.exit(0)
+if len(sys.argv) < 3:
+    sys.exit(__doc__)
 spans = read_spans(sys.argv[1])
 walk = read_walks(sys.argv[2])[int(sys.argv[3]) if len(sys.argv) > 3 else -1]
 frames = sorted(span.start for span in spans if span.label == FRAME_LABEL and walk[0] <= span.start <= walk[1])

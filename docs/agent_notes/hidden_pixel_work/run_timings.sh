@@ -10,7 +10,7 @@ B=$1
 T=$2
 mkdir -p $H/runs
 cd $H
-M="python3 -I -B $D/hp_measure.py run"
+M="python3 -I -B $D/../../../skills/renderer-profiling/scripts/hp_measure.py run"
 ALL="classic enhanced kr painterly"
 S3="classic enhanced kr"
 M1="--scene city-britain yew-forest deceit-dungeon britain-house-zcut land-mountains trammel-overview cave-black"

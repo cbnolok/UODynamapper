@@ -13,8 +13,10 @@ workspace members under [tools/udd-devtools-cli](../../tools/udd-devtools-cli/RE
 - [Season profiles](seasons/README.md): the generator of the bundled route file's season profiles from the
   Classic client's season tables, and where those tables are in the client.
 - [Renderer controls](renderer/README.md): app-only input, readiness and capture
-  controls, benchmarks, GPU pass timings and optional shader statistics. These
-  support repeatable validation without taking over the working desktop.
+  controls, benchmarks and GPU pass timings of a running preview. These
+  support repeatable validation without taking over the working desktop. Profiling
+  launches, shader statistics and span traces are in the
+  [renderer-profiling skill](../../skills/renderer-profiling/SKILL.md).
 - `check_dep_alignment.py`: dependency-version diagnostics, invoked by
   `just check-dep-alignment` and `just check-dep-alignment-ref`.
 - `classify_effecttexture_dump.py`: standalone signature-based classification
