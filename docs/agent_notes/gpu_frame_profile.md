@@ -1133,6 +1133,8 @@ most 54; overlays come out a little sharper (detail +5 % at zoom 1-4).
 With the lead plain too (every pass, a probe: the land with no blur, as `enable_blur` 0 draws it), the frame takes
 another 0.38 ms in Britain (9.38 -> 9.00), 0.63 at the mountains (8.34 -> 7.71) and 1.08 fullscreen (23.61 -> 22.53);
 the land comes out more vivid (detail up to +23 %, mean luminance within 1 level, contrast +1-5 %).
+The user preferred that look: since 2026-12-15 UOD-Painterly's presets draw the land without blur (`enable_blur` 0),
+and no shipped preset blurs the land any more.
 
 Ceilings and the change, two launches each, alternating, `bin/grunge` (dev's code), Britain and the mountains in
 perspective at 1900 x 1000 and Britain fullscreen (2880 x 1692), frame ms:

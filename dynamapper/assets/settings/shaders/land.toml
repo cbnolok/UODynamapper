@@ -1156,7 +1156,7 @@ overlay_color = [0.012604, 0.017285, 0.153818]
 [painterly.morning.effects]
 shading_mode = 2
 normal_mode = 1
-enable_blur = 1
+enable_blur = 0
 enable_linear_filtering = 1
 texture_filter = 0
 art_texture_filter = 1
@@ -1243,7 +1243,7 @@ overlay_color = [0.012604, 0.017285, 0.153818]
 [painterly.afternoon.effects]
 shading_mode = 2
 normal_mode = 1
-enable_blur = 1
+enable_blur = 0
 enable_linear_filtering = 1
 texture_filter = 0
 art_texture_filter = 1
@@ -1330,7 +1330,7 @@ overlay_color = [0.012604, 0.017285, 0.153818]
 [painterly.night.effects]
 shading_mode = 2
 normal_mode = 1
-enable_blur = 1
+enable_blur = 0
 enable_linear_filtering = 1
 texture_filter = 0
 art_texture_filter = 1
@@ -1417,7 +1417,7 @@ overlay_color = [0.012604, 0.017285, 0.153818]
 [painterly.cave.effects]
 shading_mode = 2
 normal_mode = 1
-enable_blur = 1
+enable_blur = 0
 enable_linear_filtering = 1
 texture_filter = 0
 art_texture_filter = 1
