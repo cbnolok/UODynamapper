@@ -194,8 +194,8 @@ const LAND_VARIATION_MASK_HEX_EDGE_CELLS: f32 = 12.0;
 // The random offsets span this many cells, in steps of 1 / LAND_VARIATION_OFFSET_STEPS_PER_CELL.
 const LAND_VARIATION_OFFSET_RANGE_CELLS: f32 = 64.0;
 const LAND_VARIATION_OFFSET_STEPS_PER_CELL: f32 = 8.0;
-// Mikkelsen's barycentric weight exponent, and how strongly the blend favours the brighter sample (0 not at all).
-const LAND_VARIATION_WEIGHT_EXPONENT: f32 = 7.0;
+// How strongly the blend favours the brighter sample (0 not at all); Mikkelsen's barycentric weight exponent is 7
+// (`land_variation_sharpen`).
 const LAND_VARIATION_LUMA_CONTRAST: f32 = 0.6;
 const LAND_VARIATION_LUMA_WEIGHTS: vec3<f32> = vec3<f32>(0.299, 0.587, 0.114);
 // Taps whose weight is at most this are skipped.
@@ -349,9 +349,17 @@ fn land_variation_frame(world_xz: vec2<f32>, edge: f32, salt: vec2<i32>, variati
   let s = select(0.0, 1.0, frame.upper);
   let s2 = 2.0 * s - 1.0;
   let barycentric = vec3<f32>(-z * s2, s - f.y * s2, s - f.x * s2);
-  let sharpened = pow(max(barycentric, vec3<f32>(0.0)), vec3<f32>(LAND_VARIATION_WEIGHT_EXPONENT));
+  let sharpened = land_variation_sharpen(max(barycentric, vec3<f32>(0.0)));
   frame.weights = sharpened / (sharpened.x + sharpened.y + sharpened.z);
   return frame;
+}
+
+// Barycentric weights to the power 7, Mikkelsen's exponent, by four multiplications: pow is two transcendental
+// instructions a component, and the frame is made for every land sample site, which took UOD-Painterly's frame 0.14-0.33
+// ms more at 1900 x 1000.
+fn land_variation_sharpen(b: vec3<f32>) -> vec3<f32> {
+  let b2 = b * b;
+  return b2 * b2 * b2 * b;
 }
 
 // Tap i of a frame. A hex vertex's offset and turn come from a hash of its grid id, computed here rather than kept in

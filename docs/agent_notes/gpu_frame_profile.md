@@ -1175,6 +1175,31 @@ The quick tier against dev: 125 captures identical, 27 within (at most 2 levels,
 Not kept: the colour wash's two noises made once before the passes too. UOD-Painterly gained (24.51 -> 23.62 ms
 fullscreen), but KR-like's land went to 128 VGPRs (8 waves) and 0.44-0.65 ms slower, as in the hoist above.
 
+### What else was tried on the land
+
+2026-12-16 night, on dev e68dce73, two launches each in turn, perspective 1900 x 1000, frame ms in Britain / the
+mountains.
+
+**The variation's weight power by multiplications** (kept, `land_variation_sharpen`): UOD-Painterly -0.33 / -0.14,
+KR-like unchanged, registers unchanged; the quick tier against dev within noise.
+
+**The variation's texture slots read once a pass** instead of once a tap: UOD-Painterly -0.36 / -0.18, but KR-like's land
+went to 128 VGPRs (8 waves) and +0.37 / +0.55. Not kept.
+
+**The static light decals' range test** (a light skipped unless the fragment is in its radius, before its colour and
+square root): +0.14 / +0.29 in UOD-Painterly, nothing elsewhere. The decals' 0.26-0.42 ms is not their loop's arithmetic.
+
+**Lighting the overlays from the lead's ratio** (an overlay pass takes the lead's lit colour over its albedo, channel by
+channel, instead of its own lighting): UOD-Painterly -0.72 / -0.57 and -1.91 fullscreen, but KR-like's land went to 128
+VGPRs and +0.6 (with the colour and the ratio carried as half floats too), and the land's lighting is far from a
+product with the albedo: captures moved by up to 154 levels, a fifth of their pixels by more than 4. Not kept.
+
+**The variation's weak taps.** Dropping the taps under 5 % or 10 % of the weight, or the variation on the overlays:
+UOD-Painterly 0.03-0.29 ms, too little for a change to the picture.
+
+**What each of UOD-Painterly's effects costs** (its strength 0, the rest as in the preset): static light decals -0.42 /
+-0.26, relief -0.32 / -0.12, specular -0.22 / 0, mottle -0.17 / 0, rim and gloom nothing measurable.
+
 ## The materials' CPU work a frame
 
 2026-12-10, on dev 22cb1a24, against copies of it with the changes; Classic and Enhanced, Britain, orthographic
