@@ -7599,6 +7599,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "uot-shader-probe"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "color-eyre",
+ "pollster 0.4.0",
+ "serde_json",
+ "wesl",
+ "wgpu",
+ "workspace-hack",
+]
+
+[[package]]
 name = "uot-texture-codecs"
 version = "0.1.0"
 dependencies = [

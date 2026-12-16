@@ -40,6 +40,7 @@ SCENES = (
     ('city-britain-night', 1, 1496, 1628, 10, 1.0, 'night', {}),
     ('zoomout-britain', 1, 1496, 1628, 10, 4.9, 'afternoon', {}),
     ('trammel-overview', 1, 2550, 2025, 0, 50.0, 'afternoon', {}),
+    ('water-docks', 1, 1500, 1750, 0, 1.0, 'afternoon', {}),
     ('mobiles-planter', 1, 1480, 1702, 0, 1.0, 'afternoon', {},
      ({'x': 1480, 'y': 1702, 'z': 0, 'body': 86, 'facing': 4}, {'x': 1482, 'y': 1702, 'z': 0, 'body': 200, 'facing': 3})),
 )

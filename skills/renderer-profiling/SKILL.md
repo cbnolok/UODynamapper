@@ -82,6 +82,7 @@ Rows append to the JSON (labels: lowercase letters, digits, `-`, `_`, `.`), so i
 | `land-mountains` | Minoc mountains, 2542,488 | 1 |
 | `zoomout-britain` | Britain | 4.9 |
 | `trammel-overview` | 2550,2025 | 50 |
+| `water-docks` (open sea, a shore and docks) | 1500,1750 | 1 |
 | `dagger-isle-snow` | 4086,590 | 1 |
 | `city-britain-night` | Britain at night | 1 |
 | `mobiles-planter` | Britain's planter with two mobiles | 1 |
@@ -222,9 +223,48 @@ A world setting the control socket can switch needs no tree: `--toggle enable_st
    [bevy_pbr_overhead.md](../../docs/agent_notes/bevy_pbr_overhead.md#method). The `trace_tracy` feature feeds Tracy,
    which is not installed here.
 
-## How many registers and instructions does a shader take?
+## Did my shader edit cost registers?
 
-An untimed launch with the driver's statistics on and every cache off, so every pipeline compiles and reports:
+Run this after every change to the land, art or ground shaders, before any timing. It takes seconds, needs no app and
+no release build, and says whether the change costs waves:
+
+```sh
+python3 -I -B skills/renderer-profiling/scripts/shader_registers.py report --against dev
+```
+
+[`scripts/shader_registers.py`](scripts/shader_registers.py) composes the shaders as Bevy does, with
+[`tools/uot-shader-probe`](../../tools/uot-shader-probe/src/main.rs), compiles them with the installed driver and prints
+a row per style for the working tree and for the Git revision (or assets folder) it is compared with:
+
+- `waves` is what matters: how many pixel groups a SIMD holds at once. One wave step was worth 0.2-0.3 ms of
+  the land's frame at 1900x1000, two to three times that fullscreen.
+- `demand` is the most values the shader keeps at once, `vgpr` the registers it gets for them: 56, 64, 72, 80, 96, 128,
+  168 or 256, at 18, 16, 14, 12, 10, 8, 6 or 4 waves. `room` is how many more values fit before the next step, `cut` how
+  many must go for more waves.
+- A change inside the `room` is free of registers; one past it needs values freed elsewhere, or a timing that says it
+  is worth a step.
+
+Options: `--shader land,art,mobiles,ground` (default land), `--style kr,painterly`, and `--def` for a pipeline key no
+shipped preset sets: `--def LAND_KEY_NORMAL_MAPS=1` (bump), `LAND_KEY_BLUR=1`, `LAND_KEY_SHARPENING=1`. Compile those
+too when you touch what they share: it is also the quickest check that every variant still composes. Two checkouts that
+measure at the same time each need an `--out` of their own.
+
+To find what to free, keep the logs and look at the peak:
+
+```sh
+python3 -I -B skills/renderer-profiling/scripts/shader_registers.py report --style kr --keep   # prints the log's path
+python3 -I -B skills/renderer-profiling/scripts/shader_registers.py peak LOG                   # what is live there
+python3 -I -B skills/renderer-profiling/scripts/shader_registers.py uses LOG 18857             # trace one value (%18857)
+```
+
+In the `peak` list, look for values made long before the peak and used long after it, or only at the next turn of a
+loop. What lowered the land's demand, and what did not, is in
+[shader_compile_progress.md](../../docs/agent_notes/shader_compile_progress.md#the-land-pipelines-registers-again).
+
+## How many registers and instructions does a shader take in the app?
+
+For the pipelines the probe does not know, or to confirm its figures: an untimed launch with the driver's statistics on
+and every cache off, so every pipeline compiles and reports:
 
 ```sh
 S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
@@ -243,8 +283,6 @@ help when they cross a step to more waves), `instr` (static instruction count), 
 - The biggest module is not necessarily the one you changed: identify a pipeline by a controlled shader change.
 - Static counts explain a timing, they do not replace it, nor count the instructions run per pixel.
 - A reused pipeline cache entry reports nothing: keep `nocache` and `MESA_SHADER_CACHE_DISABLE=1`.
-- Register pressure per block (`RADV_DEBUG=shaders` with `ACO_DEBUG=liveinfo`):
-  [shader_compile_progress.md](../../docs/agent_notes/shader_compile_progress.md#the-land-pipelines-registers).
 
 ## Did my change help, or is it noise?
 
@@ -331,6 +369,7 @@ frame), opened in AMD's Radeon GPU Profiler. Neither has been set up on this mac
 | [`frame_profile.py`](scripts/frame_profile.py) | `run`, `report`, `probe-tree`: everything above |
 | [`capture_views.py`](scripts/capture_views.py) | stills and a zoom sweep of fixed views |
 | [`before_after_video.py`](scripts/before_after_video.py) | lossless before/after mp4s, split under 30 MiB |
+| [`shader_registers.py`](scripts/shader_registers.py) | registers, waves and the values live at the peak, without the app |
 | [`shader_stats_table.py`](scripts/shader_stats_table.py) | RADV statistics of a run, by pipeline, as a table |
 | [`shader_stats.py`](scripts/shader_stats.py) | RADV statistics of one app log, as JSON |
 | [`gp_measure.py`](scripts/gp_measure.py) | the scenes, the pass-line parser and the launch `frame_profile.py` builds on; its own `run` is the older pass-only tool of [gpu_frame_profile.md](../../docs/agent_notes/gpu_frame_profile.md) |

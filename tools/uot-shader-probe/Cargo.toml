@@ -1,0 +1,18 @@
+[package]
+name = "uot-shader-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { workspace = true, features = ["derive"] }
+color-eyre.workspace = true
+pollster = "0.4"
+serde_json.workspace = true
+# The versions Bevy composes and compiles the shaders with: the workspace's lock keeps them the same.
+wesl = { version = "0.6", default-features = false, features = ["naga-ext"] }
+wgpu.workspace = true
+workspace-hack.workspace = true
