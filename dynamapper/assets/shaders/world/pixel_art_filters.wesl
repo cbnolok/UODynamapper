@@ -16,11 +16,18 @@ fn pixel_art_uv_iq(uv: vec2<f32>, texture_size: vec2<f32>) -> vec2<f32> {
 // Explicit gradients keep the seam footprint valid inside material-dependent
 // branches. Compute the screen derivatives before entering those branches.
 fn pixel_art_uv_iq_grad(uv: vec2<f32>, texture_size: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
-    let size = max(texture_size, vec2<f32>(1.0));
+    return vec2<f32>(pixel_art_axis_iq_grad(uv.x, texture_size.x, dx.x, dy.x),
+        pixel_art_axis_iq_grad(uv.y, texture_size.y, dx.y, dy.y));
+}
+
+// One axis of pixel_art_uv_iq_grad. The axes are made one after the other, not as pairs, so that one's parts are not
+// live beside the other's at the UOD-Painterly land shader's peak of registers.
+fn pixel_art_axis_iq_grad(uv: f32, texture_size: f32, dx: f32, dy: f32) -> f32 {
+    let size = max(texture_size, 1.0);
     let pixel = uv * size;
-    let seam = floor(pixel + vec2<f32>(0.5));
-    let width = max(abs(dx * size) + abs(dy * size), vec2<f32>(0.000001));
-    let snapped = seam + clamp((pixel - seam) / width, vec2<f32>(-0.5), vec2<f32>(0.5));
+    let seam = floor(pixel + 0.5);
+    let width = max(abs(dx * size) + abs(dy * size), 0.000001);
+    let snapped = seam + clamp((pixel - seam) / width, -0.5, 0.5);
     return snapped / size;
 }
 

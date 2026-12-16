@@ -29,6 +29,10 @@ const CLIENT_FILTER_BOX_TAP_OFFSET: f32 = 0.25;
 const CLIENT_FILTER_BOX_TAP_WEIGHT: f32 = 0.25;
 // Shortest screen footprint, in texels, treated as a direction.
 const CLIENT_FILTER_MIN_FOOTPRINT_TEXELS: f32 = 0.000001;
+// How far a sampled box tap may lie from its point, in rectangle sizes: more than any view reaches, a cliff's nearly
+// edge-on triangles included. The clamp is there for the compiler, which would otherwise fuse the offset's scaling into
+// each tap's sum and keep its factors live.
+const CLIENT_FILTER_BOX_TAP_REACH: f32 = 1024.0;
 
 // The texels a bilinear tap reads along each axis of a rectangle `extent` texels wide, `first` and the one after it:
 // repeated as a sampler's wrap address mode would, or clamped to the rectangle's edge texels.
@@ -37,19 +41,22 @@ struct ClientTapTexels {
   next: vec2<i32>,
 }
 
-fn client_tap_texels(first: vec2<i32>, extent: vec2<i32>, wrap: bool) -> ClientTapTexels {
+// `first` holds whole numbers.
+fn client_tap_texels(first: vec2<f32>, extent: vec2<i32>, wrap: bool) -> ClientTapTexels {
   let size = max(extent, vec2<i32>(1));
   if (wrap) {
-    // One integer remainder an axis, the next texel from the first: a remainder costs dozens of instructions on
-    // GPUs without an integer divider, and the compiler may flatten this branch, computing it for the clamped taps
-    // too. WGSL `%` keeps the dividend's sign; adding the size once brings a negative remainder into range.
-    let remainder = first % size;
-    let wrapped = select(remainder, remainder + size, remainder < vec2<i32>(0));
+    // The remainder is taken in floats: an integer one costs dozens of instructions on GPUs without an integer divider,
+    // and the compiler may flatten this branch, computing it for the clamped taps too. Half a texel keeps the quotient
+    // off the whole numbers, so its rounding never moves the floor, and the remainder is exact, for any `first` within
+    // 2^20 texels. The callers pass a point of the rectangle, and at most an offset of a few rectangles.
+    let repetition = floor((first + vec2<f32>(0.5)) / vec2<f32>(size));
+    let wrapped = vec2<i32>(first - repetition * vec2<f32>(size));
     let next = wrapped + vec2<i32>(1);
     return ClientTapTexels(wrapped, select(next, vec2<i32>(0), next == size));
   }
-  return ClientTapTexels(clamp(first, vec2<i32>(0), size - vec2<i32>(1)),
-    clamp(first + vec2<i32>(1), vec2<i32>(0), size - vec2<i32>(1)));
+  let clamped = vec2<i32>(first);
+  return ClientTapTexels(clamp(clamped, vec2<i32>(0), size - vec2<i32>(1)),
+    clamp(clamped + vec2<i32>(1), vec2<i32>(0), size - vec2<i32>(1)));
 }
 
 // A straight-alpha texel premultiplied: its colour weighs by its alpha in a filter's sum, so a transparent texel
@@ -74,8 +81,8 @@ fn client_straight(sum: vec4<f32>) -> vec4<f32> {
 fn client_bilinear_rect(tex: texture_2d_array<f32>, layer: i32, origin: vec2<i32>, extent: vec2<i32>,
     px: vec2<f32>, wrap: bool, premultiply: bool) -> vec4<f32> {
   let corner = px - vec2<f32>(0.5);
-  let first = vec2<i32>(floor(corner));
-  let weight = corner - floor(corner);
+  let first = floor(corner);
+  let weight = corner - first;
   let texels = client_tap_texels(first, extent, wrap);
   let t0 = texels.first;
   let t1 = texels.next;
@@ -151,15 +158,29 @@ fn client_filtered_rect(tex: texture_2d_array<f32>, layer: i32, origin: vec2<i32
     * CLIENT_FILTER_BOX_TAP_WEIGHT);
 }
 
-// One hardware bilinear tap of a rectangle: the point wrapped into the rectangle when it repeats, then kept
-// half a texel inside it so the sampler never reaches the rectangle's atlas neighbours.
-fn client_sampled_rect_tap(tex: texture_2d_array<f32>, smp: sampler, layer: i32, origin: vec2<i32>,
-    extent: vec2<i32>, px: vec2<f32>, wrap: bool) -> vec4<f32> {
-  let size = vec2<f32>(max(extent, vec2<i32>(1)));
-  let wrapped = px - floor(px / size) * size;
-  let inside = clamp(select(px, wrapped, wrap), vec2<f32>(0.5), size - vec2<f32>(0.5));
-  let atlas_size = vec2<f32>(textureDimensions(tex).xy);
-  return textureSampleLevel(tex, smp, (vec2<f32>(origin) + inside) / atlas_size, layer, 0.0);
+// A rectangle of an array texture as the sampler's taps take it (client_sampled_rect_tap). Every value is live through
+// the four taps of the emulated mip box, the KR-like land shader's peak of registers, so the taps are placed from the
+// rectangle's centre, in rectangle sizes: that takes three pairs of values instead of five
+// (docs/agent_notes/shader_compile_progress.md, "The land pipeline's registers, again").
+struct ClientSampledRect {
+  // The rectangle's centre and size in the texture, normalized.
+  centre: vec2<f32>,
+  size: vec2<f32>,
+  // How far from the centre a tap may lie, in rectangle sizes: half a texel short of the edge.
+  reach: vec2<f32>,
+}
+
+fn client_wrapped_uv(uv: vec2<f32>, wrap: bool) -> vec2<f32> {
+  return select(uv, fract(uv), wrap);
+}
+
+// One hardware bilinear tap of a rectangle at `uv`, in rectangle sizes from its origin: the point wrapped into the
+// rectangle when it repeats, then kept half a texel inside it so the sampler never reaches the rectangle's atlas
+// neighbours.
+fn client_sampled_rect_tap(tex: texture_2d_array<f32>, smp: sampler, layer: i32, rect: ClientSampledRect,
+    uv: vec2<f32>, wrap: bool) -> vec4<f32> {
+  let from_centre = clamp(client_wrapped_uv(uv, wrap) - vec2<f32>(0.5), -rect.reach, rect.reach);
+  return textureSampleLevel(tex, smp, rect.centre + from_centre * rect.size, layer, 0.0);
 }
 
 // As client_filtered_rect, for a texture with a bilinear sampler `smp`: the single tap still loads its four
@@ -173,10 +194,21 @@ fn client_filtered_rect_sampled(tex: texture_2d_array<f32>, smp: sampler, layer:
   if (!box.enabled) {
     return client_bilinear_rect(tex, layer, origin, extent, px, wrap, false);
   }
-  return (client_sampled_rect_tap(tex, smp, layer, origin, extent, px - box.offset_x - box.offset_y, wrap)
-    + client_sampled_rect_tap(tex, smp, layer, origin, extent, px + box.offset_x - box.offset_y, wrap)
-    + client_sampled_rect_tap(tex, smp, layer, origin, extent, px - box.offset_x + box.offset_y, wrap)
-    + client_sampled_rect_tap(tex, smp, layer, origin, extent, px + box.offset_x + box.offset_y, wrap)) * CLIENT_FILTER_BOX_TAP_WEIGHT;
+  let texels = vec2<f32>(max(extent, vec2<i32>(1)));
+  let atlas_texels = vec2<f32>(textureDimensions(tex).xy);
+  let rect = ClientSampledRect((vec2<f32>(origin) + 0.5 * texels) / atlas_texels, texels / atlas_texels,
+    vec2<f32>(0.5) - vec2<f32>(0.5) / texels);
+  // The box's corners as two diagonals through the point. Where a pixel's centre lies on a repetition seam, the sum's
+  // last bit decides which side a tap reads: so the offsets are not wrapped, and client_mip_box makes offset_x before
+  // offset_y, which has the compiler round the first and fuse the second into the sum.
+  let reach = vec2<f32>(CLIENT_FILTER_BOX_TAP_REACH);
+  let point = client_wrapped_uv(px / texels, wrap);
+  let along = clamp((box.offset_x + box.offset_y) / texels, -reach, reach);
+  let across = clamp((box.offset_x - box.offset_y) / texels, -reach, reach);
+  return (client_sampled_rect_tap(tex, smp, layer, rect, point - along, wrap)
+    + client_sampled_rect_tap(tex, smp, layer, rect, point + along, wrap)
+    + client_sampled_rect_tap(tex, smp, layer, rect, point + across, wrap)
+    + client_sampled_rect_tap(tex, smp, layer, rect, point - across, wrap)) * CLIENT_FILTER_BOX_TAP_WEIGHT;
 }
 
 // The client's filter on a sprite's atlas rectangle. `uv`, `uv_min`, `uv_max` and the derivatives are

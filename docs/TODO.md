@@ -145,8 +145,10 @@ style, so the GPU items below now pay there.
 - The frame rate and CPU targets ([fps_and_cpu_targets.md](agent_notes/fps_and_cpu_targets.md), 2026-12-14): time them
   on AC with that note's changes in (orthographic, perspective, fullscreen, the CPU at the 60 fps cap). The CPU at the
   cap is met on AC since 2026-12-15 (2.7-4.2 ms a frame against 4.2, UOD-Painterly in Britain the closest), and so
-  are KR-like's Britain in perspective and fullscreen (6.19 and 15.69 ms). Open: UOD-Painterly's GPU (11.6 and 28.9 ms), which needs a visual trade-off the user chooses. UOD-Painterly drawn with the Classic
-  land source has no blur since the pre-blurred copies, which only the Enhanced and Kingdom Reborn land has.
+  are KR-like's Britain in perspective and fullscreen (4.66 and 11.86 ms since 2026-12-16). Open: UOD-Painterly's GPU in
+  Britain, 0.01 ms over the perspective target and 0.21 over the fullscreen one. The land's blur,
+  off in every shipped preset since 2026-12-16, does nothing over the Classic land source when turned on: only the
+  Enhanced and Kingdom Reborn land has the pre-blurred copies.
 - CPU, a zoom's material modifications: since the scene frame buffer (2026-12-10,
   [gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#the-scenes-frame-values)), a zoom from 1 to 12 and back
   still modifies the land or the art materials in 6-15 of its 999 frames, all on the first way out. Traced
@@ -189,7 +191,9 @@ style, so the GPU items below now pay there.
     19 (one launch), within a level; it needs a linear sampler for the art atlases.
 - GPU, UOD-Painterly's land ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#uod-painterlys-land)): the
   colour wash's, mottle's and light decals' per-fragment work made once before the passes was tried 2026-12-15:
-  UOD-Painterly 2.5 % faster, KR-like 7-10 % and Enhanced 5 % slower (a wave less each); not taken. Parked: the land tile's fields packed (branch `parked/land-tile-packing`), exact but Enhanced about 1 % slower, for
+  UOD-Painterly 2.5 % faster, KR-like 7-10 % and Enhanced 5 % slower (a wave less each); not taken. The light decals' is
+  since 2026-12-16, with the registers lowered; the wash's two noises are more values than KR-like has registers left
+  ([one](agent_notes/shader_compile_progress.md#the-land-pipelines-registers-again)). Parked: the land tile's fields packed (branch `parked/land-tile-packing`), exact but Enhanced about 1 % slower, for
   1 register after the blur groups.
 - Land pipelines per render style ([shader_compile_progress.md](agent_notes/shader_compile_progress.md#implemented)),
   left out: the cave mouth veil's blended land pipelines and the debug override's keys still compile when first drawn;

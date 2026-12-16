@@ -78,8 +78,8 @@ fn mobile_frame_texel(atlas: texture_2d_array<f32>, layer: i32, texel: vec2<i32>
 fn mobile_frame_bilinear(atlas: texture_2d_array<f32>, layer: i32, origin: vec2<i32>, extent: vec2<i32>,
     frame_min: vec2<i32>, frame_max: vec2<i32>, px: vec2<f32>) -> vec4<f32> {
     let corner = px - vec2<f32>(0.5);
-    let first = vec2<i32>(floor(corner));
-    let weight = corner - floor(corner);
+    let first = floor(corner);
+    let weight = corner - first;
     let texels = client_tap_texels(first, extent, false);
     let t0 = origin + texels.first;
     let t1 = origin + texels.next;

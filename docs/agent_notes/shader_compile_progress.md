@@ -982,6 +982,88 @@ every view (below). GPU ms (all passes), medians of 3 alternating launches of ea
   column, up to 40 levels). Captured again twice with dev's shaders and twice with the loop, that view was identical
   to `lr2-dev-full` all four times: a launch's noise.
 
+## The land pipeline's registers, again
+
+2026-12-16, at dev c393b8bb, on the Radeon 880M (RADV, 64-wide pixel waves). The four styles have their own land
+pipelines now ("Per-style land pipelines"), so each has its own peak. The figures are those of
+`shader_registers.py report` ([the profiling skill](../../skills/renderer-profiling/SKILL.md#did-my-shader-edit-cost-registers)),
+which composes and compiles the shaders without the app in seconds: run it after any change to these shaders.
+
+Each cell is the demand, the VGPRs it gets and the waves they leave. Each row adds to the one above.
+
+| | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| dev c393b8bb | 67 / 72 / 14 | 72 / 72 / 14 | 96 / 96 / 10 | 86 / 96 / 10 |
+| the fragment's point held once; the cache reset after the uncached call | 63 / 64 / 16 | 70 / 72 / 14 | 94 / 96 / 10 | 84 / 96 / 10 |
+| what the passes keep of the stack packed in one value | 60 / 64 / 16 | 67 / 72 / 14 | 91 / 96 / 10 | 81 / 96 / 10 |
+| the texture variation's grid constants and zoom fade made where used | 60 / 64 / 16 | 65 / 72 / 14 | 89 / 96 / 10 | 79 / 80 / 12 |
+| the cave mouth's edge, the pass count, the taps' quarter turns | 57 / 64 / 16 | 62 / 64 / 16 | 84 / 96 / 10 | 75 / 80 / 12 |
+| the layer mask's gradients made in its loop; the mip box in rectangle sizes | 57 / 64 / 16 | 62 / 64 / 16 | 80 / 80 / 12 | 75 / 80 / 12 |
+| the grime mask on the tile's flags; a neighbour's tile read only when it weighs | 57 / 64 / 16 | 60 / 64 / 16 | 77 / 80 / 12 | 72 / 72 / 14 |
+| the variation's grid cell made again for each tap; the box's taps by rows | 57 / 64 / 16 | 60 / 64 / 16 | 72 / 72 / 14 | 69 / 72 / 14 |
+| the box's taps wrapped before and after their offset | 57 / 64 / 16 | 60 / 64 / 16 | 68 / 72 / 14 | 69 / 72 / 14 |
+| a repeating tap's texel wrapped in floats, the pixel-art seam one axis at a time | 56 / 56 / 18 | 59 / 64 / 16 | 68 / 72 / 14 | 67 / 72 / 14 |
+| an EC liquid's uv made for the texture it has; the bank's cell kept as an offset alone | 54 / 56 / 18 | 57 / 64 / 16 | 68 / 72 / 14 | 67 / 72 / 14 |
+| the static lights' light once a fragment (a speedup, below) | 54 / 56 / 18 | 59 / 64 / 16 | 71 / 72 / 14 | 70 / 72 / 14 |
+| the box's taps as two diagonals and the variation's points rounded as before (below) | 54 / 56 / 18 | 59 / 64 / 16 | 71 / 72 / 14 | 70 / 72 / 14 |
+
+Three things kept values live, and each has its cure:
+
+- **A value made once and used on both sides of the peak.** The cell of the fragment, its point beside its cell and its
+  position in the tile, a pass count beside a first pass. Making it again at its use is not enough: NIR finds an equal
+  expression that dominates it and uses that one. It has to be *another* expression with the same value:
+  `land_pass_cell` takes the floor as `-ceil(-x)`.
+- **A value made in a loop that does not change there.** NIR moves it before the loop, where it is live through all of
+  it, the texture taps included. Under an `if` in the loop it stays: the neighbours' cells, the variation's grid.
+- **A product and its factors together.** `a / size + b / size` becomes `(a + b) * rcp(size)`, and a product used in
+  several sums is fused into each, so `a`, `b` and `rcp(size)` are all live where one value would do. Something the
+  compiler cannot see through, between the product and the sum, ends that: the mip box clamps its corners' offsets to a
+  bound no view reaches (`CLIENT_FILTER_BOX_TAP_REACH`).
+
+**An equal expression can still move pixels.** In the orthographic views whole lines of pixel centres lie exactly on a
+texel's edge or on a texture's repetition seam, where the last bit of the sampled point decides which texel is read. In
+perspective single pixels do too: `minoc-mountains-perspective` alone showed the quarter turn's. Three
+edits that are equal on paper changed 39 of the quick tier's 152 captures, on up to 0.2 % of their pixels and by up to
+123 levels, and each is now written so that it rounds as it did:
+
+- the mip box's offsets wrapped into the rectangle before they were added (KR-like's seams): now they are added whole;
+- the variation's grid edge as a constant, which the compiler folded into the skew's constant (Enhanced and
+  UOD-Painterly): now behind a `select`;
+- the quarter turn of a tap's point by swapping and negating: now by a rotation's products
+  (`land_variation_turned_point`). The gradients keep the swap, which changed no pixel.
+
+So an edit to a sampled point needs the harness however exact it looks, and dev captured twice to show that the harness
+itself adds nothing.
+
+The wrap of a repeating texture's texel was an integer remainder: GPUs have no integer divider, so one cost about 25
+instructions an axis, four of them multiplications at a quarter of the rate. Taken in floats it costs five
+(`client_tap_texels`): 900 to 2,000 instructions fewer in the land, 1,700 to 1,800 in the art and the ground. The shaders
+in all, whose registers but the land's did not change (art 65 / 72 / 14, ground 52 / 56 / 18, mobiles 144 / 168 / 6):
+
+| instructions | Classic | Enhanced | KR-like | UOD-Painterly | art | ground | mobiles |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| dev c393b8bb | 20,913 | 23,173 | 30,728 | 27,368 | 10,500 | 6,618 | 119,623 |
+| now | 18,102 | 22,466 | 29,100 | 26,705 | 8,828 | 4,793 | 117,240 |
+
+The app's own statistics agree: 56, 64, 72 and 72 VGPRs, with the same demands. The pipelines no shipped preset draws
+with gained as well, or kept their waves (Classic / Enhanced / KR-like / UOD-Painterly):
+
+| waves with | dev c393b8bb | now |
+|---|---|---|
+| the bump (`LAND_KEY_NORMAL_MAPS`) | 10 / 8 / 8 / 8 | 14 / 10 / 10 / 10 |
+| the blur | 14 / 10 / 10 / 10 | 16 / 12 / 12 / 12 |
+| the sharpening | 14 / 10 / 8 / 8 | 14 / 12 / 10 / 10 |
+| Classic's transitions on (`LAND_KEY_TERRAIN_TRANSITION_FLAGS` 1) | 14 / 12 / 8 / 10 | 16 / 16 / 14 / 14 |
+| no texture variation | 14 / 14 / 10 / 12 | 18 / 16 / 14 / 14 |
+| the linear filter | 12 / 10 / 10 / 10 | 16 / 14 / 14 / 14 |
+
+The linear filter in KR-like and UOD-Painterly, and no texture variation in Classic, are the shipped pipelines, for
+comparison.
+
+KR-like has one register left before 80 VGPRs (12 waves), UOD-Painterly and Classic two, Enhanced five: the next value
+a change keeps through the passes may cost KR-like a step. The frame times, and the two speedups that waited for these
+registers, are in [gpu_frame_profile.md](gpu_frame_profile.md#registers-and-work-once-a-fragment).
+
 ## What the cold start compiles now
 
 With the pass loop committed (2026-11-22), a measurement build that logs every pipeline as it becomes ready

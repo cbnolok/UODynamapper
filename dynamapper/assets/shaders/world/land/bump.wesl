@@ -25,7 +25,7 @@ import package::shaders::world::land::sampling::{
   LandGradients, LandLookupSlot, LAND_PAGE_LOOKUP_ROLE_DETAIL, LAND_PAGE_LOOKUP_ROLE_MASK, LAND_SOURCE_MISSING,
   LAND_SOURCE_CLASSIC_ART, LAND_SOURCE_NODRAW, ec_tile_stretch, ec_world_uv, ec_slot_world_uv, read_ec_lookup_slot,
   LAND_VARIATION_HEX_EDGE_CELLS, LAND_VARIATION_MASK_HEX_EDGE_CELLS, LAND_VARIATION_MASK_SALT,
-  land_texture_variation, land_variation_first_tap, land_variation_end_tap, land_variation_frame, land_variation_tap, land_variation_tap_active,
+  land_texture_variation, land_variation_first_tap, land_variation_has_tap, land_variation_frame, land_variation_tap, land_variation_tap_active,
   land_variation_tap_point,
 };
 
@@ -117,11 +117,11 @@ fn land_derived_bump_tilt(world_xz: vec2<f32>, tile: TileUniform, world: LandGra
     detail = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_DETAIL);
     let mask = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_MASK);
     if (detail.present && mask.present) {
-      let mask_frame = land_variation_frame(world_xz, LAND_VARIATION_MASK_HEX_EDGE_CELLS, LAND_VARIATION_MASK_SALT, variation);
+      let mask_frame = land_variation_frame(world_xz, LAND_VARIATION_MASK_HEX_EDGE_CELLS, variation);
       mask_alpha = 0.0;
-      for (var tap = land_variation_first_tap(mask_frame); tap < land_variation_end_tap(mask_frame); tap++) {
+      for (var tap = land_variation_first_tap(mask_frame); land_variation_has_tap(mask_frame, tap); tap++) {
         if (land_variation_tap_active(mask_frame, tap)) {
-          let mask_tap = land_variation_tap(mask_frame, tap);
+          let mask_tap = land_variation_tap(mask_frame, tap, world_xz, LAND_VARIATION_MASK_HEX_EDGE_CELLS, LAND_VARIATION_MASK_SALT);
           let mask_uv = ec_slot_world_uv(land_variation_tap_point(mask_tap, world_xz), mask);
           mask_alpha += land_bump_page_tap(mask_uv, mask.texture_layer, mask.texture_origin, mask.texture_extent).a
             * mask_tap.weight;
@@ -134,11 +134,11 @@ fn land_derived_bump_tilt(world_xz: vec2<f32>, tile: TileUniform, world: LandGra
 
   // Taps +X, -X, +Z, -Z of every tap of the variation frame, which stays the pixel's along the differences. One
   // call site in a loop: every land sample inlines its texture reads.
-  let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0), variation);
+  let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, variation);
   var heights = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
-  for (var tap = land_variation_first_tap(frame); tap < land_variation_end_tap(frame); tap++) {
+  for (var tap = land_variation_first_tap(frame); land_variation_has_tap(frame, tap); tap++) {
     if (land_variation_tap_active(frame, tap)) {
-      let frame_tap = land_variation_tap(frame, tap);
+      let frame_tap = land_variation_tap(frame, tap, world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0));
       for (var i = 0u; i < 4u; i++) {
         let axis = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), i < 2u);
         let direction = select(-1.0, 1.0, (i & 1u) == 0u);

@@ -1199,6 +1199,7 @@ UOD-Painterly 0.03-0.29 ms, too little for a change to the picture.
 
 **What each of UOD-Painterly's effects costs** (its strength 0, the rest as in the preset): static light decals -0.42 /
 -0.26, relief -0.32 / -0.12, specular -0.22 / 0, mottle -0.17 / 0, rim and gloom nothing measurable.
+
 ### Faint layer tails
 
 2026-12-16 night, on dev c33f8ab2, a change to the picture the user approved on 2026-12-16. A layer's alpha in the EC
@@ -1219,6 +1220,40 @@ frame ms:
 
 The quick tier against dev, the margin at 1/32: up to 0.46 % of a capture's pixels more than 4 levels apart, at most
 30 levels, the mean under half a level; at 1/64 up to 0.06 %, at most 17.
+
+### Registers and work once a fragment
+
+2026-12-16, on dev c393b8bb, every picture kept. The land pixel shaders' registers were lowered until the GPU holds more
+pixel groups at once (waves a SIMD): Classic from 14 to 18, Enhanced 14 to 16, KR-like and UOD-Painterly 10 to 14
+([what it took](shader_compile_progress.md#the-land-pipelines-registers-again)). The shared texture filter also lost its
+integer remainder, which the land, the art and the ground all ran. That left room for one of two speedups that had
+waited for registers:
+
+- **The static lights' light once a fragment** (`static_light_decal`, made in `compose_land` before its passes instead
+  of in each): the same registers and waves in every style. Kept.
+- **The overlays lit once with the lead**, the passes' colours blended first and lit together in one more turn of the
+  loop: even at the same waves it is slower in KR-like (+0.06 / +0.12 ms) and Classic (+0.08 / +0.11), by 0.04 / 0.09 in
+  Enhanced, and gains 0.33 / 0.14 only in UOD-Painterly (two launches each, against the registers alone), probably because a fragment of one pass
+  pays for the extra turn too. Fullscreen it was the only build under UOD-Painterly's 16.7 ms target (16.65 ms, against
+  16.84 with the static lights once in the same rounds), but it took KR-like to 12.01 against 11.80. Not kept.
+
+Frame ms, three launches each in turn, 1900 x 1000 perspective (Britain / the mountains / the docks) and fullscreen
+orthographic (Britain / the mountains):
+
+| | dev c393b8bb | the registers | and the static lights once |
+|---|---|---|---|
+| Classic | 2.07 / 1.78 / 1.87 | 2.02 / 1.71 / 1.82 | **2.01 / 1.72 / 1.82** |
+| Enhanced | 3.61 / 3.40 / 3.01 | 3.46 / 3.12 / 2.71 | **3.38 / 3.12 / 2.71** |
+| KR-like | 5.38 / 5.11 / 4.24 | 4.66 / 4.21 / 3.58 | **4.66 / 4.23 / 3.58** |
+| UOD-Painterly | 7.61 / 6.74 / 5.70 | 7.02 / 6.10 / 5.22 | **6.91 / 6.01 / 5.19** |
+| KR-like fullscreen | 13.62 / 13.32 | 11.87 / 11.52 | **11.86 / 11.51** |
+| UOD-Painterly fullscreen | 18.99 / 17.35 | 17.44 / 15.62 | **16.91 / 15.36** |
+
+Launches of one build differ by up to 0.2 ms, most by under 0.1.
+
+The quick tier against dev: 106 captures identical, 46 within (at most 2 levels), 0 changed. An earlier form that rounded
+the sampled points differently changed 39
+([the register notes](shader_compile_progress.md#the-land-pipelines-registers-again)).
 
 ## The materials' CPU work a frame
 

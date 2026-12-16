@@ -55,11 +55,11 @@ fn ec_liquid_slot(lookup: texture_2d<u32>, payload: u32, role: u32) -> EcLiquidS
         extent, max(f32(value.x >> 16u) / 256.0, 0.01));
 }
 
-// The texel wraps with one integer remainder an axis (`client_tap_texels`).
+// `texel` holds whole numbers; it wraps as the client's taps do (`client_tap_texels`).
 fn ec_liquid_load(atlas: texture_2d_array<f32>, slot: EcLiquidSlot,
-                  texel: vec2<i32>, repeat: bool) -> vec4<f32> {
+                  texel: vec2<f32>, repeat: bool) -> vec4<f32> {
     let extent = vec2<i32>(slot.extent);
-    var local = clamp(texel, vec2<i32>(0), extent - vec2<i32>(1));
+    var local = clamp(vec2<i32>(texel), vec2<i32>(0), extent - vec2<i32>(1));
     if (repeat) {
         local = client_tap_texels(texel, extent, true).first;
     }
@@ -71,7 +71,7 @@ fn ec_liquid_sample(atlas: texture_2d_array<f32>, linear_sampler: sampler, slot:
     let addressed_uv = select(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), fract(uv), repeat);
     let local = addressed_uv * vec2<f32>(slot.extent);
     if (!linear) {
-        return ec_liquid_load(atlas, slot, vec2<i32>(floor(local)), repeat);
+        return ec_liquid_load(atlas, slot, floor(local), repeat);
     }
     // EC page atlases use UNORM, matching the original disabled SRGBTEXTURE.
     // Hardware filters both encoded color and bump data in their authored domain.
@@ -81,7 +81,7 @@ fn ec_liquid_sample(atlas: texture_2d_array<f32>, linear_sampler: sampler, slot:
         let px = vec2<f32>(slot.origin) + clamp(local, vec2<f32>(0.5), vec2<f32>(slot.extent) - vec2<f32>(0.5));
         return textureSampleLevel(atlas, linear_sampler, px / vec2<f32>(textureDimensions(atlas)), slot.layer, 0.0);
     }
-    // Here the source repeats: its four texels wrap with one remainder an axis, the second from the first.
+    // Here the source repeats, and its four texels wrap.
     return client_bilinear_rect(atlas, slot.layer, vec2<i32>(slot.origin), vec2<i32>(slot.extent), local, true, false);
 }
 
@@ -155,9 +155,9 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
     let animated = ec_liquid_slot(lookup, payload, 4u);
     let params = ec_lookup_record(lookup, 5u * LIQUID_LOOKUP_CAPACITY + payload);
     var surface = fallback;
-    var uv = world_xz / fallback.stretch;
+    var uv: vec2<f32>;
     // The calm water's (EC_LIQUID_DETAIL_FULL_TEXELS): the camera reflection's at its centre.
-    var calm_uv = uv;
+    var calm_uv: vec2<f32>;
     if (animated.present) {
         surface = animated;
         var coordinates = reflection_uv;
@@ -175,6 +175,9 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
         }
         uv = ec_liquid_texture_uv(coordinates, animated.stretch, vec2<f32>(0.0));
         calm_uv = ec_liquid_texture_uv(calm_coordinates, animated.stretch, vec2<f32>(0.0));
+    } else {
+        uv = world_xz / fallback.stretch;
+        calm_uv = uv;
     }
     if (!surface.present) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if (!normal.present) {

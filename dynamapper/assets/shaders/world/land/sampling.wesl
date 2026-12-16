@@ -124,30 +124,33 @@ fn ec_slot_world_uv(world_xz: vec2<f32>, slot: LandLookupSlot) -> vec2<f32> {
   return fract(world_xz / ec_slot_stretch(slot));
 }
 
-fn sample_ec_lookup_slot_rgba(uv: vec2<f32>, slot: LandLookupSlot, world: LandGradients) -> vec4<f32> {
+// The screen gradients of ec_slot_world_uv.
+fn ec_slot_gradients(world: LandGradients, slot: LandLookupSlot) -> LandGradients {
+  let stretch = ec_slot_stretch(slot);
+  return LandGradients(world.dx / stretch, world.dy / stretch);
+}
+
+// `gradients` are the screen derivatives of `uv`.
+fn sample_ec_lookup_slot_rgba(uv: vec2<f32>, slot: LandLookupSlot, gradients: LandGradients) -> vec4<f32> {
   let layer: i32 = i32(slot.texture_layer);
   let tile_dims = max(vec2<f32>(slot.texture_extent), vec2<f32>(1.0));
   let use_linear = LAND_LINEAR_FILTERING;
 
   if (LAND_TEXTURE_FILTER == TEXTURE_FILTER_CLIENT_BILINEAR) {
     // The page textures repeat across the world, so the client's taps wrap within the slot.
-    let tile_w = max(f32(slot.texture_extent.x), 1.0);
-    let stretch = select(tile_w / CC_TILE_PX, slot.texture_stretch, slot.texture_stretch > 0.0);
     return client_filtered_rect_sampled(land_page_atlas, tex_small_sampler, layer, vec2<i32>(slot.texture_origin),
       vec2<i32>(slot.texture_extent), uv * tile_dims, true,
-      (world.dx / stretch) * tile_dims, (world.dy / stretch) * tile_dims, scene_frame.client_view_scale);
+      gradients.dx * tile_dims, gradients.dy * tile_dims, scene_frame.client_view_scale);
   }
 
   if (use_linear) {
     let atlas_dims = vec2<f32>(textureDimensions(land_page_atlas));
-    let tile_w = max(f32(slot.texture_extent.x), 1.0);
-    let stretch = select(tile_w / CC_TILE_PX, slot.texture_stretch, slot.texture_stretch > 0.0);
-    let seam_uv = pixel_art_uv_iq_grad(uv, tile_dims, world.dx / stretch, world.dy / stretch);
+    let seam_uv = pixel_art_uv_iq_grad(uv, tile_dims, gradients.dx, gradients.dy);
     let local_px = clamp(seam_uv * tile_dims, vec2<f32>(0.5), tile_dims - vec2<f32>(0.5));
     let atlas_uv = (vec2<f32>(slot.texture_origin) + local_px) / atlas_dims;
     let atlas_scale = tile_dims / atlas_dims;
     return textureSampleGrad(land_page_atlas, tex_small_sampler, atlas_uv, layer,
-      (world.dx / stretch) * atlas_scale, (world.dy / stretch) * atlas_scale);
+      gradients.dx * atlas_scale, gradients.dy * atlas_scale);
   }
 
   let local_iuv = clamp(vec2<i32>(uv * tile_dims), vec2<i32>(0), vec2<i32>(slot.texture_extent) - 1);
@@ -155,8 +158,8 @@ fn sample_ec_lookup_slot_rgba(uv: vec2<f32>, slot: LandLookupSlot, world: LandGr
   return textureLoad(land_page_atlas, atlas_iuv, layer, 0);
 }
 
-fn sample_ec_lookup_slot(uv: vec2<f32>, slot: LandLookupSlot, world: LandGradients) -> vec3<f32> {
-  return texture_color_rgb(sample_ec_lookup_slot_rgba(uv, slot, world).rgb);
+fn sample_ec_lookup_slot(uv: vec2<f32>, slot: LandLookupSlot, gradients: LandGradients) -> vec3<f32> {
+  return texture_color_rgb(sample_ec_lookup_slot_rgba(uv, slot, gradients).rgb);
 }
 
 // The blend factor is the mask texel's alpha alone, as in the client's SetupFourStages (0x005974f0):
@@ -184,7 +187,7 @@ fn ec_material_mask_value(mask_sample: vec4<f32>) -> f32 {
 // plain tiling at no extra cost.
 //
 // Every consumer walks the same four taps: the three hex vertices, then the plain tiling (LAND_VARIATION_PLAIN_TAP),
-// which carries the weight the zoom fade leaves it (land_variation_first_tap and land_variation_end_tap). Variation
+// which carries the weight the zoom fade leaves it (land_variation_first_tap and land_variation_has_tap). Variation
 // off, the plain tap alone has weight 1, and every sum below reduces exactly to the plain sample. A frame keeps only
 // the point's triangle; land_variation_tap derives each tap's offset and turn when a loop reaches it.
 
@@ -216,8 +219,7 @@ const LAND_VARIATION_SKEW_Y: f32 = 1.15470054;
 // does not fade, so it ends where shade_land's level of detail drops blur and sharpening (zoom 10, main.wesl).
 const LAND_VARIATION_FADE_START_ZOOM: f32 = 8.0;
 const LAND_VARIATION_FADE_END_ZOOM: f32 = 10.0;
-// The taps of a variation frame: three hex vertices, then the plain tiling.
-const LAND_VARIATION_TAP_COUNT: u32 = 4u;
+// The last tap of a variation frame, the plain tiling, after its three hex vertices.
 const LAND_VARIATION_PLAIN_TAP: u32 = 3u;
 // The quarter turns a rotating material's hex vertex picks from.
 const LAND_VARIATION_QUARTER_TURNS: u32 = 4u;
@@ -235,30 +237,29 @@ const LAND_VARIATION_WORDS_PER_VEC4: u32 = 4u;
 const LAND_VARIATION_ELIGIBLE_BIT: u32 = 1u;
 const LAND_VARIATION_ROTATE_BIT: u32 = 2u;
 
-// Whether and how strongly a tile's material varies.
+// Whether a tile's material varies, and turns its taps. How strongly is the view's, the same for every fragment
+// (land_variation_zoom_fade): kept here, it was one more value live through the taps, where a flag takes none of the
+// registers they are short of.
 struct LandVariation {
-  // 1 fully varied, 0 the plain tiling.
-  fade: f32,
+  varied: bool,
   rotate: bool,
 }
 
 // The triangle of the hex grid around a world point: its three vertices are taps 0 to 2, the plain tiling tap 3.
 struct LandVariationFrame {
-  // The skewed grid cell, and whether the point is in its upper triangle (1) or its lower one (0).
-  cell: vec2<i32>,
+  // Whether the point is in its grid cell's upper triangle (1) or its lower one (0).
   upper: bool,
   // The hex vertices' weights, summing to 1.
   weights: vec3<f32>,
-  fade: f32,
+  varied: bool,
   rotate: bool,
-  edge: f32,
-  salt: vec2<i32>,
 }
 
 // One tap of a frame: it reads the world point turn * (p - origin) + shift; the plain tap reads p.
 struct LandVariationTap {
   plain: bool,
-  turn: mat2x2<f32>,
+  // The turn, in quarters (land_variation_turned).
+  turns: u32,
   origin: vec2<f32>,
   shift: vec2<f32>,
   // The tap's weight in the sample, and a hex vertex's share of the varied part.
@@ -277,15 +278,24 @@ fn land_texture_variation_bits(material_id: u32) -> u32 {
   return (packed >> shift) & ((1u << LAND_VARIATION_BITS_PER_MATERIAL) - 1u);
 }
 
+// How strongly the varying materials vary at the view's zoom: 1 fully, 0 the plain tiling.
+fn land_variation_zoom_fade() -> f32 {
+  return 1.0 - smoothstep(LAND_VARIATION_FADE_START_ZOOM, LAND_VARIATION_FADE_END_ZOOM, scene_frame.render_zoom);
+}
+
+// How strongly a frame varies: 0, the plain tiling, where its material does not.
+fn land_variation_fade(frame: LandVariationFrame) -> f32 {
+  return select(0.0, land_variation_zoom_fade(), frame.varied);
+}
+
 // The variation of a tile: none unless the style has it on, the view is near enough and the tile is an EC-layout
 // material the list names. The zoom and the flag come first, so that a plain view reads no lookup.
 fn land_texture_variation(tile: TileUniform) -> LandVariation {
-  var variation = LandVariation(0.0, false);
+  var variation = LandVariation(false, false);
   if (!LAND_TEXTURE_VARIATION || tile.texture_size != LAND_SOURCE_EC_ATLAS) {
     return variation;
   }
-  let fade = 1.0 - smoothstep(LAND_VARIATION_FADE_START_ZOOM, LAND_VARIATION_FADE_END_ZOOM, scene_frame.render_zoom);
-  if (fade <= 0.0 || tile.texture_payload >= LAND_PAGE_LOOKUP_TILE_CAPACITY) {
+  if (land_variation_zoom_fade() <= 0.0 || tile.texture_payload >= LAND_PAGE_LOOKUP_TILE_CAPACITY) {
     return variation;
   }
   let params = textureLoad(land_page_lookup, ec_lookup_uv(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_COVERAGE_PARAMS), 0);
@@ -296,7 +306,7 @@ fn land_texture_variation(tile: TileUniform) -> LandVariation {
   if ((bits & LAND_VARIATION_ELIGIBLE_BIT) == 0u) {
     return variation;
   }
-  variation.fade = fade;
+  variation.varied = true;
   variation.rotate = (bits & LAND_VARIATION_ROTATE_BIT) != 0u;
   return variation;
 }
@@ -317,31 +327,38 @@ fn land_variation_hash(id: vec2<i32>) -> vec2<f32> {
   return vec2<f32>(v) / TWO_POW_32;
 }
 
-// A quarter turn: 0 to 3 times 90 degrees.
-fn land_variation_quarter_turn(turns: u32) -> mat2x2<f32> {
-  switch (turns % LAND_VARIATION_QUARTER_TURNS) {
-    case 1u: { return mat2x2<f32>(0.0, 1.0, -1.0, 0.0); }
-    case 2u: { return mat2x2<f32>(-1.0, 0.0, 0.0, -1.0); }
-    case 3u: { return mat2x2<f32>(0.0, -1.0, 1.0, 0.0); }
-    default: { return mat2x2<f32>(1.0, 0.0, 0.0, 1.0); }
-  }
+// As land_variation_turned, by a rotation's products: for a tap's point, whose last bit decides the texel of a pixel
+// centred on a texel's edge. The gradients take the selects, which keep fewer values live.
+fn land_variation_turned_point(v: vec2<f32>, turns: u32) -> vec2<f32> {
+  let sign = 1.0 - f32(turns & 2u);
+  let odd = (turns & 1u) != 0u;
+  let cosine = select(sign, 0.0, odd);
+  let sine = select(0.0, sign, odd);
+  return vec2<f32>(cosine * v.x - sine * v.y, sine * v.x + cosine * v.y);
 }
 
-// The frame of the triangle grid of edge `edge` cells around a world point, its grid ids moved by `salt`. A plain
-// variation (fade 0) leaves the hex weights 0.
-fn land_variation_frame(world_xz: vec2<f32>, edge: f32, salt: vec2<i32>, variation: LandVariation) -> LandVariationFrame {
+// `v` turned by `turns` quarter turns, 0 to 3.
+fn land_variation_turned(v: vec2<f32>, turns: u32) -> vec2<f32> {
+  let odd = select(v, vec2<f32>(-v.y, v.x), (turns & 1u) != 0u);
+  return select(odd, -odd, (turns & 2u) != 0u);
+}
+
+// A world point on the skewed triangle grid of edge `edge` cells: the whole parts are its grid cell.
+fn land_variation_skewed(world_xz: vec2<f32>, edge: f32) -> vec2<f32> {
+  let st = world_xz / edge;
+  return vec2<f32>(st.x - LAND_VARIATION_SKEW_X * st.y, LAND_VARIATION_SKEW_Y * st.y);
+}
+
+// The frame of the triangle grid of edge `edge` cells around a world point. A plain variation leaves the hex
+// weights 0.
+fn land_variation_frame(world_xz: vec2<f32>, edge: f32, variation: LandVariation) -> LandVariationFrame {
   var frame: LandVariationFrame;
-  frame.fade = variation.fade;
-  if (variation.fade <= 0.0) {
+  if (!variation.varied) {
     return frame;
   }
+  frame.varied = true;
   frame.rotate = variation.rotate;
-  frame.edge = edge;
-  frame.salt = salt;
-  let st = world_xz / edge;
-  let skewed = vec2<f32>(st.x - LAND_VARIATION_SKEW_X * st.y, LAND_VARIATION_SKEW_Y * st.y);
-  frame.cell = vec2<i32>(floor(skewed));
-  let f = fract(skewed);
+  let f = fract(land_variation_skewed(world_xz, edge));
   // The point's triangle, lower (s 0) or upper (s 1), and its barycentric weights for the vertices
   // cell + (s, s), cell + (s, 1 - s) and cell + (1 - s, s).
   let z = 1.0 - f.x - f.y;
@@ -362,49 +379,61 @@ fn land_variation_sharpen(b: vec3<f32>) -> vec3<f32> {
   return b2 * b2 * b2 * b;
 }
 
-// Tap i of a frame. A hex vertex's offset and turn come from a hash of its grid id, computed here rather than kept in
-// arrays in the frame: dynamically indexed arrays made the land shader much slower to compile.
-fn land_variation_tap(frame: LandVariationFrame, i: u32) -> LandVariationTap {
-  var tap = LandVariationTap(true, mat2x2<f32>(1.0, 0.0, 0.0, 1.0), vec2<f32>(0.0), vec2<f32>(0.0), 1.0 - frame.fade, 0.0);
+// Tap i of a frame of the grid of edge `edge`, its grid ids moved by `salt`. Both are the call's constants rather than
+// the frame's fields, where a plain frame's zeros made them values live through the taps. A hex vertex's offset and turn
+// come from a hash of its grid id, computed here rather than kept in arrays in the frame: dynamically indexed arrays
+// made the land shader much slower to compile.
+fn land_variation_tap(frame: LandVariationFrame, i: u32, world_xz: vec2<f32>, edge: f32, salt: vec2<i32>) -> LandVariationTap {
+  var tap = LandVariationTap(true, 0u, vec2<f32>(0.0), vec2<f32>(0.0),
+    1.0 - land_variation_fade(frame), 0.0);
   if (i == LAND_VARIATION_PLAIN_TAP) {
     return tap;
   }
   let s = select(0, 1, frame.upper);
-  let vertex_id = frame.cell + vec2<i32>(select(s, 1 - s, i == 2u), select(s, 1 - s, i == 1u));
+  // The cell is found again rather than kept in the frame, two more values live through the taps.
+  let cell = vec2<i32>(floor(land_variation_skewed(world_xz, edge)));
+  let vertex_id = cell + vec2<i32>(select(s, 1 - s, i == 2u), select(s, 1 - s, i == 1u));
   let vertex = vec2<f32>(vertex_id);
-  let centre = vec2<f32>(vertex.x + 0.5 * vertex.y, vertex.y / LAND_VARIATION_SKEW_Y) * frame.edge;
-  let id = vertex_id + frame.salt;
+  // The select, always `edge` here, keeps the compiler from folding the edge into the skew: that rounds the centre
+  // differently, which moves the pixels whose centre lies on a texel's edge to the next texel.
+  let centre = vec2<f32>(vertex.x + 0.5 * vertex.y, vertex.y / LAND_VARIATION_SKEW_Y) * select(0.0, edge, frame.varied);
+  let id = vertex_id + salt;
   let offset = floor(land_variation_hash(id) * LAND_VARIATION_OFFSET_RANGE_CELLS * LAND_VARIATION_OFFSET_STEPS_PER_CELL)
     / LAND_VARIATION_OFFSET_STEPS_PER_CELL;
-  let turns = select(0u, u32(land_variation_hash(id + LAND_VARIATION_TURN_SALT).x * f32(LAND_VARIATION_QUARTER_TURNS)),
+  tap.turns = select(0u, u32(land_variation_hash(id + LAND_VARIATION_TURN_SALT).x * f32(LAND_VARIATION_QUARTER_TURNS)),
     frame.rotate);
   tap.plain = false;
-  tap.turn = land_variation_quarter_turn(turns);
   tap.origin = centre;
   tap.shift = centre + offset;
   tap.share = frame.weights[i];
-  tap.weight = tap.share * frame.fade;
+  tap.weight = tap.share * land_variation_zoom_fade();
   return tap;
 }
 
-// The taps a loop over a frame walks, first to end (exclusive): the plain tiling alone when the variation is off, the
-// hex vertices alone when it is in full. The bounds depend on the frame, so that the shader compilers keep each loop
-// rolled: unrolled, every land sample site would inline its texture reads four times over.
+// The taps a loop over a frame walks, from the first while there is one (land_variation_has_tap): the plain tiling alone
+// when the variation is off, the hex vertices alone when it is in full. Both depend on the frame, so that the shader
+// compilers keep each loop rolled: unrolled, every land sample site would inline its texture reads four times over.
 fn land_variation_first_tap(frame: LandVariationFrame) -> u32 {
-  return select(LAND_VARIATION_PLAIN_TAP, 0u, frame.fade > 0.0);
+  return select(LAND_VARIATION_PLAIN_TAP, 0u, frame.varied);
 }
 
-fn land_variation_end_tap(frame: LandVariationFrame) -> u32 {
-  return select(LAND_VARIATION_TAP_COUNT, LAND_VARIATION_PLAIN_TAP, frame.fade >= 1.0);
+// Whether the frame has tap i. It asks the frame rather than an end tap, one more value live through the taps.
+fn land_variation_has_tap(frame: LandVariationFrame, i: u32) -> bool {
+  return i < LAND_VARIATION_PLAIN_TAP || (i == LAND_VARIATION_PLAIN_TAP && land_variation_has_plain_tap(frame));
+}
+
+// Whether the plain tiling weighs anything: the material does not vary, or not in full.
+fn land_variation_has_plain_tap(frame: LandVariationFrame) -> bool {
+  return !frame.varied || land_variation_zoom_fade() < 1.0;
 }
 
 // Whether tap i is sampled: a hex vertex above LAND_VARIATION_MIN_WEIGHT, the plain tiling whenever it weighs
 // anything, so that the plain path stays exact.
 fn land_variation_tap_active(frame: LandVariationFrame, i: u32) -> bool {
   if (i == LAND_VARIATION_PLAIN_TAP) {
-    return frame.fade < 1.0;
+    return land_variation_has_plain_tap(frame);
   }
-  return frame.weights[i] * frame.fade > LAND_VARIATION_MIN_WEIGHT;
+  return frame.weights[i] * land_variation_zoom_fade() > LAND_VARIATION_MIN_WEIGHT;
 }
 
 // The world point a tap reads for the world point p.
@@ -412,15 +441,14 @@ fn land_variation_tap_point(tap: LandVariationTap, p: vec2<f32>) -> vec2<f32> {
   if (tap.plain) {
     return p;
   }
-  return tap.turn * (p - tap.origin) + tap.shift;
+  return land_variation_turned_point(p - tap.origin, tap.turns) + tap.shift;
 }
 
-// The screen gradients of a tap's world point: the world's, turned with it.
-fn land_variation_tap_gradients(tap: LandVariationTap, world: LandGradients) -> LandGradients {
-  if (tap.plain) {
-    return world;
-  }
-  return LandGradients(tap.turn * world.dx, tap.turn * world.dy);
+// The screen gradients of a tap's point: those of the world point's, turned with it. Each texture of a material takes
+// them from its own gradients, scaled to its stretch first: turned before, the world's were four more values live
+// through the first texture's taps, for the second's.
+fn land_variation_tap_gradients(tap: LandVariationTap, gradients: LandGradients) -> LandGradients {
+  return LandGradients(land_variation_turned(gradients.dx, tap.turns), land_variation_turned(gradients.dy, tap.turns));
 }
 
 // How much a hex vertex's colour counts in the blend: brighter samples more, keeping the texture's contrast.
@@ -437,7 +465,7 @@ struct LandVariationColorSum {
 fn land_variation_add_color(sum: ptr<function, LandVariationColorSum>, tap: LandVariationTap, color: vec3<f32>,
     frame: LandVariationFrame) {
   if (tap.plain) {
-    (*sum).color = land_variation_faded_color(*sum, frame) + color * (1.0 - frame.fade);
+    (*sum).color = land_variation_faded_color(*sum, frame) + color * (1.0 - land_variation_fade(frame));
     (*sum).weight = LAND_VARIATION_RESOLVED;
   } else {
     let weight = tap.share * land_variation_luma_weight(color);
@@ -448,7 +476,7 @@ fn land_variation_add_color(sum: ptr<function, LandVariationColorSum>, tap: Land
 
 // The hex vertices' colour by the weight the zoom fade gives them; black without one.
 fn land_variation_faded_color(sum: LandVariationColorSum, frame: LandVariationFrame) -> vec3<f32> {
-  return select(vec3<f32>(0.0), sum.color / max(sum.weight, LAND_VARIATION_WEIGHT_EPSILON), sum.weight > 0.0) * frame.fade;
+  return select(vec3<f32>(0.0), sum.color / max(sum.weight, LAND_VARIATION_WEIGHT_EPSILON), sum.weight > 0.0) * land_variation_fade(frame);
 }
 
 // The varied colour faded with the plain one; the plain colour exactly when the variation is off.
@@ -458,14 +486,15 @@ fn land_variation_resolve_color(sum: LandVariationColorSum, frame: LandVariation
 
 // The blend mask's value at a world point, through the mask's own grid when the material varies.
 fn ec_material_mask_value_varied(world_xz: vec2<f32>, mask: LandLookupSlot, world: LandGradients, variation: LandVariation) -> f32 {
-  let frame = land_variation_frame(world_xz, LAND_VARIATION_MASK_HEX_EDGE_CELLS, LAND_VARIATION_MASK_SALT, variation);
+  let frame = land_variation_frame(world_xz, LAND_VARIATION_MASK_HEX_EDGE_CELLS, variation);
   var value = 0.0;
   // One call site in a loop: every land sample inlines its texture reads.
-  for (var i = land_variation_first_tap(frame); i < land_variation_end_tap(frame); i++) {
+  for (var i = land_variation_first_tap(frame); land_variation_has_tap(frame, i); i++) {
     if (land_variation_tap_active(frame, i)) {
-      let tap = land_variation_tap(frame, i);
+      let tap = land_variation_tap(frame, i, world_xz, LAND_VARIATION_MASK_HEX_EDGE_CELLS, LAND_VARIATION_MASK_SALT);
       let mask_uv = ec_slot_world_uv(land_variation_tap_point(tap, world_xz), mask);
-      value += ec_material_mask_value(sample_ec_lookup_slot_rgba(mask_uv, mask, land_variation_tap_gradients(tap, world)))
+      let mask_gradients = land_variation_tap_gradients(tap, ec_slot_gradients(world, mask));
+      value += ec_material_mask_value(sample_ec_lookup_slot_rgba(mask_uv, mask, mask_gradients))
         * tap.weight;
     }
   }
@@ -485,23 +514,23 @@ fn sample_ec_material_albedo(world_xz: vec2<f32>, tile: TileUniform, world: Land
   if (layered) {
     mask_value = ec_material_mask_value_varied(world_xz, mask, world, variation);
   }
-  let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0), variation);
+  let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, variation);
   var sum = LandVariationColorSum(vec3<f32>(0.0), 0.0);
   // One base and one detail sample site: every land sample inlines its filter, so fewer call sites compile faster.
-  for (var i = land_variation_first_tap(frame); i < land_variation_end_tap(frame); i++) {
+  for (var i = land_variation_first_tap(frame); land_variation_has_tap(frame, i); i++) {
     if (land_variation_tap_active(frame, i)) {
-      let tap = land_variation_tap(frame, i);
+      let tap = land_variation_tap(frame, i, world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0));
       let p = land_variation_tap_point(tap, world_xz);
-      let gradients = land_variation_tap_gradients(tap, world);
       let base = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_BASE);
       var uv = ec_slot_world_uv(p, base);
       if (i == LAND_VARIATION_PLAIN_TAP && quantize_cells > 0.0) {
         uv = (floor(uv * quantize_cells) + vec2<f32>(0.5)) / quantize_cells;
       }
-      var color = sample_ec_lookup_slot(uv, base, gradients);
+      var color = sample_ec_lookup_slot(uv, base, land_variation_tap_gradients(tap, ec_slot_gradients(world, base)));
       if (layered) {
         let detail = read_ec_lookup_slot(tile.texture_payload, LAND_PAGE_LOOKUP_ROLE_DETAIL);
-        let detail_color = sample_ec_lookup_slot(ec_slot_world_uv(p, detail), detail, gradients);
+        let detail_color = sample_ec_lookup_slot(ec_slot_world_uv(p, detail), detail,
+          land_variation_tap_gradients(tap, ec_slot_gradients(world, detail)));
         // The client's SetupFourStages: item0 · a + item1 · (1 − a), a = the blend item alpha
         // (base = item 0, detail = item 1).
         color = mix(detail_color, color, mask_value);
@@ -801,12 +830,12 @@ fn apply_sharpening(color: vec3<f32>, uv: vec2<f32>, tile: TileUniform, amount: 
   // A quarter turn swaps the gradients' axes: the offset holds for every tap.
   let off = max(fw.x, fw.y);
 
-  let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0), land_texture_variation(tile));
+  let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, land_texture_variation(tile));
   var sum = LandVariationColorSum(vec3<f32>(0.0), 0.0);
   // One call site in a loop: every land sample inlines its texture reads.
-  for (var i = land_variation_first_tap(frame); i < land_variation_end_tap(frame); i++) {
+  for (var i = land_variation_first_tap(frame); land_variation_has_tap(frame, i); i++) {
     if (land_variation_tap_active(frame, i)) {
-      let tap = land_variation_tap(frame, i);
+      let tap = land_variation_tap(frame, i, world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0));
       let tap_uv = select(ec_world_uv(land_variation_tap_point(tap, world_xz), tile), uv, tap.plain);
       let tap_gradients = land_variation_tap_gradients(tap, gradients);
       let s1 = sample_tile_albedo(tap_uv + vec2<f32>(off, 0.0), tile, tap_gradients);
@@ -844,12 +873,12 @@ fn blurred_albedo(base: vec3<f32>, plain_xz: vec2<f32>, tile: TileUniform, radiu
 
     // With the land texture variation, each tap of the colour layers' frame reads the copies around its own point, so
     // that the plain tiling does not show through.
-    let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0), land_texture_variation(tile));
+    let frame = land_variation_frame(world_xz, LAND_VARIATION_HEX_EDGE_CELLS, land_texture_variation(tile));
     var sum = LandVariationColorSum(vec3<f32>(0.0), 0.0);
     // One call site in a loop: every land sample inlines its texture reads.
-    for (var i = land_variation_first_tap(frame); i < land_variation_end_tap(frame); i++) {
+    for (var i = land_variation_first_tap(frame); land_variation_has_tap(frame, i); i++) {
       if (land_variation_tap_active(frame, i)) {
-        let tap = land_variation_tap(frame, i);
+        let tap = land_variation_tap(frame, i, world_xz, LAND_VARIATION_HEX_EDGE_CELLS, vec2<i32>(0));
         let tap_uv = ec_slot_world_uv(select(land_variation_tap_point(tap, world_xz), plain_xz, tap.plain), slot);
         land_variation_add_color(&sum, tap, sample_blur_levels(tap_uv, slot, level), frame);
       }

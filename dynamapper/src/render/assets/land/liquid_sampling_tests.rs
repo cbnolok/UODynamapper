@@ -112,6 +112,7 @@ fn atlas_read_meta(x: i32, y: i32) -> TileUniform {
     if ((x == 9 && y == 10) || (x == 19 && y == 20)) { return bank_fixture_tile(4u, 2.0, 0u, 2u); }
     return bank_fixture_tile(0u, 0.0, 0u, 3u);
 }
+fn land_pass_cell(world_xz: vec2<f32>) -> vec2<i32> { return -vec2<i32>(ceil(-world_xz)); }
 // Edges 40 levels of red apart per texmap, beyond the seam threshold; texmap 6's match texmap 1's. Every texmap but
 // the built surface 7 may blend (CC_TRANSITION_BLENDS).
 fn atlas_read_cc_edge_colors(payload: u32) -> vec4<u32> {
@@ -167,7 +168,8 @@ import package::shaders::world::ec_item_water::sample_ec_item_water;
 import package::shaders::world::texture_data::texture_color_rgb;
 import package::shaders::world::ec_item_quad::{ec_item_quad_screen, ec_item_quad_world};
 import package::shaders::world::land::atlas::{bank_fixture_tile, atlas_read_meta};
-import package::shaders::world::land::liquid_bank::{ec_liquid_bank, ec_bank_vertex, EcLiquidBank};
+import package::shaders::world::land::land_bindings::TileUniform;
+import package::shaders::world::land::liquid_bank::{ec_liquid_bank, ec_bank_vertex};
 import package::shaders::world::art::surface_blend::static_surface_coverage;
 import package::shaders::world::land::sampling::{LandGradients, sample_tile_albedo_grad};
 import package::shaders::world::land::cc_transitions::blend_cc_terrain_transitions;
@@ -179,8 +181,9 @@ import package::shaders::world::projection::camera_relative_world_to_clip;
 @group(0) @binding(4) var item_lookup: texture_2d<u32>;
 struct ProjectionInput { origin: vec4<f32>, offset: vec4<f32>, }
 @group(0) @binding(6) var<storage, read> projection_inputs: array<ProjectionInput>;
-fn bank_result(bank: EcLiquidBank) -> vec4<f32> {
-    return vec4<f32>(bank.weight, vec2<f32>(bank.cell), 0.0);
+fn bank_result(world: vec3<f32>, current: TileUniform, liquid_material: u32, liquid_coverage: f32) -> vec4<f32> {
+    let bank = ec_liquid_bank(world, current, liquid_material, liquid_coverage);
+    return vec4<f32>(bank.weight, floor(world.xz) + vec2<f32>(bank.offset), 0.0);
 }
 fn color_sample(value: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(texture_color_rgb(value.rgb), value.a);
@@ -257,26 +260,26 @@ fn main() {
         vec4<u32>(1u, 7u, 0u, 0u), vec2<f32>(0.5), vec2<f32>(0.0), false, true);
     let liquid = bank_fixture_tile(10u, 3.0, 4u, 2u);
     let rock = bank_fixture_tile(2u, 4.0, 0u, 2u);
-    samples[43] = bank_result(ec_liquid_bank(vec3<f32>(10.9, 3.0, 10.5), liquid, 500u, 1.0));
-    samples[44] = bank_result(ec_liquid_bank(vec3<f32>(10.9, 3.2, 10.5), liquid, 500u, 0.8));
-    samples[45] = bank_result(ec_liquid_bank(vec3<f32>(10.999, 2.975, 10.5), liquid, 500u, 0.8));
-    samples[46] = bank_result(ec_liquid_bank(vec3<f32>(20.9, 3.2, 20.5), liquid, 500u, 0.8));
-    samples[47] = bank_result(ec_liquid_bank(vec3<f32>(11.1, 4.0, 10.5), rock, 500u, 0.8));
-    samples[48] = bank_result(ec_liquid_bank(vec3<f32>(11.2, 4.0, 11.1), rock, 500u, 0.8));
-    samples[49] = bank_result(ec_liquid_bank(vec3<f32>(11.1, 4.0, 10.5), rock, 600u, 0.8));
-    samples[50] = bank_result(ec_liquid_bank(vec3<f32>(9.1, 2.0, 10.5), bank_fixture_tile(4u, 2.0, 0u, 2u), 500u, 0.8));
-    samples[51] = bank_result(ec_liquid_bank(vec3<f32>(10.9, 3.2, 10.5), bank_fixture_tile(99u, 3.0, 0u, 3u), 500u, 0.8));
+    samples[43] = bank_result(vec3<f32>(10.9, 3.0, 10.5), liquid, 500u, 1.0);
+    samples[44] = bank_result(vec3<f32>(10.9, 3.2, 10.5), liquid, 500u, 0.8);
+    samples[45] = bank_result(vec3<f32>(10.999, 2.975, 10.5), liquid, 500u, 0.8);
+    samples[46] = bank_result(vec3<f32>(20.9, 3.2, 20.5), liquid, 500u, 0.8);
+    samples[47] = bank_result(vec3<f32>(11.1, 4.0, 10.5), rock, 500u, 0.8);
+    samples[48] = bank_result(vec3<f32>(11.2, 4.0, 11.1), rock, 500u, 0.8);
+    samples[49] = bank_result(vec3<f32>(11.1, 4.0, 10.5), rock, 600u, 0.8);
+    samples[50] = bank_result(vec3<f32>(9.1, 2.0, 10.5), bank_fixture_tile(4u, 2.0, 0u, 2u), 500u, 0.8);
+    samples[51] = bank_result(vec3<f32>(10.9, 3.2, 10.5), bank_fixture_tile(99u, 3.0, 0u, 3u), 500u, 0.8);
     // Coverage's bilinear footprint reaches two cells in either direction.
-    samples[52] = bank_result(ec_liquid_bank(vec3<f32>(12.01, 4.0, 10.5), rock, 500u, 0.8));
-    samples[53] = bank_result(ec_liquid_bank(vec3<f32>(8.99, 4.0, 10.5), rock, 500u, 0.8));
-    samples[54] = bank_result(ec_liquid_bank(vec3<f32>(12.01, 4.0, 12.01), rock, 500u, 0.8));
-    samples[55] = bank_result(ec_liquid_bank(vec3<f32>(8.99, 4.0, 8.99), rock, 500u, 0.8));
-    samples[56] = bank_result(ec_liquid_bank(vec3<f32>(13.01, 4.0, 10.5), rock, 500u, 0.8));
+    samples[52] = bank_result(vec3<f32>(12.01, 4.0, 10.5), rock, 500u, 0.8);
+    samples[53] = bank_result(vec3<f32>(8.99, 4.0, 10.5), rock, 500u, 0.8);
+    samples[54] = bank_result(vec3<f32>(12.01, 4.0, 12.01), rock, 500u, 0.8);
+    samples[55] = bank_result(vec3<f32>(8.99, 4.0, 8.99), rock, 500u, 0.8);
+    samples[56] = bank_result(vec3<f32>(13.01, 4.0, 10.5), rock, 500u, 0.8);
     // Blend through the crust plane, with no lava on a fully raised bank.
-    samples[57] = bank_result(ec_liquid_bank(vec3<f32>(11.1, 3.0, 10.5), rock, 500u, 0.8));
-    samples[58] = bank_result(ec_liquid_bank(vec3<f32>(11.1, 2.9, 10.5), rock, 500u, 0.8));
-    samples[59] = bank_result(ec_liquid_bank(vec3<f32>(10.999, 3.0, 10.5), liquid, 500u, 0.8));
-    samples[60] = bank_result(ec_liquid_bank(vec3<f32>(10.5, 3.0, 10.5), liquid, 500u, 1.0));
+    samples[57] = bank_result(vec3<f32>(11.1, 3.0, 10.5), rock, 500u, 0.8);
+    samples[58] = bank_result(vec3<f32>(11.1, 2.9, 10.5), rock, 500u, 0.8);
+    samples[59] = bank_result(vec3<f32>(10.999, 3.0, 10.5), liquid, 500u, 0.8);
+    samples[60] = bank_result(vec3<f32>(10.5, 3.0, 10.5), liquid, 500u, 1.0);
     // Ease only raised EC banks; liquid planes, other terrain and CC stay pinned.
     samples[61] = vec4<f32>(ec_bank_vertex(vec2<i32>(10, 10), liquid), 0.0);
     samples[62] = vec4<f32>(ec_bank_vertex(vec2<i32>(11, 10), rock), 0.0);
@@ -284,13 +287,13 @@ fn main() {
     samples[64] = vec4<f32>(ec_bank_vertex(vec2<i32>(11, 10), bank_fixture_tile(2u, 4.0, 0u, 4u)), 0.0);
     samples[65] = vec4<f32>(ec_bank_vertex(vec2<i32>(9, 9), bank_fixture_tile(3u, 5.0, 0u, 2u)), 0.0);
     samples[66] = vec4<f32>(ec_bank_vertex(vec2<i32>(10, 11), bank_fixture_tile(11u, 3.0, 4u, 2u)), 0.0);
-    samples[67] = bank_result(ec_liquid_bank(vec3<f32>(11.1, 2.975, 10.5), rock, 500u, 0.8));
-    samples[68] = bank_result(ec_liquid_bank(vec3<f32>(10.5, 3.0, 10.5), liquid, 500u, 0.8));
+    samples[67] = bank_result(vec3<f32>(11.1, 2.975, 10.5), rock, 500u, 0.8);
+    samples[68] = bank_result(vec3<f32>(10.5, 3.0, 10.5), liquid, 500u, 0.8);
     // Flat marsh/substrate coverage must not turn into a dry bank at equal Z.
     let level_solid = bank_fixture_tile(4u, 3.0, 0u, 2u);
-    samples[69] = bank_result(ec_liquid_bank(vec3<f32>(11.1, 3.0, 10.5), level_solid, 500u, 0.8));
-    samples[70] = bank_result(ec_liquid_bank(vec3<f32>(11.1, 3.1, 10.5), level_solid, 500u, 0.8));
-    samples[71] = bank_result(ec_liquid_bank(vec3<f32>(11.1, 3.0, 10.5), bank_fixture_tile(4u, 2.0, 0u, 2u), 500u, 0.8));
+    samples[69] = bank_result(vec3<f32>(11.1, 3.0, 10.5), level_solid, 500u, 0.8);
+    samples[70] = bank_result(vec3<f32>(11.1, 3.1, 10.5), level_solid, 500u, 0.8);
+    samples[71] = bank_result(vec3<f32>(11.1, 3.0, 10.5), bank_fixture_tile(4u, 2.0, 0u, 2u), 500u, 0.8);
     // Static ground patches expose map terrain only at unoccupied boundaries.
     samples[72] = vec4<f32>(static_surface_coverage(vec2<f32>(0.0), 255u), 0.0, 0.0, 0.0);
     samples[73] = vec4<f32>(static_surface_coverage(vec2<f32>(0.0, 0.5), 247u), 0.0, 0.0, 0.0);
@@ -663,14 +666,14 @@ import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_load, ec_liq
 @group(0) @binding(3) var<storage, read> slots: array<vec4<u32>>;
 @group(0) @binding(4) var<storage, read_write> means: array<vec4<u32>>;
 
-// The shader's bump mean until 2026-12-08, verbatim.
+// The shader's bump mean until 2026-12-08.
 fn taps_mean(atlas: texture_2d_array<f32>, slot: EcLiquidSlot) -> vec4<f32> {
     let taps = 4u;
     var sum = vec4<f32>(0.0);
     for (var y = 0u; y < taps; y++) {
         for (var x = 0u; x < taps; x++) {
             let texel = (vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5)) * vec2<f32>(slot.extent) / f32(taps);
-            sum += ec_liquid_load(atlas, slot, vec2<i32>(texel), true);
+            sum += ec_liquid_load(atlas, slot, floor(texel), true);
         }
     }
     return sum / f32(taps * taps);

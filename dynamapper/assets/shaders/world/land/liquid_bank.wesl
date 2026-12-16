@@ -1,11 +1,12 @@
 // Level liquids must not inherit the upward reach of a sloping ownership quad.
 // This is a renderer policy layered over the original material coverage masks.
 import package::shaders::world::land::land_bindings::TileUniform;
-import package::shaders::world::land::atlas::atlas_read_meta;
+import package::shaders::world::land::atlas::{atlas_read_meta, land_pass_cell};
 import package::shaders::world::land::coverage::ec_coverage_params;
 
 struct EcLiquidBank {
-    cell: vec2<i32>,
+    // The bank's cell from the fragment's, at most two cells away.
+    offset: vec2<i32>,
     weight: f32,
 }
 
@@ -59,8 +60,8 @@ fn ec_bank_vertex(cell: vec2<i32>, current: TileUniform) -> vec3<f32> {
 }
 
 fn ec_liquid_bank(world: vec3<f32>, current: TileUniform, liquid_material: u32, liquid_coverage: f32) -> EcLiquidBank {
-    let cell = vec2<i32>(floor(world.xz));
-    var result = EcLiquidBank(cell, 0.0);
+    let cell = land_pass_cell(world.xz);
+    var result = EcLiquidBank(vec2<i32>(0), 0.0);
     if (current.texture_size != 2u) { return result; }
     let current_liquid = (current.terrain_flags & 4u) != 0u;
     // Homogeneous, level liquid incurs no neighborhood fetches or extra shading.
@@ -86,7 +87,7 @@ fn ec_liquid_bank(world: vec3<f32>, current: TileUniform, liquid_material: u32, 
         if (current_liquid) {
             // Do not pull underwater sand or a lower shelf into a liquid surface.
             if (candidate.tile_height <= level + 0.05) { continue; }
-            result.cell = candidate_cell;
+            result.offset = candidate_cell - cell;
         } else {
             // Payload aliases of one original liquid share the same level rule.
             if (ec_coverage_params(candidate.texture_payload).x != liquid_material) { continue; }
@@ -105,7 +106,7 @@ fn ec_liquid_bank(world: vec3<f32>, current: TileUniform, liquid_material: u32, 
         if (current_liquid) {
             // Limit the below-plane half of the blend to the bank's edge.
             // Interior flat liquid stays fully covered, even in mixed chunks.
-            let distance = length(max(abs(world.xz - vec2<f32>(result.cell) - vec2<f32>(0.5)) - vec2<f32>(0.5), vec2<f32>(0.0)));
+            let distance = length(max(abs(world.xz - vec2<f32>(cell + result.offset) - vec2<f32>(0.5)) - vec2<f32>(0.5), vec2<f32>(0.0)));
             let shore = 1.0 - smoothstep(0.0, 0.5, distance);
             result.weight = max(result.weight * shore, smoothstep(0.0, 0.025, world.y - level));
         }

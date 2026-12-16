@@ -179,32 +179,34 @@ ec10c900. Most of what is left is Bevy's per-entity systems over the light sprit
 
 ## Where the targets stand
 
-On AC, 2026-12-15, dev 23844f27 (frame ms, Britain, the slower place; two launches each, with the render
-diagnostics on as in the timings above; the CPU row from its own section).
+On AC, 2026-12-16, after [the land's registers](gpu_frame_profile.md#registers-and-work-once-a-fragment) (frame ms,
+Britain, the slower place; three launches each, with the render diagnostics on as in the timings above). Classic's
+orthographic frame and the fullscreen ones of Classic and Enhanced are 2026-12-15's, on dev 23844f27, which was slower;
+the CPU row is from its own section.
 
 | Target | Classic | Enhanced | KR-like | UOD-Painterly |
 |---|---|---|---|---|
 | Orthographic, 2.5 ms (Classic's) | met (2.08) | - | - | - |
-| Perspective, 6.9 ms | met (2.17) | met (3.97) | met (6.19, the mountains 5.95) | 9.4 (11.61 before the fog's, the grunge's and the blur's changes) |
-| Fullscreen, 16.7 ms | met (4.6) | met (9.55) | met (15.69, the mountains 15.2) | 22.5 (28.9 before) |
+| Perspective, 6.9 ms | met (2.01) | met (3.38) | met (4.66) | 6.91, the mountains 6.01 (11.61 on 2026-12-15) |
+| Fullscreen, 16.7 ms | met (4.6) | met (9.55) | met (11.86) | 16.91, the mountains 15.36 (28.9 on 2026-12-15) |
 | CPU at the cap, 4.2 ms | met (2.8) | met (3.0) | met (3.5) | about met (4.1-4.3) |
 
-KR-like's 6.97 and 17.34 ms of 2026-12-14 were taken while the laptop ran about 10 % slower (Timings of the two); the
-same build (de7539db) takes 6.2 and 15.7 ms now, as dev does. UOD-Painterly will not reach 60 fps fullscreen nor 144
-in perspective on this GPU with its look kept: it needs about 42 % less time, and its opaque pass, mostly land, takes
-three quarters of the frame ([gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)). What is left changes
-the picture (a render scale, fewer effects), which is the user's choice.
+UOD-Painterly misses its two targets in Britain alone, by 0.01 ms in perspective and 0.21 (1.3 %) fullscreen.
+What brought it there from 2026-12-15 on, each step with its picture kept or the user's approval:
 
-UOD-Painterly's two figures are dev 3857b082's, after its fog went to half resolution (0.6 ms off at 1900x1000, 1.5 ms
-fullscreen; [gpu_frame_profile.md](gpu_frame_profile.md) item 8) and its grunge noise was baked into a texture (1.2 and
-3 ms; [gpu_frame_profile.md](gpu_frame_profile.md#uod-painterlys-land)). The user declined a render scale, cheaper effects
-and a land baked into a texture (2026-12-15), so these two targets stay unmet; no tighter land depth bound keeps
-every pixel ([hidden_pixel_work.md](hidden_pixel_work.md)).
+- its fog at half resolution (0.6 ms off at 1900x1000, 1.5 fullscreen; [gpu_frame_profile.md](gpu_frame_profile.md)
+  item 8) and its grunge noise baked into a texture (1.2 and 3 ms;
+  [UOD-Painterly's land](gpu_frame_profile.md#uod-painterlys-land));
+- no blur, first on the overlays (79743e52: 0.5 and 1.5 ms) and then on all its land, as the user preferred (c33f8ab2:
+  0.4-0.6 and 1.1 ms);
+- the noise of effects at strength 0 not read, the grunge texture read once a fragment
+  ([e68dce73](gpu_frame_profile.md#effects-at-zero-strength): 0.1-0.4 ms);
+- the texture variation's weights by multiplications instead of a power (f88835ec: 0.1-0.3 ms);
+- the faint tails of the land's layers not drawn ([approved](gpu_frame_profile.md#faint-layer-tails): 0.7-0.8 and 2.45
+  ms);
+- the land's registers, and its static lights once a fragment (0.7 and 2.1 ms).
 
-On 2026-12-16 UOD-Painterly's land dropped its blur, as the user preferred (c33f8ab2: 0.4-0.6 ms in perspective, 1.1 ms
-fullscreen), and its and KR-like's shaders skipped the noise of effects at strength 0 and read the grunge texture once
-a fragment (e68dce73: 0.4 ms in UOD-Painterly in Britain, 0.1 in KR-like), which gives the figures above. UOD-Painterly's
-own effects each cost little (static light decals 0.26-0.42 ms, relief 0.12-0.32, specular and mottle up to 0.2, rim
-and gloom nothing measurable at 1900x1000): most of its land's time is the layers stacked over each fragment
-([gpu_frame_profile.md](gpu_frame_profile.md#effects-at-zero-strength)). At the 60 fps cap its CPU is 4.3 ms a frame in
-Britain orthographic, spread over Bevy's schedule with no function above 1.5 %.
+The user declined a render scale, cheaper effects and a land baked into a texture (2026-12-15), and no tighter land
+depth bound keeps every pixel ([hidden_pixel_work.md](hidden_pixel_work.md)). KR-like's 6.97 and 17.34 ms of 2026-12-14
+were taken while the laptop ran about 10 % slower (Timings of the two). At the 60 fps cap UOD-Painterly's CPU is 4.3 ms
+a frame in Britain orthographic, spread over Bevy's schedule with no function above 1.5 %.

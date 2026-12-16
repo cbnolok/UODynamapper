@@ -98,12 +98,11 @@ fn shade_mode1_enhanced_fragment(base_albedo_in: vec3<f32>,
   return color;
 }
 
-fn apply_static_light_decals(color_in: vec3<f32>,
-                             base_albedo_in: vec3<f32>,
-                             world_pos: vec3<f32>) -> vec3<f32> {
+// The light the static lights throw on the land at `world_pos`, for its albedo to multiply.
+fn static_light_decal(world_pos: vec3<f32>) -> vec3<f32> {
   let decal_strength = clamp(effects.light_decal_intensity, 0.0, 2.0) * effects.local_light_intensity;
   if (decal_strength <= 0.001) {
-    return color_in;
+    return vec3<f32>(0.0);
   }
 
   let static_light_count = min(static_lights.params.x, 16u);
@@ -125,12 +124,12 @@ fn apply_static_light_decals(color_in: vec3<f32>,
   }
 
   if (static_light_accum <= 0.001) {
-    return color_in;
+    return vec3<f32>(0.0);
   }
 
   let local_light = min(static_light_accum, 1.0) * decal_strength;
   let local_color = static_light_rgb / max(static_light_accum, 0.001);
-  return color_in + base_albedo_in * local_color * local_light * 0.32;
+  return local_color * local_light * 0.32;
 }
 
 // ============================================================================
