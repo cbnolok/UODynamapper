@@ -258,6 +258,12 @@ const EC_CACHE_ALPHA_ALL_OWNED: u32 = 0xffffffffu;
 const EC_CACHE_WEIGHTS_BITS: u32 = 16u;
 const EC_CACHE_WORD_BITS: u32 = 32u;
 const EC_CACHE_ALPHA_SCALE: f32 = 0.003921569;
+// A layer's alpha is taken to 0 within this margin of 0 and to 1 within it of 1, and stretched linearly between
+// (`ec_layer_alpha`): a layer that faded under it costs no pass of its own (compose_land skips an alpha of 0), and one
+// within it of opaque hides the layers under it, which then cost none either. A bilinear alpha's long tails, under
+// 1/32 of a layer's contrast, cost UOD-Painterly's and KR-like's frame 0.7-0.9 ms at 1900 x 1000 and 2.5 ms
+// fullscreen (docs/agent_notes/gpu_frame_profile.md, "Faint layer tails").
+const EC_LAYER_ALPHA_MARGIN: f32 = 1.0 / 32.0;
 
 // Beyond this zoom (scene_frame.render_zoom, larger is farther out), where a tile spans two pixels or less, every EC land
 // fragment draws its own material alone, a stack of one layer: a level of detail that drops the blends between
@@ -349,7 +355,8 @@ fn ec_terrain_cache(world: vec2<f32>) -> EcTerrainCache {
 }
 
 // A stack's layer texel as the fragment that `cache` locates reads it: its alpha, the byte at its owning cell where the
-// zero-exponent mask has point filtering, else the four bytes mixed bilinear, and its payload alone. A cache hit's
+// zero-exponent mask has point filtering, else the four bytes mixed bilinear, past its margins (`ec_layer_alpha`),
+// and its payload alone. A cache hit's
 // layers and an uncached stack's (`ec_terrain_stack_uncached`) both decode here.
 fn ec_stack_layer(layer: vec4<u32>, cache: EcTerrainCache) -> EcTerrainLayer {
     var alpha: f32;
@@ -361,7 +368,13 @@ fn ec_stack_layer(layer: vec4<u32>, cache: EcTerrainCache) -> EcTerrainLayer {
             mix(ec_cache_alpha(layer, 2u), ec_cache_alpha(layer, 3u), fraction.x), fraction.y);
     }
     // The payload alone, without the alpha bytes above it, as the shading reads it (`ec_layer_tile`).
-    return EcTerrainLayer(vec4<u32>(layer.xy, extractBits(layer.z, 0u, EC_CACHE_PAYLOAD_BITS), layer.w), alpha);
+    return EcTerrainLayer(vec4<u32>(layer.xy, extractBits(layer.z, 0u, EC_CACHE_PAYLOAD_BITS), layer.w),
+        ec_layer_alpha(alpha));
+}
+
+// A layer's alpha as the land blends it: 0 and 1 within EC_LAYER_ALPHA_MARGIN of them, stretched linearly between.
+fn ec_layer_alpha(alpha: f32) -> f32 {
+    return clamp((alpha - EC_LAYER_ALPHA_MARGIN) / (1.0 - 2.0 * EC_LAYER_ALPHA_MARGIN), 0.0, 1.0);
 }
 
 fn ec_cache_layer(cache: EcTerrainCache, index: u32) -> EcTerrainLayer {

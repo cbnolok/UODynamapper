@@ -1199,6 +1199,26 @@ UOD-Painterly 0.03-0.29 ms, too little for a change to the picture.
 
 **What each of UOD-Painterly's effects costs** (its strength 0, the rest as in the preset): static light decals -0.42 /
 -0.26, relief -0.32 / -0.12, specular -0.22 / 0, mottle -0.17 / 0, rim and gloom nothing measurable.
+### Faint layer tails
+
+2026-12-16 night, on dev c33f8ab2, a change to the picture the user approved on 2026-12-16. A layer's alpha in the EC
+coverage stack is the bilinear mix of its four corners' bytes, so a transition fades out over most of a cell: its
+fringe pass runs wherever any corner has a little of it, and the layers under one that is all but opaque keep
+theirs. `ec_layer_alpha` (`coverage.wesl`) takes the alpha to 0 within 1/32 of 0 and to 1 within 1/32 of 1, and
+stretches it linearly between, so the blend has no step: a pass under the margin is skipped, and a layer over it
+hides the layers below.
+
+Two launches each in turn, perspective 1900 x 1000 (Britain / the mountains) and Britain fullscreen orthographic,
+frame ms:
+
+| | dev | a hard cut at 1/256 | a hard cut at 1/32 | margin 1/64 | **margin 1/32** |
+|---|---|---|---|---|---|
+| UOD-Painterly | 9.75 / 8.27 | -0.17 / -0.12 | -0.83 / -0.74 | -0.50 / -0.54 | **-0.81 / -0.73** |
+| KR-like | 6.95 / 6.59 | | | -0.53 / -0.66 | **-0.80 / -0.88** |
+| UOD-Painterly fullscreen | 24.46 | | | | **-2.45** |
+
+The quick tier against dev, the margin at 1/32: up to 0.46 % of a capture's pixels more than 4 levels apart, at most
+30 levels, the mean under half a level; at 1/64 up to 0.06 %, at most 17.
 
 ## The materials' CPU work a frame
 
