@@ -13,7 +13,8 @@
 //! The held cameras are also kept active, drawing nothing, so the blit of every target they can draw to is compiled in
 //! the hold too: a blit requested later, while the world's compiles run, is waited for by Bevy's upscaling prepare, and
 //! the light buffer camera's (its image's format, not the window's) froze the app for 30 s when switching to night
-//! during a cold start.
+//! during a cold start. Under the "uod" light cover that camera draws nothing itself and has no output: it drops it
+//! only after the hold (`client_night::sys_sync_light_buffer_camera`), so that its blit is there for the other covers.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +62,18 @@ pub struct WorldDrawHold {
     /// When the hold began, once it did.
     since: Option<Instant>,
     released: bool,
+}
+
+impl WorldDrawHold {
+    /// The world cameras draw nothing yet, while the blit of every target they can draw to compiles.
+    pub fn held(&self) -> bool {
+        !self.released
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release(&mut self) {
+        self.released = true;
+    }
 }
 
 /// Set by the render world once the window's pipelines are ready while the hold lasts.

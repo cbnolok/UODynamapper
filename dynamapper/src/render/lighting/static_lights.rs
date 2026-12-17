@@ -25,7 +25,7 @@ use crate::world::statics::StaticsStoreRes;
 use crate::content::{HuesPackageRes, MapPlanesRes, TileMetaPackageRes, WorldLightsPackageRes};
 use crate::world::coords::scale_uo_z_to_bevy_units;
 use udd_assets::world_lights::LIGHT_FULL_INTENSITY;
-use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -788,7 +788,6 @@ pub fn sys_sync_static_light_entities(
                 transform,
                 tag,
                 RenderLayers::layer(LIGHT_BUFFER_LAYER),
-                NoFrustumCulling,
                 instance.key,
                 StaticLightEntity,
             ));

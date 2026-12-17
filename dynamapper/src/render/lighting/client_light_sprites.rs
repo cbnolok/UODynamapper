@@ -52,7 +52,7 @@ use crate::render::scene::SceneStateData;
 use crate::world::statics::StaticsStoreRes;
 use crate::content::{MapPlanesRes, TexArtCcPackageRes, TexAuxEcPackageRes, TileMetaPackageRes};
 use crate::world::coords::scale_uo_z_to_bevy_units;
-use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat};
@@ -1174,7 +1174,6 @@ pub(crate) fn sys_sync_client_light_sprites(
             Mesh3d(mesh.clone()),
             placed(drawn, &wanted_materials[index]),
             RenderLayers::layer(LIGHT_BUFFER_LAYER),
-            NoFrustumCulling,
             drawn.sprite.key,
             ClientLightSpriteEntity,
         )).id();

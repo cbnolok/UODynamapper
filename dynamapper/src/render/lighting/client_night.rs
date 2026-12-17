@@ -31,8 +31,9 @@
 // luminance; the composite is affine in B, so the night then dims by the luminance of the client's multiplier,
 // without the tint. Another colour rescales the map's channels, keeping its cloud pattern.
 //
-// Lights: the clients' light sprites (`lighting::client_light_sprites`) are drawn on `LIGHT_BUFFER_LAYER` by an
-// offscreen camera into the light buffer image, with straight alpha blending from a transparent clear. That leaves
+// Lights: the clients' light sprites (`lighting::client_light_sprites`) are drawn on `LIGHT_BUFFER_LAYER` for an
+// offscreen camera into the light buffer image (by the world view under the "uod" light cover, by the camera's own
+// passes under the others), with straight alpha blending from a transparent clear. That leaves
 // L, the lights lerped over black with L.a their coverage, so B = L.rgb + N' * (1 - L.a) is the client's sequential
 // lerp of the sprites over the night map.
 //
@@ -76,16 +77,18 @@
 use crate::render::uniform_state::UniformState;
 use crate::render::view::camera::{PlayerCamera, RenderZoom, ORTHO_SIZE_FACTOR};
 use crate::render::view::camera::perspective::sys_fit_perspective_depth;
+use crate::render::lighting::light_cover::LightCoverRule;
 use crate::render::lighting::static_lights::{light_sprite_glow_strength, NO_LIGHT_SPRITE_GLOW};
 use crate::render::postprocess::fog_pass::FogPassSystems;
 use crate::render::terrain::mesh_material::ClientNightLighting;
+use crate::render::world_draw_hold::WorldDrawHold;
 use crate::app::system_sets::StartupSystems;
 use crate::content::TexAuxEcPackageRes;
 use crate::prelude::*;
 use bevy::anti_alias::{fxaa::fxaa, smaa::smaa};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget};
+use bevy::camera::{CameraOutputMode, CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::tonemapping::{tonemapping, DebandDither, Tonemapping};
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::ecs::error::BevyError;
@@ -109,6 +112,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{FallbackImageZero, GpuImage};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy_egui::EguiPostUpdateSet;
 use udd_assets::tex_aux_ec::EC_NIGHT_MAP_TERRAIN_TEXTURE_ENTRY;
 
 // ---- The client's constants --------------------------------------------------
@@ -396,7 +400,10 @@ impl Plugin for ClientNightLightingPlugin {
             (
                 sys_sync_light_buffer_camera.after(sys_fit_perspective_depth).before(CameraUpdateSystems),
                 sys_sync_client_night_composite.after(CameraUpdateSystems),
-            ),
+            )
+                // The light quads follow a light cover or a time of day picked in the UI in the next frame's Update:
+                // these follow it in that frame too, or one frame would show no lights.
+                .before(EguiPostUpdateSet::EndPass),
         );
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -515,9 +522,10 @@ fn sys_setup_client_night_resources(
 /// Give each new PlayerCamera a light buffer camera: same pose (a child with the identity transform), same
 /// projection (copied every frame), drawing only `LIGHT_BUFFER_LAYER`.
 ///
-/// It is HDR on purpose, unlike the world camera (see camera.rs): its main texture is then a float texture, so the
-/// alpha blending runs on the 8-bit values the light textures carry, as the client's does, and its only content is
-/// unlit light quads, which neither the land shader's tonemapping nor Bevy's touches (Tonemapping::None).
+/// It is HDR on purpose, unlike the world camera (see camera.rs): its main texture, where it draws (the light covers
+/// other than "uod"), is then a float texture as the image is, so the alpha blending runs on the 8-bit values the
+/// light textures carry, as the client's does, and its only content is unlit light quads, which neither the land
+/// shader's tonemapping nor Bevy's touches (Tonemapping::None).
 fn sys_spawn_light_buffer_camera(
     mut commands: Commands,
     light_buffer: Option<Res<ClientLightBuffer>>,
@@ -555,6 +563,7 @@ fn sys_spawn_light_buffer_camera(
 /// above 0), its projection equal to the world camera's and its image the size of the world camera's target.
 fn sys_sync_light_buffer_camera(
     uniform_state: Res<UniformState>,
+    hold: Res<WorldDrawHold>,
     light_buffer: Option<Res<ClientLightBuffer>>,
     mut images: ResMut<Assets<Image>>,
     world_cameras: Query<(&Camera, Ref<Projection>), (With<PlayerCamera>, Without<LightBufferCamera>)>,
@@ -576,6 +585,15 @@ fn sys_sync_light_buffer_camera(
     }
     if activated || world_projection.is_changed() {
         *light_projection = (*world_projection).clone();
+    }
+    // Under the "uod" light cover the sprites draw after the world view's light scene, straight into the image
+    // (`light_scene::render_deferred_light_sprites`): the camera then has no output, and Bevy gives it no textures, no
+    // passes of its own and no blit over the image, which were empty. It keeps its output during the start's hold, so
+    // that its blit compiles then: requested later, by a change of light cover, it could freeze the app
+    // (world_draw_hold.rs).
+    let deferred = !hold.held() && uniform_state.light_cover_rule() == LightCoverRule::Uod;
+    if deferred != matches!(light_camera.output_mode, CameraOutputMode::Skip) {
+        light_camera.output_mode = if deferred { CameraOutputMode::Skip } else { CameraOutputMode::default() };
     }
     let Some(size) = world_camera.physical_target_size() else {
         return;
@@ -824,6 +842,8 @@ fn client_night_composite(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::lighting::light_cover::LightCover;
+    use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings};
 
     /// light_generic (TerrainTexture.uop entry 1), the sprite of 462 of the client's 599 light sources: its colour and
     /// its peak alpha, 115.
@@ -847,6 +867,53 @@ mod tests {
             overlay_strength: Some(CLIENT_NIGHT_OVERLAY_STRENGTH),
             overlay_color: Some(NIGHT_MAP_MEAN),
         }
+    }
+
+    /// Under "uod" the light buffer camera has no output, but only after the start's hold, which compiles its blit for
+    /// the other covers. A cover picked in the UI (egui's pass) reaches it in the next frame, as it does the light quads.
+    #[test]
+    fn the_light_camera_drops_its_output_under_uod_after_the_hold() {
+        const NIGHT_LIGHT_LEVEL: u32 = 12;
+        #[derive(Resource, Default)]
+        struct PickedCover(Option<LightCover>);
+        fn pick_cover(mut picked: ResMut<PickedCover>, mut uniform_state: ResMut<UniformState>) {
+            if let Some(cover) = picked.0.take() {
+                uniform_state.light_cover = cover;
+            }
+        }
+        fn has_output(app: &mut App) -> bool {
+            app.update();
+            let mut cameras = app.world_mut().query_filtered::<&Camera, With<LightBufferCamera>>();
+            let camera = cameras.single(app.world()).expect("the light buffer camera");
+            !matches!(camera.output_mode, CameraOutputMode::Skip)
+        }
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<WorldDrawHold>()
+            .init_resource::<RenderZoom>()
+            .init_resource::<PickedCover>()
+            .insert_resource(UniformState {
+                client_lighting: Some(ClientNightLighting { light_level: NIGHT_LIGHT_LEVEL, ..client_settings() }),
+                light_cover: LightCover::Uod,
+                ..UniformState::for_tests()
+            })
+            .add_systems(PostUpdate, pick_cover.in_set(EguiPostUpdateSet::EndPass))
+            .add_plugins(ClientNightLightingPlugin { registered_by: "test" })
+            // With no order stated between the two the schedule does not build.
+            .edit_schedule(PostUpdate, |schedule| {
+                schedule.set_build_settings(ScheduleBuildSettings {
+                    ambiguity_detection: LogLevel::Error, ..default()
+                });
+            });
+        app.world_mut().spawn((PlayerCamera, Camera::default(), Projection::default()));
+
+        assert!(has_output(&mut app), "held");
+        app.world_mut().resource_mut::<WorldDrawHold>().release();
+        assert!(!has_output(&mut app), "released");
+        app.world_mut().resource_mut::<PickedCover>().0 = Some(LightCover::ClassicUo);
+        assert!(!has_output(&mut app), "the frame the cover is picked in");
+        assert!(has_output(&mut app), "the next frame");
     }
 
     /// The composite of a flat grey scene over a night map of uniform colour `night`, divided by the grey: the scene

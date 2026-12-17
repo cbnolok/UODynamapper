@@ -16,16 +16,17 @@
 //!   the light scene. The light's cell, z and ceiling ride in the glow's `MeshTag` (`light_clip_tag`).
 //! - **When they draw.** The glows draw after the light scene with no depth test: the clip stands in for it, and lets
 //!   a room's glow reach the street in front of its wall. The light sprites of KR-like, Enhanced and UOD-Painterly,
-//!   and Classic's light.mul lights, belong to the light buffer camera, which renders before the world view: their
-//!   pipelines draw nothing there (`LightClipMode::Deferred`), and the world view draws them into the light buffer
-//!   once the light scene is done (`render_deferred_light_sprites`), before the client night composite reads it.
+//!   and Classic's light.mul lights, belong to the light buffer camera, which renders before the world view: it draws
+//!   nothing itself then (no output, `client_night::sys_sync_light_buffer_camera`; `LightClipMode::Deferred`), and
+//!   the world view clears the light buffer and draws them into it once the light scene is done
+//!   (`render_deferred_light_sprites`), before the client night composite reads it.
 
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::render::picking::gpu_picking::{DrawPixelQuery, PICK_QUERY_GROUP};
 use crate::render::statics::transparent_order::{drawn_batches, StaticTransparentBatchOrder};
 use crate::render::view::camera::PlayerCamera;
 use crate::render::lighting::client_night::LightBufferCamera;
-use bevy::camera::CameraUpdateSystems;
+use bevy::camera::{CameraOutputMode, CameraUpdateSystems, NormalizedRenderTarget};
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d, Transparent3d};
 use bevy::core_pipeline::Core3d;
 use bevy::mesh::MeshVertexBufferLayoutRef;
@@ -39,7 +40,8 @@ use bevy::render::render_resource::*;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, NoIndirectDrawing, ViewDepthStencilTexture, ViewTarget};
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::view::{ExtractedView, NoIndirectDrawing, ViewDepthStencilTexture};
 use bevy::render::RenderApp;
 use bevy::shader::ShaderDefVal;
 use std::collections::{HashMap, HashSet};
@@ -133,7 +135,8 @@ pub(crate) fn light_clip_tag(tile_x: u32, tile_y: u32, z: i16, ceiling: Option<i
         | if cave_outside { LIGHT_CLIP_CAVE_OUTSIDE } else { 0 }
 }
 
-/// The light scene image, and whether it is drawn: the active style's light cover is "uod" and some glow shows.
+/// The light scene image, and whether it can be read: the active style's light cover is "uod" and some glow is loaded.
+/// `render_light_scene` draws it only with one of them on screen.
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct LightScene {
@@ -370,6 +373,7 @@ fn render_light_scene(
     device: Res<RenderDevice>,
     phases: Res<ViewSortedRenderPhases<Transparent3d>>,
     batches: Query<&MainEntity, With<StaticTransparentBatchOrder>>,
+    light_views: Query<&ExtractedView, With<LightBufferCamera>>,
     mut context: RenderContext,
 ) {
     let Some(scene) = scene.filter(|scene| scene.active) else { return };
@@ -397,6 +401,14 @@ fn render_light_scene(
             })
             .collect::<Vec<_>>()
     };
+    // Only the light sprites read it: with none on screen it is not drawn. Its pipelines are requested above all the
+    // same, so that the first light on screen does not wait for them.
+    let lights_drawn = light_views.iter().any(|light_view| {
+        phases.get(&light_view.retained_view_entity).is_some_and(|phase| !phase.items.is_empty())
+    });
+    if !lights_drawn {
+        return;
+    }
     let layout = cache.get_bind_group_layout(&light_scene_layout(multisampled));
     let depth_group = device.create_bind_group("light scene depth", &layout, &[BindGroupEntry {
         binding: 0,
@@ -448,28 +460,31 @@ fn render_light_scene(
 /// after it, from the world view's graph, as the light buffer camera renders first. Only the first item of each of
 /// their batches draws (`drawn_batches`): the sprites batch, and the items a batch covers keep the batch range and
 /// the indirect parameters index of an earlier frame, which pointed past the end of this frame's buffer in the first
-/// frames of a start, an indirect draw wgpu refuses and Bevy quits on. The batches' first items are the ones the
-/// light buffer camera's own transparent pass draws (drawing nothing there) from the same buffers, unguarded.
+/// frames of a start, an indirect draw wgpu refuses and Bevy quits on.
 ///
-/// The replay needs indirect drawing on the light buffer camera: it draws the batches as that camera's transparent
-/// pass prepared them, by their batch ranges and indirect parameters indices. With `NoIndirectDrawing` on its view,
-/// from the camera or from a GPU that cannot cull (`extract_cameras` adds it then), the light sprites draw nothing
-/// and the night's light pools vanish without an error, so the replay warns once.
+/// It clears the light buffer first, also with no light to draw: the camera, with no output, does not.
+///
+/// The replay needs indirect drawing on the light buffer camera: it draws the batches as Bevy prepared them for that
+/// camera's transparent pass, by their batch ranges and indirect parameters indices. With `NoIndirectDrawing` on its
+/// view, from the camera or from a GPU that cannot cull (`extract_cameras` adds it then), the light sprites draw
+/// nothing and the night's light pools vanish without an error, so the replay warns once.
 fn render_deferred_light_sprites(
     world: &World,
     _world_view: ViewQuery<&ExtractedView, Without<LightBufferCamera>>,
     scene: Option<Res<LightScene>>,
-    light_views: Query<(Entity, &ExtractedView, &ViewTarget, Has<NoIndirectDrawing>), With<LightBufferCamera>>,
+    light_views: Query<(Entity, &ExtractedView, &ExtractedCamera, Has<NoIndirectDrawing>), With<LightBufferCamera>>,
+    images: Res<RenderAssets<GpuImage>>,
     pipelines: Res<LightScenePipelines>,
     cache: Res<PipelineCache>,
     phases: Res<ViewSortedRenderPhases<Transparent3d>>,
     mut warned_no_indirect: Local<bool>,
     mut context: RenderContext,
 ) {
-    if !scene.is_some_and(|scene| scene.active) {
+    let Ok((light_view, extracted, camera, no_indirect)) = light_views.single() else { return };
+    // Under the other light covers the camera's own pass draws them, and its blit writes the image.
+    if !matches!(camera.output_mode, CameraOutputMode::Skip) {
         return;
     }
-    let Ok((light_view, extracted, light_target, no_indirect)) = light_views.single() else { return };
     if no_indirect && !*warned_no_indirect {
         *warned_no_indirect = true;
         console_logger::one(
@@ -479,14 +494,11 @@ fn render_deferred_light_sprites(
              the client light sprites draw nothing, and the night's light pools are missing.",
         );
     }
-    let (Some(phase), Some(output), Some(format)) = (
-        phases.get(&extracted.retained_view_entity),
-        light_target.out_texture(),
-        light_target.out_texture_view_format(),
-    ) else {
-        return;
-    };
-    let items = {
+    let Some(NormalizedRenderTarget::Image(target)) = &camera.target else { return };
+    let Some(output) = images.get(&target.handle) else { return };
+    let format = output.view_format();
+    let scene_active = scene.is_some_and(|scene| scene.active);
+    let items = if let Some(phase) = phases.get(&extracted.retained_view_entity).filter(|_| scene_active) {
         let mut derived = pipelines.0.lock().unwrap();
         drawn_batches(phase.items.values())
             .filter_map(|item| {
@@ -496,10 +508,9 @@ fn render_deferred_light_sprites(
                 cache.get_render_pipeline(pipeline).is_some().then_some((item, pipeline))
             })
             .collect::<Vec<_>>()
+    } else {
+        Vec::new()
     };
-    if items.is_empty() {
-        return;
-    }
     let draw_functions = world.resource::<DrawFunctions<Transparent3d>>();
     let mut functions = draw_functions.write();
     functions.prepare(world);
@@ -508,10 +519,11 @@ fn render_deferred_light_sprites(
     let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some("deferred_light_sprites"),
         color_attachments: &[Some(RenderPassColorAttachment {
-            view: output,
+            view: &output.texture_view,
             depth_slice: None,
             resolve_target: None,
-            ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+            // Cleared here, with no sprite on screen too: nothing else writes the image.
+            ops: Operations { load: LoadOp::Clear(wgpu::Color::TRANSPARENT), store: StoreOp::Store },
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
