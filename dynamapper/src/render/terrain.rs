@@ -306,8 +306,8 @@ pub fn sys_update_shared_land_material(
 }
 
 /// What the land's static light selection was made from (`sys_update_shared_land_material`): when the lights last
-/// changed (`RenderStaticLightInstances`, written only when they are scanned again) and the focus the scores are
-/// taken from. All the selection reads: while both stay, it would come out the same, and is not made again.
+/// changed (`RenderStaticLightInstances`) and the focus the scores are taken from. All the selection reads: while both
+/// stay, it would come out the same, and is not made again.
 #[derive(Clone, Copy, PartialEq)]
 struct LandStaticLightInputs {
     lights_changed: Option<bevy::ecs::change_detection::Tick>,

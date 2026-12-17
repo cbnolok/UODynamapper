@@ -242,7 +242,8 @@ impl Hash for StaticLightKey {
     }
 }
 
-#[derive(Resource, Clone, Default)]
+/// The visible static lights, changed only when a scan finds others (`sys_collect_visible_static_lights`).
+#[derive(Resource, Clone, Default, PartialEq)]
 pub struct RenderStaticLightInstances(pub Vec<StaticLightInstance>);
 
 impl RenderStaticLightInstances {
@@ -317,54 +318,24 @@ pub struct StaticLightSyncSignature {
     render_style: StaticLightRenderStyle,
     target: StaticLightTarget,
     material_alpha_bits: u32,
-    instance_count: usize,
-    instance_hash: u64,
+    /// When the drawn lights last changed (`RenderStaticLightInstances`); None with none drawn.
+    lights_changed: Option<bevy::ecs::change_detection::Tick>,
 }
 
 fn static_light_sync_signature(
-    instances: &RenderStaticLightInstances,
+    lights_changed: Option<bevy::ecs::change_detection::Tick>,
     render_style: StaticLightRenderStyle,
     target: StaticLightTarget,
     material_alpha: f32,
     world_lights_loaded: bool,
 ) -> StaticLightSyncSignature {
-    let mut hash = 0xcbf29ce484222325u64;
-    for instance in &instances.0 {
-        static_light_sync_hash_u32(&mut hash, instance.key.map_id);
-        static_light_sync_hash_u32(&mut hash, instance.key.tile_x);
-        static_light_sync_hash_u32(&mut hash, instance.key.tile_y);
-        static_light_sync_hash_u32(&mut hash, u32::from(instance.key.z as u16));
-        static_light_sync_hash_u32(&mut hash, u32::from(instance.key.graphic));
-        static_light_sync_hash_u32(&mut hash, instance.key.light_id);
-        static_light_sync_hash_u32(&mut hash, u32::from(instance.key.hue_id));
-        static_light_sync_hash_u32(&mut hash, instance.light_id);
-        static_light_sync_hash_u32(&mut hash, u32::from(instance.hue_id));
-        static_light_sync_hash_u32(&mut hash, instance.world_x.to_bits());
-        static_light_sync_hash_u32(&mut hash, instance.world_y.to_bits());
-        static_light_sync_hash_u32(&mut hash, instance.world_z.to_bits());
-        static_light_sync_hash_u32(&mut hash, instance.width_world.to_bits());
-        static_light_sync_hash_u32(&mut hash, instance.height_world.to_bits());
-        for channel in instance.color_rgb {
-            static_light_sync_hash_u32(&mut hash, channel.to_bits());
-        }
-        static_light_sync_hash_u32(&mut hash, u32::from(instance.ceiling.is_some()));
-        static_light_sync_hash_u32(&mut hash, u32::from(instance.ceiling.unwrap_or_default() as u16));
-        static_light_sync_hash_u32(&mut hash, u32::from(instance.cave_outside));
-    }
-
     StaticLightSyncSignature {
         world_lights_loaded,
         render_style,
         target,
         material_alpha_bits: material_alpha.to_bits(),
-        instance_count: instances.0.len(),
-        instance_hash: hash,
+        lights_changed,
     }
-}
-
-fn static_light_sync_hash_u32(hash: &mut u64, value: u32) {
-    *hash ^= u64::from(value);
-    *hash = hash.wrapping_mul(0x100000001b3);
 }
 
 pub fn build_static_light_mesh() -> Mesh {
@@ -487,29 +458,22 @@ pub fn sys_collect_visible_static_lights(
     let scan = last_scan.insert(StaticLightScan { key: scan_key, caves_revision, lit_blocks: HashSet::new() });
     let StaticLightScanKey { enabled, source, target, light_cover, visible_chunk_keys, .. } = scan.key.clone();
 
-    output.0.clear();
-    if !enabled {
-        return;
-    }
-
-    if source == ClientLocalLightSource::LightSprites {
-        output.0.extend(client_light_sprites.instances.iter().map(client_light_sprite_static_light));
+    if enabled && source == ClientLocalLightSource::LightSprites {
+        let lights = client_light_sprites.instances.iter().map(client_light_sprite_static_light).collect();
+        output.set_if_neq(RenderStaticLightInstances(lights));
         log_static_light_instance_count(&output, &mut debug_state);
         return;
     }
 
-    let Some(tilemeta_res) = tilemeta_res else {
+    let statics_store = statics_res.0.get(map_id as usize).and_then(|x| x.as_ref());
+    let (true, Some(tilemeta_res), Some(world_lights), Some(statics_store)) =
+        (enabled, tilemeta_res, world_lights_res, statics_store)
+    else {
+        output.set_if_neq(RenderStaticLightInstances::default());
         return;
     };
     // The tile data of the art the statics are drawn with: an item drawn with Classic art keeps the clients' LightSource.
     let tilemeta = tilemeta_res.for_art(art_source.active_source).as_ref();
-    let Some(world_lights) = world_lights_res else {
-        return;
-    };
-
-    let Some(statics_store) = statics_res.0.get(map_id as usize).and_then(|x| x.as_ref()) else {
-        return;
-    };
     let mut statics_store = statics_store.lock();
     // The light sprite styles enlarge the items LightScale.kdl lists; Classic draws light.mul as it is.
     let scaled = target == StaticLightTarget::ClientLightBuffer;
@@ -533,6 +497,7 @@ pub fn sys_collect_visible_static_lights(
         block_range(|key| key.gy),
     );
 
+    let mut lights = Vec::new();
     let mut seen = HashSet::new();
     // The land z the covers count from, read from the map package: the same whatever map blocks are loaded.
     let land = RefCell::new(PackageLand::default());
@@ -627,7 +592,7 @@ pub fn sys_collect_visible_static_lights(
                         .flatten();
 
                     let scale = if scaled { light_scales.scale(tile.graphic) } else { NEUTRAL_LIGHT_SCALE };
-                    output.0.push(StaticLightInstance {
+                    lights.push(StaticLightInstance {
                         key,
                         light_id,
                         hue_id: tile.hue,
@@ -652,6 +617,7 @@ pub fn sys_collect_visible_static_lights(
         }
     }
 
+    output.set_if_neq(RenderStaticLightInstances(lights));
     log_static_light_instance_count(&output, &mut debug_state);
 }
 
@@ -700,6 +666,7 @@ pub fn sys_sync_static_light_entities(
         *last_clip_mode = Some(clip_mode);
     }
     let no_decals = RenderStaticLightInstances::default();
+    let lights_changed = (target == StaticLightTarget::ClassicLightBuffer).then(|| instances.last_changed());
     let (instances, material_alpha) = match target {
         StaticLightTarget::ClassicLightBuffer => {
             (&*instances, classic_light_alpha(uniform_state.effects.static_light_decal_visibility))
@@ -709,7 +676,7 @@ pub fn sys_sync_static_light_entities(
     };
     let Some(world_lights) = world_lights_res else {
         let signature = static_light_sync_signature(
-            instances,
+            lights_changed,
             render_style,
             target,
             material_alpha,
@@ -728,7 +695,7 @@ pub fn sys_sync_static_light_entities(
     };
 
     let signature = static_light_sync_signature(
-        instances,
+        lights_changed,
         render_style,
         target,
         material_alpha,
@@ -1457,14 +1424,8 @@ mod tests {
         hasher.finish()
     }
 
-    #[derive(Resource, Default)]
-    struct LightsRescanned(bool);
-
-    fn record_lights_rescanned(lights: Res<RenderStaticLightInstances>, mut seen: ResMut<LightsRescanned>) {
-        seen.0 = lights.is_changed();
-    }
-
-    /// The collection scans the statics again only when what it collects from changes, not on every frame.
+    /// The collection scans the statics again only when what it collects from changes, not on every frame, and a scan
+    /// that finds the same lights leaves them unchanged for the systems that follow them.
     #[test]
     fn static_lights_are_collected_again_only_when_an_input_changes() {
         let mut settings = crate::settings::bundled_settings();
@@ -1492,11 +1453,12 @@ mod tests {
             .init_resource::<StaticLightMaterialCache>()
             .init_resource::<RenderStaticLightInstances>()
             .init_resource::<StaticLightDrawDebugState>()
-            .init_resource::<LightsRescanned>()
-            .add_systems(Update, (sys_collect_visible_static_lights, record_lights_rescanned).chain());
+            .add_systems(Update, sys_collect_visible_static_lights);
+        // A scan finds no light, and takes away one that was there.
         let rescanned = |app: &mut App| {
+            app.world_mut().resource_mut::<RenderStaticLightInstances>().0 = vec![test_static_light_instance()];
             app.update();
-            app.world().resource::<LightsRescanned>().0
+            app.world().resource::<RenderStaticLightInstances>().0.is_empty()
         };
         assert!(rescanned(&mut app), "the first frame collects the lights");
         assert!(!rescanned(&mut app), "an unchanged frame collected the lights again");
@@ -1507,6 +1469,11 @@ mod tests {
 
         app.world_mut().resource_mut::<RenderClientLightSprites>().set_changed();
         assert!(rescanned(&mut app), "changed light sprites were not taken again");
+        let changed = |app: &App| app.world().resource_ref::<RenderStaticLightInstances>().last_changed();
+        let found = changed(&app);
+        app.world_mut().resource_mut::<RenderClientLightSprites>().set_changed();
+        app.update();
+        assert_eq!(changed(&app), found, "a scan that found the same lights changed them");
         assert!(!rescanned(&mut app));
     }
 
@@ -1617,9 +1584,9 @@ mod tests {
 
     #[test]
     fn static_light_sync_signature_tracks_sync_inputs() {
-        let instances = RenderStaticLightInstances(vec![test_static_light_instance()]);
+        let changed = Some(bevy::ecs::change_detection::Tick::new(1));
         let base = static_light_sync_signature(
-            &instances,
+            changed,
             StaticLightRenderStyle::Classic,
             StaticLightTarget::ClassicLightBuffer,
             0.5,
@@ -1628,7 +1595,7 @@ mod tests {
         assert_eq!(
             base,
             static_light_sync_signature(
-                &instances,
+                changed,
                 StaticLightRenderStyle::Classic,
                 StaticLightTarget::ClassicLightBuffer,
                 0.5,
@@ -1636,13 +1603,11 @@ mod tests {
             )
         );
 
-        let mut moved_instances = RenderStaticLightInstances(vec![test_static_light_instance()]);
-        moved_instances.0[0].world_x += 1.0;
-
+        let changed_again = Some(bevy::ecs::change_detection::Tick::new(2));
         assert_ne!(
             base,
             static_light_sync_signature(
-                &moved_instances,
+                changed_again,
                 StaticLightRenderStyle::Classic,
                 StaticLightTarget::ClassicLightBuffer,
                 0.5,
@@ -1652,7 +1617,7 @@ mod tests {
         assert_ne!(
             base,
             static_light_sync_signature(
-                &instances,
+                changed,
                 StaticLightRenderStyle::Enhanced,
                 StaticLightTarget::ClassicLightBuffer,
                 0.5,
@@ -1662,7 +1627,7 @@ mod tests {
         assert_ne!(
             base,
             static_light_sync_signature(
-                &instances,
+                changed,
                 StaticLightRenderStyle::Classic,
                 StaticLightTarget::ClassicLightBuffer,
                 0.25,
@@ -1672,7 +1637,7 @@ mod tests {
         assert_ne!(
             base,
             static_light_sync_signature(
-                &instances,
+                changed,
                 StaticLightRenderStyle::Classic,
                 StaticLightTarget::ClassicLightBuffer,
                 0.5,
@@ -1682,7 +1647,7 @@ mod tests {
         assert_ne!(
             base,
             static_light_sync_signature(
-                &instances,
+                changed,
                 StaticLightRenderStyle::Classic,
                 StaticLightTarget::ClientLightBuffer,
                 0.5,

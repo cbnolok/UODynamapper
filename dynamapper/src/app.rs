@@ -375,6 +375,8 @@ pub fn run_bevy_app() -> ExitCode {
     .insert_resource(frame_limiter::FrameLimiterSettings {
         limiter: frame_limiter::frame_limiter_for_settings(&settings_data),
     })
+    // Bevy looks for unchanged trees of transforms in three tasks each frame; the world has next to none.
+    .insert_resource(bevy::transform::StaticTransformOptimizations::Disabled)
     .insert_resource(bevy_egui::EguiGlobalSettings {
         auto_create_primary_context: false, // We manually spawn PrimaryEguiContext on the UI camera
         ..default()
