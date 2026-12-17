@@ -36,11 +36,13 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   48.9 to 35.9 in UOD-Painterly (on the land shader at 8 waves; from 36.5 to 16.7 and 59.2 to 36.8 before it),
   pixel-identical. Zoom 50 shows too many chunks to cache, but its frame is now the CPU's, about 37 ms. Beyond zoom
   20 the EC land draws one material a tile, a level of detail the user approved: it takes 6.8-8.5 ms of GPU off
-  zoom 50 and none of the frame, and changes 3.5-3.9 % of that view. Since the cache packs its chunks into pages
-  under a VRAM budget ([packed pages](#packed-pages)) it holds every chunk out to zoom 20: zoom 12 takes 9.5 ms of
-  GPU instead of 17.4 in Enhanced and zoom 19 10.3 instead of 23.2 (7.9-13.6 ms less in the EC styles), in 32 and 64
-  MiB, for 0.13-0.49 ms more at zooms 1 and 4.9, which storing the alpha bytes took back ([alpha bytes](#alpha-bytes):
-  0.12-0.41 ms less there, 0.21-0.32 at zooms 12 and 19).
+  zoom 50 and none of the frame, and changes 3.5-3.9 % of that view. Since 2026-12-17 that material takes no stack in
+  scratch memory, and zoom 50 by day takes half its frame: 7.9 ms instead of 15.8 in Enhanced
+  ([the level of detail](#far-zoom)). Since the cache packs its chunks into pages under a VRAM budget
+  ([packed pages](#packed-pages)) it holds every chunk out to zoom 20: zoom 12 takes 9.5 ms of GPU instead of 17.4 in
+  Enhanced and zoom 19 10.3 instead of 23.2 (7.9-13.6 ms less in the EC styles), in 32 and 64 MiB, for 0.13-0.49 ms
+  more at zooms 1 and 4.9, which storing the alpha bytes took back ([alpha bytes](#alpha-bytes): 0.12-0.41 ms less
+  there, 0.21-0.32 at zooms 12 and 19).
 - **Bottlenecks at far zoom.**
   - Zoom 4.9: the EC frames are the land's fragment shading. The art is cheap there (0.26 M vertices), and Classic is
     CPU-bound (83 % busy).
@@ -775,8 +777,17 @@ the level of detail below (81 more). Opaque pass ms (frame ms):
 - **The change.** Beyond zoom 20 (`EC_STACK_MAX_ZOOM`, `land/coverage.wesl`), where a tile spans two pixels or less,
   every EC land fragment draws its own material alone, as a composed stack of one layer: no slot read, no rebuild.
   It must not take the uncomposed lead pass instead: that one blends the eight neighbours' materials, and
-  `misscheap` shows it costs nearly as much as a rebuild. The shader skips the cache lookup in `land_color` and
-  gives `compose_land_uncached` the one-layer stack, so it adds no call of `compose_land`.
+  `misscheap` shows it costs nearly as much as a rebuild. The shader skipped the cache lookup in `land_color` and
+  gave `compose_land_uncached` the one-layer stack, so it added no call of `compose_land`.
+- **Half the far frame was that stack's array** (2026-12-17). `compose_land_uncached` keeps its stack, 17 layers, in
+  scratch memory, and every land fragment cleared all of it to fill one layer. The one layer now goes through the
+  cached call instead: its location is the tile's payload (`ec_terrain_single_cache`), which `ec_single_layer` makes
+  the layer of again, with no array. Trammel at zoom 50 by day (trammel-overview), frame ms, means of 3 interleaved
+  launches each, dev 25f2dd82 → the change: Enhanced 15.80 → 7.94, KR-like 16.62 → 8.52, UOD-Painterly 19.34 → 9.95;
+  Classic, which draws no EC land, 7.29 → 7.33 (within the launches' spread). No pixel moves: not in the
+  harness's quick tier and its far and night views (251 captures), nor in 96 more of five places (a bay, a river, a
+  mine's mouth with its cave dimmed, a dungeon, a lava field) at zooms 20.25, 25 and 35 in the four styles, the bay in
+  perspective too.
 - **The cache stops at the same zoom.** `coverage/cache/runtime.rs` has the same constant (a unit test reads the
   shader's) and beyond it bakes, checks and uploads nothing. It keeps its slots but unpublishes them: the scene
   uniform's zoom follows the camera's only in steps over 0.1, so the shader may still read the cache just past

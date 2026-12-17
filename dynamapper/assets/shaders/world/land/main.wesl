@@ -71,7 +71,7 @@ import package::shaders::world::ec_liquid_camera::ec_liquid_camera_reflection_uv
 import package::shaders::world::texture_data::texture_color_rgb;
 import package::shaders::world::srgb::{encode_srgb, decode_srgb};
 import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
-import package::shaders::world::land::coverage::{EcTerrainStack, EcTerrainCache, EcTerrainLayer, ec_coverage_params, ec_terrain_cache, ec_cache_layer, ec_stack_layer, ec_cache_grime_mask, ec_terrain_stack_uncached, ec_terrain_single_stack, ec_layer_tile, EC_STACK_MAX_ZOOM};
+import package::shaders::world::land::coverage::{EcTerrainStack, EcTerrainCache, EcTerrainLayer, ec_coverage_params, ec_terrain_cache, ec_cache_layer, ec_stack_layer, ec_cache_grime_mask, ec_terrain_stack_uncached, ec_terrain_single_cache, ec_single_layer, ec_layer_tile, EC_STACK_MAX_ZOOM};
 import package::shaders::world::land::liquid_bank::{ec_liquid_bank, ec_bank_vertex};
 import package::shaders::world::land::cc_transitions::{blend_cc_terrain_transitions, cc_transition_dry_material};
 import package::shaders::world::projection::{camera_relative_world_to_clip, world_view_direction,
@@ -1022,16 +1022,20 @@ fn finish_land(hdr_rgb: vec3<f32>) -> vec4<f32> {
   return vec4<f32>(final_rgb, 1.0); // tile textures assumed opaque for terrain
 }
 
-// Each call of compose_land supplies a literal selector: the cached call has no live fallback arrays; the uncached
-// call reads the original reconstruction, decoded as the cache's layers are. Keep their layer ordering, bank selection
-// and shading in one routine.
+// Each call of compose_land supplies a literal selector: the cached call has no live fallback arrays, and reads the
+// cache's layers or, beyond EC_STACK_MAX_ZOOM, the fragment's one layer; the uncached call reads the original
+// reconstruction, decoded as the cache's layers are. Keep their layer ordering, bank selection and shading in one
+// routine.
 fn ec_composition_layer(cache: EcTerrainCache, stack: ptr<function, EcTerrainStack>, cached: bool, index: u32) -> EcTerrainLayer {
-  if (cached) { return ec_cache_layer(cache, index); }
+  if (cached) {
+    if (scene_frame.render_zoom > EC_STACK_MAX_ZOOM) { return ec_single_layer(cache); }
+    return ec_cache_layer(cache, index);
+  }
   return ec_stack_layer((*stack).layers[index], cache);
 }
 
 fn ec_composition_grime_mask(cache: EcTerrainCache, material: vec4<u32>, cached: bool) -> u32 {
-  if (cached) { return ec_cache_grime_mask(cache, material); }
+  if (cached && scene_frame.render_zoom <= EC_STACK_MAX_ZOOM) { return ec_cache_grime_mask(cache, material); }
   return LAND_GRIME_UNCACHED;
 }
 
@@ -1179,15 +1183,7 @@ fn compose_land(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGr
 fn compose_land_uncached(in: LandVertexOutput, tile: TileUniform, world_gradients: LandGradients,
     surface_normal: vec3<f32>, client_shade: f32, use_cheap_path: bool, ec_transitions: bool) -> vec4<f32> {
   var stack: EcTerrainStack;
-  var cache: EcTerrainCache;
-  if (scene_frame.render_zoom > EC_STACK_MAX_ZOOM) {
-    // Far out a tile spans two pixels or less: its own material alone, a stack of one layer (a level of detail: the
-    // blends between materials go).
-    ec_terrain_single_stack(&stack, tile.texture_payload);
-    cache.count = stack.count;
-  } else {
-    cache = ec_terrain_stack_uncached(&stack, in.world_position.xz);
-  }
+  let cache = ec_terrain_stack_uncached(&stack, in.world_position.xz);
   var color = vec4<f32>(0.0);
   if (cache.count > 0u) {
     color = vec4<f32>(compose_land(in, tile, world_gradients, surface_normal, client_shade, use_cheap_path, cache,
@@ -1601,8 +1597,11 @@ fn land_color(in: LandVertexOutput) -> vec4<f32> {
   // A cell that never blends draws alone, no neighbour's coverage over it (coverage.wesl leaves it out of theirs).
   if (ec_transitions && tile.texture_size == 2u && !terrain_never_blends(tile)
       && ec_coverage_params(tile.texture_payload).w != 0u) {
-    // Beyond EC_STACK_MAX_ZOOM no fragment reads the cache: the uncached call draws one material a tile.
-    if (scene_frame.render_zoom <= EC_STACK_MAX_ZOOM) {
+    if (scene_frame.render_zoom > EC_STACK_MAX_ZOOM) {
+      // Far out a tile spans two pixels or less: its own material alone, a stack of one layer (a level of detail: the
+      // blends between materials go).
+      cache = ec_terrain_single_cache(tile.texture_payload);
+    } else {
       cache = ec_terrain_cache(in.world_position.xz);
     }
     composed = cache.count > 0u;

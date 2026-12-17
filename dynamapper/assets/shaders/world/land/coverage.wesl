@@ -217,11 +217,16 @@ fn ec_terrain_stack_uncached(stack: ptr<function, EcTerrainStack>, world: vec2<f
     return EcTerrainCache((*stack).count, sample.owner << EC_CACHE_CORNER_SHIFT, sample.fraction);
 }
 
-// A stack of one layer, the material of `payload` owned throughout: a fragment's own beyond EC_STACK_MAX_ZOOM.
-fn ec_terrain_single_stack(stack: ptr<function, EcTerrainStack>, payload: u32) {
-    (*stack).layers[0] = ec_cache_with_alphas(ec_pack_layer(payload, ec_coverage_params(payload)),
-        EC_CACHE_ALPHA_ALL_OWNED);
-    (*stack).count = 1u;
+// A stack of one layer, the material of `payload` owned throughout: a fragment's own beyond EC_STACK_MAX_ZOOM. Its
+// location is the payload, which `ec_single_layer` makes the layer of again: no array holds it, whose zeros every land
+// fragment there wrote to scratch.
+fn ec_terrain_single_cache(payload: u32) -> EcTerrainCache {
+    return EcTerrainCache(1u, payload, vec2<f32>(0.0));
+}
+
+fn ec_single_layer(cache: EcTerrainCache) -> EcTerrainLayer {
+    return ec_stack_layer(ec_cache_with_alphas(ec_pack_layer(cache.location, ec_coverage_params(cache.location)),
+        EC_CACHE_ALPHA_ALL_OWNED), cache);
 }
 
 // The cache's stack location, packed in one value (`location`): kept apart, its parts were live through the land's
@@ -356,8 +361,8 @@ fn ec_terrain_cache(world: vec2<f32>) -> EcTerrainCache {
 
 // A stack's layer texel as the fragment that `cache` locates reads it: its alpha, the byte at its owning cell where the
 // zero-exponent mask has point filtering, else the four bytes mixed bilinear, past its margins (`ec_layer_alpha`),
-// and its payload alone. A cache hit's
-// layers and an uncached stack's (`ec_terrain_stack_uncached`) both decode here.
+// and its payload alone. A cache hit's layers, an uncached stack's (`ec_terrain_stack_uncached`) and the far zooms' one
+// layer (`ec_single_layer`) all decode here.
 fn ec_stack_layer(layer: vec4<u32>, cache: EcTerrainCache) -> EcTerrainLayer {
     var alpha: f32;
     if (((layer.w >> 16u) & 128u) == 0u) {
