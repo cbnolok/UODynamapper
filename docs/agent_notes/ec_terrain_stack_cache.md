@@ -5,7 +5,7 @@ sorted material stack and four normalized ownership-mask values at each bilinear
 corner of a native 32×32 map chunk. This moves reconstruction out of the fragment loop;
 it does not replace the recovered ownership rules or the terrain shading policy.
 One WGSL builder makes a corner's stack, `ec_terrain_corner_stack` in
-`land/coverage.wesl`: the fragment runs it for missing, unsettled and uncached
+`land/coverage.wesl`: the fragment runs it for missing, unchecked and uncached
 neighborhoods, and the GPU bake (`land/coverage_bake.wesl`, `cache/bake.rs`)
 runs it for every corner of a chunk the cache holds. There is no CPU copy of
 it. `land/main.wesl` keeps its shading calls.
@@ -123,7 +123,9 @@ movement: `desired_chunks` projects each native chunk's ground into it and takes
 the chunks it shows, nearest the viewport-center ray's ground intersection first,
 then the ring around them, which it shows next when it moves, at most as many as
 the budget holds. They are listed again only when the camera, the viewport or the
-map changes. The cache asks for at most 16 bakes a frame (`BAKES_PER_FRAME`).
+map changes, but not while the viewport's center looks past the ground, as a free
+camera's can: the last list stays. The cache asks for at most 16 bakes a frame
+(`BAKES_PER_FRAME`).
 It reads no map block and no cell on the CPU, and performs no file I/O.
 
 A chunk is baked only once the metadata atlas holds its whole halo, the 34×34
@@ -147,12 +149,15 @@ none is passed over until the atlas writes another block (`written_revision`)
 or changes cells, which scan the view's chunks again: no frame polls for it.
 The entry keeps its halo's fingerprint, no cell. When the atlas changes cells of
 the halo (`changed_cells_after`; mapping changes as pixel changes do), the
-chunk is checked once the metadata settles, before it is published again: it
-stays if the fingerprint is the same (cells written again as they were, as
-after a resize), and is unpublished and baked again if not, or if the view
-doesn't want it, unread (a teleport leaves all of them so). Every bit of a cell
-counts, heights and the player's cave flag among them, though few of them change
-the stacks. Map changes clear entries; changed chunk pass limits unpublish the
+chunk is unpublished at once and checked once the metadata settles: it is
+published again if the fingerprint is the same (cells written again as they
+were, as after a resize), and baked again if not, or if the view doesn't want
+it, unread (a teleport leaves all of them so). The other chunks stay published
+while the metadata streams in, so a walk rebuilds the stacks of the land that
+arrives and of its neighbors, not of the land it already showed; until 2026-12-17
+the cache withheld every page while any metadata streamed
+([below](#measured)). Every bit of a cell counts, heights and the player's cave
+flag among them, though few of them change the stacks. Map changes clear entries; changed chunk pass limits unpublish the
 chunk and bake it again. No image or material mutation occurs while the cache
 is idle.
 
@@ -164,7 +169,10 @@ since its layer took the page, and follows its cells; past the map's edge the
 atlas holds the zero cell from the moment a layer takes the page or the land
 begins the map, and the bake waits for its upload as for a write's; a batch is dropped at
 extraction if the atlas changed since the cache asked for it, and a later
-change of the halo's cells is checked before the chunk is published again. The
+change of the halo's cells unpublishes the chunk until it is checked. The GPU
+sees it unpublished no later than it sees the changed cells: the uploader
+stages them in the next frame's `First` at the earliest, and the render world
+writes a frame's bases (`PrepareAssets`) before its metadata (`Queue`). The
 fingerprints are 64-bit hashes, as the halo key before them was: two halos
 hashing the same is the one way a check could pass a changed one.
 
@@ -266,8 +274,8 @@ most 1900 wide.
   evictable pages (ordered sets), the entries to check against the atlas and
   those whose publication may have changed. An idle frame touches none of them:
   its cost does not grow with the budget. An atlas change marks the entries
-  whose halo it touched, each checked by its halo's fingerprint once the
-  metadata settles. A view change, an atlas change or a newly written block
+  whose halo it touched, which unpublishes them, each checked by its halo's
+  fingerprint once the metadata settles. A view change, an atlas change or a newly written block
   costs a pass over the view's chunks: a lookup for each one kept, a
   fingerprint for each other. A land write that changes a block, or holds it
   for the first time, hashes its 64 cells.
@@ -372,6 +380,24 @@ and one after (ranges over the styles and launches):
 - The land's writes hash each block they hold for the first time or change, on
   the main thread too (`TileAtlas::mark_written`): not timed apart.
 
+2026-12-17, the pages published while the metadata streams in against withheld
+(25f2dd82), walking north from 1496,1628 in Britain at zoom 4.9, 1900×1000,
+uncapped, four launches of each in turn (means of the launches):
+
+| Style | Mean frame, ms | 95th percentile | 99th percentile | Longest |
+|---|---:|---:|---:|---:|
+| Enhanced | 7.73 → 7.63 | 8.3 → 8.3 | 19.6 → 14.3 | 27.0 → 27.5 |
+| KR-like | 12.23 → 11.93 | 14.7 → 14.4 | 27.3 → 17.3 | 35.6 → 32.0 |
+| UOD-Painterly | 15.02 → 14.67 | 17.5 → 17.2 | 31.1 → 21.8 | 36.6 → 33.7 |
+
+- The frames that gain are those in which metadata streams in, fewer than one in
+  twenty: every pixel of the land rebuilt its stack in them, and now only those
+  of the chunks that arrive or whose halo changes do. The longest frame changes
+  less: its cause is another.
+- The captures of a still view are the same. They could not show a page
+  published too early, which lasts a frame or two: the unit test of the withheld
+  chunks guards that.
+
 ## Regression coverage
 
 The explicit Vulkan test runs the production bake on three chunks and compares
@@ -406,8 +432,8 @@ entry for a page east of it, on the CPU and in the shaders' page walk, an
 explicit Vulkan test); a chunk whose halo misses a block
 not asked for until the land writes it, which bumps the written revision, then
 baked, and an edge chunk's halo held within the map; a change to a chunk's cells
-baking the chunks that read them again and no other, once checked, and the
-page's cells written again as they were after its mappings were cleared baking
+withholding the chunks that read them and no other until they are checked, and
+baking those again; the page's cells written again as they were after its mappings were cleared baking
 none; source-mode changes, atlas eviction, staged-versus-current revisions and
 atlas replacement with a pending backlog; the pages' layout, the most pages a chunk takes and the bake's and the
 fragment's constants against the cache's; the budget's layers, the allocator's
