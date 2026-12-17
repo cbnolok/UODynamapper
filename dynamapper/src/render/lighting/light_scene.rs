@@ -26,7 +26,7 @@ use crate::console_logger::{self, LogAbout, LogSev};
 use crate::render::picking::gpu_picking::{DrawPixelQuery, PICK_QUERY_GROUP};
 use crate::render::statics::transparent_order::{drawn_batches, StaticTransparentBatchOrder};
 use crate::render::view::camera::PlayerCamera;
-use crate::render::lighting::client_night::LightBufferCamera;
+use crate::render::lighting::client_night::{target_image_size, LightBufferCamera};
 use crate::render::lighting::light_cover::LightCoverRule;
 use crate::render::lighting::light_sprite_draw::LightSpriteMaterial;
 use crate::render::uniform_state::UniformState;
@@ -282,10 +282,9 @@ fn sys_sync_light_scene_image(
     if scene.active != active {
         scene.active = active;
     }
-    let Some(size) = world_camera.physical_target_size().filter(|_| active) else {
+    let Some(extent) = target_image_size(world_camera).filter(|_| active) else {
         return;
     };
-    let extent = Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 };
     if images.get(&scene.image).is_some_and(|image| image.texture_descriptor.size != extent)
         && let Some(mut image) = images.get_mut(&scene.image)
     {

@@ -757,7 +757,12 @@ pub fn sys_collect_client_light_sprites(
         );
         cache.warned_no_package = true;
     }
-    let (Some(tilemeta_res), Some(tex_aux), true) = (tilemeta_res, tex_aux_res, drawn) else {
+    let map_id = scene_state.map_id;
+    // None for a map without its statics package, where the previous map's lights go out.
+    let statics_store = statics_res.0.get(map_id as usize).and_then(|store| store.as_ref());
+    let (Some(tilemeta_res), Some(tex_aux), Some(statics_store), true) =
+        (tilemeta_res, tex_aux_res, statics_store, drawn)
+    else {
         if !output.instances.is_empty() || output.last_scan.is_some() {
             output.instances.clear();
             output.last_scan = None;
@@ -766,7 +771,6 @@ pub fn sys_collect_client_light_sprites(
         return;
     };
 
-    let map_id = scene_state.map_id;
     let mut visible_chunk_keys = chunks_q
         .iter()
         .filter(|chunk| chunk.parent_map_id == map_id)
@@ -778,9 +782,6 @@ pub fn sys_collect_client_light_sprites(
     let (z_view, caves) = view_cuts;
     let z_cut = z_view.0;
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
-    let Some(statics_store) = statics_res.0.get(map_id as usize).and_then(|store| store.as_ref()) else {
-        return;
-    };
     let mut statics_store = statics_store.lock();
     let scan = (
         ClientLightSpriteScanKey {

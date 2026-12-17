@@ -595,15 +595,21 @@ fn sys_sync_light_buffer_camera(
     if deferred != matches!(light_camera.output_mode, CameraOutputMode::Skip) {
         light_camera.output_mode = if deferred { CameraOutputMode::Skip } else { CameraOutputMode::default() };
     }
-    let Some(size) = world_camera.physical_target_size() else {
+    let Some(extent) = target_image_size(world_camera) else {
         return;
     };
-    let extent = Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 };
     if images.get(&light_buffer.image).is_some_and(|image| image.texture_descriptor.size != extent)
         && let Some(mut image) = images.get_mut(&light_buffer.image)
     {
         image.resize(extent);
     }
+}
+
+/// The size of an image that covers the camera's target. None while a minimized window has no size (Windows gives 0),
+/// which no texture can take.
+pub(super) fn target_image_size(camera: &Camera) -> Option<Extent3d> {
+    let size = camera.physical_target_size().filter(|size| size.min_element() > 0)?;
+    Some(Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 })
 }
 
 /// Half the world camera's view in world units: x across; y down with the horizontal units per pixel (square pixels).
@@ -843,6 +849,7 @@ fn client_night_composite(
 mod tests {
     use super::*;
     use crate::render::lighting::light_cover::LightCover;
+    use bevy::camera::RenderTargetInfo;
     use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings};
 
     /// light_generic (TerrainTexture.uop entry 1), the sprite of 462 of the client's 599 light sources: its colour and
@@ -869,11 +876,43 @@ mod tests {
         }
     }
 
+    /// The plugin at night under "uod", with a world camera.
+    fn night_app() -> App {
+        const NIGHT_LIGHT_LEVEL: u32 = 12;
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<WorldDrawHold>()
+            .init_resource::<RenderZoom>()
+            .insert_resource(UniformState {
+                client_lighting: Some(ClientNightLighting { light_level: NIGHT_LIGHT_LEVEL, ..client_settings() }),
+                light_cover: LightCover::Uod,
+                ..UniformState::for_tests()
+            })
+            .add_plugins(ClientNightLightingPlugin { registered_by: "test" });
+        app.world_mut().spawn((PlayerCamera, Camera::default(), Projection::default()));
+        app
+    }
+
+    /// Windows gives a minimized window no size, and no texture can have none: the light buffer keeps its own.
+    #[test]
+    fn a_minimized_window_leaves_the_light_buffer_its_size() {
+        const WINDOW: UVec2 = UVec2::new(1900, 1000);
+        let mut app = night_app();
+        for target in [WINDOW, UVec2::ZERO] {
+            let mut cameras = app.world_mut().query_filtered::<&mut Camera, With<PlayerCamera>>();
+            cameras.single_mut(app.world_mut()).expect("the world camera").computed.target_info =
+                Some(RenderTargetInfo { physical_size: target, scale_factor: 1.0 });
+            app.update();
+            let image = &app.world().resource::<ClientLightBuffer>().image;
+            let image = app.world().resource::<Assets<Image>>().get(image).expect("the light buffer's image");
+            assert_eq!(image.size(), WINDOW, "under a target of {target}");
+        }
+    }
+
     /// Under "uod" the light buffer camera has no output, but only after the start's hold, which compiles its blit for
     /// the other covers. A cover picked in the UI (egui's pass) reaches it in the next frame, as it does the light quads.
     #[test]
     fn the_light_camera_drops_its_output_under_uod_after_the_hold() {
-        const NIGHT_LIGHT_LEVEL: u32 = 12;
         #[derive(Resource, Default)]
         struct PickedCover(Option<LightCover>);
         fn pick_cover(mut picked: ResMut<PickedCover>, mut uniform_state: ResMut<UniformState>) {
@@ -888,25 +927,15 @@ mod tests {
             !matches!(camera.output_mode, CameraOutputMode::Skip)
         }
 
-        let mut app = App::new();
-        app.init_resource::<Assets<Image>>()
-            .init_resource::<WorldDrawHold>()
-            .init_resource::<RenderZoom>()
-            .init_resource::<PickedCover>()
-            .insert_resource(UniformState {
-                client_lighting: Some(ClientNightLighting { light_level: NIGHT_LIGHT_LEVEL, ..client_settings() }),
-                light_cover: LightCover::Uod,
-                ..UniformState::for_tests()
-            })
+        let mut app = night_app();
+        app.init_resource::<PickedCover>()
             .add_systems(PostUpdate, pick_cover.in_set(EguiPostUpdateSet::EndPass))
-            .add_plugins(ClientNightLightingPlugin { registered_by: "test" })
             // With no order stated between the two the schedule does not build.
             .edit_schedule(PostUpdate, |schedule| {
                 schedule.set_build_settings(ScheduleBuildSettings {
                     ambiguity_detection: LogLevel::Error, ..default()
                 });
             });
-        app.world_mut().spawn((PlayerCamera, Camera::default(), Projection::default()));
 
         assert!(has_output(&mut app), "held");
         app.world_mut().resource_mut::<WorldDrawHold>().release();
