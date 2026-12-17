@@ -1,6 +1,7 @@
-//! The Enhanced and KR clients' light sprites, drawn by KR-like, Enhanced and UOD-Painterly into the light buffer
-//! (`lighting::client_night`). KR-like and Enhanced show it through the client night composite; UOD-Painterly, which
-//! dims through its scene multiplier, adds it over the frame as a glow (`static_lights::light_sprite_glow_strength`).
+//! The Enhanced and KR clients' light sprites, collected here from the statics and drawn by KR-like, Enhanced and
+//! UOD-Painterly (`light_sprite_draw`) into the light buffer (`lighting::client_night`). KR-like and Enhanced show it
+//! through the client night composite; UOD-Painterly, which dims through its scene multiplier, adds it over the frame as
+//! a glow (`static_lights::light_sprite_glow_strength`).
 //!
 //! A static draws a sprite when its tileart names a light texture (tilemeta `item_lights`); the LightSource flag plays
 //! no part. The texture is a `TerrainTexture.uop` entry packed in `tex_aux_ec.uddp`, drawn with its own colour and
@@ -24,9 +25,6 @@
 
 use crate::app::background::{background_pool, Priority};
 use super::light_cover::{static_light_ceiling_z, static_light_is_hidden, LightCoverRule, MultiCoverParts};
-use super::light_scene::{
-    light_clip_material, light_clip_tag, set_light_clip_mode, LightClipMaterial, LightClipMode, LightScene,
-};
 use crate::world::caves::{map_block_cells, CavesRes};
 use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
 use super::static_lights::{StaticLightInstance, StaticLightKey, StaticLightTarget, LIGHT_PIXELS_PER_WORLD_TILE,
@@ -39,29 +37,24 @@ use crate::render::statics::static_placement::{
 use crate::render::statics::static_source::{classic_static_visual_kind, StaticArtSourceState, StaticVisualKind};
 use crate::render::statics::statics_collect::static_land_z;
 use crate::render::statics::static_batches::StaticChunkBatchKey;
-use crate::render::statics::transparent_order::{ClientLightSpriteOrder, ClientLightSpriteOrders};
 use crate::render::view::camera::PlayerCamera;
 use crate::render::uniform_state::UniformState;
 use crate::settings::{ClientTextureSource, Settings};
 use super::light_scale::ItemLightScales;
+use super::light_sprite_draw::LightTextures;
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
-use crate::render::lighting::client_night::LIGHT_BUFFER_LAYER;
 use crate::render::terrain::{LCMesh, CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM};
 use crate::render::scene::SceneStateData;
 use crate::world::statics::StaticsStoreRes;
 use crate::content::{MapPlanesRes, TexArtCcPackageRes, TexAuxEcPackageRes, TileMetaPackageRes};
 use crate::world::coords::scale_uo_z_to_bevy_units;
-use bevy::camera::visibility::RenderLayers;
-use bevy::mesh::MeshTag;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use udd_assets::tex_art_cc::TexArtCcPackage;
 use udd_assets::tex_art_ec::LEGACY_PIXEL_UNIT;
-use udd_assets::tex_aux_ec::tex_aux_ec_terrain_texture_key;
 use udd_assets::tilemeta::{TileMetaItemLight, TileMetaPackage};
 
 /// The sprite's horizontal anchor: its left edge sits `CLIENT_LIGHT_SPRITE_ANCHOR_PIXELS - W/2` texture pixels right
@@ -125,11 +118,10 @@ const TILE_CENTRE_OFFSET: f32 = 0.5;
 /// The largest 8-bit channel value, which maps a light texture's or an art's channel to 0..1.
 const LIGHT_TEXTURE_CHANNEL_MAX: f32 = 255.0;
 /// The bytes of one RGBA8888 texel.
-const RGBA_TEXEL_BYTES: usize = 4;
+pub(super) const RGBA_TEXEL_BYTES: usize = 4;
 
 /// One static's light sprite. The key holds everything its placement and texture follow from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Component)]
-#[component(clone_behavior = Ignore)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ClientLightSpriteKey {
     pub map_id: u32,
     pub tile_x: u32,
@@ -211,57 +203,17 @@ impl RenderClientLightSprites {
     }
 }
 
-/// The sprites' materials, one per light texture (`None` once a texture failed to load), and the scan reach.
+/// What the scan reads from the packages and the item light scales, which a change of them empties.
 #[derive(Resource, Default)]
 pub struct ClientLightSpriteCache {
-    materials_by_entry: HashMap<u32, Option<Handle<LightClipMaterial>>>,
-    /// Each light texture's glow colour, `None` once the texture failed to load.
-    glow_rgb_by_entry: HashMap<u32, Option<[f32; 3]>>,
-    /// Each light texture read for its glow colour, until its material takes it: the texture is read once. Only a
-    /// texture with a glow colour draws a sprite and needs a material.
-    light_texture_by_entry: HashMap<u32, LightTexture>,
-    /// Counts the times the packages or the item light scales changed and the cache forgot what it read from them
-    /// (`forget_sources`): the sprites drawn with the forgotten materials are spawned again.
-    sources_revision: u64,
+    /// Read at the first scan.
+    pub(super) textures: Option<LightTextures>,
     /// Each lit item's Classic art (`cache_client_light_sprite_art`), `None` for an item without one.
     art_by_graphic: HashMap<u16, Option<ClientLightSpriteArt>>,
     /// `art_by_graphic` for every lit item, read by a background job (`warm_client_light_sprite_art`).
     art_warmup: ArtWarmup,
-    mesh: Option<Handle<Mesh>>,
     reach_blocks: Option<u32>,
-    warned_entries: HashSet<u32>,
     warned_no_package: bool,
-}
-
-impl ClientLightSpriteCache {
-    /// Forgets what was read from the packages and the item light scales, which changed: the light textures, their
-    /// glow colours and materials, the lit items' art and the scan reach.
-    fn forget_sources(&mut self) {
-        *self = Self { mesh: self.mesh.take(), sources_revision: self.sources_revision + 1, ..Self::default() };
-    }
-}
-
-/// A light texture's size and RGBA8888 texels, as `tex_aux_ec.uddp` gives them.
-type LightTexture = (u16, u16, Vec<u8>);
-
-/// Reads the light texture `entry` from `tex_aux_ec.uddp`. `None`, with a warning, when it cannot.
-fn load_light_texture(tex_aux: &TexAuxEcPackageRes, entry: u32) -> Option<LightTexture> {
-    tex_aux
-        .0
-        .load_terrain_texture_rgba(entry)
-        .inspect_err(|error| log::warn!("Cannot read light texture {entry} from tex_aux_ec.uddp: {error:#}"))
-        .ok()
-}
-
-#[derive(Component)]
-pub struct ClientLightSpriteEntity;
-
-/// What a light sprite entity draws: its sprite as collected and its place in the scan. The sync updates an entity
-/// whose sprite changed and leaves the others as they are (`plan_client_light_sprite_sync`).
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct ClientLightSpriteDrawn {
-    sprite: ClientLightSpriteInstance,
-    order: ClientLightSpriteOrder,
 }
 
 /// The local bounds of a light sprite around the static's base point, along the billboard's right (x) and world Y
@@ -670,7 +622,7 @@ pub(super) fn client_light_sprite_centred(
 
 /// A light texture's colour where it shows: the mean of its RGBA8888 texels' colour weighted by their alpha. `None`
 /// for a texture without a visible texel.
-fn light_texture_glow_rgb(rgba: &[u8]) -> Option<[f32; 3]> {
+pub(super) fn light_texture_glow_rgb(rgba: &[u8]) -> Option<[f32; 3]> {
     let mut weighted = [0.0f64; 3];
     let mut coverage = 0.0f64;
     for texel in rgba.chunks_exact(RGBA_TEXEL_BYTES) {
@@ -738,7 +690,7 @@ fn has_drawable_scale(light: &TileMetaItemLight) -> bool {
 /// nearer their items.
 fn client_light_sprite_reach_blocks(
     tilemeta: &TileMetaPackageRes,
-    tex_aux: &TexAuxEcPackageRes,
+    textures: &LightTextures,
     light_scales: &ItemLightScales,
 ) -> u32 {
     let reach = tilemeta
@@ -747,8 +699,8 @@ fn client_light_sprite_reach_blocks(
         .iter()
         .filter(|light| has_drawable_scale(light))
         .filter_map(|light| {
-            let slot = tex_aux.0.slot_for_texture_id(tex_aux_ec_terrain_texture_key(light.light_texture_entry))?;
-            Some(client_light_sprite_reach(client_light_sprite_bounds(light, u32::from(slot.width), u32::from(slot.height))))
+            let size = textures.get(light.light_texture_entry)?.size;
+            Some(client_light_sprite_reach(client_light_sprite_bounds(light, size.x, size.y)))
         })
         .fold(0.0, f32::max);
     (reach * light_scales.largest() / MAP_STORAGE_BLOCK_TILE_DIM as f32).ceil() as u32
@@ -777,6 +729,7 @@ pub fn sys_collect_client_light_sprites(
     (scene_state, art_source): (Res<SceneStateData>, Res<StaticArtSourceState>),
     chunks_q: Query<&LCMesh>,
     view_cuts: (Res<ZViewLimit>, Res<CavesRes>),
+    mut images: ResMut<Assets<Image>>,
     mut cache: ResMut<ClientLightSpriteCache>,
     mut output: ResMut<RenderClientLightSprites>,
 ) {
@@ -789,7 +742,7 @@ pub fn sys_collect_client_light_sprites(
         || changed(tex_art_cc_res.as_ref().map(|res| res.is_changed()))
         || light_scales.is_changed();
     if sources_changed {
-        cache.forget_sources();
+        *cache = ClientLightSpriteCache::default();
     }
     let resources_changed = sources_changed
         || statics_res.is_changed()
@@ -798,20 +751,17 @@ pub fn sys_collect_client_light_sprites(
 
     let drawn = settings.world_rendering.enable_static_lights
         && StaticLightTarget::for_uniform_state(&uniform_state) == StaticLightTarget::ClientLightBuffer;
-    let (Some(tilemeta_res), true) = (tilemeta_res, drawn) else {
+    if drawn && tex_aux_res.is_none() && !cache.warned_no_package {
+        log::warn!(
+            "KR-like, Enhanced and UOD-Painterly draw no light sprites: there is no tex_aux_ec.uddp, which holds them"
+        );
+        cache.warned_no_package = true;
+    }
+    let (Some(tilemeta_res), Some(tex_aux), true) = (tilemeta_res, tex_aux_res, drawn) else {
         if !output.instances.is_empty() || output.last_scan.is_some() {
             output.instances.clear();
             output.last_scan = None;
             output.blocks.clear();
-        }
-        return;
-    };
-    let Some(tex_aux) = tex_aux_res else {
-        if !cache.warned_no_package {
-            log::warn!(
-                "KR-like, Enhanced and UOD-Painterly draw no light sprites: there is no tex_aux_ec.uddp, which holds them"
-            );
-            cache.warned_no_package = true;
         }
         return;
     };
@@ -849,7 +799,7 @@ pub fn sys_collect_client_light_sprites(
     if !resources_changed && output.last_scan.as_ref() == Some(&scan) && output.caves_revision == caves_revision {
         return;
     }
-    // The blocks' sprites and the scan key change apart from the sprites, which the sync and the static lights follow.
+    // The blocks' sprites and the scan key change apart from the sprites, which their draw and the static lights follow.
     let state = output.bypass_change_detection();
     if resources_changed || state.last_scan.as_ref().is_none_or(|(key, _)| *key != scan.0) {
         state.blocks.clear();
@@ -860,9 +810,11 @@ pub fn sys_collect_client_light_sprites(
     state.caves_revision = caves_revision;
 
     let cache = &mut *cache;
+    let textures =
+        cache.textures.get_or_insert_with(|| LightTextures::load(&tilemeta_res, &tex_aux, &mut images));
     let reach_blocks = *cache
         .reach_blocks
-        .get_or_insert_with(|| client_light_sprite_reach_blocks(&tilemeta_res, &tex_aux, &light_scales));
+        .get_or_insert_with(|| client_light_sprite_reach_blocks(&tilemeta_res, textures, &light_scales));
     // The tile data of the art the statics are drawn with: an item drawn with Classic art keeps the clients' lights.
     let tilemeta = tilemeta_res.for_art(art_source.active_source).as_ref();
 
@@ -938,11 +890,7 @@ pub fn sys_collect_client_light_sprites(
                     continue;
                 }
                 let entry = light.light_texture_entry;
-                let Some(slot) = tex_aux.0.slot_for_texture_id(tex_aux_ec_terrain_texture_key(entry)) else {
-                    if cache.warned_entries.insert(entry) {
-                        let graphic = tile.graphic;
-                        log::warn!("tex_aux_ec.uddp has no light texture {entry} (item {graphic}): repack it");
-                    }
+                let Some(texture) = cache.textures.as_ref().and_then(|textures| textures.get(entry)) else {
                     continue;
                 };
                 let key = ClientLightSpriteKey {
@@ -996,15 +944,7 @@ pub fn sys_collect_client_light_sprites(
                         )
                     })
                     .flatten();
-                let Some(glow_rgb) = *cache.glow_rgb_by_entry.entry(entry).or_insert_with(|| {
-                    let texture = load_light_texture(&tex_aux, entry)?;
-                    let glow_rgb = light_texture_glow_rgb(&texture.2)?;
-                    cache.light_texture_by_entry.insert(entry, texture);
-                    Some(glow_rgb)
-                }) else {
-                    continue;
-                };
-                let bounds = client_light_sprite_bounds(light, u32::from(slot.width), u32::from(slot.height));
+                let bounds = client_light_sprite_bounds(light, texture.size.x, texture.size.y);
                 let (center, size) =
                     client_light_sprite_quad(client_light_sprite_origin(key.tile_x, key.tile_y, key.z), bounds);
                 let size = size * light_scales.scale(key.graphic);
@@ -1014,8 +954,8 @@ pub fn sys_collect_client_light_sprites(
                 } else {
                     center
                 };
-                block_sprites.push(ClientLightSpriteInstance { key, texture_entry: entry, center, size, glow_rgb,
-                    ceiling, cave_outside: cave_light.outside });
+                block_sprites.push(ClientLightSpriteInstance { key, texture_entry: entry, center, size,
+                    glow_rgb: texture.glow_rgb, ceiling, cave_outside: cave_light.outside });
             }
         }
     }
@@ -1032,213 +972,6 @@ pub fn sys_collect_client_light_sprites(
         }
         output.instances = instances;
     }
-}
-
-/// Each sprite's place in the scan (`ClientLightSpriteOrder`): its map block, then its place among the block's
-/// sprites, which the scan lists block by block.
-fn client_light_sprite_orders(instances: &[ClientLightSpriteInstance]) -> Vec<ClientLightSpriteOrder> {
-    let mut orders = Vec::<ClientLightSpriteOrder>::with_capacity(instances.len());
-    for instance in instances {
-        let block = (instance.key.tile_y / MAP_STORAGE_BLOCK_TILE_DIM, instance.key.tile_x / MAP_STORAGE_BLOCK_TILE_DIM);
-        let index = orders.last().filter(|previous| previous.block == block).map_or(0, |previous| previous.index + 1);
-        orders.push(ClientLightSpriteOrder { block, index });
-    }
-    orders
-}
-
-/// How the sprite entities follow the sprites: the sprites to spawn and the entities to update, by their index in
-/// `wanted`, and the entities to despawn. An entity stays for the sprite of its key, and is updated only when the
-/// sprite or its place in the scan changed.
-#[derive(Debug, Default, PartialEq)]
-struct ClientLightSpriteSync {
-    spawn: Vec<usize>,
-    update: Vec<(Entity, usize)>,
-    despawn: Vec<Entity>,
-}
-
-fn plan_client_light_sprite_sync(
-    existing: impl IntoIterator<Item = (Entity, ClientLightSpriteDrawn)>,
-    wanted: &[ClientLightSpriteDrawn],
-) -> ClientLightSpriteSync {
-    let mut plan = ClientLightSpriteSync::default();
-    let mut existing_by_key = HashMap::new();
-    for (entity, drawn) in existing {
-        if let Some((duplicate, _)) = existing_by_key.insert(drawn.sprite.key, (entity, drawn)) {
-            plan.despawn.push(duplicate);
-        }
-    }
-    for (index, drawn) in wanted.iter().enumerate() {
-        match existing_by_key.remove(&drawn.sprite.key) {
-            Some((_, old)) if old == *drawn => {}
-            Some((entity, _)) => plan.update.push((entity, index)),
-            None => plan.spawn.push(index),
-        }
-    }
-    plan.despawn.extend(existing_by_key.into_values().map(|(entity, _)| entity));
-    plan
-}
-
-pub(crate) fn sys_sync_client_light_sprites(
-    mut commands: Commands,
-    sprites: Res<RenderClientLightSprites>,
-    tex_aux_res: Option<Res<TexAuxEcPackageRes>>,
-    uniform_state: Res<UniformState>,
-    light_scene: Option<Res<LightScene>>,
-    mut cache: ResMut<ClientLightSpriteCache>,
-    mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<LightClipMaterial>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut orders: ResMut<ClientLightSpriteOrders>,
-    (mut last_clip_mode, mut last_sources_revision): (Local<Option<LightClipMode>>, Local<Option<u64>>),
-    existing_q: Query<(Entity, &ClientLightSpriteDrawn), With<ClientLightSpriteEntity>>,
-) {
-    let Some(light_scene) = light_scene else {
-        return;
-    };
-    // Under the "uod" light cover the sprites are clipped to what their light reaches, drawn into the light buffer
-    // after the world view's light scene (`light_scene::render_deferred_light_sprites`).
-    let clip_mode = if uniform_state.light_cover_rule() == LightCoverRule::Uod {
-        LightClipMode::Deferred
-    } else {
-        LightClipMode::Unclipped
-    };
-    if *last_clip_mode != Some(clip_mode) {
-        set_light_clip_mode(&mut materials, cache.materials_by_entry.values().flatten(), clip_mode);
-        *last_clip_mode = Some(clip_mode);
-    }
-    // The cache forgot the materials the sprites were drawn with: they are spawned anew.
-    let sources_changed = *last_sources_revision != Some(cache.sources_revision);
-    if !sprites.is_changed() && !sources_changed {
-        return;
-    }
-    *last_sources_revision = Some(cache.sources_revision);
-    let existing = existing_q.iter().map(|(entity, drawn)| (entity, *drawn)).filter(|_| !sources_changed);
-    if tex_aux_res.is_none() || sources_changed {
-        for (entity, _) in &existing_q {
-            commands.entity(entity).despawn();
-        }
-        if !orders.0.is_empty() {
-            orders.0.clear();
-        }
-    }
-    if tex_aux_res.is_none() {
-        return;
-    }
-
-    // Kept sprites keep their entities. The sprites blend over one another, so their order shows: the light buffer
-    // draws them in its transparent phase, which Bevy keeps from frame to frame and sorts by depth with a stable sort,
-    // and sprites at one depth (many, under the tilted camera) would draw in the order they entered it, which follows
-    // the views the launch visited before (the keep's floors, the Britain lamp posts). They draw in their scan order
-    // instead, which `ClientLightSpriteOrders` carries (`transparent_order::stabilize_equal_depth_batches`).
-    let cache = &mut *cache;
-    let mesh = cache.mesh.get_or_insert_with(|| meshes.add(build_client_light_sprite_mesh())).clone();
-    let mut wanted = Vec::with_capacity(sprites.instances.len());
-    let mut wanted_materials = Vec::with_capacity(sprites.instances.len());
-    for (instance, order) in sprites.instances.iter().zip(client_light_sprite_orders(&sprites.instances)) {
-        let material = cache
-            .materials_by_entry
-            .entry(instance.texture_entry)
-            .or_insert_with(|| {
-                let texture = cache.light_texture_by_entry.remove(&instance.texture_entry);
-                let base = client_light_sprite_material(instance.texture_entry, texture, &mut images)?;
-                Some(materials.add(light_clip_material(base, &light_scene, clip_mode)))
-            });
-        let Some(material) = material.clone() else {
-            continue;
-        };
-        wanted.push(ClientLightSpriteDrawn { sprite: *instance, order });
-        wanted_materials.push(material);
-    }
-    let plan = plan_client_light_sprite_sync(existing, &wanted);
-    let rotation = client_light_sprite_rotation();
-    let placed = |drawn: &ClientLightSpriteDrawn, material: &Handle<LightClipMaterial>| {
-        let instance = &drawn.sprite;
-        (
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(instance.center).with_rotation(rotation).with_scale(instance.size.extend(1.0)),
-            client_light_sprite_tag(instance),
-            *drawn,
-        )
-    };
-    for entity in plan.despawn {
-        commands.entity(entity).despawn();
-        orders.0.remove(&entity);
-    }
-    for (entity, index) in plan.update {
-        commands.entity(entity).insert(placed(&wanted[index], &wanted_materials[index]));
-        orders.0.insert(entity, wanted[index].order);
-    }
-    for index in plan.spawn {
-        let drawn = &wanted[index];
-        let entity = commands.spawn((
-            Mesh3d(mesh.clone()),
-            placed(drawn, &wanted_materials[index]),
-            RenderLayers::layer(LIGHT_BUFFER_LAYER),
-            drawn.sprite.key,
-            ClientLightSpriteEntity,
-        )).id();
-        orders.0.insert(entity, drawn.order);
-    }
-}
-
-/// The light texture as the light buffer takes it: its 8-bit values unchanged (not sRGB), so the buffer blends them
-/// as the client blends its sprites (SRCALPHA, INVSRCALPHA) and the composite reads them back. Linear filtering and
-/// clamped addressing, no mips, as the client's light map. `texture` is the texture the scan read for its glow colour
-/// (`ClientLightSpriteCache::light_texture_by_entry`): every sprite's texture has one.
-fn client_light_sprite_material(
-    entry: u32,
-    texture: Option<LightTexture>,
-    images: &mut Assets<Image>,
-) -> Option<StandardMaterial> {
-    let Some((width, height, rgba)) = texture else {
-        log::warn!("Light texture {entry} was not read for its glow colour: its sprites are not drawn");
-        return None;
-    };
-    let mut image = Image::new(
-        Extent3d { width: u32::from(width), height: u32::from(height), depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        rgba,
-        TextureFormat::Rgba8Unorm,
-        bevy::asset::RenderAssetUsages::default(),
-    );
-    image.sampler = bevy::image::ImageSampler::linear();
-    Some(StandardMaterial {
-        base_color: Color::WHITE,
-        base_color_texture: Some(images.add(image)),
-        alpha_mode: AlphaMode::Blend,
-        cull_mode: None,
-        unlit: true,
-        fog_enabled: false,
-        ..default()
-    })
-}
-
-/// The light clip tag of a sprite (`light_scene::light_clip_tag`): its static's cell, z and ceiling, and whether it is
-/// outside the player's cave.
-fn client_light_sprite_tag(instance: &ClientLightSpriteInstance) -> MeshTag {
-    let key = instance.key;
-    MeshTag::new(light_clip_tag(key.tile_x, key.tile_y, key.z, instance.ceiling, instance.cave_outside, instance.center))
-}
-
-/// A unit quad centred on the origin, texture row 0 at the top (+y): the sprite stands upright, as the EC statics.
-fn build_client_light_sprite_mesh() -> Mesh {
-    use bevy::mesh::Indices;
-
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
-    mesh.insert_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        vec![[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [-0.5, 0.5, 0.0], [0.5, 0.5, 0.0]],
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]]);
-    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 1, 3, 2]));
-    mesh
-}
-
-/// The quad's local x along the billboard's right, local y along world Y, facing the camera.
-fn client_light_sprite_rotation() -> Quat {
-    let right = billboard_right();
-    Quat::from_mat3(&Mat3::from_cols(right, Vec3::Y, right.cross(Vec3::Y)))
 }
 
 #[cfg(test)]
@@ -1300,15 +1033,6 @@ mod tests {
         assert_eq!(origin.x, 2507.5);
         assert_eq!(origin.z, 561.5);
         assert_eq!(origin.y, scale_uo_z_to_bevy_units(12.0));
-    }
-
-    #[test]
-    fn the_quad_faces_the_camera_upright() {
-        let rotation = client_light_sprite_rotation();
-        assert!((rotation * Vec3::X).abs_diff_eq(billboard_right(), EPSILON));
-        assert!((rotation * Vec3::Y).abs_diff_eq(Vec3::Y, EPSILON));
-        let toward_camera = Vec3::new(1.0, 0.0, 1.0).normalize();
-        assert!((rotation * Vec3::Z).abs_diff_eq(toward_camera, EPSILON));
     }
 
     #[test]
@@ -1681,12 +1405,12 @@ mod tests {
         assert!((client_light_sprite_reach(bounds) - 6.428).abs() < EPSILON);
     }
 
-    /// A sprite of the item `graphic` on the cell (`tile_x`, `tile_y`), its quad's centre moved by `shift`.
-    fn sprite(tile_x: u32, tile_y: u32, graphic: u16, shift: f32) -> ClientLightSpriteInstance {
+    /// A sprite of the item `graphic` on the cell (`tile_x`, `tile_y`).
+    fn sprite(tile_x: u32, tile_y: u32, graphic: u16) -> ClientLightSpriteInstance {
         ClientLightSpriteInstance {
             key: ClientLightSpriteKey { map_id: 1, tile_x, tile_y, z: 0, graphic },
             texture_entry: LANTERN_LIGHT.light_texture_entry,
-            center: Vec3::splat(shift),
+            center: Vec3::ZERO,
             size: Vec2::ONE,
             glow_rgb: [1.0; 3],
             ceiling: None,
@@ -1700,66 +1424,15 @@ mod tests {
     fn the_read_blocks_give_the_sprites_in_scan_order() {
         let block = MAP_STORAGE_BLOCK_TILE_DIM;
         let mut cached = HashMap::from([
-            ((1, 0), vec![sprite(0, block, 10, 0.0), sprite(1, block, 11, 0.0)]),
-            ((0, 1), vec![sprite(block, 0, 12, 0.0)]),
-            ((0, 0), vec![sprite(0, 0, 13, 0.0)]),
-            ((5, 5), vec![sprite(5 * block, 5 * block, 14, 0.0)]),
+            ((1, 0), vec![sprite(0, block, 10), sprite(1, block, 11)]),
+            ((0, 1), vec![sprite(block, 0, 12)]),
+            ((0, 0), vec![sprite(0, 0, 13)]),
+            ((5, 5), vec![sprite(5 * block, 5 * block, 14)]),
         ]);
         let blocks = BTreeSet::from([(0, 0), (0, 1), (1, 0), (2, 2)]);
         let graphics = assemble_block_sprites(&mut cached, &blocks).iter().map(|sprite| sprite.key.graphic)
             .collect::<Vec<_>>();
         assert_eq!(graphics, [13, 12, 10, 11]);
         assert_eq!(cached.keys().copied().collect::<BTreeSet<_>>(), BTreeSet::from([(0, 0), (0, 1), (1, 0)]));
-    }
-
-    /// Each sprite's place is its block, then its place among the block's sprites: the scan order, which a sprite
-    /// keeps while its block holds the same sprites, whatever the blocks before it.
-    #[test]
-    fn a_sprites_place_is_its_block_then_its_place_in_the_block() {
-        let block = MAP_STORAGE_BLOCK_TILE_DIM;
-        let sprites = [sprite(3, 2, 1, 0.0), sprite(1, 2, 2, 0.0), sprite(block + 1, 0, 3, 0.0), sprite(0, block, 4, 0.0)];
-        let orders = client_light_sprite_orders(&sprites);
-        let place = |block, index| ClientLightSpriteOrder { block, index };
-        assert_eq!(orders, [place((0, 0), 0), place((0, 0), 1), place((0, 1), 0), place((1, 0), 0)]);
-        assert!(orders.is_sorted());
-        assert_eq!(client_light_sprite_orders(&sprites[2..]), orders[2..]);
-    }
-
-    /// The sync keeps the entities of unchanged sprites, updates those whose sprite or place changed, spawns the new
-    /// sprites and despawns the gone ones and any second entity of one key.
-    #[test]
-    fn the_sync_touches_only_the_changed_sprites() {
-        let drawn = |sprite: ClientLightSpriteInstance, index| {
-            ClientLightSpriteDrawn { sprite, order: ClientLightSpriteOrder { block: (0, 0), index } }
-        };
-        let (kept, moved, renumbered, gone, doubled) =
-            (sprite(1, 1, 1, 0.0), sprite(2, 2, 2, 0.0), sprite(3, 3, 3, 0.0), sprite(4, 4, 4, 0.0), sprite(5, 5, 5, 0.0));
-        let entity = |index| Entity::from_raw_u32(index).expect("a valid entity index");
-        let existing = [
-            (entity(1), drawn(kept, 0)),
-            (entity(2), drawn(moved, 1)),
-            (entity(3), drawn(renumbered, 2)),
-            (entity(4), drawn(gone, 3)),
-            (entity(5), drawn(doubled, 4)),
-            (entity(6), drawn(doubled, 4)),
-        ];
-        let wanted = [
-            drawn(kept, 0),
-            drawn(sprite(2, 2, 2, 1.0), 1),
-            drawn(sprite(6, 6, 6, 0.0), 2),
-            drawn(renumbered, 3),
-            drawn(doubled, 4),
-        ];
-        let mut plan = plan_client_light_sprite_sync(existing, &wanted);
-        plan.despawn.sort_by_key(|entity| entity.index_u32());
-        assert_eq!(plan, ClientLightSpriteSync {
-            spawn: vec![2],
-            update: vec![(entity(2), 1), (entity(3), 3)],
-            despawn: vec![entity(4), entity(5)],
-        });
-        let unchanged = plan_client_light_sprite_sync(wanted.iter().enumerate().map(|(index, drawn)| {
-            (entity(index as u32 + 1), *drawn)
-        }), &wanted);
-        assert_eq!(unchanged, ClientLightSpriteSync::default());
     }
 }

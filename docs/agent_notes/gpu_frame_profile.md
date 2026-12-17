@@ -460,14 +460,25 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
      16.0 -> 15.85, UOD-Painterly 17.0 -> 16.8 (the transparent pass 0.1-0.2 ms less in each). Britain at zoom 1 is
      unchanged in every style (Classic re-timed in three rounds of opposite order). Lossless: the quick tier gives
      120 identical, 32 within, 0 changed. `status.art.digest` hashes the instances' bytes, so its values changed.
-6. **Glow entities batched** (CPU; `lightsoff` bounds it).
-   - The 40 000-50 000 client light sprites at zoom 50 are one entity each.
-   - [bevy_pbr_overhead.md](bevy_pbr_overhead.md) puts their cost at about 3.8 ms of CPU a frame in Enhanced by day,
-     with none drawn.
-   - Today the GPU-bound frame hides it: removing the lights altogether saves 0.5 ms of frame at zoom 50 by day and
-     1.2 ms in the night city (0.5 of it GPU).
-   - It becomes worth doing once items 1 and 2 make zoom 50 CPU-bound. Exact if the batches keep
-     `ClientLightSpriteOrder`'s order. The code cost is medium to large.
+6. **Glow entities batched** (CPU; `lightsoff` bounds it). Done 2026-12-17.
+   - The 40 000-50 000 client light sprites at zoom 50 were one entity each.
+     [bevy_pbr_overhead.md](bevy_pbr_overhead.md) put their cost at about 3.8 ms of CPU a frame in Enhanced by day, with
+     none drawn. At night each drawn one cost more: a frame at zoom 50 was bound by the CPU.
+   - One entity now draws them from a storage buffer, sorted farthest first as Bevy sorted their entities
+     (`light_sprite_draw.rs`, light_sprites.wesl;
+     [the night's wiki page](../dev_wiki/rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md)).
+   - Against an entity each, culled to the view (27aa0e65), at the 60 fps cap over Trammel at zoom 50, in the three
+     styles with sprites: 4.2-4.7 ms of CPU a frame by day instead of 7.1-7.3, 5.1-5.3 at night instead of 20 (5.4-5.5
+     and 6.7-6.8 million instructions instead of 39 and 99).
+   - Uncapped, the night's frame there takes 11.5, 12.3 and 14.1 ms instead of 15.1, 16.0 and 17.8 (Enhanced, KR-like,
+     UOD-Painterly; three rounds, each paired difference 3.6-3.7 ms within 0.05), with 5.9-6.4 ms of CPU a frame
+     instead of 20.6-20.9, and the GPU bounds it. By day there, and in Britain at zoom 1, the frames take the same
+     time; by day there the 95th percentile of the frame times is 0.3-0.7 ms higher.
+   - The frame in which night falls there took 13-17 ms instead of 47-50, and the one in which day breaks 11-13.5
+     instead of 11-18, timed in builds that also had the statics' early depth test. In the builds without it the
+     60-70 ms frame of the land textures' check every 5 s ([TODO.md](../TODO.md)) came after every turn and hid them.
+   - The first light scan reads the 30 textures at once, in 24 ms, where each used to be read as its first light came
+     into view.
 7. **Classic's transparent pass at zoom 50** (10.8 ms, almost all vertex work).
    - Done 2026-12-14, per art, by a flag the GPU measures from the decoded page
      ([fps_and_cpu_targets.md](fps_and_cpu_targets.md#classics-transparent-pass)).

@@ -1,7 +1,7 @@
-// The art batch mesh (statics_draw.rs `build_art_batch_mesh`), which the statics' and the mobiles' art and ground
-// cards draw with: four vertices a quad, which the shaders place from their instance alone. A vertex's quad and
-// corner come from its index within the mesh, as bevy_pbr's morph targets take theirs (`vertex.index -
-// first_vertex_index`), so the mesh's vertex buffer holds nothing the shaders read. Reading the corner and the quad's
+// The art batch mesh (statics_draw.rs `build_art_batch_mesh`), which the statics' and the mobiles' art, the ground
+// cards and the light sprites draw with: four vertices a quad, which the shaders place from their instance alone. A
+// vertex's quad and corner come from its index within the mesh, as bevy_pbr's morph targets take theirs (`vertex.index
+// - first_vertex_index`), so the mesh's vertex buffer holds nothing the shaders read. Reading the corner and the quad's
 // index from the vertex buffer cost 3.6-4.2 ms a pass at zoom 50 (docs/agent_notes/gpu_frame_profile.md).
 import bevy_pbr::render::{mesh_bindings::mesh, mesh_functions::get_tag};
 

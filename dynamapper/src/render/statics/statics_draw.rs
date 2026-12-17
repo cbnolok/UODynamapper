@@ -525,8 +525,9 @@ const ATTRIBUTE_ART_BATCH_VERTEX: MeshVertexAttribute =
 pub(crate) const ART_BATCH_MESH_CENTRE: Vec3 = Vec3::new(0.5, 0.0, 0.5);
 const ART_BATCH_MESH_HALF_SIZE: Vec3 = Vec3::new(0.5, 0.0, 0.5);
 
-/// The mesh of `count` art cards, which the shaders place from their instances (`ArtBatchMeshes`): four vertices and
-/// two triangles a quad, in the box `ART_BATCH_MESH_CENTRE`.
+/// The mesh of `count` quads, which the shaders place from their instances, the art cards (`ArtBatchMeshes`) and the
+/// light sprites (`lighting::light_sprite_draw`): four vertices and two triangles each, in the box
+/// `ART_BATCH_MESH_CENTRE`.
 pub(crate) fn build_art_batch_mesh(count: u32) -> Mesh {
     use bevy::shape::Aabb3d;
     use bevy::mesh::Indices;

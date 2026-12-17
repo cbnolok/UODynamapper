@@ -174,13 +174,12 @@ style, so the GPU items below now pay there.
   modification at all); each cell's lights sorted by strength, so that a cell's scoring stops at its first light that
   cannot beat the 16th. Not taken: selecting from the player's cell once a step (the nearest cell's lights, not the
   sliding body's).
-- CPU: batch the 40,000-50,000 client light sprites at zoom 50, one entity each today (item 6 of the profile, about
-  3.8 ms of CPU a frame in Enhanced by day). Their tie order is no longer copied for each of them on every frame
-  (2dc44791, 1.5 ms less); Bevy's per-entity systems are what is left (its CPU culling about 15 % of the main
-  thread's samples, the mesh extraction's and the specialization's change checks most of the rest). Bevy's
-  `NoCpuCulling` on the sprites and the light.mul decals took about 1 ms more off but no light drew (tried
-  2026-12-15, not traced why). Exact if the batches keep `ClientLightSpriteOrder`'s order; medium to large code,
-  and zoom 50 is GPU-bound now, so it waits; in Britain at the 60 fps cap the sprites cost about 0.06 ms.
+- CPU, Classic's `light.mul` lights: one entity each, as the client light sprites of the other styles were until
+  2026-12-17, when one storage buffer took them over (item 6 of the profile). Over Trammel at zoom 50 a night frame
+  still costs 9.6 ms of CPU at the 60 fps cap against 4.4 by day (31.7 and 8.4 million instructions) and takes 11.3 ms
+  uncapped against 7.5; in Britain at zoom 1 it runs 3.8 million instructions against 2.9. The same buffer could hold
+  them: they add up instead of blending, and each pair of light and hue is a texture of its own size, which one array
+  would have to hold.
 - GPU, KR-like: the client filter's mip box still costs about 1.1 ms of GPU at zoom 4.9 (item 4 of the profile),
   where the art spans 2.5 texels a pixel and more. No exact form was cheaper, and the separable 3 x 3 window changed
   28 % of that view and was slower.

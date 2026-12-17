@@ -5,6 +5,7 @@ pub mod static_lights;
 pub mod client_light_sprites;
 pub mod light_cover;
 pub(crate) mod light_scene;
+pub(crate) mod light_sprite_draw;
 pub mod client_night;
 pub mod light_scale;
 

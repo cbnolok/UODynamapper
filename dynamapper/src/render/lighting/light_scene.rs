@@ -8,12 +8,13 @@
 //!   floor at its top z (the static's tiledata height rides in its flags, `static_light_class_flags`). The land, the
 //!   mobiles and whatever else is not a static leave 0. The class comes from the tile flags
 //!   (`static_light_class_flags`): a wall, a solid static, or any other (a floor, a roof, flat art).
-//! - **The clip.** The glows draw with `LightClipMaterial` (art/light_clip.wesl), which reads the light scene under
-//!   each fragment and drops it where the light does not reach: a floor, a roof or another static from
-//!   `LIGHT_COVER_MIN_RISE` above the light up; a wall or a solid static from the light's ceiling up (the lowest floor
-//!   or roof over it, `light_cover::static_light_ceiling_z`), or on a face turned away from it. It reads the texels a
-//!   few pixels around too (`LIGHT_CLIP_EDGE_REACH`): a filtered static's blended edge leaves the static behind it in
-//!   the light scene. The light's cell, z and ceiling ride in the glow's `MeshTag` (`light_clip_tag`).
+//! - **The clip.** The glows, the clients' light sprites (`light_sprite_draw`) and Classic's light.mul lights
+//!   (`LightClipMaterial`), read the light scene under each fragment and drop it where the light does not reach
+//!   (art/light_clip.wesl): a floor, a roof or another static from `LIGHT_COVER_MIN_RISE` above the light up; a wall or
+//!   a solid static from the light's ceiling up (the lowest floor or roof over it,
+//!   `light_cover::static_light_ceiling_z`), or on a face turned away from it. It reads the texels a few pixels around
+//!   too (`LIGHT_CLIP_EDGE_REACH`): a filtered static's blended edge leaves the static behind it in the light scene.
+//!   The light's cell, z and ceiling ride in the glow's tag (`light_clip_tag`).
 //! - **When they draw.** The glows draw after the light scene with no depth test: the clip stands in for it, and lets
 //!   a room's glow reach the street in front of its wall. The light sprites of KR-like, Enhanced and UOD-Painterly,
 //!   and Classic's light.mul lights, belong to the light buffer camera, which renders before the world view: it draws
@@ -26,6 +27,10 @@ use crate::render::picking::gpu_picking::{DrawPixelQuery, PICK_QUERY_GROUP};
 use crate::render::statics::transparent_order::{drawn_batches, StaticTransparentBatchOrder};
 use crate::render::view::camera::PlayerCamera;
 use crate::render::lighting::client_night::LightBufferCamera;
+use crate::render::lighting::light_cover::LightCoverRule;
+use crate::render::lighting::light_sprite_draw::LightSpriteMaterial;
+use crate::render::uniform_state::UniformState;
+use bevy::asset::AssetEventSystems;
 use bevy::camera::{CameraOutputMode, CameraUpdateSystems, NormalizedRenderTarget};
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d, Transparent3d};
 use bevy::core_pipeline::Core3d;
@@ -33,8 +38,9 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::erased_render_asset::prepare_erased_assets;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_asset::{prepare_assets, RenderAssets};
 use bevy::render::render_phase::{DrawFunctions, ViewSortedRenderPhases};
 use bevy::render::render_resource::*;
 use bevy::render::sync_world::MainEntity;
@@ -42,8 +48,9 @@ use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::GpuImage;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::view::{ExtractedView, NoIndirectDrawing, ViewDepthStencilTexture};
-use bevy::render::RenderApp;
+use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderDefVal;
+use bevy_egui::EguiPostUpdateSet;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use uocf::enhanced::tileart::TaeFlag;
@@ -70,7 +77,7 @@ const INITIAL_LIGHT_SCENE_SIDE: u32 = 1;
 /// The fragment entry point of the art shaders' light scene pipelines.
 const LIGHT_SCENE_ENTRY: &str = "light_scene_fragment";
 
-/// The light glows' fragment shader.
+/// The clip, and the fragment shader of Classic's light.mul lights.
 const LIGHT_CLIP_SHADER: &str = "shaders/world/art/light_clip.wesl";
 /// The light clip tag's fields (art/light_clip.wesl): the light's cell from the cell under the quad's origin, x then
 /// y, each in `LIGHT_CLIP_CELL_BITS` signed bits; then its z and its ceiling, each in `LIGHT_CLIP_Z_BITS` signed bits
@@ -116,7 +123,7 @@ pub(crate) fn static_light_class_flags(flags: u64, height: i8) -> u32 {
     class | (height.max(0) as u32 & STATIC_LIGHT_HEIGHT_MASK) << STATIC_LIGHT_HEIGHT_SHIFT
 }
 
-/// The `MeshTag` of a clipped glow whose quad sits at `origin`: its light's cell (`tile_x`, `tile_y`), from the cell
+/// The tag of a clipped glow whose quad sits at `origin`: its light's cell (`tile_x`, `tile_y`), from the cell
 /// under the origin, its z and its ceiling (`light_cover::static_light_ceiling_z`), and whether it is outside the
 /// player's cave (`LIGHT_CLIP_CAVE_OUTSIDE`). A cell beyond `LIGHT_CLIP_CELL_REACH` is clamped to it.
 pub(crate) fn light_clip_tag(tile_x: u32, tile_y: u32, z: i16, ceiling: Option<i16>, cave_outside: bool, origin: Vec3)
@@ -135,44 +142,62 @@ pub(crate) fn light_clip_tag(tile_x: u32, tile_y: u32, z: i16, ceiling: Option<i
         | if cave_outside { LIGHT_CLIP_CAVE_OUTSIDE } else { 0 }
 }
 
-/// The light scene image, and whether it can be read: the active style's light cover is "uod" and some glow is loaded.
-/// `render_light_scene` draws it only with one of them on screen.
+/// The light scene image, and whether the glows read it: the light buffer is drawn and the light cover is "uod".
+/// `render_light_scene` draws it only with a glow on screen.
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct LightScene {
     pub image: Handle<Image>,
     pub active: bool,
+    /// Whether one of the clients' light sprites is on screen (`light_sprite_draw`), `None` with none loaded: the glows
+    /// are then Classic's lights, which the light buffer camera's view tells.
+    pub sprites_in_view: Option<bool>,
 }
 
-/// How a glow's material draws (`LightClipExtension`).
+/// How a glow's material draws, and the pipeline variant that takes (`specialize_light_clip`).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LightClipMode {
-    /// As Bevy's unlit StandardMaterial: the "classicuo" and "clients" light covers.
+    /// Whole, by the light buffer camera's own pass: the "classicuo" and "clients" light covers.
     #[default]
     Unclipped,
-    /// Clipped, drawn by `render_deferred_light_sprites` and nothing in its own pass: the light sprites.
+    /// Clipped, by `render_deferred_light_sprites` and nothing in its own pass: the "uod" light cover.
     Deferred,
 }
 
-pub type LightClipMaterial = ExtendedMaterial<StandardMaterial, LightClipExtension>;
-
-/// The pipeline variant of a glow's material.
-#[repr(C)]
-#[derive(Copy, Clone, PartialEq, Eq, Hash)]
-pub struct LightClipKey {
-    mode: LightClipMode,
-}
-
-impl From<&LightClipExtension> for LightClipKey {
-    fn from(material: &LightClipExtension) -> Self {
-        Self { mode: material.mode }
+impl LightClipMode {
+    pub fn of(rule: LightCoverRule) -> Self {
+        if rule == LightCoverRule::Uod { Self::Deferred } else { Self::Unclipped }
     }
 }
 
-/// A glow's material over Bevy's unlit StandardMaterial: the light scene it reads, and how it draws.
+/// The material of Classic's light.mul lights.
+pub type LightClipMaterial = ExtendedMaterial<StandardMaterial, LightClipExtension>;
+
+/// Makes `descriptor`, a glow's pipeline, draw as `mode` gives.
+pub(super) fn specialize_light_clip(descriptor: &mut RenderPipelineDescriptor, mode: LightClipMode) {
+    let depth_compare = match mode {
+        LightClipMode::Unclipped => return,
+        LightClipMode::Deferred => CompareFunction::Never,
+    };
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push(ShaderDefVal::Bool("LIGHT_CLIP".into(), true));
+    }
+    if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
+        depth_stencil.depth_compare = Some(depth_compare);
+        depth_stencil.depth_write_enabled = Some(false);
+    }
+}
+
+impl From<&LightClipExtension> for LightClipMode {
+    fn from(material: &LightClipExtension) -> Self {
+        material.mode
+    }
+}
+
+/// What Classic's lights add to Bevy's unlit StandardMaterial: the light scene they read, and how they draw.
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
-#[bind_group_data(LightClipKey)]
+#[bind_group_data(LightClipMode)]
 pub struct LightClipExtension {
     #[texture(100, sample_type = "u_int")]
     pub scene: Handle<Image>,
@@ -190,38 +215,8 @@ impl MaterialExtension for LightClipExtension {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let depth_compare = match key.bind_group_data.mode {
-            LightClipMode::Unclipped => return Ok(()),
-            LightClipMode::Deferred => CompareFunction::Never,
-        };
-        if let Some(fragment) = descriptor.fragment.as_mut() {
-            fragment.shader_defs.push(ShaderDefVal::Bool("LIGHT_CLIP".into(), true));
-        }
-        if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
-            depth_stencil.depth_compare = Some(depth_compare);
-            depth_stencil.depth_write_enabled = Some(false);
-        }
+        specialize_light_clip(descriptor, key.bind_group_data);
         Ok(())
-    }
-}
-
-/// A glow's material for `scene`, drawn as `mode` gives.
-pub(crate) fn light_clip_material(base: StandardMaterial, scene: &LightScene, mode: LightClipMode) -> LightClipMaterial {
-    LightClipMaterial { base, extension: LightClipExtension { scene: scene.image.clone(), mode } }
-}
-
-/// Set the glow materials `handles` to draw as `mode`.
-pub(crate) fn set_light_clip_mode<'a>(
-    materials: &mut Assets<LightClipMaterial>,
-    handles: impl IntoIterator<Item = &'a Handle<LightClipMaterial>>,
-    mode: LightClipMode,
-) {
-    for handle in handles {
-        if materials.get(handle).is_some_and(|material| material.extension.mode != mode)
-            && let Some(mut material) = materials.get_mut(handle)
-        {
-            material.extension.mode = mode;
-        }
     }
 }
 
@@ -231,31 +226,51 @@ pub(crate) fn install(app: &mut App) {
         ExtractResourcePlugin::<LightScene>::default(),
     ))
     .add_systems(Startup, sys_setup_light_scene)
-    .add_systems(PostUpdate, sys_sync_light_scene_image.after(CameraUpdateSystems));
-    let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
-    render_app.init_resource::<LightScenePipelines>().add_systems(
-        Core3d,
-        (render_light_scene, render_deferred_light_sprites)
-            .chain()
-            .after(main_opaque_pass_3d)
-            .before(main_transparent_pass_3d),
+    // The same frame's light cover as the light buffer camera's (`client_night::ClientNightLightingPlugin`). A resized
+    // image and the materials that bind it reach the render world in one frame.
+    .add_systems(
+        PostUpdate,
+        sys_sync_light_scene_image
+            .after(CameraUpdateSystems)
+            .before(AssetEventSystems)
+            .before(EguiPostUpdateSet::EndPass),
     );
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+    render_app
+        .init_resource::<LightScenePipelines>()
+        // There the materials are prepared after the image: prepared before it, one would keep the old size's texture.
+        // Bevy gives the two no order, so a system that does nothing holds it.
+        .add_systems(
+            Render,
+            (|| {})
+                .in_set(RenderSystems::PrepareAssets)
+                .after(prepare_assets::<GpuImage>)
+                .before(prepare_erased_assets::<MeshMaterial3d<LightClipMaterial>>)
+                .before(prepare_erased_assets::<MeshMaterial3d<LightSpriteMaterial>>),
+        )
+        .add_systems(
+            Core3d,
+            (render_light_scene, render_deferred_light_sprites)
+                .chain()
+                .after(main_opaque_pass_3d)
+                .before(main_transparent_pass_3d),
+        );
 }
 
 fn sys_setup_light_scene(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let image =
         Image::new_target_texture(INITIAL_LIGHT_SCENE_SIDE, INITIAL_LIGHT_SCENE_SIDE, LIGHT_SCENE_FORMAT, None);
-    commands.insert_resource(LightScene { image: images.add(image), active: false });
+    commands.insert_resource(LightScene { image: images.add(image), active: false, sprites_in_view: None });
 }
 
-/// Draw the light scene while a clipped glow draws, at the world camera's target size: a decal, or a light sprite
-/// while the light buffer camera renders. A resized image is a new
-/// texture, which the glow materials bind anew.
+/// Keeps the light scene active while the light buffer is drawn under the "uod" light cover, at the world camera's
+/// target size. A resized image is a new texture, which the glow materials bind anew.
 fn sys_sync_light_scene_image(
     scene: Option<ResMut<LightScene>>,
+    uniform_state: Res<UniformState>,
     mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<LightClipMaterial>>,
-    glows: Query<&MeshMaterial3d<LightClipMaterial>, With<Mesh3d>>,
+    mut light_materials: ResMut<Assets<LightClipMaterial>>,
+    mut sprite_materials: ResMut<Assets<LightSpriteMaterial>>,
     world_cameras: Query<&Camera, (With<PlayerCamera>, Without<LightBufferCamera>)>,
     light_cameras: Query<&Camera, With<LightBufferCamera>>,
 ) {
@@ -263,12 +278,7 @@ fn sys_sync_light_scene_image(
         return;
     };
     let light_buffer_drawn = light_cameras.iter().any(|camera| camera.is_active);
-    let active = glows.iter().any(|material| {
-        materials.get(material).is_some_and(|material| match material.extension.mode {
-            LightClipMode::Unclipped => false,
-            LightClipMode::Deferred => light_buffer_drawn,
-        })
-    });
+    let active = light_buffer_drawn && LightClipMode::of(uniform_state.light_cover_rule()) == LightClipMode::Deferred;
     if scene.active != active {
         scene.active = active;
     }
@@ -280,11 +290,11 @@ fn sys_sync_light_scene_image(
         && let Some(mut image) = images.get_mut(&scene.image)
     {
         image.resize(extent);
-        let ids = materials.ids().collect::<Vec<_>>();
-        for id in ids {
-            if let Some(mut material) = materials.get_mut(id) {
-                material.extension.scene = scene.image.clone();
-            }
+        for (_, material) in light_materials.iter_mut() {
+            material.extension.scene = scene.image.clone();
+        }
+        for (_, material) in sprite_materials.iter_mut() {
+            material.scene = scene.image.clone();
         }
     }
 }
@@ -401,12 +411,12 @@ fn render_light_scene(
             })
             .collect::<Vec<_>>()
     };
-    // Only the light sprites read it: with none on screen it is not drawn. Its pipelines are requested above all the
-    // same, so that the first light on screen does not wait for them.
-    let lights_drawn = light_views.iter().any(|light_view| {
+    // Only the glows read it: with none on screen it is not drawn. Its pipelines are requested above all the same, so
+    // that the first light on screen does not wait for them.
+    let glow_in_view = || light_views.iter().any(|light_view| {
         phases.get(&light_view.retained_view_entity).is_some_and(|phase| !phase.items.is_empty())
     });
-    if !lights_drawn {
+    if !scene.sprites_in_view.unwrap_or_else(glow_in_view) {
         return;
     }
     let layout = cache.get_bind_group_layout(&light_scene_layout(multisampled));
@@ -456,18 +466,18 @@ fn render_light_scene(
     pass_span.end(&mut pass);
 }
 
-/// The light sprites of the light buffer camera's view, clipped by the light scene: drawn into the light buffer
-/// after it, from the world view's graph, as the light buffer camera renders first. Only the first item of each of
-/// their batches draws (`drawn_batches`): the sprites batch, and the items a batch covers keep the batch range and
-/// the indirect parameters index of an earlier frame, which pointed past the end of this frame's buffer in the first
-/// frames of a start, an indirect draw wgpu refuses and Bevy quits on.
+/// The glows of the light buffer camera's view, clipped by the light scene: drawn into the light buffer after it, from
+/// the world view's graph, as the light buffer camera renders first. Only the first item of each batch draws
+/// (`drawn_batches`): Classic's lights batch, and the items a batch covers keep the batch range and the indirect
+/// parameters index of an earlier frame, which pointed past the end of this frame's buffer in the first frames of a
+/// start, an indirect draw wgpu refuses and Bevy quits on.
 ///
 /// It clears the light buffer first, also with no light to draw: the camera, with no output, does not.
 ///
 /// The replay needs indirect drawing on the light buffer camera: it draws the batches as Bevy prepared them for that
 /// camera's transparent pass, by their batch ranges and indirect parameters indices. With `NoIndirectDrawing` on its
-/// view, from the camera or from a GPU that cannot cull (`extract_cameras` adds it then), the light sprites draw
-/// nothing and the night's light pools vanish without an error, so the replay warns once.
+/// view, from the camera or from a GPU that cannot cull (`extract_cameras` adds it then), the glows draw nothing and
+/// the night's light pools vanish without an error, so the replay warns once.
 fn render_deferred_light_sprites(
     world: &World,
     _world_view: ViewQuery<&ExtractedView, Without<LightBufferCamera>>,

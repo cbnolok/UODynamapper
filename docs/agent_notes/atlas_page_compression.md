@@ -1563,15 +1563,15 @@ By eye:
 
 `tex_aux_ec.uddp` stores the textures under its reserved keys lossless, RGBA8888 at their own size, whatever the other
 textures take: the three atmosphere maps of `TerrainTexture.uop` (entries 20 to 22, day, night and night sight;
-the renderer samples only the night map, entry 21) and its 29 light textures (25 at 256², 4 at 128²). The packer
-encodes its missing-texture image as the other textures. The client ships the 32 as DXT5 (the light textures) and
-DXT1 (the three maps), without mips, so the lossless texels are the decoded DXT and a BC7 re-encode adds its error on
-top of that. None of them is in the renderer's auxiliary array: the night composite
-(`client_night.rs`) and the light sprites (`client_light_sprites.rs`) each upload their own `Rgba8Unorm` image
-through `load_terrain_texture_rgba`, which decodes BC7 on the CPU. Two other textures are always lossless: the
-Classic `light.mul` lights in `world_lights.uddp` (55 lights, one signed byte per texel, from which the renderer
-builds hued `Rgba8Snorm` textures, so no texture exists at pack time) and the Kingdom Reborn grunge of
-`tex_land_ec.uddp`.
+the renderer samples only the night map, entry 21) and its light textures: 30 in the packages of 2026-11-23 (25 at
+256², 5 at 128²), 29 in those measured below. The packer encodes its missing-texture image as the other textures. The
+client ships the light textures as DXT5 and the three maps as DXT1, without mips, so the lossless texels are the decoded
+DXT and a BC7 re-encode adds its error on top of that. None of them is in the renderer's auxiliary array. The night
+composite (`client_night.rs`) uploads its map as an `Rgba8Unorm` image of its own, the light sprites
+(`light_sprite_draw.rs`) theirs as the layers of one `Rgba8Unorm` array, both through `load_terrain_texture_rgba`,
+which decodes BC7 on the CPU. Two other textures are always lossless: the Classic `light.mul` lights in
+`world_lights.uddp` (55 lights, one signed byte per texel, from which the renderer builds hued `Rgba8Snorm` textures,
+so no texture exists at pack time) and the Kingdom Reborn grunge of `tex_land_ec.uddp`.
 
 Measured on the test packages of 2026-11-16 with `--bin aux_maps` (2026-11-22). BC7 is the packers' encoder
 (`AnalyticalWide`, RDO off) and the ISPC kernels of `block_compression` at `alpha_slow`, the ones uot-gpu-compute
@@ -1590,8 +1590,9 @@ and the colour times alpha, which the light buffer adds.
 - **Size.** BC7 saves 52 KiB of the 6 MB package: 12 KiB on the maps and 40 KiB on the lights. Several textures grow:
   the night map, light 1 (7.9 to 14.3 KiB), light 17 (2.9 to 6.8 KiB) and lights 37 to 40 (7.4 KiB each to 10 to 14).
 - **VRAM.** Nothing changes unless the night composite and the light sprites upload BC7 blocks, and today they decode
-  them. With those uploads, the saving would be 4.7 MiB if every light texture were loaded at once (the sprites load
-  a light's texture only when a light in view uses it) and 192 KiB for the night map.
+  them. With those uploads, the saving would be 4.7 MiB for the light textures and 192 KiB for the night map. Until
+  2026-12-17 the sprites loaded a light's texture only when a light in view used it. Now one array holds them all from
+  the first light scan on: 30 layers of 256 KiB, 7.5 MiB, of which BC7 would save 5.6.
 - **Error.** BC7 keeps the lights within 4.6 levels of light added. On the night map, a near-black texture that the
   composite scales by four, BC7 shifts the mean by +0.65, +0.53 and +0.20 levels, from (3.21, 4.41, 39.22) to (3.86,
   4.94, 39.42). That is 20 % more red and 12 % more green: below the 1/255 tolerance of the `NIGHT_MAP_MEAN` check,

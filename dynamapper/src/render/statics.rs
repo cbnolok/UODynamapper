@@ -5,7 +5,7 @@ use crate::app::system_sets::{StartupSystems, SceneRenderLandSystems, SceneRende
 use crate::app::app_states::AppState;
 use crate::prelude::*;
 use crate::util_lib::tracked_plugin::TrackedPlugin;
-use crate::render::lighting::{client_light_sprites, light_scene, static_lights};
+use crate::render::lighting::{client_light_sprites, light_scene, light_sprite_draw, static_lights};
 
 pub mod statics_collect;
 pub mod static_placement;
@@ -49,6 +49,7 @@ impl Plugin for DrawStaticSpritesPlugin {
         crate::render::picking::gpu_picking::install(app);
         crate::render::picking::hovered_static::install(app);
         light_scene::install(app);
+        light_sprite_draw::install(app);
         app.init_resource::<statics_draw::StaticArtDrawDebugState>();
         app.init_resource::<statics_draw::StaticArtUploadCache>();
         app.init_resource::<statics_draw::StaticBatchEntitySyncState>();
@@ -60,10 +61,6 @@ impl Plugin for DrawStaticSpritesPlugin {
         app.insert_resource(crate::render::lighting::light_scale::ItemLightScales::load());
         app.add_plugins(bevy::render::extract_component::ExtractComponentPlugin::<
             transparent_order::StaticTransparentBatchOrder,
-        >::default());
-        app.init_resource::<transparent_order::ClientLightSpriteOrders>();
-        app.add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
-            transparent_order::ClientLightSpriteOrders,
         >::default());
         app.init_resource::<static_lights::StaticLightMaterialCache>();
         app.add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
@@ -120,7 +117,7 @@ impl Plugin for DrawStaticSpritesPlugin {
         app.add_systems(Update, (
                client_light_sprites::sys_collect_client_light_sprites
                    .after(SceneRenderLandSystems::RenderLandChunks),
-               client_light_sprites::sys_sync_client_light_sprites,
+               light_sprite_draw::sys_sync_light_sprites,
            ).chain().run_if(in_state(AppState::InGame)));
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };

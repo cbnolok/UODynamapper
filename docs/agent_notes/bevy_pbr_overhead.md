@@ -111,7 +111,8 @@ At zoom 50 in Enhanced the 40 000 glow entities move the weight to mesh extracti
 `collect_meshes_for_gpu_building` 1.14, `extract_meshes_for_gpu_building` 0.48, the light clips'
 `check_entities_needing_specialization` 0.20) and visibility (1.28 ms, `check_visibility_cpu_culling` 1.05), by day,
 when none of them is drawn. That is a per-entity cost of our own making, not PBR's: batching the glows into instanced
-meshes, as the statics are, would remove it under any pipeline.
+meshes, as the statics are, would remove it under any pipeline. Done 2026-12-17: one entity draws them all from a
+storage buffer ([gpu_frame_profile.md](gpu_frame_profile.md), item 6).
 
 The render thread and the main thread run in parallel (pipelined rendering); a clean frame is bound by the GPU. When the
 `nogpupre` cut (below) empties the opaque pass, the GPU idles and the Classic frame falls to 2.8-3.2 ms at
@@ -304,7 +305,8 @@ Against total frame time none of this is significant:
   The `DirectionalLight` is dead code either way.
 - **Where the load is**: GPU time is our own shading in the opaque and transparent passes (3-53 ms and 0-29 ms), which
   the hidden-pixel study covers; on the CPU, the per-entity cost of the 40 000 glow entities at zoom 50 in Enhanced
-  (about 3.8 ms by day, none drawn) is the largest single item, and it is ours under any pipeline.
+  (about 3.8 ms by day, none drawn) is the largest single item, and it is ours under any pipeline. It is gone since
+  2026-12-17 ([above](#cpu)).
 
 ## Reproduction
 

@@ -77,7 +77,7 @@
 use crate::render::uniform_state::UniformState;
 use crate::render::view::camera::{PlayerCamera, RenderZoom, ORTHO_SIZE_FACTOR};
 use crate::render::view::camera::perspective::sys_fit_perspective_depth;
-use crate::render::lighting::light_cover::LightCoverRule;
+use crate::render::lighting::light_scene::LightClipMode;
 use crate::render::lighting::static_lights::{light_sprite_glow_strength, NO_LIGHT_SPRITE_GLOW};
 use crate::render::postprocess::fog_pass::FogPassSystems;
 use crate::render::terrain::mesh_material::ClientNightLighting;
@@ -591,7 +591,7 @@ fn sys_sync_light_buffer_camera(
     // passes of its own and no blit over the image, which were empty. It keeps its output during the start's hold, so
     // that its blit compiles then: requested later, by a change of light cover, it could freeze the app
     // (world_draw_hold.rs).
-    let deferred = !hold.held() && uniform_state.light_cover_rule() == LightCoverRule::Uod;
+    let deferred = !hold.held() && LightClipMode::of(uniform_state.light_cover_rule()) == LightClipMode::Deferred;
     if deferred != matches!(light_camera.output_mode, CameraOutputMode::Skip) {
         light_camera.output_mode = if deferred { CameraOutputMode::Skip } else { CameraOutputMode::default() };
     }

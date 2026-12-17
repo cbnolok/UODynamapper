@@ -1,8 +1,6 @@
 use super::client_light_sprites::{client_light_sprite_static_light, RenderClientLightSprites};
 use super::light_cover::{static_light_ceiling_z, static_light_is_hidden, LightCoverRule, MultiCoverParts};
-use super::light_scene::{
-    light_clip_material, light_clip_tag, set_light_clip_mode, LightClipMaterial, LightClipMode, LightScene,
-};
+use super::light_scene::{light_clip_tag, LightClipExtension, LightClipMaterial, LightClipMode, LightScene};
 use crate::render::statics::statics_collect::static_land_z;
 use crate::render::statics::static_source::StaticArtSourceState;
 use crate::render::statics::static_batches::StaticChunkBatchKey;
@@ -654,15 +652,11 @@ pub fn sys_sync_static_light_entities(
     };
     let render_style = StaticLightRenderStyle::from_shading_mode(uniform_state.effects.shading_mode);
     let target = StaticLightTarget::for_uniform_state(&uniform_state);
-    // Under the "uod" light cover the lights are clipped to what their light reaches, drawn into the light buffer after
-    // the world view's light scene (`light_scene::render_deferred_light_sprites`), as the light sprites.
-    let clip_mode = if uniform_state.light_cover_rule() == LightCoverRule::Uod {
-        LightClipMode::Deferred
-    } else {
-        LightClipMode::Unclipped
-    };
+    let clip_mode = LightClipMode::of(uniform_state.light_cover_rule());
     if *last_clip_mode != Some(clip_mode) {
-        set_light_clip_mode(&mut materials, material_cache.materials_by_key.values(), clip_mode);
+        for (_, material) in materials.iter_mut() {
+            material.extension.mode = clip_mode;
+        }
         *last_clip_mode = Some(clip_mode);
     }
     let no_decals = RenderStaticLightInstances::default();
@@ -861,7 +855,8 @@ fn static_light_material(
         depth_bias: STATIC_LIGHT_DEPTH_BIAS,
         ..default()
     };
-    let material_handle = materials.add(light_clip_material(base, light_scene, clip_mode));
+    let extension = LightClipExtension { scene: light_scene.image.clone(), mode: clip_mode };
+    let material_handle = materials.add(LightClipMaterial { base, extension });
     material_cache
         .materials_by_key
         .insert(material_key, material_handle.clone());

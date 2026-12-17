@@ -155,7 +155,8 @@ the scheduler's cost stays. Taken instead:
   from the sprite renderer.
 - Bevy's picking, custom cursors, TAA and CAS off (314fe2fd); FXAA and SMAA, the only filters the settings offer, stay.
 - The light sprites' tie order copied to the render world only when the sprites change, not for each sprite on
-  every frame (2dc44791): nothing at the cap in Britain, 1.4-1.6 ms less a frame at zoom 50.
+  every frame (2dc44791): nothing at the cap in Britain, 1.4-1.6 ms less a frame at zoom 50. Gone since 2026-12-17, as
+  one entity draws the sprites.
 
 CPU a frame, ms, Britain:
 
@@ -174,22 +175,37 @@ instead of 18 %, so less GPU work in UOD-Painterly would lower its CPU time too.
 
 Zoom 50 over Trammel, uncapped: every style is GPU-bound (Classic 124 fps, Enhanced and KR-like 63, UOD-Painterly 60,
 the GPU 98-99 % busy); Enhanced takes about 10 ms of CPU a frame, against 24 ms on one compute-pool thread alone at
-ec10c900. Most of what is left is Bevy's per-entity systems over the light sprites
-([TODO](../TODO.md), batching them).
+ec10c900. Most of what was left was Bevy's per-entity systems over the light sprites, one entity each until 2026-12-17
+([gpu_frame_profile.md](gpu_frame_profile.md), item 6).
+
+**The night, and one entity for the light sprites (2026-12-17).** CPU a frame at the 60 fps cap, ms, dev 25f2dd82 ->
+the day's changes (million instructions a frame in brackets), AC, `balanced`, `frame_profile.py ab --cap 60 --no-diag
+--perf-stat`, two launches each:
+
+| View | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| Britain, day | 3.2 -> 2.8 (3.0 -> 2.9) | 3.0 -> 2.8 (3.3 -> 2.8) | 3.2 -> 3.3 (3.5 -> 3.0) | 3.6 -> 3.7 (3.5 -> 3.0) |
+| Britain, night | 5.5 -> 3.3 (12.2 -> 3.8) | 6.6 -> 3.5 (17.1 -> 3.5) | 6.8 -> 3.6 (17.2 -> 3.6) | 7.1 -> 4.5 (17.4 -> 3.7) |
+| Trammel, zoom 50, day | 4.7 -> 4.4 (9.2 -> 8.4) | 8.2 -> 4.2 (39.6 -> 5.4) | 8.9 -> 4.4 (39.9 -> 5.5) | 10.3 -> 4.7 (39.7 -> 5.5) |
+| Trammel, zoom 50, night | 31.7 -> 9.6 (127 -> 32) | 78 -> 5.1 (340 -> 6.7) | 78 -> 5.1 (340 -> 6.7) | 77 -> 5.3 (341 -> 6.8) |
+
+A night frame used to cost about twice a day's, because every light was drawn whether the view held it or not
+(culled since: 100 M instructions at zoom 50 in Enhanced, 32 M in Classic), and the styles with light sprites paid for an
+entity a sprite, by day too. The launches of one build differ by up to 0.5 ms of CPU and 1 % of instructions.
 
 ## Where the targets stand
 
 On AC, 2026-12-16, after [the land's registers](gpu_frame_profile.md#registers-and-work-once-a-fragment) (frame ms,
 Britain, the slower place; three launches each, with the render diagnostics on as in the timings above). Classic's
 orthographic frame and the fullscreen ones of Classic and Enhanced are 2026-12-15's, on dev 23844f27, which was slower;
-the CPU row is from its own section.
+the CPU row is 2026-12-17's, from [its own section](#the-cpu-at-the-cap).
 
 | Target | Classic | Enhanced | KR-like | UOD-Painterly |
 |---|---|---|---|---|
 | Orthographic, 2.5 ms (Classic's) | met (2.08) | - | - | - |
 | Perspective, 6.9 ms | met (2.01) | met (3.38) | met (4.66) | 6.91, the mountains 6.01 (11.61 on 2026-12-15) |
 | Fullscreen, 16.7 ms | met (4.6) | met (9.55) | met (11.86) | 16.91, the mountains 15.36 (28.9 on 2026-12-15) |
-| CPU at the cap, 4.2 ms | met (2.8) | met (3.0) | met (3.5) | about met (4.1-4.3) |
+| CPU at the cap, 4.2 ms | met (2.8, at night 3.3) | met (2.8, at night 3.5) | met (3.3, at night 3.6) | met by day (3.7), at night 4.5 |
 
 UOD-Painterly misses its two targets in Britain alone, by 0.01 ms in perspective and 0.21 (1.3 %) fullscreen.
 What brought it there from 2026-12-15 on, each step with its picture kept or the user's approval:
@@ -208,5 +224,6 @@ What brought it there from 2026-12-15 on, each step with its picture kept or the
 
 The user declined a render scale, cheaper effects and a land baked into a texture (2026-12-15), and no tighter land
 depth bound keeps every pixel ([hidden_pixel_work.md](hidden_pixel_work.md)). KR-like's 6.97 and 17.34 ms of 2026-12-14
-were taken while the laptop ran about 10 % slower (Timings of the two). At the 60 fps cap UOD-Painterly's CPU is 4.3 ms
-a frame in Britain orthographic, spread over Bevy's schedule with no function above 1.5 %.
+were taken while the laptop ran about 10 % slower (Timings of the two). At the 60 fps cap UOD-Painterly's CPU was 4.3 ms
+a frame by day in Britain orthographic on 2026-12-15, spread over Bevy's schedule with no function above 1.5 %; it is
+3.7 since 2026-12-17, and 4.5 at night.

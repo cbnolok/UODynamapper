@@ -1,7 +1,7 @@
-// The light glows' fragment shader (lighting/light_scene.rs, LightClipMaterial): the light.mul decals of Classic and
-// UOD-Painterly and the light sprites of KR-like and Enhanced. Bevy's unlit StandardMaterial path, and under
-// LIGHT_CLIP the "uod" light cover: a glow lights only the pixels whose static the light reaches
-// (`light_reaches`), read from the light scene (light_scene.wesl).
+// The clip of the light glows under LIGHT_CLIP, the "uod" light cover: a glow lights only the pixels whose static the
+// light reaches (`light_reaches`), read from the light scene (light_scene.wesl). The clients' light sprites take it too
+// (light_sprites.wesl). The fragment shader here is that of Classic's light.mul lights (lighting/light_scene.rs,
+// LightClipMaterial): Bevy's unlit StandardMaterial path, clipped.
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
@@ -14,7 +14,7 @@ import package::shaders::world::art::light_scene::{LIGHT_SCENE_ART, LIGHT_SCENE_
 
 @group(3) @binding(100) var light_scene: texture_2d<u32>;
 
-// The light's MeshTag: its cell from the cell under the quad's origin, then its z and its ceiling. Keep in sync with
+// The light's tag: its cell from the cell under the quad's origin, then its z and its ceiling. Keep in sync with
 // `light_clip_tag` in lighting/light_scene.rs.
 const LIGHT_CLIP_CELL_BITS: u32 = 5u;
 const LIGHT_CLIP_DY_SHIFT: u32 = 5u;
@@ -74,25 +74,40 @@ fn light_reaches_at(pixel: vec2<i32>, size: vec2<i32>, light_cell: vec2<i32>, li
     return light_reaches(texel, light_cell, light_z, ceiling);
 }
 
+// Whether the light of `tag`, whose quad's origin lies over the cell `origin`, lights the glow's pixel `pixel`. Until
+// the light scene takes the view's size, it does.
+fn light_clip_reaches(pixel: vec2<i32>, tag: u32, origin: vec2<i32>) -> bool {
+    let fields = i32(tag);
+    let light_cell = origin + vec2<i32>(extractBits(fields, 0u, LIGHT_CLIP_CELL_BITS),
+        extractBits(fields, LIGHT_CLIP_DY_SHIFT, LIGHT_CLIP_CELL_BITS));
+    let light_z = extractBits(fields, LIGHT_CLIP_Z_SHIFT, LIGHT_CLIP_Z_BITS);
+    let ceiling = extractBits(fields, LIGHT_CLIP_CEILING_SHIFT, LIGHT_CLIP_Z_BITS);
+    let size = vec2<i32>(textureDimensions(light_scene));
+    let reach_x = vec2<i32>(LIGHT_CLIP_EDGE_REACH, 0);
+    let reach_y = vec2<i32>(0, LIGHT_CLIP_EDGE_REACH);
+    return any(pixel >= size) || (light_reaches_at(pixel, size, light_cell, light_z, ceiling)
+        && light_reaches_at(pixel + reach_x, size, light_cell, light_z, ceiling)
+        && light_reaches_at(pixel - reach_x, size, light_cell, light_z, ceiling)
+        && light_reaches_at(pixel + reach_y, size, light_cell, light_z, ceiling)
+        && light_reaches_at(pixel - reach_y, size, light_cell, light_z, ceiling));
+}
+
+// The colour `rgb` of the light of `tag`. Outside the player's cave it fades as the scene's there, so a coloured light
+// does not bring colour back into the greyed scene. It is not darkened: the light buffer it draws into multiplies the
+// scene, darkened already (art/depth.wesl cave_outside_tone), and darkened once more its pool would be darkened twice.
+fn light_clip_rgb(rgb: vec3<f32>, tag: u32) -> vec3<f32> {
+    if ((tag & LIGHT_CLIP_CAVE_OUTSIDE) == 0u) {
+        return rgb;
+    }
+    return cave_outside_desaturated(rgb);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    let tag = get_tag(in.instance_index);
     @if(LIGHT_CLIP) {
-        let tag = i32(get_tag(in.instance_index));
         let origin = vec2<i32>(floor(get_world_from_local(in.instance_index)[3].xz));
-        let light_cell = origin + vec2<i32>(extractBits(tag, 0u, LIGHT_CLIP_CELL_BITS),
-            extractBits(tag, LIGHT_CLIP_DY_SHIFT, LIGHT_CLIP_CELL_BITS));
-        let light_z = extractBits(tag, LIGHT_CLIP_Z_SHIFT, LIGHT_CLIP_Z_BITS);
-        let ceiling = extractBits(tag, LIGHT_CLIP_CEILING_SHIFT, LIGHT_CLIP_Z_BITS);
-        let pixel = vec2<i32>(in.position.xy);
-        let size = vec2<i32>(textureDimensions(light_scene));
-        let reach_x = vec2<i32>(LIGHT_CLIP_EDGE_REACH, 0);
-        let reach_y = vec2<i32>(0, LIGHT_CLIP_EDGE_REACH);
-        // Until the light scene takes the view's size, the glow is not clipped.
-        if (all(pixel < size) && (!light_reaches_at(pixel, size, light_cell, light_z, ceiling)
-            || !light_reaches_at(pixel + reach_x, size, light_cell, light_z, ceiling)
-            || !light_reaches_at(pixel - reach_x, size, light_cell, light_z, ceiling)
-            || !light_reaches_at(pixel + reach_y, size, light_cell, light_z, ceiling)
-            || !light_reaches_at(pixel - reach_y, size, light_cell, light_z, ceiling))) {
+        if (!light_clip_reaches(vec2<i32>(in.position.xy), tag, origin)) {
             discard;
         }
     }
@@ -101,13 +116,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color);
-    // Outside the player's cave its colour fades as the scene's there, so a coloured light does not bring colour back
-    // into the greyed scene. It is not darkened: the light buffer it draws into multiplies the scene, darkened already
-    // (art/depth.wesl cave_outside_tone), and darkened once more its pool would be darkened twice.
-    if ((get_tag(in.instance_index) & LIGHT_CLIP_CAVE_OUTSIDE) != 0u) {
-        pbr_input.material.base_color = vec4<f32>(cave_outside_desaturated(pbr_input.material.base_color.rgb),
-            pbr_input.material.base_color.a);
-    }
+    pbr_input.material.base_color = vec4<f32>(light_clip_rgb(pbr_input.material.base_color.rgb, tag),
+        pbr_input.material.base_color.a);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr_input, pbr_input.material.base_color);
     return out;
