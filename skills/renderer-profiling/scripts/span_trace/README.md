@@ -32,6 +32,8 @@ per view: first the land, then Britain.
   shows how busy the main and render apps were and the leaf spans that took the time. Then it sums those spans
   over all the long frames.
 - `spikes.py TRACE KEYLOG [NAME,...]`: per walk, the leaf spans of at least 4 ms by label, without the GPU waits.
+- `perf_bursts.py PERF_TXT [THREAD]`: without a trace, the app's functions that hold a thread longest at a stretch, how
+  long and when, from a perf recording of any build with symbols ([SKILL.md](../../SKILL.md#does-it-hitch-in-a-walk-or-at-nightfall)).
 - `perf_callees.py PERF_TXT FUNCTION...`: once a span is known, where its time goes. Record with `perf record -g`
   on the same build, dump with `perf script -F tid,ip,sym > PERF_TXT`, and name the span's function. It lists the
   samples under that function by direct callee and by leaf.

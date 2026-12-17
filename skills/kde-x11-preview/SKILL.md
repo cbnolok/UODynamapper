@@ -51,6 +51,7 @@ For Dynamapper, use its existing `DYNAMAPPER_CONTROL_SOCKET` and native `capture
 - XWayland's desktop count/index reported through `xdotool` can disagree with KWin's virtual desktops. Use KWin desktop objects and their names.
 - Keep settings, caches, and capture outputs in the isolated run directory. The helper does not isolate application state by itself; prepare the app's actual settings mechanism first.
 - Cleanup belongs in `finally`: terminate/reap only the owned child, resume it if still stopped, and unload only this run's uniquely named KWin script. Do not kill processes by name or remove another run's script.
+- A script that has to act on the window itself, for example to resize it, runs its KWin code through the helper's `running_script`, as [`night_steps.py`](../renderer-reference-validation/scripts/night_steps.py) does: a plugin name of its own, and unloaded whatever happens.
 - If the child window PID differs, the desktop API is unsupported, or verification times out, inspect the log and adapt the launch method. Do not repeat launches blindly or compensate by moving unrelated windows.
 
 Use renderer-native capture for hidden/off-desktop windows when available. X11 `XGetImage` and ffmpeg window capture may fail with `BadMatch` under XWayland when the window is not visible on the active desktop. A PNG's existence alone is not completion: wait for its signature and final IEND chunk, then inspect it with the image-viewing tool.

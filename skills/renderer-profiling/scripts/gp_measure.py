@@ -132,11 +132,18 @@ class GpLaunch(hp.HpLaunch):
                 'frame_ms': statistics.median(frames) if frames else None, 'frames': frames,
                 'gpu_busy': statistics.median(busy) if busy else None}
 
+    def settings_in_force(self):
+        """The value in force of every setting the control command `set` takes."""
+        status = self.request({'command': 'status'})
+        control = status['control']
+        return status['render'] | control['settings'] | {'zoom': control['zoom']}
+
     def measure(self):
         results = []
         with hp.benchmark_hold(self.args.bench), self.preview_lock():
-            self.start()
             try:
+                # Inside the try: an app whose socket never came still runs, and must end before the next launch.
+                self.start()
                 self.wait_ready(self.captures[0])
                 state = vh.live_state(self.ctx.files, self.captures[0])
                 for capture in self.captures:
@@ -151,13 +158,15 @@ class GpLaunch(hp.HpLaunch):
                            'log': str(log_path), 'log_begin': log_begin, 'on': self.sample(self.args.sample)}
                     for toggle in self.args.toggle:
                         key, _, value = toggle.partition('=')
-                        value = json.loads(value)
-                        self.request({'command': 'set', 'key': key, 'value': value})
-                        state['settings'][key] = value
-                        if key == 'enable_statics':
-                            self.wait_terrain([f.x, f.y, f.z, f.map])
+                        before = self.settings_in_force()
+                        now = before | {key: json.loads(value)}
+                        self.request({'command': 'set', 'key': key, 'value': now[key]})
+                        # The statics that the toggle before this one took away have to be back too.
+                        self.control.wait_for_scene(self.socket, vh.SCENE_WAIT_SECONDS, statics=now['enable_statics'])
                         time.sleep(hp.WARMUP_SECONDS)
                         row[toggle] = self.sample(self.args.sample)
+                        # Set back at once: the next toggle is sampled without this one, the next scene without any.
+                        self.request({'command': 'set', 'key': key, 'value': before[key]})
                     results.append(row)
                     on = row['on']
                     vh.log(f"  {f.name} {capture.style}: frame {on['frame_ms']} ms, dumps {on['dumps']}, "

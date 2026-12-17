@@ -2,10 +2,11 @@
 """Lossless before/after clips of two capture_views.py folders, for the user's visual review.
 
   before_after_video.py BEFORE_DIR AFTER_DIR --out DIR [--before-name TEXT] [--after-name TEXT]
-                        [--hold FRAMES] [--repeats N] [--magnify N] [--max-mib MIB]
+                        [--hold FRAMES] [--repeats N] [--magnify N] [--centre-on-change] [--max-mib MIB]
 
 - DIR/before-after.mp4: each view common to both folders, the before and after stills alternating, each held HOLD
-  frames and shown REPEATS times, then the same with the centre enlarged MAGNIFY times (nearest neighbour).
+  frames and shown REPEATS times, then the same with the centre enlarged MAGNIFY times (nearest neighbour), or with
+  --centre-on-change the place that changed the most.
 - DIR/zoom.mp4, when both folders have a sweep/: the two zoom sweeps side by side, centre crops.
 
 Both are x264 qp0 in yuv444p (lossless). A clip over --max-mib (30 MiB by default, the most a file sent to the user
@@ -15,11 +16,16 @@ horizontal gradient), before -> after.
 """
 import argparse
 import math
+import re
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'skills/renderer-reference-validation/scripts'))
+from visual_harness import most_changed_box  # noqa: E402
 
 FPS = 30
 DEFAULT_HOLD = 36
@@ -101,6 +107,8 @@ def main():
     parser.add_argument('--hold', type=int, default=DEFAULT_HOLD, help='video frames per still (%(default)s)')
     parser.add_argument('--repeats', type=int, default=DEFAULT_REPEATS)
     parser.add_argument('--magnify', type=int, default=DEFAULT_MAGNIFY)
+    parser.add_argument('--centre-on-change', action='store_true',
+                        help='enlarge the place that changed the most instead of the centre')
     parser.add_argument('--max-mib', type=float, default=DEFAULT_MAX_MIB)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -122,12 +130,17 @@ def main():
         print(f'{name:24} mean {diff.mean():.2f} p99 {np.percentile(diff.max(2), 99):.0f} max {diff.max()}  '
               f'>{CHANGED_LEVELS}: {(diff.max(2) > CHANGED_LEVELS).mean() * 100:.1f}%  '
               f'detail {sharp[0]:.2f} -> {sharp[1]:.2f}')
-        view, _, zoom = Path(name).stem.rpartition('-z')
+        # capture_views.py names a still VIEW-zZOOM.
+        zoomed = re.fullmatch(r'(.+)-z([\d.]+)', Path(name).stem)
+        view, zoom = zoomed.groups() if zoomed else (Path(name).stem, '')
         crop_w, crop_h = width // args.magnify, height // args.magnify
-        left, top = (width - crop_w) // 2 + CROP_OFFSET, (height - crop_h) // 2 + CROP_OFFSET
-        box = (left, top, left + crop_w, top + crop_h)
+        if args.centre_on_change:
+            box = most_changed_box(diff.max(2), crop_w, crop_h)
+        else:
+            left, top = (width - crop_w) // 2 + CROP_OFFSET, (height - crop_h) // 2 + CROP_OFFSET
+            box = (left, top, left + crop_w, top + crop_h)
         for crop, note in ((None, ''), (box, f', enlarged {args.magnify}x')):
-            def unit(name=name, crop=crop, note=note, view=view or name, zoom=zoom):
+            def unit(name=name, crop=crop, note=note, view=view, zoom=zoom):
                 for _ in range(args.repeats):
                     for side, folder, title in sides:
                         image = load(folder, name)

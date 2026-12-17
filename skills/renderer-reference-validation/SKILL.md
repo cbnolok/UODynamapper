@@ -54,10 +54,25 @@ For every visual change:
 1. Before the change, build and record a baseline: `visual_harness.py record before-<topic> --binary <old dynamapper>`. A baseline from the same commit can be reused.
 2. Make the change and build.
 3. Run `visual_harness.py compare before-<topic> after-<topic> --binary <new dynamapper>`. It captures the label unless it exists and writes `summary.json` and sheets (baseline, current, |diff| ×4, client reference) under `--root`. The exit status is 0 when nothing changed beyond each fixture's tolerance, 1 on changes and 2 on errors.
-4. View the sheets of the changed fixtures, and attach the summary and the sheets that show the intended change to the report. An intended change is still listed as changed; say why it is expected.
+4. View the sheets of the changed fixtures, and attach the summary and the sheets that show the intended change to the report. An intended change is still listed as changed; say why it is expected. For changes too small for a sheet, `where` names the places and `crop` magnifies one ([below](#where-two-labels-differ)).
 5. Add a fixture for every visual bug fixed: the smallest view that showed it, with `guards` naming the bug and the fix commit.
 
-The default selection is the quick tier: 111 captures in 9 launches, about 12 minutes with other agents sharing the preview lock (2026-11-27; 60 launches with `--fresh-launch`). Use `--tier full` (565 captures; 203 launches with `--fresh-launch`; not timed since the mobile fixtures came, whose 51 full-tier captures alone take 16 to 18 minutes with the lock shared) before a milestone or after shared shader, lighting or atlas changes. Two runs of one binary match within 1 level on a few pixels (Painterly, KR, night lights, lava at night; 2026-12-09: two runs of the fixed binary on the full-tier fixtures at zoom 4 and out with `sea-shore-foam-over-land`, 104 identical and 47 within; the quick tier of a run before the fix that kept no stale chunk and one after, 120 identical and 23 within). Still noisy, within tolerance and not tied to the views before: the night views from zoom 10 out (`britain-perspective-zoom-*-draw-order`, `britain-night-lit-city-zoom-20`, `britain-orthographic-zoom-50-batch-edges`, `minoc-mountains-*zoom-*`), whose consecutive frames rarely agree, by up to 10 levels on at most 6 pixels (once 39 levels on 3 pixels of `britain-perspective-zoom-10-draw-order`); `britain-orthographic-zoom-10-batch-edges` by up to 11 levels on 3 pixels; `britain-bay-static-sea-meets-terrain-sea-zoom-18` in KR by 27 levels on one pixel. Until 2026-12-09 a land chunk could keep the mesh LOD of the views before: two runs differed by up to 13.5 % of the pixels of `britain-walkway-tops-ec-surface-fade-zoom-4` (KR-like, lines along the chunks' cells), and `sea-shore-foam-over-land` was seen to differ by up to 10 %; the renderer now swaps every chunk to the view's LOD, and the readiness waits for `status.terrain.stale_mesh_chunks` and `chunk_sync_pending` to clear. A capture whose consecutive frames never agree is marked unstable in the manifest and the compare output. Narrow a run with `--only <name or tag glob>`, `--style`, `--source art/land` and `--time`. `list -v` shows the fixtures and the launches they need. `sheet <label>` draws a label's captures with the styles side by side. `clean --keep N` drops old labels. `self-test` checks the parser, the settings rewriting and the diff math without a GUI.
+The quick tier is for every visual change. The other checks find what it cannot:
+
+| Check | It finds | Run it after a change to |
+| --- | --- | --- |
+| `compare ... --tier full` | changes in the other places, maps, zooms, covers and mobiles | shared shaders, lighting, atlases; before a milestone |
+| the same with `--fixtures fixtures-far-night.toml` | changes past zoom 20, where the EC land takes another path, and in the night's lights: each cover, light level, cave and dungeon | far views, the night |
+| [random poses](#posed-views) | surfaces at one depth that swap with the view, cards the near plane cuts, light masks that fit the isometric view alone | depth, art geometry, cameras, light masks |
+| `--reload-land-check` | statics and lights that depend on the loading order, or on land the cache has dropped | streaming, statics or light collection |
+| [night steps](#night-steps-and-cold-starts) | what a change of cover, window size, time of day or zoom leaves behind | render targets, light masks, anything kept between frames |
+| [cold starts](#night-steps-and-cold-starts) | frames that freeze because a pipeline compiles in them | pipelines, shader variants, their warm-up |
+
+`--fixtures` names another file of views. Give it to `record` and to `compare` alike: with a file that does not hold the baseline's fixtures, `compare` ends with the error `baseline fixtures no longer in the fixtures file`.
+
+`record ... --window 2880x1692` takes the pictures fullscreen, as the maximized window is on this laptop; `compare` takes the baseline's window. The view is wider and taller there at the same zoom, so it shows what the default 1280 x 800 leaves outside: the far planes' edges at zoom 50, for example.
+
+The default selection is the quick tier: 152 captures in 13 launches, about 9 minutes with nothing else running (2026-12-17; 94 launches with `--fresh-launch`). Use `--tier full` (824 captures; 345 launches with `--fresh-launch`) before a milestone or after shared shader, lighting or atlas changes; nobody has timed it as a whole, but parts of it took 4 to 6 s a capture, which makes about an hour. Two runs of one binary match within 1 level on a few pixels (Painterly, KR, night lights, lava at night; 2026-12-09: two runs of the fixed binary on the full-tier fixtures at zoom 4 and out with `sea-shore-foam-over-land`, 104 identical and 47 within; the quick tier of a run before the fix that kept no stale chunk and one after, 120 identical and 23 within). Still noisy, within tolerance and not tied to the views before: the night views from zoom 10 out (`britain-perspective-zoom-*-draw-order`, `britain-night-lit-city-zoom-20`, `britain-orthographic-zoom-50-batch-edges`, `minoc-mountains-*zoom-*`), whose consecutive frames rarely agree, by up to 10 levels on at most 6 pixels (once 39 levels on 3 pixels of `britain-perspective-zoom-10-draw-order`); `britain-orthographic-zoom-10-batch-edges` by up to 11 levels on 3 pixels; `britain-bay-static-sea-meets-terrain-sea-zoom-18` in KR by 27 levels on one pixel. Until 2026-12-09 a land chunk could keep the mesh LOD of the views before: two runs differed by up to 13.5 % of the pixels of `britain-walkway-tops-ec-surface-fade-zoom-4` (KR-like, lines along the chunks' cells), and `sea-shore-foam-over-land` was seen to differ by up to 10 %; the renderer now swaps every chunk to the view's LOD, and the readiness waits for `status.terrain.stale_mesh_chunks` and `chunk_sync_pending` to clear. A capture whose consecutive frames never agree is marked unstable in the manifest and the compare output. Narrow a run with `--only <name or tag glob>`, `--style`, `--source art/land` and `--time`. `list -v` shows the fixtures and the launches they need. `sheet <label>` draws a label's captures with the styles side by side. `clean --keep N` drops old labels. `self-test` checks the harness without a GUI, [`scripts/test_night_steps.py`](scripts/test_night_steps.py) the night steps; run both after an edit of these scripts.
 
 By default one launch per map goes from fixture to fixture and switches the style, time of day, art and land sources, zoom and allowlisted settings through the control socket (`preset`, `sources`, `set`; see [the control channel note](../../docs/agent_notes/renderer_control_channel.md#runtime-switches)), the same code path as the UI. It holds the preview lock for about `--chunk-seconds` (60 by default) and then closes, so other agents' previews get their turn, and the next launch goes on. `--fresh-launch` restores one launch per style, time, source, map and settings set. A fixture with an override the socket cannot switch (a `preset` override, another graphics key, the camera) always gets launches of its own, as does every capture with a binary built before the switch commands. Both modes give the same pixels within tolerance, and so does a launch of one fixture alone: the night glows no longer depend on the views the launch visited before (2026-11-16, full tier at night, live, `--fresh-launch` and one launch per capture of the keep and Britain lamp-post fixtures, at most 2 levels apart). The manifest records the mode of the label and of each launch.
 
@@ -66,6 +81,57 @@ The harness hides the player. A fixture's `mobiles` list places standing test mo
 Each capture stores the digests of the collected statics, static lights and light sprites (`status.art.digest`, `status.static_lights.digest`, `status.client_light_sprites.digest`), which do not depend on the loading order. When the baseline and the label come from one binary (a live run against a `--fresh-launch` one), compare marks a capture changed if a digest differs, even when the pixels stay within tolerance. `--reload-land-check` also sends `reload_land` after each capture, dropping the loaded map blocks and the cached statics as 60 idle seconds would, and reports a problem when the statics or lights rebuilt from scratch differ from the cached ones. It would have caught the client shadows that lost their land after idling (2026-11-16) and costs about a second per capture.
 
 Labels default to `/home/claudio/rust-target/uodynamapper-scratch/visual-baselines/`, outside the repository. A label stores the tree commit, the binary hash and a hash of each fixture's view. A fixture edited after the baseline reports `stale` instead of a diff. Captures are lossless WebP by default; `--format jpeg` is leaner for throwaway runs.
+
+### Where two labels differ
+
+```sh
+python3 -I -B scripts/visual_harness.py where LABEL_A LABEL_B [--only GLOB]
+python3 -I -B scripts/visual_harness.py crop OUT.png LABEL_A LABEL_B CAPTURE [--at X Y WIDTH HEIGHT] [--scale N] [--brighten FACTOR]
+```
+
+`where` takes any two labels, of any fixtures file. It prints a line for each capture that differs, the most changed first, and counts the equal ones:
+
+```text
+  over 1  changed  largest  capture, and where: X Y WIDTH HEIGHT (pixels)
+      13       21        6  night-deceit-candles-cave-zoom-5/painterly.cave.ec-ec  at 233 199 4 5 (7), 478 448 4 2 (6)
+```
+
+Here 21 pixels changed, 13 of them by more than one level and none by more than 6. The largest place is 4 x 5 pixels at 233,199 and holds 7 of the 13. Scattered pixels one level apart are mostly rounding. A compact place is worth a look with `crop`, but it need not come from the change: the line above is from two runs of one binary, which draws this place in one of two ways. So record the old binary once more and compare the new label with both of its labels. A place where the new label equals either of them is not the change's.
+
+`crop` draws the place in A, in B and their difference side by side, each pixel as a square. Without `--at` it takes the 128 x 128 window with the most pixels past one level, or with the most changed ones if none is. `CAPTURE` is the key that `where` prints, or a glob that only one key matches. The difference is amplified until its largest value is nearly white, so one level can look like a hundred: read the numbers it prints. `--brighten 4` makes A and B four times as bright, for night views.
+
+### Posed views
+
+A fixture with a `pose` is captured with the free camera in exactly that pose, in either camera; the header of [`fixtures.toml`](fixtures.toml) describes the key. [`scripts/pose_fixtures.py`](scripts/pose_fixtures.py) writes a file of random poses around known places (`--help` lists them):
+
+```sh
+python3 -I -B scripts/pose_fixtures.py POSES.toml --place slate yew --count 20
+python3 -I -B scripts/visual_harness.py record before-poses --fixtures POSES.toml --window 1900x1000 --binary <old dynamapper>
+python3 -I -B scripts/visual_harness.py compare before-poses after-poses --fixtures POSES.toml --binary <new dynamapper>
+```
+
+`--low` stands close to the ground among plants and walls. `--camera perspective` and `--time night` show the same poses another way. The same arguments write the same file, another `--seed` gives new poses. Keep the file as long as the labels: `compare` needs it.
+
+No pixel may differ by more than one level, but some poses do not repeat that well between two runs of one binary: record the old one twice, [as above](#where-two-labels-differ). Both binaries need the control command `free_camera_pose`; without it the launch fails with an error that names the command. A pose that shows a bug goes into `fixtures.toml` as a fixture of its own.
+
+### Night steps and cold starts
+
+```sh
+python3 -I -B scripts/night_steps.py record before-steps --binary <old dynamapper>
+python3 -I -B scripts/night_steps.py record after-steps --binary <new dynamapper>
+python3 -I -B scripts/night_steps.py compare before-steps after-steps
+python3 -I -B scripts/night_steps.py cold after-cold --binary <new dynamapper>
+```
+
+The fixed views never resize the window. [`scripts/night_steps.py`](scripts/night_steps.py) `record` takes each style through 13 steps in one launch at Britain's lamps: the light covers, two smaller windows, day and night again, zoom 10. It keeps a picture of every step, about two minutes a style; `--style` narrows it. `compare` lists the steps that differ as `where` does. Begin with the lowest step number: the steps after it can carry the same fault on.
+
+`cold` starts with an empty driver cache and asks for another light cover, or for the night, as soon as the world draws. Read its figures so:
+
+- `answer_ms` about 20 and `frame_ms` about 130 are good; the 130 is the start's own. Seconds in either mean that a pipeline compiled in the middle of a frame.
+- `compiled_s` is how long pipelines went on compiling after the change. At 0 nothing was left to compile, and the start tested nothing.
+- `world_s` is the seconds from the launch until the world was drawn, about 2. The app holds the world back until the window's own pipelines are ready, but 10 s at most. A start marked `drawn anyway` came to this limit: its window may have stayed blank while the world's pipelines compiled.
+
+These figures are times: run nothing else beside `cold`. A step that ends with "KWin did not make it" has a window that KWin would not resize, because it is maximized or tiled, for example. The runs are labels of the harness: `where`, `crop` and `clean` take them.
 
 ### Frame time benchmark
 

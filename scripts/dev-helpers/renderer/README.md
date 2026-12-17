@@ -67,7 +67,15 @@ or pending pages across three stable snapshots. The timeout is bounded by
 `--timeout` (30 seconds by default). This guards known CPU collection/upload
 queues; it is not a GPU fence or proof that shader compilation and every color
 texture have finished. Inspect actual frames and compare multiple captures for
-animated fixtures.
+animated fixtures. When it does not end, its error names what the scene still
+waited for; `readiness` prints that from one snapshot, such as
+`{"ready": false, "waits_for": ["pending_pages 3"]}`.
+
+`frame-times SECONDS` times every frame for that long by the app's own clock and
+prints the mean, the 50th, 95th and 99th percentile, the longest, how many frames
+took over 33, 66 and 100 ms, and the twelve longest of those at least twice the
+median one, each with the second it came at: the hitches of a walk or a switch,
+which an average hides. Scripts read the single lengths with `control.FrameTimes`.
 
 `status.render` exposes the effective preset name, global-light value and effect
 uniforms. `status.static_lights.instances` exposes the collector count,
@@ -132,6 +140,11 @@ statics cache depended on land it no longer has.
 `spawn-mobile X Y BODY [--z Z] [--mount BODY] [--facing 0..7]` places a standing
 test mobile on the player's map, `clear-mobiles` removes them (see
 [the control channel note](../../../docs/agent_notes/renderer_control_channel.md#test-mobiles)).
+
+`free-camera-pose X HEIGHT Y [--turn YAW PITCH ROLL | --look-at X HEIGHT Y]` puts
+the free camera (`[window] free_camera` in the preview's settings) exactly there, in
+world units and degrees (see
+[the control channel note](../../../docs/agent_notes/renderer_control_channel.md#free-camera-poses)).
 
 `set` takes a JSON value; a bare word is a string. Its keys are an allowlist:
 `show_only_player_floor`, `caves`, `cave_surroundings`, `enable_statics`,

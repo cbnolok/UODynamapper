@@ -1,5 +1,6 @@
 """Offline invariants for the preview helper; no live desktop is accessed."""
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, call, patch
 
 import preview
 
@@ -56,6 +58,33 @@ class PreviewTests(unittest.TestCase):
         finally:
             preview.terminate_owned_child(owned)
             preview.terminate_owned_child(unrelated)
+
+    def test_script_runs_under_its_own_name_and_is_unloaded_whatever_happens(self):
+        bus, dbus = Mock(), Mock()
+        kwin = dbus.Interface.return_value
+        kwin.loadScript.return_value = 7
+        with patch.dict(sys.modules, {"dbus": dbus}):
+            for failure in None, OSError("the block failed"):
+                kwin.reset_mock()
+                with contextlib.suppress(OSError), preview.running_script(bus, Path("rule.js"), "own-name"):
+                    if failure:
+                        raise failure
+                self.assertEqual(kwin.method_calls, [
+                    call.loadScript("rule.js", "own-name", signature="ss"), call.run(), call.unloadScript("own-name")])
+            bus.get_object.assert_called_with("org.kde.KWin", "/Scripting/Script7")
+            kwin.unloadScript.return_value = False
+            with self.assertRaisesRegex(preview.KWinError, "did not unload 'own-name'"):
+                with preview.running_script(bus, "rule.js", "own-name"):
+                    pass
+
+    def test_rejected_script_is_not_run(self):
+        dbus = Mock()
+        kwin = dbus.Interface.return_value
+        kwin.loadScript.return_value = -1
+        with patch.dict(sys.modules, {"dbus": dbus}), self.assertRaisesRegex(preview.KWinError, "KWin rejected rule.js"):
+            with preview.running_script(Mock(), "rule.js", "own-name"):
+                self.fail("the block ran without its script")
+        kwin.run.assert_not_called()
 
     @unittest.skipUnless(shutil.which("node"), "Node is needed only to execute the generated JS in this test")
     def test_window_handler_matches_only_pid_and_preserves_desktop_literal(self):

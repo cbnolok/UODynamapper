@@ -3,6 +3,7 @@
 without the app, and reads RADV's statistics and the register demand ACO, its compiler, prints at every instruction.
 
   shader_registers.py report [--against REV_OR_ASSETS] [--shader land,art,...] [--style kr,...] [--def NAME=VALUE ...]
+  shader_registers.py stages LOG [LOG ...]
   shader_registers.py peak LOG [--line N]
   shader_registers.py uses LOG VALUE [--from LINE]
 
@@ -14,6 +15,11 @@ save a register or two, and assigns the registers, which may take a step more: a
 Where `vgpr spill` is not 0 it is what the spill left, and the shader wants more.
 --against adds the rows of another version: a Git revision, or an assets folder. --def sets a shader def, over the
 style's: `--def LAND_KEY_NORMAL_MAPS=1` compiles the land with its bump. --keep keeps each compile's log.
+
+`stages` prints the driver's statistics of every graphics stage in kept logs: also the vertex shader's, which `report`
+leaves out. Of the logs of two versions it puts the rows of one stage together. `inv.thr` is the cycles a wave keeps the
+GPU busy, `latency` those it takes with its waits, both as the driver estimates them; `outputs` are the slots of the
+values the stage hands on.
 
 `peak` lists where in a kept log the demand lies within a few registers of its most, and every value live there (or at
 --line N): its definition, its size, how often it is used and where next. A value used long after the peak, or only at
@@ -29,7 +35,11 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+sys.path.insert(0, str(HERE))
+from shader_stats_table import blocks  # noqa: E402
+
 ASSETS = Path('dynamapper/assets')
 SHADERS = ASSETS / 'shaders'
 PRESETS = ASSETS / 'settings/shaders'
@@ -57,10 +67,14 @@ DRIVER = {'RADV_DEBUG': 'shaders,shaderstats,nocache', 'ACO_DEBUG': 'liveinfo', 
 COLUMNS = (('demand', None), ('vgpr', 'VGPRs'), ('waves', 'Subgroups per SIMD'), ('room', None), ('cut', None),
            ('instr', 'Instructions'), ('inv.thr', 'Inverse Throughput'), ('sgpr spill', 'Spilled SGPRs'),
            ('vgpr spill', 'Spilled VGPRs'), ('scratch', 'Scratch size'))
+# `stages` shows the driver's figures of `report` and these.
+STAGE_COLUMNS = (*(column for column in COLUMNS if column[1]), ('latency', 'Latency'), ('valu', 'VALU'),
+                 ('salu', 'SALU'), ('outputs', 'Combined outputs'), ('code bytes', 'Code size'))
 # How far under the peak `peak` lists the demand, in registers, and how many places it prints.
 PEAK_MARGINS = (0, 2, 4, 6, 8)
 PEAK_PLACES = 8
 
+PIXEL_STAGE = 'Pixel Shader'
 DEMAND = re.compile(r'\t\(\s*(\d+) vgpr,\s*(\d+) sgpr\)')
 DEFINITION = re.compile(r'([vs])(\d+)b?: ((?:\([A-Za-z0-9]+\))*)%(\d+)')
 KILLED = re.compile(r'\(kill\)(?:\([A-Za-z0-9]+\))*[-|]*%(\d+)')
@@ -141,24 +155,36 @@ def measure(probe, assets, module, defs, log, keep):
     return row, None
 
 
-def statistics(log):
-    text = log.read_text(errors='replace')
-    reported = text.rfind('\nPixel Shader:')
-    if reported < 0:
+def stage_statistics(log):
+    """(stage, its statistics by the driver's names) of each graphics stage in a log. The compute shaders in it are the
+    driver's own."""
+    found = [(stage, fields) for _, stage, fields in blocks(log.read_bytes()) if not stage.startswith('Compute')]
+    if PIXEL_STAGE not in dict(found):
         sys.exit(f'{log}: no pixel shader statistics; is the GPU driven by RADV?')
-    fields = {name.strip(): int(value) for name, value in
-              re.findall(r'^\s*([^:\n]+): (\d+)\s*$', text[reported:], re.M)}
-    lines, start, end = pixel_shader(text)
-    missing = [name for _, name in COLUMNS if name and name not in fields]
+    return found
+
+
+def driver_figures(log, fields, columns):
+    """A table's figures that the driver reports, by column."""
+    missing = [name for _, name in columns if name and name not in fields]
     if missing:
         sys.exit(f'{log}: the driver no longer reports {missing}')
-    row = {column: fields[name] for column, name in COLUMNS if name}
+    return {column: fields[name] for column, name in columns if name}
+
+
+def statistics(log):
+    row = driver_figures(log, dict(stage_statistics(log))[PIXEL_STAGE], COLUMNS)
+    lines, start, end = pixel_shader(log.read_text(errors='replace'))
     row['demand'] = max(demand for _, demand in demands(lines, start, end))
     row['room'] = max(row['vgpr'] - row['demand'], 0)
     step = next((vgprs for vgprs in range(row['vgpr'], 0, -VGPR_STEP)
                  if SIMD_HALVES * (HALF_SIMD_VGPRS // vgprs) > row['waves']), None)
     row['cut'] = max(row['demand'] - step, 0) if step else None
     return row
+
+
+def cells(values):
+    return ''.join(f' {"-" if value is None else value:>10}' for value in values)
 
 
 def report(args):
@@ -180,11 +206,11 @@ def report(args):
     probe = build_probe()
     with ThreadPoolExecutor(args.jobs) as pool:
         results = list(pool.map(lambda job: measure(probe, *job[3:], args.keep), jobs))
-    print(f'{"shader":8} {"style":9} {"version":12}' + ''.join(f' {column:>10}' for column, _ in COLUMNS))
+    print(f'{"shader":8} {"style":9} {"version":12}' + cells(column for column, _ in COLUMNS))
     failed = False
     for (shader, style, version, *_), (row, error) in zip(jobs, results):
-        cells = error or ''.join(f' {"-" if row[column] is None else row[column]:>10}' for column, _ in COLUMNS)
-        print(f'{shader:8} {style:9} {version[:12]:12}{cells}')
+        figures = error or cells(row[column] for column, _ in COLUMNS)
+        print(f'{shader:8} {style:9} {version[:12]:12}{figures}')
         failed |= row is None
     if args.keep:
         print(f'logs: {args.out}/SHADER[-STYLE]-VERSION.log')
@@ -192,6 +218,18 @@ def report(args):
 
 
 # -- the kept logs --------------------------------------------------------------------------------------------------
+
+def stages(args):
+    found = {}
+    for log in args.logs:
+        for stage, fields in stage_statistics(log):
+            found.setdefault(stage, []).append((log, fields))
+    width = max(len(log.stem) for log in args.logs)
+    print(f'{"stage":22} {"log":{width}}' + cells(column for column, _ in STAGE_COLUMNS))
+    for stage, versions in found.items():
+        for log, fields in versions:
+            print(f'{stage:22} {log.stem:{width}}' + cells(driver_figures(log, fields, STAGE_COLUMNS).values()))
+
 
 def pixel_shader(text):
     """A log's lines, from 1 as an editor counts them, and where the pixel shader's listing with the demand starts and
@@ -292,10 +330,13 @@ def main():
     p.add_argument('--shader', type=names, default=['land'], help=f'of {",".join(MODULES)} (default land)')
     p.add_argument('--style', type=names, default=list(STYLES), help="the land's styles (default all four)")
     p.add_argument('--def', dest='defs', action='append', default=[], metavar='NAME=VALUE')
-    p.add_argument('--keep', action='store_true', help='keep the logs (10-15 MB each) for `peak` and `uses`')
+    p.add_argument('--keep', action='store_true', help='keep the logs (10-15 MB each) for the other commands')
     p.add_argument('--out', type=Path, default=OUT, help=f'where the logs go (default {OUT})')
     p.add_argument('--jobs', type=int, default=4)
     p.set_defaults(run=report)
+    p = commands.add_parser('stages', help="the driver's statistics of every graphics stage in kept logs")
+    p.add_argument('logs', type=Path, nargs='+', metavar='LOG')
+    p.set_defaults(run=stages)
     p = commands.add_parser('peak', help="where a kept log's demand peaks, and the values live there")
     p.add_argument('log', type=Path)
     p.add_argument('--line', type=int)

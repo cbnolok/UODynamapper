@@ -1,0 +1,506 @@
+# Far-zoom and night views that fixtures.toml lacks, for the regression harness (scripts/visual_harness.py; see
+# SKILL.md, "Regression harness"). Run them besides the full tier after a change to:
+#   - the land or the statics at far zooms (tag "far"): past zoom 20 the EC land draws one material a tile, a path of
+#     its own, seen here just past the switch and farther out, with sea, river, mountains, a cave, a dungeon and lava;
+#   - the night's lights (tag "night"): each light cover from the street to zoom 50 (tag "covers"), a light level near
+#     day and one near black (tag "levels"), and the lights of caves and dungeons (tag "caves").
+#
+#   visual_harness.py record before --fixtures fixtures-far-night.toml --tier full --binary <old dynamapper>
+#   visual_harness.py compare before after --fixtures fixtures-far-night.toml --tier full --binary <new dynamapper>
+#
+# 180 captures, about 15 minutes. No pixel may differ by more than one level. Two runs of one binary miss that in some
+# night views from zoom 10 out and in the candle cave, by up to 6 levels on a dozen pixels: see "Where two labels
+# differ" in SKILL.md before you look for a cause.
+#
+# The keys are those of fixtures.toml. Keep the names and the views: labels recorded with them exist.
+
+[defaults]
+times = ["afternoon"]
+styles = ["classic", "enhanced", "kr", "painterly"]
+zoom = 1.0
+camera = "orthographic"
+tolerance = { pixel_threshold = 1, changed_pct = 0.0 }
+
+[defaults.sources]
+classic = ["cc/cc", "ec/ec"]
+enhanced = ["ec/ec"]
+kr = ["ec/kr", "ec/ec"]
+painterly = ["ec/ec"]
+
+[defaults.quick_sources]
+classic = ["cc/cc"]
+enhanced = ["ec/ec"]
+kr = ["ec/kr"]
+painterly = ["ec/ec"]
+
+[[fixture]]
+name = "far-bay-zoom-20-25"
+guards = "The one-layer far land at zoom 20.25: sea, shore and the statics over it."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 1450
+y = 1831
+z = -5
+zoom = 20.25
+
+[[fixture]]
+name = "far-minoc-river-zoom-20-25"
+guards = "The one-layer far land at zoom 20.25: the river, its banks, the mountains and the bridge."
+tier = "full"
+tags = ["far"]
+map = 0
+x = 2542
+y = 488
+z = -5
+zoom = 20.25
+
+[[fixture]]
+name = "far-mine-mouth-zoom-20-25"
+guards = "The one-layer far land at zoom 20.25: the player's cave and its mouth's land."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 2557
+y = 499
+z = 0
+zoom = 20.25
+settings = { world_rendering = { show_only_player_floor = true, cave_surroundings = "dimmed" } }
+
+[[fixture]]
+name = "far-deceit-zoom-20-25"
+guards = "The one-layer far land at zoom 20.25: dungeon land: no-draw cells, cells without EC land, the swamp."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 5183
+y = 727
+z = 0
+zoom = 20.25
+
+[[fixture]]
+name = "far-lava-zoom-20-25"
+guards = "The one-layer far land at zoom 20.25: lava, dirt and the land around."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 4622
+y = 3560
+z = 30
+zoom = 20.25
+
+[[fixture]]
+name = "far-bay-zoom-25"
+guards = "The one-layer far land at zoom 25.0: sea, shore and the statics over it."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 1450
+y = 1831
+z = -5
+zoom = 25.0
+
+[[fixture]]
+name = "far-minoc-river-zoom-25"
+guards = "The one-layer far land at zoom 25.0: the river, its banks, the mountains and the bridge."
+tier = "full"
+tags = ["far"]
+map = 0
+x = 2542
+y = 488
+z = -5
+zoom = 25.0
+
+[[fixture]]
+name = "far-mine-mouth-zoom-25"
+guards = "The one-layer far land at zoom 25.0: the player's cave and its mouth's land."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 2557
+y = 499
+z = 0
+zoom = 25.0
+settings = { world_rendering = { show_only_player_floor = true, cave_surroundings = "dimmed" } }
+
+[[fixture]]
+name = "far-deceit-zoom-25"
+guards = "The one-layer far land at zoom 25.0: dungeon land: no-draw cells, cells without EC land, the swamp."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 5183
+y = 727
+z = 0
+zoom = 25.0
+
+[[fixture]]
+name = "far-lava-zoom-25"
+guards = "The one-layer far land at zoom 25.0: lava, dirt and the land around."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 4622
+y = 3560
+z = 30
+zoom = 25.0
+
+[[fixture]]
+name = "far-bay-zoom-35"
+guards = "The one-layer far land at zoom 35.0: sea, shore and the statics over it."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 1450
+y = 1831
+z = -5
+zoom = 35.0
+
+[[fixture]]
+name = "far-minoc-river-zoom-35"
+guards = "The one-layer far land at zoom 35.0: the river, its banks, the mountains and the bridge."
+tier = "full"
+tags = ["far"]
+map = 0
+x = 2542
+y = 488
+z = -5
+zoom = 35.0
+
+[[fixture]]
+name = "far-mine-mouth-zoom-35"
+guards = "The one-layer far land at zoom 35.0: the player's cave and its mouth's land."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 2557
+y = 499
+z = 0
+zoom = 35.0
+settings = { world_rendering = { show_only_player_floor = true, cave_surroundings = "dimmed" } }
+
+[[fixture]]
+name = "far-deceit-zoom-35"
+guards = "The one-layer far land at zoom 35.0: dungeon land: no-draw cells, cells without EC land, the swamp."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 5183
+y = 727
+z = 0
+zoom = 35.0
+
+[[fixture]]
+name = "far-lava-zoom-35"
+guards = "The one-layer far land at zoom 35.0: lava, dirt and the land around."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 4622
+y = 3560
+z = 30
+zoom = 35.0
+
+[[fixture]]
+name = "far-bay-perspective-zoom-25"
+guards = "The one-layer far land in the perspective camera."
+tier = "full"
+tags = ["far"]
+map = 1
+x = 1450
+y = 1831
+z = -5
+zoom = 25.0
+camera = "perspective"
+
+[[fixture]]
+name = "night-lamp-posts-zoom-1-cover-uod"
+guards = "The night's lights under the uod light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1476
+y = 1706
+z = 0
+zoom = 1.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "uod" } }
+
+[[fixture]]
+name = "night-windows-zoom-1-cover-uod"
+guards = "The night's lights under the uod light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1407
+y = 1596
+z = 30
+zoom = 1.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "uod" } }
+
+[[fixture]]
+name = "night-city-zoom-10-cover-uod"
+guards = "The night's lights under the uod light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 10.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "uod" } }
+
+[[fixture]]
+name = "night-city-zoom-50-cover-uod"
+guards = "The night's lights under the uod light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 50.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "uod" } }
+
+[[fixture]]
+name = "night-lamp-posts-zoom-1-cover-classicuo"
+guards = "The night's lights under the classicuo light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1476
+y = 1706
+z = 0
+zoom = 1.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "classicuo" } }
+
+[[fixture]]
+name = "night-windows-zoom-1-cover-classicuo"
+guards = "The night's lights under the classicuo light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1407
+y = 1596
+z = 30
+zoom = 1.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "classicuo" } }
+
+[[fixture]]
+name = "night-city-zoom-10-cover-classicuo"
+guards = "The night's lights under the classicuo light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 10.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "classicuo" } }
+
+[[fixture]]
+name = "night-city-zoom-50-cover-classicuo"
+guards = "The night's lights under the classicuo light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 50.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "classicuo" } }
+
+[[fixture]]
+name = "night-lamp-posts-zoom-1-cover-clients"
+guards = "The night's lights under the clients light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1476
+y = 1706
+z = 0
+zoom = 1.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "clients" } }
+
+[[fixture]]
+name = "night-windows-zoom-1-cover-clients"
+guards = "The night's lights under the clients light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1407
+y = 1596
+z = 30
+zoom = 1.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "clients" } }
+
+[[fixture]]
+name = "night-city-zoom-10-cover-clients"
+guards = "The night's lights under the clients light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 10.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "clients" } }
+
+[[fixture]]
+name = "night-city-zoom-50-cover-clients"
+guards = "The night's lights under the clients light cover."
+tier = "full"
+tags = ["night", "covers"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 50.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { style = { light_cover = "clients" } }
+
+[[fixture]]
+name = "night-lamp-posts-zoom-1-level-1"
+guards = "The night's lights at light level 1."
+tier = "full"
+tags = ["night", "levels"]
+map = 1
+x = 1476
+y = 1706
+z = 0
+zoom = 1.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { preset = { "client_lighting.light_level" = 1 } }
+
+[[fixture]]
+name = "night-city-zoom-10-level-1"
+guards = "The night's lights at light level 1."
+tier = "full"
+tags = ["night", "levels"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 10.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { preset = { "client_lighting.light_level" = 1 } }
+
+[[fixture]]
+name = "night-city-zoom-50-level-1"
+guards = "The night's lights at light level 1."
+tier = "full"
+tags = ["night", "levels"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 50.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { preset = { "client_lighting.light_level" = 1 } }
+
+[[fixture]]
+name = "night-lamp-posts-zoom-1-level-30"
+guards = "The night's lights at light level 30."
+tier = "full"
+tags = ["night", "levels"]
+map = 1
+x = 1476
+y = 1706
+z = 0
+zoom = 1.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { preset = { "client_lighting.light_level" = 30 } }
+
+[[fixture]]
+name = "night-city-zoom-10-level-30"
+guards = "The night's lights at light level 30."
+tier = "full"
+tags = ["night", "levels"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 10.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { preset = { "client_lighting.light_level" = 30 } }
+
+[[fixture]]
+name = "night-city-zoom-50-level-30"
+guards = "The night's lights at light level 30."
+tier = "full"
+tags = ["night", "levels"]
+map = 1
+x = 1496
+y = 1628
+z = 10
+zoom = 50.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { preset = { "client_lighting.light_level" = 30 } }
+
+[[fixture]]
+name = "night-deceit-candles-cave"
+guards = "A dungeon corridor under the cave preset."
+tier = "full"
+tags = ["night", "caves"]
+map = 1
+x = 5317
+y = 742
+z = 0
+zoom = 1.0
+times = ["cave"]
+sources = ["ec/ec"]
+
+[[fixture]]
+name = "night-deceit-candles-cave-zoom-5"
+guards = "A dungeon under the cave preset, farther out."
+tier = "full"
+tags = ["night", "caves"]
+map = 1
+x = 5317
+y = 742
+z = 0
+zoom = 5.0
+times = ["cave"]
+sources = ["ec/ec"]
+
+[[fixture]]
+name = "night-mine-mouth-cave-lights"
+guards = "Lights outside the player's cave greyed, the cave's own lit."
+tier = "full"
+tags = ["night", "caves"]
+map = 1
+x = 2557
+y = 499
+z = 0
+zoom = 1.0
+times = ["night"]
+sources = ["ec/ec"]
+settings = { world_rendering = { show_only_player_floor = true, cave_surroundings = "dimmed" } }

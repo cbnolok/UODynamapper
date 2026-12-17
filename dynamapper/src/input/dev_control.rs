@@ -12,6 +12,7 @@ use crate::render::assets::tile_atlas::{LandUploadTelemetry, TileAtlas};
 use crate::render::terrain::coverage::EcTerrainBases;
 use crate::app::{app_states::AppState, system_sets::MovementSystems};
 use crate::render::scene::RecomputeVisibleChunksEvent;
+use crate::render::view::camera::PlayerCamera;
 use crate::world::player::Player;
 use crate::world::maps::WorldGeoData;
 use crate::world::mobile_motion::{MobileMotion, DIRECTION_COUNT};
@@ -28,12 +29,17 @@ const MAX_COMMAND_BYTES: usize = 4096;
 const COMMANDS_PER_FRAME: usize = 8;
 /// A pending capture is dropped after this long without its file.
 const CAPTURE_PENDING_SECONDS: f64 = 30.0;
+/// The frame times one reply holds: with up to seven bytes each they fit the 16384 bytes control.py reads.
+const FRAME_TIMES_PER_REPLY: usize = 2048;
 
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum ControlCommand {
     Teleport { x: u16, y: u16, z: i16, map: u8 },
     Status {},
+    /// The lengths of the frames after the `after`-th (`status.total_frames` counts them), `FRAME_TIMES_PER_REPLY` at
+    /// most: asking again from the last one received reads every frame, however seldom the client asks.
+    FrameTimes { after: u64 },
     Capture { path: PathBuf },
     Key { key: KeyCode, state: InputState, text: Option<String> },
     Text { text: String },
@@ -50,6 +56,9 @@ enum ControlCommand {
     /// Drops the cached map blocks, as 60 seconds of idling does, and the cached statics chunks, so the statics are
     /// collected again from the land loaded now: a correct cache reports the same `status.art.digest` after it.
     ReloadLand {},
+    /// The free camera, a preference, put at `position` in world units: the map's x, the height (4/44 a z unit) and the
+    /// map's y. It looks at `look_at`, or along the isometric view turned by `turn` (`free_camera_pose`).
+    FreeCameraPose { position: [f32; 3], turn: Option<[f32; 3]>, look_at: Option<[f32; 3]> },
     /// A mobile standing at a cell, facing 0 (north) to 7 (north-west), for tests of the mobiles' drawing: `body`, on
     /// the mount body `mount` (0 for none), held `clip_secs` into its standing clip (0 when left out). It stands on the
     /// map the player is on, drawn there only, and is despawned once out of view for `IDLE_WORLD_DATA_TIMEOUT`, as
@@ -84,7 +93,33 @@ fn dev_mobile(x: u16, y: u16, z: i16, body: u16, mount: u16, facing: u8, clip_se
         MobileGroundCache::default()))
 }
 
-/// The last accepted runtime switch (preset, sources or setting): readiness after a switch counts frames from it.
+/// The free camera's pose at `position`: the isometric view turned by `turn`, the yaw, pitch and roll in degrees about
+/// the camera's own axes, in that order and the way its keys turn it, or looking at the point `look_at`.
+fn free_camera_pose(position: [f32; 3], turn: Option<[f32; 3]>, look_at: Option<[f32; 3]>)
+    -> Result<Transform, String> {
+    let given = [Some(position), turn, look_at];
+    if !given.iter().flatten().flatten().all(|value| value.is_finite()) {
+        return Err("free_camera_pose takes finite numbers".into());
+    }
+    if turn.is_some() && look_at.is_some() {
+        return Err("free_camera_pose takes turn or look_at, not both".into());
+    }
+    let pose = Transform::from_translation(position.into());
+    if let Some(target) = look_at {
+        if target == position {
+            return Err("free_camera_pose look_at must lie away from the position".into());
+        }
+        return Ok(pose.looking_at(target.into(), Vec3::Y));
+    }
+    let mut pose = pose.looking_to(-PlayerCamera::BASE_OFFSET_FROM_PLAYER, Vec3::Y);
+    let [yaw, pitch, roll] = turn.unwrap_or_default().map(f32::to_radians);
+    pose.rotate_local_y(yaw);
+    pose.rotate_local_x(pitch);
+    pose.rotate_local_z(roll);
+    Ok(pose)
+}
+
+/// The last accepted runtime switch (preset, sources, setting or pose): readiness after a switch counts frames from it.
 #[derive(Default)]
 struct ControlSwitch {
     serial: u64,
@@ -362,6 +397,11 @@ fn poll_control(
                             "logical_size": [window.width(), window.height()], "scale_factor": window.scale_factor(),
                             "focused": window.focused}))}))
                 }
+                ControlCommand::FrameTimes { after } => {
+                    let (first, lengths) = frame_rate.frame_times_us(after, FRAME_TIMES_PER_REPLY);
+                    Ok(json!({"ok": true, "first_frame": first, "frame_us": lengths,
+                        "total_frames": frame_rate.total_frames()}))
+                }
                 ControlCommand::Capture { path } => {
                     capture_path(&path)?;
                     if input.queued_frames() != 0 { return Err("input is still queued; wait for input.queued_frames == 0".into()); }
@@ -399,6 +439,17 @@ fn poll_control(
                         log::info!("Control reload_land: evicted {evicted} map blocks; rebuilding the statics");
                     });
                     Ok(switched(&mut switch, true, frame_rate.total_frames(), json!({"reload_land": true})))
+                }
+                ControlCommand::FreeCameraPose { position, turn, look_at } => {
+                    if !control_settings.settings().is_some_and(|settings| settings.app.window.free_camera) {
+                        return Err("free_camera_pose needs the free camera ([window] free_camera)".into());
+                    }
+                    let pose = free_camera_pose(position, turn, look_at)?;
+                    commands.queue(move |world: &mut World| {
+                        let mut cameras = world.query_filtered::<&mut Transform, With<PlayerCamera>>();
+                        cameras.iter_mut(world).for_each(|mut transform| *transform = pose);
+                    });
+                    Ok(switched(&mut switch, true, frame_rate.total_frames(), json!({"free_camera_pose": true})))
                 }
                 ControlCommand::SpawnMobile { x, y, z, body, mount, facing, clip_secs } => {
                     let (player, _) = player_query.single().map_err(|error| error.to_string())?;
@@ -496,6 +547,43 @@ mod tests {
         assert_eq!(motion(default).clip_secs(), 0.0);
         assert!(world.get::<MobileHeldClip>(held).is_some());
         assert_eq!(world.get::<MobileAppearance>(held).unwrap().mount_body, Some(200));
+    }
+
+    #[test]
+    fn free_camera_pose_turns_the_isometric_view_or_looks_at_a_point() {
+        const EYE: [f32; 3] = [1409.5, 20.0, 1596.5];
+        const CLOSE: f32 = 1e-5;
+        let ControlCommand::FreeCameraPose { position, turn, look_at } = serde_json::from_str::<ControlCommand>(
+            r#"{"command":"free_camera_pose","position":[1409.5,20,1596.5],"turn":[90,0,0]}"#).unwrap()
+        else { panic!("free_camera_pose") };
+        assert_eq!((position, turn, look_at), (EYE, Some([90.0, 0.0, 0.0]), None));
+
+        let still = free_camera_pose(EYE, None, None).unwrap();
+        assert_eq!(still.translation, Vec3::from(EYE));
+        assert!(still.forward().abs_diff_eq(Vec3::NEG_ONE.normalize(), CLOSE));
+        // A quarter turn to the left faces what was at the left; pitching up lifts the view.
+        let left = free_camera_pose(EYE, turn, None).unwrap();
+        assert!(left.forward().abs_diff_eq(*still.left(), CLOSE) && left.up().abs_diff_eq(*still.up(), CLOSE));
+        assert!(free_camera_pose(EYE, Some([0.0, 20.0, 0.0]), None).unwrap().forward().y > still.forward().y);
+        let aimed = free_camera_pose(EYE, None, Some([1409.5, 20.0, 1600.0])).unwrap();
+        assert!(aimed.forward().abs_diff_eq(Vec3::Z, CLOSE));
+
+        for (turn, look_at) in [(Some([0.0; 3]), Some([0.0; 3])), (None, Some(EYE)), (Some([f32::INFINITY, 0.0, 0.0]), None)] {
+            assert!(free_camera_pose(EYE, turn, look_at).is_err(), "{turn:?} {look_at:?}");
+        }
+        assert!(serde_json::from_str::<ControlCommand>(r#"{"command":"free_camera_pose","turn":[0,0,0]}"#).is_err());
+    }
+
+    /// The largest reply of frame times, each a hitch of 0.9999 s, fits what control.py reads.
+    #[test]
+    fn a_full_reply_of_frame_times_fits_the_client_buffer() {
+        const CLIENT_BYTES: usize = 16384;
+        let reply = json!({"ok": true, "first_frame": u64::MAX, "frame_us": vec![999_999; FRAME_TIMES_PER_REPLY],
+            "total_frames": u64::MAX});
+        assert!(reply.to_string().len() <= CLIENT_BYTES);
+        assert!(matches!(serde_json::from_str::<ControlCommand>(r#"{"command":"frame_times","after":7}"#).unwrap(),
+            ControlCommand::FrameTimes { after: 7 }));
+        assert!(serde_json::from_str::<ControlCommand>(r#"{"command":"frame_times"}"#).is_err());
     }
 
     #[test]

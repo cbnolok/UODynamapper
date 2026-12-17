@@ -157,6 +157,11 @@ style, so the GPU items below now pay there.
   one copied a frame later into the cave mouth veil's two materials; none is needless. Open, small: the page table in
   a storage buffer written in place would spare the land's. `SceneUniform.camera_position`
   (world/common_bindings.wesl) is read by no shader; the art writes it with its other uniforms.
+- CPU, a frame of 60-70 ms every 5 s at zoom 50: the check that keeps the land textures in view from idling out
+  (`sys_pin_active_textures`, `render/assets/land.rs`, every `IDLE_WORLD_DATA_CHECK_INTERVAL`) reads every cell of
+  every map block in view, 48-49 ms on the main thread over Trammel (perf, 2026-12-17; in every style, by day and at
+  night). A block's lookup rows change only with its cells and the land's routes: kept with the block, a few each, the
+  check would merge those; or each frame could read a share of the blocks.
 - CPU, the land's static lights while the player moves
   ([measured 2026-12-10](agent_notes/gpu_frame_profile.md#while-the-player-moves); the index and the tile order done
   2026-12-11, [results](agent_notes/gpu_frame_profile.md#the-light-index-and-the-tile-order)): the body slides
@@ -340,6 +345,11 @@ These need a person at the GUI or in a running client; the code side is done.
   - submerged art and mobiles
   - transparent water final pass
 - Keep classic water as the baseline mode and treat enhanced procedural water as benchmark-first.
+- Fit the orthographic camera's depth range to the view. It is fixed at 1000 units either way along the line of sight
+  (`render/view/camera.rs`, `ORTHO_NEAR`, `ORTHO_FAR`), and the isometric view reaches past it at zoom 50 in a window
+  taller than about 1540 px: at 2880 x 1692 some 70-85 px along the top and the bottom edges stay empty (found
+  2026-12-17, an older fault). The perspective camera's range is fitted already. The options and what they do to the
+  depth's precision: [wide_z_range_cost.md](agent_notes/wide_z_range_cost.md#depth-key-precision), option B.
 
 ### Classic Equipment And Mount Animation Sources
 

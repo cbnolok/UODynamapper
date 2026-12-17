@@ -112,9 +112,6 @@ REQUEST_TIMEOUT_SECONDS = 60
 SCENE_TIMEOUT_SECONDS = 240
 SCENE_WAIT_SECONDS = 60
 SCENE_RETRY_SECONDS = 0.5
-# As control.wait_for_scene: three equal status snapshots 0.1 s apart.
-SCENE_STABLE_SNAPSHOTS = 3
-SCENE_POLL_SECONDS = 0.1
 TELEPORT_SETTLE_SECONDS = 2.0
 CAPTURE_TIMEOUT_SECONDS = 60
 CAPTURE_POLL_SECONDS = 0.03
@@ -548,34 +545,6 @@ def _sub_toml_value(text, key, value):
     return pattern.sub(f'{key} = {value}', text, count=1)
 
 
-def wait_for_terrain(endpoint, timeout, position=None):
-    """control.wait_for_scene without the art conditions, for a launch with statics turned off."""
-    deadline = time.monotonic() + timeout
-    stable = 0
-    previous = None
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError('terrain did not settle')
-        status = control.request(endpoint, {'command': 'status'}, remaining)
-        if position is None:
-            position = status.get('position')
-        terrain = status.get('terrain')
-        if (position is not None and status.get('position') == list(position)
-                and status.get('rendered_position') == list(position) and terrain
-                and not terrain['metadata_pending']
-                and terrain['metadata_revision'] == terrain['submitted_metadata_revision']):
-            fingerprint = (tuple(position), terrain['metadata_revision'])
-            stable = stable + 1 if fingerprint == previous else 1
-            previous = fingerprint
-            if stable >= SCENE_STABLE_SNAPSHOTS:
-                return status
-        else:
-            stable = 0
-            previous = None
-        time.sleep(SCENE_POLL_SECONDS)
-
-
 class Run:
     def __init__(self, launch, configs, factory):
         self.launch = launch
@@ -685,13 +654,11 @@ class Run:
         return self.req({'command': 'status'})
 
     def wait_in_game(self, position=None):
-        # Without statics there is no art to wait for: control.wait_for_scene would never see visible art chunks.
-        statics_off = self.launch.get('world_rendering', {}).get('enable_statics') == 'false'
-        wait = wait_for_terrain if statics_off else control.wait_for_scene
+        statics = self.launch.get('world_rendering', {}).get('enable_statics') != 'false'
         deadline = time.monotonic() + SCENE_TIMEOUT_SECONDS
         while True:
             try:
-                return wait(self.socket, SCENE_WAIT_SECONDS, position)
+                return control.wait_for_scene(self.socket, SCENE_WAIT_SECONDS, position, statics)
             except (OSError, RuntimeError, TimeoutError) as error:
                 if time.monotonic() > deadline:
                     raise TimeoutError(f'scene never ready: {error}')

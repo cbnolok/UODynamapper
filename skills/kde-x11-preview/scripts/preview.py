@@ -2,6 +2,7 @@
 """Bounded exact-PID X11 preview on a named KWin desktop."""
 
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,10 @@ import uuid
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+class KWinError(RuntimeError):
+    """KWin refused a script, or kept one it was told to unload."""
 
 
 def png_complete(path):
@@ -69,6 +74,23 @@ if (target) {{
 }}
 callDBus({json.dumps(service)}, '/Preview', 'org.codex.KdePreview', 'Ready', Boolean(target));
 """
+
+
+@contextlib.contextmanager
+def running_script(bus, path, plugin):
+    """Run a KWin script under its own name `plugin` for the length of the block. It is unloaded whatever happens."""
+    import dbus
+    scripting = dbus.Interface(bus.get_object("org.kde.KWin", "/Scripting"), "org.kde.kwin.Scripting")
+    script_id = int(scripting.loadScript(str(path), plugin, signature="ss"))
+    if script_id < 0:
+        raise KWinError(f"KWin rejected {path}")
+    try:
+        script = bus.get_object("org.kde.KWin", f"/Scripting/Script{script_id}")
+        dbus.Interface(script, "org.kde.kwin.Script").run()
+        yield
+    finally:
+        if not bool(scripting.unloadScript(plugin)):
+            raise KWinError(f"KWin did not unload {plugin!r}")
 
 
 def parse_args(argv=None):
@@ -134,9 +156,8 @@ def main(argv=None):
 
     callback = Callback(bus_name, "/Preview")
     context = GLib.MainContext.default()
-    scripting = dbus.Interface(bus.get_object("org.kde.KWin", "/Scripting"), "org.kde.kwin.Scripting")
     child = None
-    loaded = False
+    placement_rule = contextlib.ExitStack()
     plugin = f"codex-kde-preview-{uuid.uuid4().hex}"
 
     def pump():
@@ -178,15 +199,7 @@ def main(argv=None):
             stopped_child(child, args.placement_timeout)
             script = run_dir / "place-window.js"
             script.write_text(kwin_script(child.pid, args.desktop, service_name))
-            script_id = int(scripting.loadScript(str(script), plugin, signature="ss"))
-            if script_id < 0:
-                raise RuntimeError("KWin rejected the preview script")
-            loaded = True
-            script_api = dbus.Interface(
-                bus.get_object("org.kde.KWin", f"/Scripting/Script{script_id}"),
-                "org.kde.kwin.Script",
-            )
-            script_api.run()
+            placement_rule.enter_context(running_script(bus, script, plugin))
             wait_for(lambda: bool(ready), args.placement_timeout, "KWin desktop preflight")
             if ready != [True]:
                 raise RuntimeError(f"KWin desktop {args.desktop!r} was not found; app remains stopped")
@@ -205,16 +218,12 @@ def main(argv=None):
                     time.sleep(0.05)
     finally:
         cleanup_errors = []
-        try:
-            terminate_owned_child(child)
-        except Exception as error:
-            cleanup_errors.append(f"Owned child cleanup: {error}")
-        if loaded:
+        # The rule goes last: until the child has ended, it can still open its window.
+        for name, clean_up in ("Owned child", lambda: terminate_owned_child(child)), ("KWin rule", placement_rule.close):
             try:
-                if not bool(scripting.unloadScript(plugin)):
-                    cleanup_errors.append(f"KWin did not unload {plugin!r}")
+                clean_up()
             except Exception as error:
-                cleanup_errors.append(f"KWin rule cleanup: {error}")
+                cleanup_errors.append(f"{name} cleanup: {error}")
         callback.remove_from_connection()
         print(json.dumps({
             "cleanup_complete": not cleanup_errors,

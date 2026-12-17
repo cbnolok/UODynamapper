@@ -8,6 +8,7 @@
 //! clocks. Counting frames over a window has neither problem, and pipelined rendering stays on.
 use crate::prelude::*;
 use bevy::prelude::*;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// How often the published rate refreshes. The window always closes on a frame boundary, so it is
@@ -17,6 +18,9 @@ const MILLISECONDS_PER_SECOND: f64 = 1000.0;
 /// The frame lengths a frame counts as a hitch from: two, four and six frames at 60 frames per second.
 pub const LONG_FRAME_THRESHOLDS: [Duration; 3] =
     [Duration::from_millis(33), Duration::from_millis(66), Duration::from_millis(100)];
+/// The last frames whose lengths a client can still read: over eight seconds at 1000 frames per second, two minutes
+/// at 60.
+const FRAME_TIME_HISTORY: usize = 8192;
 
 #[derive(Resource, Default)]
 pub struct MeasuredFrameRate {
@@ -29,6 +33,8 @@ pub struct MeasuredFrameRate {
     long_frames: [u64; LONG_FRAME_THRESHOLDS.len()],
     longest_in_window: Duration,
     longest_frame: Option<Duration>,
+    /// The lengths in microseconds of the last `FRAME_TIME_HISTORY` frames, the newest last.
+    frame_times_us: VecDeque<u32>,
 }
 
 impl MeasuredFrameRate {
@@ -58,10 +64,23 @@ impl MeasuredFrameRate {
         self.longest_frame.map(|frame| frame.as_secs_f64() * MILLISECONDS_PER_SECOND)
     }
 
+    /// The lengths in microseconds of the frames counted after the `after`-th, the oldest first and at most `limit`,
+    /// and the number of the first of them: past `after + 1` when the ones before are no longer kept.
+    pub fn frame_times_us(&self, after: u64, limit: usize) -> (u64, Vec<u32>) {
+        let oldest = self.total_frames + 1 - self.frame_times_us.len() as u64;
+        let first = after.saturating_add(1).max(oldest);
+        let skipped = usize::try_from(first - oldest).unwrap_or(usize::MAX);
+        (first, self.frame_times_us.iter().skip(skipped).take(limit).copied().collect())
+    }
+
     fn record_frame(&mut self, now: Instant) {
         self.total_frames += 1;
         if let Some(last_frame) = self.last_frame.replace(now) {
             let frame = now.saturating_duration_since(last_frame);
+            if self.frame_times_us.len() == FRAME_TIME_HISTORY {
+                self.frame_times_us.pop_front();
+            }
+            self.frame_times_us.push_back(u32::try_from(frame.as_micros()).unwrap_or(u32::MAX));
             self.longest_in_window = self.longest_in_window.max(frame);
             for (count, threshold) in self.long_frames.iter_mut().zip(LONG_FRAME_THRESHOLDS) {
                 *count += u64::from(frame > threshold);
@@ -156,6 +175,28 @@ mod tests {
         assert_eq!(frame_rate.long_frames(), [4, 3, 2]);
         // The 400 ms frame closed the first window, which also held the 120 ms one.
         assert_eq!(frame_rate.longest_frame_ms(), Some(400.0));
+    }
+
+    /// A client that asks for the frames after the last one it has reads each of them once, and sees from the first
+    /// number when some were dropped in between.
+    #[test]
+    fn frame_times_are_read_once_each_and_tell_which_are_gone() {
+        const FRAMES_MS: [u64; 4] = [10, 40, 7, 120];
+        let mut frame_rate = MeasuredFrameRate::default();
+        assert_eq!(frame_rate.frame_times_us(0, 9), (1, vec![]));
+        let start = Instant::now();
+        // The first frame has no length: nothing came before it.
+        frame_rate.record_frame(start);
+        let now = run_frames(&mut frame_rate, start, &FRAMES_MS);
+        assert_eq!(frame_rate.frame_times_us(0, 2), (2, vec![10_000, 40_000]));
+        assert_eq!(frame_rate.frame_times_us(3, 9), (4, vec![7_000, 120_000]));
+        assert_eq!(frame_rate.frame_times_us(5, 9), (6, vec![]));
+        assert!(frame_rate.frame_times_us(u64::MAX, 9).1.is_empty());
+
+        run_frames(&mut frame_rate, now, &[1; FRAME_TIME_HISTORY + 1]);
+        let (first, lengths) = frame_rate.frame_times_us(5, usize::MAX);
+        assert_eq!((first, lengths.len()), (7, FRAME_TIME_HISTORY), "frame 6 is no longer kept");
+        assert!(lengths.iter().all(|length| *length == 1_000));
     }
 
     #[test]

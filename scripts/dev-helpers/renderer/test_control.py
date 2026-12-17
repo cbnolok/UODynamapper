@@ -46,8 +46,60 @@ class SceneReadinessTests(unittest.TestCase):
         with patch.object(control.time, 'monotonic', side_effect=[0, 0, 2]), \
                 patch.object(control.time, 'sleep'), \
                 patch.object(control, 'request', return_value={'position': [0, 0, 0, 0]}):
-            with self.assertRaises(TimeoutError):
+            with self.assertRaisesRegex(TimeoutError, 'rendered_position None.*first terrain or art snapshot'):
                 control.wait_for_scene('/unused', 1)
+
+    def test_waits_name_what_is_unsettled_and_only_the_art_needs_statics_in_view(self):
+        position = [1409, 1596, 30, 1]
+        ready = {'position': position, 'rendered_position': position,
+                 'terrain': {'metadata_pending': False, 'metadata_revision': 8, 'submitted_metadata_revision': 8,
+                             'unbuilt_chunks': 0, 'land_pages': {'pending': 0}},
+                 'art': {'map_id': 1, 'visible_chunks': 16, 'atlas_misses': 0, 'pending_pages': 0},
+                 'control': {'frames_since_switch': 9, 'waiting_pipelines': 0,
+                             'settings': {'land_texture_source': 'ec', 'art_texture_source': 'ec',
+                                          'enable_statics': True},
+                             'applied_sources': {'land': 'ec', 'art': 'ec'}}}
+        self.assertEqual(control.scene_waits(ready, position), [])
+        busy = copy.deepcopy(ready)
+        busy['terrain']['land_pages']['pending'] = 2
+        busy['art'].update(pending_pages=3, visible_chunks=0)
+        busy['control'].update(frames_since_switch=1, waiting_pipelines=4)
+        busy['control']['applied_sources']['art'] = 'cc'
+        land = ['land_pages.pending 2', 'waiting_pipelines 4', 'frames_since_switch 1', 'the art source ec']
+        self.assertEqual(control.scene_waits(busy, position, empty_view=True), land + ['pending_pages 3'])
+        self.assertEqual(control.scene_waits(busy, position)[-1], 'visible statics chunks')
+        self.assertEqual(control.scene_waits(busy, position, statics=False), land)
+        self.assertEqual(control.scene_waits(ready, [1, 2, 3, 0])[0], f'position {position} instead of [1, 2, 3, 0]')
+
+
+class FrameTimeTests(unittest.TestCase):
+    def test_every_frame_is_read_once_over_replies_of_any_size_and_a_dropped_one_is_an_error(self):
+        kept = {number: number * 1000 for number in range(3, 12)}
+
+        def answer(_, command, __):
+            after, first = command['after'], max(command['after'] + 1, min(kept))
+            lengths = [kept[number] for number in range(first, min(first + 4, max(kept) + 1))]
+            return {'first_frame': first, 'frame_us': lengths, 'total_frames': max(kept)} if after < max(kept) else {
+                'first_frame': after + 1, 'frame_us': [], 'total_frames': max(kept)}
+
+        with patch.object(control, 'request', side_effect=answer):
+            frames = control.FrameTimes('/unused')
+            self.assertEqual(frames.read(), [])
+            kept.update({number: number * 1000 for number in range(12, 22)})
+            self.assertEqual(frames.read(), [float(number) for number in range(12, 22)])
+            self.assertEqual(frames.read(), [])
+            frames.last = 1
+            with self.assertRaisesRegex(RuntimeError, '1 frame times were dropped'):
+                frames.read()
+
+    def test_summary_takes_percentiles_of_the_frames_and_counts_the_hitches(self):
+        summary = control.frame_time_summary([10.0] * 98 + [40.0, 120.0])
+        self.assertEqual((summary['frames'], summary['p50_ms'], summary['p99_ms'], summary['longest_ms']),
+                         (100, 10.0, 40.0, 120.0))
+        self.assertAlmostEqual(summary['mean_ms'], 11.4)
+        self.assertEqual([summary[f'over_{limit}_ms'] for limit in control.LONG_FRAMES_MS], [2, 1, 1])
+        self.assertEqual(summary['hitches'], [[0.98, 40.0], [1.02, 120.0]])
+        self.assertEqual(control.frame_time_summary([]), {'frames': 0})
 
 
 if __name__ == '__main__':

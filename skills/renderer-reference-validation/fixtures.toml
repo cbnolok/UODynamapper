@@ -31,6 +31,11 @@
 #               { x, y, z, body, facing = <0 north..7 north-west>, mount = <body, 0 none>, clip_secs = <seconds> }
 #               (mount and clip_secs optional, 0 by default): held that far into the standing clip, spawned
 #               afresh for every capture; the art source picks their frames ("cc" Classic, "ec" Enhanced)
+#   pose        optional; { position = [x, height, y], turn = [yaw, pitch, roll] } takes the view with the free camera
+#               standing there, look_at = [x, height, y] in place of turn aims it at a point. A world unit is a tile,
+#               or 11 steps of the map's z; a turn is in degrees from the isometric view, about the camera's own
+#               axes. x, y and z still place the player, who must stand near. Needs a binary with the control
+#               command free_camera_pose. scripts/pose_fixtures.py writes files of random poses
 
 [defaults]
 times = ["afternoon"]

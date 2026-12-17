@@ -6,10 +6,11 @@ a development transport; Windows builds omit it. Commands are JSON datagrams,
 limited to 4096 bytes and eight requests per frame, handled nonblockingly on the
 main ECS thread in `MovementActions`.
 
-Commands include `teleport`, `status`, `capture` and app-only keyboard/pointer
-input (`key`, `text`, `pointer`, `click`, `scroll`, `reset_input`), and the typed
-runtime switches `preset`, `sources` and `set`, the `reload_land` check and the
-test mobiles `spawn_mobile` and `clear_mobiles` (see below). There is no shell/code
+Commands include `teleport`, `status`, `frame_times`, `capture` and app-only
+keyboard/pointer input (`key`, `text`, `pointer`, `click`, `scroll`, `reset_input`),
+and the typed runtime switches `preset`, `sources` and `set`, the `reload_land`
+check, the test mobiles `spawn_mobile` and `clear_mobiles` and the free camera's
+`free_camera_pose` (see below). There is no shell/code
 execution or generic settings setter. The owner-only socket refuses occupied
 paths; normal resource cleanup only removes the bound inode. Forced termination
 may leave a socket, so isolate each run in its own temporary directory.
@@ -24,8 +25,19 @@ missing is rejected.
 `status` exposes current and previously rendered player positions, elapsed time,
 frames counted over the last 500 ms window as `fps` and `frame_ms`, and the running
 `total_frames`. Dividing the change in `total_frames` by wall-clock time checks
-the rate from outside the app. Rendered
-position equality does not establish completion of texture streaming. The
+the rate from outside the app.
+
+`{"command":"frame_times","after":N}` returns the length in microseconds of each
+frame after the N-th by the app's own clock (`frame_us`, at most 2048 a reply), the
+number of the first of them (`first_frame`) and `total_frames`. The app keeps the
+last 8192 frames, so a client that asks again from the last frame it got every few
+seconds reads each frame once; a `first_frame` past N + 1 tells that some were
+dropped. It shows every hitch of a walk or a switch, where `status` has only the
+longest frame of its last window and the counts over 33, 66 and 100 ms, and it
+hashes no digest. In Python: `control.FrameTimes`, `control.sample_frame_times` and
+`control.frame_time_summary`.
+
+Rendered position equality does not establish completion of texture streaming. The
 `art` snapshot reports the collector's map/chunk/instance counts, atlas misses
 and pending sprite/ground pages. Its `digest` hashes every collected static
 instance in output order without its art page placement, so two runs that
@@ -44,8 +56,9 @@ changed (a cave found or dropped over the map, the player's cave changing; the
 player entering or leaving a cave counts every cached chunk with statics). A terrain-only wait captured an empty bridge
 while its sprite pages were still loading. `control.py wait-ready` now requires
 position agreement, submitted metadata and settled art over three stable
-snapshots. It has a bounded timeout; it does not fence GPU completion or shader
-compilation. Keep actual-frame inspection in the validation workflow.
+snapshots. It has a bounded timeout, whose error names what the scene still waited
+for (`control.py readiness` prints the same from one snapshot); it does not fence GPU
+completion or shader compilation. Keep actual-frame inspection in the validation workflow.
 
 `status.render` reports the actual active preset, global lighting and effects
 uniform values (`light_cover_rule` the cover rule the style's `light_cover` gives,
@@ -263,3 +276,20 @@ in-between sequence is still to come, or that want 2x frames not shown yet).
 fingerprint. The status can be a frame old: after a spawn, wait for
 `total_frames` to move on and for `mobiles` to count the spawned ones, then
 discard the first capture, as the regression harness does (`place_mobiles`).
+
+## Free camera poses
+
+`{"command":"free_camera_pose","position":[1409.5,6,1596.5],"turn":[30,-10,0]}` puts the free camera exactly where a
+check needs it, in either projection. The free camera is a preference (`[window] free_camera`); without it the command
+is refused. `position` is in world units: the map's x, the height (4/44 a z unit) and the map's y. The camera looks
+along the isometric view turned by `turn`, the yaw, pitch and roll in degrees about its own axes, in that order, as its
+keys turn it; or at the point `look_at` instead; or, with neither, along the isometric view itself.
+
+A pose counts as a runtime switch, so `wait-ready` waits for the frames after it. The land and the statics stream in
+around the camera, but `position` and `rendered_position` in `status` stay the player's: teleport near the pose first.
+A view that looks at the sea or past the map holds no statics, which readiness takes for a scene nobody has collected
+yet: wait with `control.wait_for_scene(..., empty_view=True)`.
+
+Turned and low views show what the fixed view cannot: depths that tie, cards the near plane cuts, lights clipped by the
+wrong static. The regression harness captures them as fixtures with a `pose`
+([renderer-reference-validation](../../skills/renderer-reference-validation/SKILL.md)).
