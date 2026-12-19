@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the marks and of reading them back. Nothing is launched: python3 -I -B FILE"""
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -66,6 +68,18 @@ class Marks(unittest.TestCase):
         self.assertEqual(sm.expected_cell(640 + 11, 400, size, start, 4.0), (1496, 1627))
         # A corner lies over 16 cells away, where the code alone would give a wrong cell.
         self.assertEqual(sm.expected_cell(1280, 800, size, start, 1.0)[0] - start[0], 24)
+
+    def test_at_takes_several_pixels_and_pictures(self):
+        image = np.zeros((4, 4, 3))
+        image[1, 2] = (255, 0, 255)
+        path = self.picture('a.png', image)
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            self.assertEqual(self.run_command('at', '2,1', '0,0', path, path, '--radius', 1), 0)
+        self.assertEqual(shown.getvalue().count('magenta'), 2 * 1)
+        self.assertEqual(shown.getvalue().count('  0,0: '), 2 * 1)
+        with self.assertRaises(sm.MarkError):
+            self.run_command('at', path)
 
     def test_colours_and_influence(self):
         base = np.full((10, 10, 3), 100)

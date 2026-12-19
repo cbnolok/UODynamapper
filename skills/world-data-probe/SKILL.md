@@ -27,7 +27,7 @@ facet() { cargo run -q -p uocf-cli -- facet "$@"; }
 
 - The client folders are in `/mnt/dati/_proj_local/_uo_clients/`. **Never write there, never run an `.exe` from there.**
 - Use `_Ultima Online Classic` (2024) unless the task names another client. The others: `Ultima Online Gold` (before
-  7.0, with difs), `_Ultima Online Enhanced` (EC) and `UO - Old KR` (both hold `facetN.uop` packages).
+  7.0, with difs), `_Ultima Online Enhanced` (EC) and `UO - Old KR`: both hold `facetN.uop` packages, read with `--uop` and not `--client-dir` ([below](#another-client)).
 - `--facet` is the map number: 0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas, 4 Tokuno, 5 Ter Mur. It is required.
 - All options: `facet list-area --help`.
 
@@ -211,7 +211,8 @@ times = ["night"]
 
 1. Read the "Reading ..." line: right facet, edition, size and client?
 2. List the place again by itself (first recipe) and compare z, height and flags with what you claim.
-3. "0 statics found" is an answer only if the filter is right: try it where you know one is (the window at 1495,1625 on
-   facet 1), or drop the filters one by one.
+3. "0 statics found" for one cell may be right: add `--land` to see that the cell was read. For a search it is an answer
+   only if the filter is right: try it where you know one is (the window at 1495,1625 on facet 1), or drop the filters one
+   by one.
 4. Ask a second source: the `--uop` recipe. The EC's standard maps hold the statics of the 2024 Classic client's.
 5. Report the command with the coordinates, so that the next reader can run it again.

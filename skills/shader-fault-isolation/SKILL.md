@@ -33,6 +33,9 @@ OUT=/home/claudio/rust-target/uodynamapper-scratch/YOUR-FOLDER       # shell var
    python3 -I -B $SC $OUT/plan.toml plain --binary DYNAMAPPER --out $OUT
    ```
 
+   The examples suit a build made from this checkout. **If yours was made from another one, add `--tree CHECKOUT` to this
+   run and to every `shader_marks.py tree` below**, or the marks go into the wrong shaders.
+
 2. Open `OUT/plain/fault.png` and write down the **pixel** of the fault, x and y from the top left of the picture itself
    (not of a scaled preview), and of a good pixel beside it. If a good build exists, let the harness find the pixels:
    [`visual_harness.py where A B`](../renderer-reference-validation/SKILL.md#regression-harness).
@@ -51,14 +54,16 @@ OUT=/home/claudio/rust-target/uodynamapper-scratch/YOUR-FOLDER       # shell var
 ```sh
 python3 -I -B $SM tree $OUT/trees/surfaces --marks surfaces
 python3 -I -B $SC $OUT/plan.toml surfaces --binary DYNAMAPPER --tree $OUT/trees/surfaces --out $OUT
-python3 -I -B $SM at 529,206 $OUT/plain/fault.png $OUT/surfaces/fault.png
+python3 -I -B $SM at 529,206 1166,466 $OUT/plain/fault.png $OUT/surfaces/fault.png
 ```
 
 ```text
 .../plain/fault.png
-  y 206: 109, 77, 38
+  529,206: 109, 77, 38
+  1166,466: 176,174,174
 .../surfaces/fault.png
-  y 206: 255,  0,255 magenta
+  529,206: 255,  0,255 magenta
+  1166,466: 255,  0,255 magenta
 ```
 
 | Colour | Drawn by | Shader, below `dynamapper/assets/shaders/world/` |
@@ -71,7 +76,8 @@ python3 -I -B $SM at 529,206 $OUT/plain/fault.png $OUT/surfaces/fault.png
 | a darker green, magenta ... | that surface **with a shadow over it** | `art/client_shadow.wesl`, `art/projected_shadow.wesl` |
 | the window's dark grey | nothing was drawn there | a hole: a discard, a missing tile, or the shader did not compile |
 
-`colours PNG [--box X,Y,W,H]` prints the share and place of each colour; `--radius 2` on `at` prints the pixels around it.
+`colours PNG [--box X,Y,W,H]` prints the share and place of each colour (not for the pictures of step 3, whose colours are
+codes); `--radius 2` on `at` prints the pixels around it.
 Take marked pictures **by day**: the night and the fog are later passes and darken the marks.
 
 ## 3. Which cell is it?
@@ -169,7 +175,10 @@ You have a cause only when **one change** makes the fault go away and nothing el
 1. Write the smallest edit that undoes the suspect: one branch forced, one constant, one term left out. Make a tree of it
    like a marks file, or switch a setting off:
    `tree $OUT/trees/nogrunge --set settings/shaders/land.toml:painterly.afternoon.effects.enable_grunge=0`.
-2. Run the plan with it. The wrong pixels must be right, and `visual_harness.py where` or `at` must show the others unchanged.
+2. Run the plan with it. The wrong pixels must be right and the good ones unchanged: compare with `at`. If the fault covers a
+   whole surface, most of the picture changes. Then judge it against a picture from a build without the fault, or against the
+   original client's ([renderer-reference-validation](../renderer-reference-validation/SKILL.md)); without one, say
+   that you could not.
 3. If the fault stays, the suspect is cleared: say so in your notes, and go back to step 5 with the next one. Don't stack
    a second change on the first.
 
@@ -181,8 +190,6 @@ other views.
 
 - **Fixing what looks odd in the source.** If no mark pointed at it, it is not the cause.
 - **Reading a pixel off a scaled picture.** Coordinates are those of the PNG, 1280 x 800 unless the plan says otherwise.
-- **Marks made from another checkout than the build.** A tree takes its shaders from this checkout; give `--tree CHECKOUT`
-  to `tree` if the build was made from another one.
 - **Timing a marked build.** Marks let the compiler drop work. For costs use [renderer-profiling](../renderer-profiling/SKILL.md).
 - **Leaving marks behind.** Nothing of this belongs in a commit: `git diff dynamapper/assets` must show the fix alone.
 

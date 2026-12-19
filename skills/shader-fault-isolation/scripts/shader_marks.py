@@ -5,7 +5,8 @@
       [--tree CHECKOUT] [--set FILE:SECTION.KEY=VALUE ...]
   check [--tree CHECKOUT]                    do the marks of this skill still fit the shaders?
   colours PNG ... [--box X,Y,W,H]            the share of each mark colour, and where it is
-  at X,Y PNG [PNG ...] [--radius N]          one pixel (or the square around it) in several pictures
+  at X,Y [X,Y ...] PNG [PNG ...] [--radius N]
+                                             pixels (or the squares around them) in several pictures
   cells PNG --start X,Y [--zoom Z] --at X,Y [...]
                                              the map cell that drew a pixel, from a picture of the marks "cells"
   influence BASE WITHOUT MARKED --colour NAME [--out PNG] [--levels N]
@@ -184,19 +185,24 @@ def pixel(image, path, x, y):
 
 
 def at(args):
-    x, y = args.point
-    for path in args.png:
+    points, paths = [], []
+    for word in args.where:
+        try:
+            points.append(point(word))
+        except argparse.ArgumentTypeError:
+            paths.append(Path(word))
+    if not points or not paths:
+        raise MarkError('at needs a pixel X,Y or more, and a picture or more')
+    for path in paths:
         image = vh.png_rgb(path)
         print(path)
-        pixel(image, path, x, y)
-        for row in range(y - args.radius, y + args.radius + 1):
-            cells = []
-            for column in range(x - args.radius, x + args.radius + 1):
-                if 0 <= row < image.shape[0] and 0 <= column < image.shape[1]:
-                    rgb = pixel(image, path, column, row)
-                    cells.append(f'{rgb[0]:3},{rgb[1]:3},{rgb[2]:3} {colour_name(rgb):7}')
-            if cells:
-                print(f'  y {row}: ' + ' | '.join(cells))
+        for x, y in points:
+            pixel(image, path, x, y)
+            for row in range(max(y - args.radius, 0), min(y + args.radius + 1, image.shape[0])):
+                columns = range(max(x - args.radius, 0), min(x + args.radius + 1, image.shape[1]))
+                values = [pixel(image, path, column, row) for column in columns]
+                print(f'  {columns[0]},{row}: ' + ' | '.join(
+                    f'{red:3},{green:3},{blue:3} {colour_name((red, green, blue)):7}' for red, green, blue in values))
     return 0
 
 
@@ -277,8 +283,7 @@ def parser():
     p.add_argument('--box', type=box, metavar='X,Y,W,H')
     p.set_defaults(run=colours)
     p = commands.add_parser('at', help='one pixel in several pictures')
-    p.add_argument('point', type=point, metavar='X,Y')
-    p.add_argument('png', type=Path, nargs='+')
+    p.add_argument('where', nargs='+', metavar='X,Y|PNG', help='pixels and pictures, as many as you like of each')
     p.add_argument('--radius', type=int, default=0)
     p.set_defaults(run=at)
     p = commands.add_parser('cells', help='the map cell that drew a pixel')
