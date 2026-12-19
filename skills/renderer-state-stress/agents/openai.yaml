@@ -1,0 +1,4 @@
+interface:
+  display_name: "Renderer State Stress"
+  short_description: "Find what map switches, races and idling leave behind"
+  default_prompt: "Use $renderer-state-stress to check this build for leaks, hitches and leftovers after map switches."
