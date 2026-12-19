@@ -27,7 +27,7 @@ use udd_assets::{
 };
 use uocf::classic::land_texture::LandTextureSize;
 use uocf::enhanced::terrain_definition::TerrainLayerClass;
-use uocf::classic::map::MapBlockRelPos;
+use uocf::classic::map::{MapBlock, MapBlockRelPos};
 
 pub struct LandTextureCachePlugin {
     pub registered_by: &'static str,
@@ -1093,40 +1093,70 @@ pub(crate) fn chunk_read_blocks(gx: u32, gy: u32, scale: u32)
 }
 
 /// The lookup rows the cells of the map blocks the land chunks `chunks` read draw (`LandRowMap`), as a bitset by row.
-/// Reading a block touches it: a block in view is never idle.
+/// Each block's rows are kept with it (`MapPlane::block_land_rows`), found where it was decoded (`chunk_loader`), and
+/// read from its cells here under `land_rows`, the row map of the plane's map, only when it came without them or they
+/// were found under a generation of the row maps (`LandTextureCache::land_rows_generation`) other than `generation`.
+/// A block several chunks read (the rings of neighbours, the two scales of a zoom's change) is read once.
+/// Reading a block touches it at `now`: a block in view is never idle.
 fn view_lookup_rows<'a>(
     plane: &mut crate::world::maps::MapPlane,
     land_rows: &routing::LandRowMap,
+    generation: u64,
     chunks: impl Iterator<Item = &'a crate::render::terrain::LCMesh>,
+    now: Instant,
 ) -> Vec<u64> {
     let mut rows = vec![0u64; routing::LAND_ROUTE_ROW_COUNT.div_ceil(u64::BITS as usize)];
+    let (width, height) = (plane.size_blocks.width, plane.size_blocks.height);
+    // A bit per block of the plane, column by column: set once the block is read.
+    let mut read = vec![0u64; (width as usize * height as usize).div_ceil(u64::BITS as usize)];
     for mesh in chunks {
         let (blocks_x, blocks_y) = chunk_read_blocks(mesh.gx, mesh.gy, mesh.scale);
         for bx in blocks_x {
             for bz in blocks_y.clone() {
-                if bx >= 0
-                    && bx < plane.size_blocks.width as i32
-                    && bz >= 0
-                    && bz < plane.size_blocks.height as i32
-                {
-                    let pos = MapBlockRelPos {
-                        x: bx as u32,
-                        y: bz as u32,
-                    };
-                    if let Some(block) = plane.block(pos) {
-                        for (index, cell) in block.cells.iter().enumerate() {
-                            let (x, y) = crate::render::terrain::draw_mesh::cell_tile(pos.x, pos.y, index);
-                            let row = land_rows.row(cell.id, x, y) as usize;
-                            if let Some(word) = rows.get_mut(row / u64::BITS as usize) {
-                                *word |= 1u64 << (row % u64::BITS as usize);
-                            }
-                        }
+                if bx < 0 || bx >= width as i32 || bz < 0 || bz >= height as i32 {
+                    continue;
+                }
+                let pos = MapBlockRelPos {
+                    x: bx as u32,
+                    y: bz as u32,
+                };
+                let index = (pos.x * height + pos.y) as usize;
+                let (read_word, read_bit) = (index / u64::BITS as usize, 1u64 << (index % u64::BITS as usize));
+                if read[read_word] & read_bit != 0 {
+                    continue;
+                }
+                read[read_word] |= read_bit;
+                let Some(block_rows) = plane.block_land_rows(pos, generation, now,
+                    |block| block_lookup_rows(block, pos, land_rows)) else {
+                    continue;
+                };
+                for &row in block_rows {
+                    let row = usize::from(row);
+                    if let Some(word) = rows.get_mut(row / u64::BITS as usize) {
+                        *word |= 1u64 << (row % u64::BITS as usize);
                     }
                 }
             }
         }
     }
     rows
+}
+
+/// The distinct lookup rows the cells of the map block `block` at `pos` draw (`LandRowMap`): on the loader's lane as
+/// the block is decoded (`chunk_loader`), and in the idle check for a block without them (`view_lookup_rows`).
+pub(crate) fn block_lookup_rows(block: &MapBlock, pos: MapBlockRelPos, land_rows: &routing::LandRowMap) -> Box<[u16]> {
+    // A block's cells draw a few rows: each is looked for among those found before it.
+    let mut found = [0u16; MapBlock::CELLS_PER_BLOCK as usize];
+    let mut count = 0;
+    for (index, cell) in block.cells.iter().enumerate() {
+        let (x, y) = crate::render::terrain::draw_mesh::cell_tile(pos.x, pos.y, index);
+        let row = land_rows.row(cell.id, x, y);
+        if !found[..count].contains(&row) {
+            found[count] = row;
+            count += 1;
+        }
+    }
+    Box::from(&found[..count])
 }
 
 /// The rows set in a bitset by row.
@@ -1158,7 +1188,9 @@ fn sys_pin_active_textures(
         .and_then(|opt| opt.as_mut())
         .expect("Uncached Map in sys_pin_active_textures");
 
-    let rows = view_lookup_rows(plane, &cache_r.land_rows(scene_state_r.map_id), chunk_q.iter());
+    let now = time.last_update().unwrap_or_else(Instant::now);
+    let rows = view_lookup_rows(plane, &cache_r.land_rows(scene_state_r.map_id), cache_r.land_rows_generation(),
+        chunk_q.iter(), now);
     // Textures are pinned by land id.
     for row in bitset_rows(&rows) {
         let land_id = routing::land_id_of_row(row) as usize;
@@ -1167,7 +1199,6 @@ fn sys_pin_active_textures(
         }
     }
     let page_rows: Vec<u32> = bitset_rows(&rows).filter_map(|row| cache_r.land_page_row(row)).collect();
-    let now = time.last_update().unwrap_or_else(Instant::now);
     if let Some(atlas) = cache_r.land_pages.as_mut() {
         atlas.touch_rows(page_rows, now);
     }
@@ -1368,9 +1399,10 @@ fn sys_advance_land_page_switch(
     let Some(plane) = map_planes_r.0.get_mut(scene_state_r.map_id as usize).and_then(Option::as_mut) else {
         return;
     };
-    let rows = view_lookup_rows(plane, &cache_r.land_rows(scene_state_r.map_id), chunks.iter().map(|(_, chunk)| chunk));
-    let page_rows: Vec<u32> = bitset_rows(&rows).filter_map(|row| cache_r.land_page_row(row)).collect();
     let now = time.last_update().unwrap_or_else(Instant::now);
+    let rows = view_lookup_rows(plane, &cache_r.land_rows(scene_state_r.map_id), cache_r.land_rows_generation(),
+        chunks.iter().map(|(_, chunk)| chunk), now);
+    let page_rows: Vec<u32> = bitset_rows(&rows).filter_map(|row| cache_r.land_page_row(row)).collect();
     let incoming = cache_r.incoming_land_pages.as_mut().expect("a switch in progress");
     if !incoming.request_rows(page_rows, now) {
         return;
@@ -1909,6 +1941,109 @@ mod tests {
             assert!(tiles(GX).all(|tile| blocks_x.contains(&block(tile))), "scale {scale}");
             assert!(tiles(GY).all(|tile| blocks_y.contains(&block(tile))), "scale {scale}");
         }
+    }
+
+    /// The view's lookup rows are those of every cell of the blocks its chunks read, kept with each block: those it was
+    /// loaded with, found again under another generation of the row map, and found from its cells for a block loaded
+    /// without them into the place of an evicted one, never the evicted one's. Each block read is touched, so only the
+    /// blocks no chunk reads idle out.
+    #[test]
+    fn the_view_rows_are_its_cells_rows_kept_with_their_blocks() {
+        use crate::content::land_routes::{RouteArea, RouteAreas, TileRect};
+        use crate::render::terrain::{draw_mesh::cell_tile, LCMesh, MAP_STORAGE_BLOCK_TILE_DIM};
+        use crate::world::maps::{BlockLandRows, MapPlane};
+        use uocf::classic::map::{MapCell, MapSizeBlocks};
+        const MAP: u32 = 0;
+        // Three chunks wide and two high: the two chunks below read part of it, their rings overlapping.
+        const SIZE: MapSizeBlocks =
+            MapSizeBlocks { width: 3 * CHUNK_STORAGE_BLOCKS_DIM, height: 2 * CHUNK_STORAGE_BLOCKS_DIM };
+        // Waited past the blocks' insertion, so those no chunk read are idle and those read are not.
+        const IDLE: Duration = Duration::from_millis(50);
+        // The land id of every block's first cell, with an area row inside the area's tiles.
+        const AREA_ID: u16 = 7;
+        const AREA_EDGE: u16 = (2 * MAP_STORAGE_BLOCK_TILE_DIM - 1) as u16;
+        // The other cells draw ids of their block's own, from the first loaded's and then from the reloaded's.
+        const BLOCK_IDS: usize = 4;
+        const FIRST_ID: u16 = 100;
+        const RELOADED_FIRST_ID: u16 = 1000;
+
+        let map_block = |x: u32, y: u32, first_id: u16| MapBlock {
+            internal_coords: MapBlockRelPos { x, y },
+            cells: std::array::from_fn(|index| MapCell {
+                id: if index == 0 {
+                    AREA_ID
+                } else {
+                    first_id + ((x * SIZE.height + y) as usize * BLOCK_IDS + index % BLOCK_IDS) as u16
+                },
+                z: 0,
+            }),
+        };
+        let chunks =
+            [0, 1].map(|gx| LCMesh { parent_map_id: MAP, gx, gy: 0, scale: 1, last_blocks_loaded_version: None });
+        let positions: Vec<(u32, u32)> = (0..SIZE.width).flat_map(|x| (0..SIZE.height).map(move |y| (x, y))).collect();
+        let is_read = |x: u32, y: u32| chunks.iter().any(|chunk| {
+            let (blocks_x, blocks_y) = chunk_read_blocks(chunk.gx, chunk.gy, chunk.scale);
+            blocks_x.contains(&(x as i32)) && blocks_y.contains(&(y as i32))
+        });
+        let read_count = positions.iter().filter(|&&(x, y)| is_read(x, y)).count();
+        // The rows of every cell of the blocks read, as the check found them before 2026-12-17.
+        let every_cell = |plane: &MapPlane, land_rows: &routing::LandRowMap| -> Vec<u32> {
+            let rows: std::collections::BTreeSet<u32> = positions.iter().filter(|&&(x, y)| is_read(x, y))
+                .flat_map(|&(x, y)| {
+                    let block = plane.block_no_update(MapBlockRelPos { x, y }).expect("a block loaded");
+                    block.cells.iter().enumerate().map(move |(index, cell)| {
+                        let (tile_x, tile_y) = cell_tile(x, y, index);
+                        u32::from(land_rows.row(cell.id, tile_x, tile_y))
+                    })
+                }).collect();
+            rows.into_iter().collect()
+        };
+        let view_rows = |plane: &mut MapPlane, land_rows: &routing::LandRowMap, generation: u64| -> Vec<u32> {
+            bitset_rows(&view_lookup_rows(plane, land_rows, generation, chunks.iter(), Instant::now())).collect()
+        };
+
+        let everywhere = routing::LandRowMap::default();
+        let mut area_ids = vec![false; routing::LAND_ROUTE_TILE_COUNT];
+        area_ids[usize::from(AREA_ID)] = true;
+        let area = TileRect { x1: 0, y1: 0, x2: AREA_EDGE, y2: AREA_EDGE };
+        let areas = RouteAreas { apply_in: vec![RouteArea { map: None, rect: area, line: 0 }], skip_in: Vec::new() };
+        let in_area = routing::LandRowMap::new(Some(std::sync::Arc::from(area_ids)), areas.on_map(MAP));
+        let area_row = u32::from(AREA_ID) + routing::LAND_ROUTE_TILE_COUNT as u32;
+
+        let mut plane = MapPlane::with_one_chunk(MAP, SIZE, FIRST_ID);
+        // Loaded as the loader hands them over (`chunk_loader`), with their cells' rows under generation 0.
+        plane.insert_preloaded_blocks(positions.iter().map(|&(x, y)| {
+            let block = map_block(x, y, FIRST_ID);
+            let rows = block_lookup_rows(&block, block.internal_coords, &everywhere);
+            (block, Some(BlockLandRows::new(0, rows)))
+        }).collect());
+        std::thread::sleep(IDLE);
+        let rows = view_rows(&mut plane, &everywhere, 0);
+        assert_eq!(rows, every_cell(&plane, &everywhere));
+        assert!(rows.contains(&u32::from(AREA_ID)) && !rows.contains(&area_row));
+        // The rows kept stand while the generation does, whatever row map comes with it, and are found again under
+        // the next.
+        assert_eq!(view_rows(&mut plane, &in_area, 0), rows);
+        let area_rows = view_rows(&mut plane, &in_area, 1);
+        assert_eq!(area_rows, every_cell(&plane, &in_area));
+        assert!(area_rows.contains(&u32::from(AREA_ID)) && area_rows.contains(&area_row));
+
+        // Only the blocks no chunk read idle out.
+        assert_eq!(plane.evict_idle_blocks(IDLE), positions.len() - read_count);
+        assert!(positions.iter().all(|&(x, y)| plane.is_block_cached(&MapBlockRelPos { x, y }) == is_read(x, y)));
+
+        // The blocks read idle out in their turn while those not read are loaded again into the places they left, so
+        // the plane keeps its arena. The places the blocks read leave, which hold their rows of generation 1, take
+        // them loaded again with other cells and without rows: the rows are those of the new cells.
+        std::thread::sleep(IDLE);
+        let unread = positions.iter().filter(|&&(x, y)| !is_read(x, y));
+        plane.insert_preloaded_blocks(unread.map(|&(x, y)| (map_block(x, y, FIRST_ID), None)).collect());
+        assert_eq!(plane.evict_idle_blocks(IDLE), read_count);
+        let read = positions.iter().filter(|&&(x, y)| is_read(x, y));
+        plane.insert_preloaded_blocks(read.map(|&(x, y)| (map_block(x, y, RELOADED_FIRST_ID), None)).collect());
+        let reloaded_rows = view_rows(&mut plane, &in_area, 1);
+        assert_eq!(reloaded_rows, every_cell(&plane, &in_area));
+        assert_ne!(reloaded_rows, area_rows);
     }
 
     /// A Classic texmap's edge colours are the rounded means of its own strips along each side, low u, high u, low v,

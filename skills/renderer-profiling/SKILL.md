@@ -244,8 +244,9 @@ A mean hides single long frames. So each sample also times every frame, and `rep
   A turn there and back takes about 9 s, so take few scenes.
 - **At a steady pace:** the log lists a sample's long frames, at least twice the median one, with the second each came
   at (`frame_times.hitches` in the JSON). An even gap between them means a timer; take `--sample 15` or more to see it.
-  At zoom 50 every version has a frame of 60-70 ms every 5 s ([TODO.md](../../docs/TODO.md)). There it is also what
-  `to night` and `to day` mostly show: read in the log the turns without it.
+  At zoom 50 every version has a frame every 5 s, the land textures' check: 60-70 ms until 2026-12-20, 26-33 ms since
+  ([TODO.md](../../docs/TODO.md)). There it is also what `to night` and `to day` mostly show: read in the log the
+  turns without it.
 - **What a long frame spent its time on:** record the profiling build with `--perf` ([step 3](#which-cpu-thread-system-or-function-costs-what)).
   `perf_bursts.py` then names the app's functions that held the main thread longest at a stretch, how long and when:
 

@@ -481,6 +481,8 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
    - The frame in which night falls there took 13-17 ms instead of 47-50, and the one in which day breaks 11-13.5
      instead of 11-18, timed in builds that also had the statics' early depth test. In the builds without it the
      60-70 ms frame of the land textures' check every 5 s ([TODO.md](../TODO.md)) came after every turn and hid them.
+     With that check made shorter and without the early depth test (2026-12-20, on battery, two rounds), the frame
+     after a turn to night takes 29-32 ms instead of 45-49, and by day 2.3-2.7 ms less CPU a frame.
    - The first light scan reads the 30 textures at once, in 24 ms, where each used to be read as its first light came
      into view.
 7. **Classic's transparent pass at zoom 50** (10.8 ms, almost all vertex work).

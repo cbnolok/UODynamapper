@@ -82,6 +82,23 @@ pub struct MapPlane {
 pub struct CachedBlock {
     pub block: MapBlock,
     pub last_accessed: Instant,
+    /// The land lookup rows the block's cells draw ([`MapPlane::block_land_rows`]), found where it was decoded
+    /// (`render::terrain::chunk_loader`); `None` until asked for when it came without them.
+    land_rows: Option<BlockLandRows>,
+}
+
+/// The distinct land lookup rows a block's cells draw (`render::assets::land::routing::LandRowMap`), found under the
+/// row map of `generation` (`LandTextureCache::land_rows_generation`). Kept with the block: a loaded block's cells
+/// never change, and a block evicted and loaded again comes with those of its new cells or none.
+pub struct BlockLandRows {
+    generation: u64,
+    rows: Box<[u16]>,
+}
+
+impl BlockLandRows {
+    pub fn new(generation: u64, rows: Box<[u16]>) -> Self {
+        Self { generation, rows }
+    }
 }
 
 impl MapPlane {
@@ -146,32 +163,44 @@ impl MapPlane {
         self.package.clone()
     }
 
-    pub fn block(&mut self, pos: MapBlockRelPos) -> Option<&MapBlock> {
+    /// The place in `cached_blocks_arena` of the block at `pos`, if it is loaded.
+    fn arena_index(&self, pos: MapBlockRelPos) -> Option<usize> {
         if pos.x >= self.size_blocks.width || pos.y >= self.size_blocks.height {
             return None;
         }
         let idx = (pos.x * self.size_blocks.height) + pos.y;
         let arena_idx = self.cached_block_indices.get(idx as usize).copied().unwrap_or(u32::MAX);
-        if arena_idx != u32::MAX {
-            let cached = &mut self.cached_blocks_arena[arena_idx as usize];
-            cached.last_accessed = Instant::now();
-            Some(&cached.block)
-        } else {
-            None
-        }
+        (arena_idx != u32::MAX).then_some(arena_idx as usize)
+    }
+
+    pub fn block(&mut self, pos: MapBlockRelPos) -> Option<&MapBlock> {
+        let arena_idx = self.arena_index(pos)?;
+        let cached = &mut self.cached_blocks_arena[arena_idx];
+        cached.last_accessed = Instant::now();
+        Some(&cached.block)
     }
 
     pub fn block_no_update(&self, pos: MapBlockRelPos) -> Option<&MapBlock> {
-        if pos.x >= self.size_blocks.width || pos.y >= self.size_blocks.height {
-            return None;
+        self.arena_index(pos).map(|arena_idx| &self.cached_blocks_arena[arena_idx].block)
+    }
+
+    /// The distinct land lookup rows the cells of the block at `pos` draw under the row map of `generation`, if the
+    /// block is loaded: those kept with it or, kept under another generation or not yet found, those `find` reads
+    /// from its cells, kept in their place. Touches the block at `now`, as [`Self::block`] does.
+    pub fn block_land_rows(
+        &mut self,
+        pos: MapBlockRelPos,
+        generation: u64,
+        now: Instant,
+        find: impl FnOnce(&MapBlock) -> Box<[u16]>,
+    ) -> Option<&[u16]> {
+        let arena_idx = self.arena_index(pos)?;
+        let cached = &mut self.cached_blocks_arena[arena_idx];
+        cached.last_accessed = now;
+        if cached.land_rows.as_ref().is_none_or(|kept| kept.generation != generation) {
+            cached.land_rows = Some(BlockLandRows { generation, rows: find(&cached.block) });
         }
-        let idx = (pos.x * self.size_blocks.height) + pos.y;
-        let arena_idx = self.cached_block_indices.get(idx as usize).copied().unwrap_or(u32::MAX);
-        if arena_idx != u32::MAX {
-            Some(&self.cached_blocks_arena[arena_idx as usize].block)
-        } else {
-            None
-        }
+        cached.land_rows.as_ref().map(|kept| &*kept.rows)
     }
 
     pub fn evict_idle_blocks(&mut self, timeout: Duration) -> usize {
@@ -229,7 +258,8 @@ impl MapPlane {
         (self.cached_blocks_bitmask[word_idx] & (1u64 << bit_idx)) != 0
     }
 
-    pub fn insert_preloaded_blocks(&mut self, blocks: Vec<MapBlock>) {
+    /// Inserts the blocks not loaded yet, each with the land lookup rows its cells draw if they were found.
+    pub fn insert_preloaded_blocks(&mut self, blocks: Vec<(MapBlock, Option<BlockLandRows>)>) {
         let now = Instant::now();
         let height = self.size_blocks.height;
         if self.cached_block_indices.is_empty() && !blocks.is_empty() {
@@ -237,7 +267,7 @@ impl MapPlane {
             self.cached_block_indices = vec![u32::MAX; block_count];
             self.cached_blocks_bitmask = vec![0; block_count.div_ceil(64)];
         }
-        for block in blocks {
+        for (block, land_rows) in blocks {
             let pos = &block.internal_coords;
             let idx = (pos.x * height) + pos.y;
             let arena_idx = self.cached_block_indices[idx as usize];
@@ -246,6 +276,7 @@ impl MapPlane {
                     self.cached_blocks_arena[free_idx as usize] = CachedBlock {
                         block,
                         last_accessed: now,
+                        land_rows,
                     };
                     free_idx
                 } else {
@@ -253,6 +284,7 @@ impl MapPlane {
                     self.cached_blocks_arena.push(CachedBlock {
                         block,
                         last_accessed: now,
+                        land_rows,
                     });
                     next_idx
                 };
@@ -265,6 +297,28 @@ impl MapPlane {
                 }
                 self.blocks_loaded_version += 1;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+impl MapPlane {
+    /// A plane of `size_blocks` blocks, none loaded, over a package of one chunk whose cells all draw the land id
+    /// `tile_id` at z 0: the blocks of its first `PACKAGE_CHUNK_BLOCK_DIM` x `PACKAGE_CHUNK_BLOCK_DIM` load from it.
+    pub(crate) fn with_one_chunk(index: u32, size_blocks: MapSizeBlocks, tile_id: u16) -> Self {
+        use udd_assets::map_metadata::encode_map_cell_z;
+        use udd_container::{AddFileRequest, CompressionFlag, LookupMode, UddpBuilder};
+        let texels = vec![PackedMapTexel { tile_id, packed_meta: encode_map_cell_z(0) }; PACKAGE_CHUNK_TEXEL_COUNT];
+        let mut builder = UddpBuilder::new(LookupMode::DenseId);
+        builder.add_file(AddFileRequest {
+            data_type: DataType::Map as u8, compression: CompressionFlag::None, width: 0, height: 0,
+            virtual_path: None, path_hash64: None, id: None, data: bytemuck::cast_slice(&texels),
+        }).unwrap();
+        Self {
+            index, size_blocks, z_band: MapZBounds::CLIENT_FILES,
+            package: Arc::new(UddpReader::open(builder.build().unwrap()).unwrap()), cached_block_indices: Vec::new(),
+            cached_blocks_arena: Vec::new(), cached_blocks_free_list: Vec::new(),
+            cached_blocks_bitmask: Vec::new(), blocks_loaded_version: 0,
         }
     }
 }
@@ -511,22 +565,14 @@ mod tests {
         // Past the blocks' insertion, so a zero timeout finds them idle.
         const IDLE: Duration = Duration::from_millis(2);
         let side = PACKAGE_CHUNK_BLOCK_DIM;
-        let texels = vec![PackedMapTexel { tile_id: 3, packed_meta: 128 }; PACKAGE_CHUNK_TEXEL_COUNT];
-        let mut builder = UddpBuilder::new(LookupMode::DenseId);
-        builder.add_file(AddFileRequest {
-            data_type: DataType::Map as u8, compression: CompressionFlag::None, width: 0, height: 0,
-            virtual_path: None, path_hash64: None, id: None, data: bytemuck::cast_slice(&texels),
-        }).unwrap();
-        let package = Arc::new(UddpReader::open(builder.build().unwrap()).unwrap());
-        let mut plane = MapPlane {
-            index: 3, size_blocks: MapSizeBlocks { width: side, height: side }, z_band: MapZBounds::CLIENT_FILES,
-            package: Arc::clone(&package), cached_block_indices: Vec::new(),
-            cached_blocks_arena: Vec::new(), cached_blocks_free_list: Vec::new(),
-            cached_blocks_bitmask: Vec::new(), blocks_loaded_version: 0,
-        };
+        let mut plane = MapPlane::with_one_chunk(3, MapSizeBlocks { width: side, height: side }, 3);
+        let package = plane.package();
         let positions = [(0, 0), (1, 2), (side - 1, side - 1)].map(|(x, y)| MapBlockRelPos { x, y });
         assert!(plane.block(positions[0]).is_none() && !plane.is_block_cached(&positions[0]), "a plane not visited");
-        plane.insert_preloaded_blocks(load_blocks_from_package(&package, &positions, side).unwrap());
+        let without_rows = |blocks: Vec<MapBlock>| -> Vec<(MapBlock, Option<BlockLandRows>)> {
+            blocks.into_iter().map(|block| (block, None)).collect()
+        };
+        plane.insert_preloaded_blocks(without_rows(load_blocks_from_package(&package, &positions, side).unwrap()));
         assert_eq!(plane.evict_idle_blocks(Duration::MAX), 0);
         assert_eq!(plane.cached_blocks_arena.len(), positions.len(), "a plane still holding blocks keeps them");
 
@@ -536,7 +582,7 @@ mod tests {
         assert_eq!((plane.cached_block_indices.capacity(), plane.cached_blocks_bitmask.capacity()), (0, 0));
         assert!(positions.iter().all(|position| !plane.is_block_cached(position) && plane.block(*position).is_none()));
 
-        plane.insert_preloaded_blocks(load_blocks_from_package(&package, &positions[1..], side).unwrap());
+        plane.insert_preloaded_blocks(without_rows(load_blocks_from_package(&package, &positions[1..], side).unwrap()));
         assert!(!plane.is_block_cached(&positions[0]));
         for position in &positions[1..] {
             let block = plane.block(*position).expect("a block loaded again");

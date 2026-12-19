@@ -129,6 +129,10 @@ pub struct LandTextureCache {
     /// The land ids the areas route otherwise than outside them, each with an area row (`routing::LandRowMap`);
     /// `None` when there is none.
     area_land_ids: Option<Arc<[bool]>>,
+    /// The generation of the row maps [`Self::land_rows`] gives, counted up whenever [`Self::set_land_routes`]
+    /// changes them: the lookup rows kept with each map block are found again under another
+    /// (`world::maps::MapPlane::block_land_rows`).
+    land_rows_generation: u64,
     /// The revision of the route file and profile [`Self::land_routes`] comes from (`route_file::RouteFileRes`).
     pub land_routes_revision: u64,
     /// Land ids drawn with the missing-texture pattern that the log has named since the routes were resolved.
@@ -362,6 +366,7 @@ impl LandTextureCache {
                 |_, _| None),
             land_routes: AreaRoutes::default(),
             area_land_ids: None,
+            land_rows_generation: 0,
             land_routes_revision: 0,
             missing_land_ids: MissingLandIds::default(),
             udd_folder: std::path::PathBuf::new(),
@@ -451,6 +456,8 @@ impl LandTextureCache {
         }
         let changed = land_routes != self.land_routes;
         if changed {
+            // The row maps read the areas and the ids routed otherwise inside them, which change only here.
+            self.land_rows_generation += 1;
             self.area_land_ids = land_routes.inside.as_ref().map(|inside| {
                 (0..LAND_ROUTE_TILE_COUNT).map(|id| {
                     inside.get(id).copied().flatten() != land_routes.outside.get(id).copied().flatten()
@@ -459,6 +466,11 @@ impl LandTextureCache {
         }
         self.land_routes = land_routes;
         changed
+    }
+
+    /// The generation of the row maps [`Self::land_rows`] gives ([`Self::set_land_routes`] counts it up).
+    pub fn land_rows_generation(&self) -> u64 {
+        self.land_rows_generation
     }
 
     /// Which lookup row each cell of the map `map` draws (`routing::LandRowMap`).

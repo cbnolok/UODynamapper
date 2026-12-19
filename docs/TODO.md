@@ -157,11 +157,28 @@ style, so the GPU items below now pay there.
   one copied a frame later into the cave mouth veil's two materials; none is needless. Open, small: the page table in
   a storage buffer written in place would spare the land's. `SceneUniform.camera_position`
   (world/common_bindings.wesl) is read by no shader; the art writes it with its other uniforms.
-- CPU, a frame of 60-70 ms every 5 s at zoom 50: the check that keeps the land textures in view from idling out
-  (`sys_pin_active_textures`, `render/assets/land.rs`, every `IDLE_WORLD_DATA_CHECK_INTERVAL`) reads every cell of
-  every map block in view, 48-49 ms on the main thread over Trammel (perf, 2026-12-17; in every style, by day and at
-  night). A block's lookup rows change only with its cells and the land's routes: kept with the block, a few each, the
-  check would merge those; or each frame could read a share of the blocks.
+- CPU, a frame of 60-70 ms every 5 s at zoom 50 (written 2026-12-17, timed 2026-12-20; 26-33 ms remain): the check that keeps
+  the land textures in view from idling out (`sys_pin_active_textures`, `render/assets/land.rs`, every
+  `IDLE_WORLD_DATA_CHECK_INTERVAL`) read every cell of every map block in view, 48-49 ms on the main thread over
+  Trammel (perf, 2026-12-17; in every style, by day and at night). Each loaded block now keeps the distinct lookup rows
+  its cells draw (`MapPlane::block_land_rows`), found off the main thread as the block is decoded
+  (`chunk_loader::load_sub_batch`, under the row map the load request carries), and the check merges those, a few a
+  block instead of its 64 cells; the page switch of a land source change reads them too. The rows carry the generation
+  of the row maps (`LandTextureCache::land_rows_generation`), counted up when the route file's land routes change
+  (`set_land_routes`: a hot reload, a profile switch): the check reads a block's cells again only for rows of another
+  generation, after such a change or from a load answered after it. A block evicted and loaded again comes with its
+  new cells' rows, and a loaded block's cells never change (the map packages open once, at startup). A source or
+  style switch and the packages change only each row's route, which the check still reads afresh. A block that several
+  chunks read is read once: the ring of a chunk is its neighbours' blocks, 3 % more blocks at zoom 50 (scale 32) and
+  125 % more at scale 1, and both scales' chunks stand during a zoom's change. The pins, the page rows touched, the
+  blocks touched and `visible_hint_count` are those of before (unit test
+  `the_view_rows_are_its_cells_rows_kept_with_their_blocks`). Over Trammel at zoom 50 at 1900 x 1000, uncapped, two
+  rounds on battery (2026-12-20; a first night's on battery agreed), the longest frame in 16 s, the check's, takes
+  26-33 ms instead of 65-71 in the four styles, by day and at night, and the mean frame 0.06-0.19 ms less; a walk at
+  zoom 1 takes the same time, its longest frame no longer. The pictures are dev's (152 captures, the quick tier).
+  Open: what the check still spends 26-33 ms on (`perf_bursts.py`), and the first check after a whole view loads (a
+  teleport, a zoom out to 50). Not taken: a share of the blocks each frame, which would pin a different set from check
+  to check.
 - CPU, the land's static lights while the player moves
   ([measured 2026-12-10](agent_notes/gpu_frame_profile.md#while-the-player-moves); the index and the tile order done
   2026-12-11, [results](agent_notes/gpu_frame_profile.md#the-light-index-and-the-tile-order)): the body slides

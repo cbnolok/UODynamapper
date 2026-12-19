@@ -17,9 +17,13 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
   every `IDLE_WORLD_DATA_CHECK_INTERVAL`, 5 s, blocks unread for `IDLE_WORLD_DATA_TIMEOUT`, 60 s, both in `world.rs`)
   runs on every plane; it ran on the active map alone, so a map left behind kept its blocks for the session. A plane
   whose blocks all idle out frees its arena and its block tables (`evict_idle_blocks`); the tables are allocated by
-  the first block loaded, so a map not visited holds none.
+  the first block loaded, so a map not visited holds none. Since 2026-12-17 a block also keeps the distinct land lookup
+  rows its cells draw, found as it is decoded on the loader's lane, which the idle check (`sys_pin_active_textures`)
+  merges instead of reading the cells (`MapPlane::block_land_rows`): they go with the block, and each map's are found
+  under that map's route areas.
 - **Background block loads** (`render/terrain/chunk_loader.rs`): a request and its results name their map, and
-  `draw_mesh.rs` inserts each result into that map's plane. They went into the current map's plane: a teleport to
+  `draw_mesh.rs` inserts each result into that map's plane; a request carries its map's land row map, under which
+  each block's lookup rows are found. They went into the current map's plane: a teleport to
   another map while a load was in flight put the old map's blocks at the same block coordinates of the new map, which
   then drew the old map's land there (from a smaller map) or panicked on an index past the plane (from a larger one).
 - **Land chunk writes** (`draw_mesh.rs`): the blocks a frame draws are deduplicated by a bitset sized by the map's
