@@ -1,0 +1,23 @@
+# Which surface draws each pixel: land green, ground statics (floors, dry ground art) cyan, upright statics magenta,
+# mobiles yellow, whatever the blended pass adds (glass, water statics, fading roofs) blue.
+[[edit]]
+file = "shaders/world/land/main.wesl"
+old = "  out.color = land_color(in);"
+new = """
+  out.color = land_color(in);
+  out.color = vec4<f32>(0.0, 1.0, 0.0, out.color.a);"""
+
+[[edit]]
+file = "shaders/world/art/ground.wesl"
+old = "    out.color = vec4<f32>(cave_outside_rgb(max(final_rgb, vec3<f32>(0.0)), inst.is_wet_flags), shaded.a);"
+new = """
+    let mark_blended = sprite_params.pass_mode != PASS_MODE_OPAQUE;
+    out.color = vec4<f32>(select(vec3<f32>(0.0, 1.0, 1.0), vec3<f32>(0.0, 0.0, 1.0), mark_blended), shaded.a);"""
+
+[[edit]]
+file = "shaders/world/art/main.wesl"
+old = "    out.color = vec4<f32>(cave_outside_rgb(max(final_rgb, vec3<f32>(0.0)), inst.is_wet_flags), shaded.a);"
+new = """
+    let mark_blended = sprite_params.pass_mode != PASS_MODE_OPAQUE;
+    out.color = vec4<f32>(select(vec3<f32>(1.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, 1.0), mark_blended), shaded.a);
+    @if(MOBILE_FRAMES) { out.color = vec4<f32>(1.0, 1.0, 0.0, shaded.a); }"""

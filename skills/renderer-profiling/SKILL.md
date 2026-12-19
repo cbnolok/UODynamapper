@@ -186,7 +186,8 @@ A world setting the control socket can switch needs no tree: `--toggle enable_st
 - **Probe savings are not additive.** Removing the land frees the early depth test for other work; removing the
   statics also removes their CPU work; a GPU saving in a CPU-bound frame does not shorten it.
 - Patched shader probes from earlier studies: [gpu_frame_profile.md](../../docs/agent_notes/gpu_frame_profile.md#method)
-  and its `gpu_frame_profile/make_trees.py`.
+  and its `gpu_frame_profile/make_trees.py`. To see where in the picture a branch is taken, rather than what it costs, use
+  [shader-fault-isolation](../shader-fault-isolation/SKILL.md).
 
 ## Which CPU thread, system or function costs what?
 

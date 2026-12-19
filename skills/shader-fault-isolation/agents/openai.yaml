@@ -1,0 +1,4 @@
+interface:
+  display_name: "Shader Fault Isolation"
+  short_description: "Find which surface, cell or branch draws a wrong pixel"
+  default_prompt: "Use $shader-fault-isolation to find what draws the wrong pixels in this picture and why."

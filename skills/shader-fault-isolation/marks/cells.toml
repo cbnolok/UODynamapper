@@ -1,0 +1,56 @@
+# Which map cell each pixel belongs to: red and green are the cell's x and y modulo 32 (8 levels a step), blue the kind
+# (60 land, 124 ground static, 188 upright static, 252 mobile). Read it with `shader_marks.py cells`. The blended pass
+# draws nothing. A static's cell comes from its draw order anchor, the cell + (1, 1) for Classic art and + (0.5, 1.5)
+# for Enhanced Client art (static_placement.rs): the offsets below give the cell for both.
+[[edit]]
+file = "shaders/world/land/main.wesl"
+old = "fn land_color(in: LandVertexOutput) -> vec4<f32> {"
+new = """
+fn mark_cell(cell: vec2<f32>, kind: f32) -> vec4<f32> {
+  return vec4<f32>(decode_srgb(vec3<f32>((cell - 32.0 * floor(cell / 32.0)) * 8.0 + 4.0, kind) / 255.0), 1.0);
+}
+
+fn land_color(in: LandVertexOutput) -> vec4<f32> {"""
+
+[[edit]]
+file = "shaders/world/land/main.wesl"
+old = "  out.color = land_color(in);"
+new = """
+  out.color = land_color(in);
+  out.color = mark_cell(vec2<f32>(cell), 60.0);"""
+
+[[edit]]
+file = "shaders/world/art/ground.wesl"
+old = "import package::shaders::world::projection::camera_relative_world_to_clip;"
+new = """
+import package::shaders::world::projection::camera_relative_world_to_clip;
+import package::shaders::world::srgb::decode_srgb;
+
+fn mark_cell(cell: vec2<f32>, kind: f32) -> vec4<f32> {
+    return vec4<f32>(decode_srgb(vec3<f32>((cell - 32.0 * floor(cell / 32.0)) * 8.0 + 4.0, kind) / 255.0), 1.0);
+}"""
+
+[[edit]]
+file = "shaders/world/art/ground.wesl"
+old = "    out.color = vec4<f32>(cave_outside_rgb(max(final_rgb, vec3<f32>(0.0)), inst.is_wet_flags), shaded.a);"
+new = """
+    out.color = mark_cell(floor(vec2<f32>(inst.tile_x - 0.25, inst.tile_y - 1.0)), 124.0);
+    if (sprite_params.pass_mode != PASS_MODE_OPAQUE) { out.color = vec4<f32>(0.0); }"""
+
+[[edit]]
+file = "shaders/world/art/main.wesl"
+old = "fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {"
+new = """
+fn mark_cell(cell: vec2<f32>, kind: f32) -> vec4<f32> {
+    return vec4<f32>(decode_srgb(vec3<f32>((cell - 32.0 * floor(cell / 32.0)) * 8.0 + 4.0, kind) / 255.0), 1.0);
+}
+
+fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {"""
+
+[[edit]]
+file = "shaders/world/art/main.wesl"
+old = "    out.color = vec4<f32>(cave_outside_rgb(max(final_rgb, vec3<f32>(0.0)), inst.is_wet_flags), shaded.a);"
+new = """
+    out.color = mark_cell(floor(vec2<f32>(inst.tile_x - 0.25, inst.tile_y - 1.0)), 188.0);
+    @if(MOBILE_FRAMES) { out.color.b = 1.0; }
+    if (sprite_params.pass_mode != PASS_MODE_OPAQUE) { out.color = vec4<f32>(0.0); }"""
