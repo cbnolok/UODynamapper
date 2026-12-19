@@ -56,6 +56,9 @@ times do not depend on the profile; the CPU side of a frame is slower than a rel
   - The driver's primitive culling (`nggc`) and the clipper's off-screen rejection (`offscreen`) each move it by
     under 1 ms.
   - 58 % of the triangles are off screen. They belong to the 1024-tile super-chunks that straddle the view.
+- **Hidden art is not shaded since 2026-12-17:** its depth comes from the vertex stage, under an early depth test.
+  Britain at zoom 1 takes 0.3 ms less in Enhanced and 0.6 in KR-like and UOD-Painterly, 0.5 and 1.1 fullscreen; zoom 50
+  takes 0.1-0.2 ms more ([the art's early depth test](#the-arts-early-depth-test)).
 - **Elsewhere:**
   - KR-like's art with the client filter cost 4.3 + 3.8 ms at zoom 1, against Enhanced's 1.5 + 0.65; most of it
     was the filter's wrap, now cheaper (item 4). Its mip box is gone where the art spans under two texels a pixel,
@@ -262,8 +265,8 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
    - It runs the client filter, four texel loads a tap, for every covered fragment, only to discard the opaque
      texels: 3.8 ms at zoom 1 against Enhanced's 0.65.
    - Option 3 of [hidden_pixel_work.md](hidden_pixel_work.md#3-art-depth-from-the-vertex-and-a-strict-transparent-test)
-     rejects those fragments by depth (0.5-2.5 ms in KR-like). It is built and held back on its exact ties, which are
-     the user's decision.
+     rejects those fragments by depth (0.5-2.5 ms in KR-like). Its strict test is parked on its exact ties; its depth
+     from the vertex is in since 2026-12-17 ([the art's early depth test](#the-arts-early-depth-test)).
    - The shadow cards are 0.2-0.5 ms (`noshadow`); option 2 already drops empty shadow batches.
    - **Where the time went** (2026-12-07): probes of the art shader in KR-like, GPU ms against base, medians of 2-3
      launches (base: 7). Base: city-britain 13.34 (opaque 8.88, transparent 3.97), land-mountains 10.19, zoom 4.9
@@ -450,8 +453,9 @@ the probes; a frame gains less where the CPU bounds it (Classic at zoom 1).
        KR-like 31,470 → 31,330 and UOD-Painterly 34,774 → 34,570. Their registers, waves and scratch are unchanged,
        and so are the other pipelines. The harness's quick tier against the build before gives 122 identical, 21
        within and 0 changed. Not timed.
-     - What is left is option 3 of hidden_pixel_work.md, the art's and shadows' depth from the vertex and an early
-       depth test, parked on its exact ties: `trearly` and `noshadow` bound it at 4.3 ms of this pass at zoom 12.
+     - What was left was option 3 of hidden_pixel_work.md, the art's and shadows' depth from the vertex and an early
+       depth test: `trearly` and `noshadow` bound it at 4.3 ms of this pass at zoom 12. In since 2026-12-17 without
+       its strict test ([the art's early depth test](#the-arts-early-depth-test)).
 5. **Smaller instances.** Done 2026-12-15.
    - A `SpriteInstance` was 160 B (144 before `art_stats`), read once per quad per pass.
    - Its six small integer fields (`hue_id`, the tie level, `depth_class`, `flat_quad`, `hue_flags`, the KR shadow
@@ -1276,6 +1280,76 @@ Launches of one build differ by up to 0.2 ms, most by under 0.1.
 The quick tier against dev: 106 captures identical, 46 within (at most 2 levels), 0 changed. An earlier form that rounded
 the sampled points differently changed 39
 ([the register notes](shader_compile_progress.md#the-land-pipelines-registers-again)).
+
+### The art's early depth test
+
+2026-12-17, on 27ce2dc8 with the night's lights of the same day. The statics' and the ground art's fragments wrote their
+depth with no bound declared, so the GPU shaded every fragment of every card, those behind something already drawn too.
+That depth is one value a card. The vertex stage now makes it, puts it in the clip z as well
+(`clip_with_depth_bound`, art/depth.wesl), and the fragment entries declare that they write nothing nearer
+(`@early_depth_test(less_equal)`): the art behind what is drawn is rejected unshaded, the KR client shadows with it. It
+is the first half of option 3 of [hidden_pixel_work.md](hidden_pixel_work.md#3-the-depth-implemented), without the
+strict test that the user parked: the transparent pass still shades the card's own opaque texels.
+
+Frame ms, 1900 x 1000, orthographic, release builds without and with this change alone, three launches each in turn:
+
+| View | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| Britain, day | 1.91 → 1.90 | 3.43 → **3.14** | 5.04 → **4.47** | 7.13 → **6.53** |
+| Britain, night | 2.67 → 2.67 | 4.20 → **3.92** | 5.75 → **5.08** | 7.95 → **7.33** |
+| Trammel, zoom 50, day | 7.38 → 7.46 | 7.91 → 8.07 | 8.63 → 8.81 | 9.99 → 10.15 |
+| Trammel, zoom 50, night | 11.15 → 11.23 | 13.50 → 13.73 | 14.17 → 14.37 | 15.61 → 15.75 |
+
+The gain is the transparent pass's, the cards and the KR client shadows behind what the opaque pass drew: 0.28 ms of
+it in Enhanced, 0.59 in KR-like and 0.54 in UOD-Painterly. Zoom 50 pays for the longer vertex stage: each card covers a
+few pixels, so there is little to reject, and both passes take 0.04-0.11 ms more.
+
+With all of the day's changes against dev 25f2dd82, by day, Britain / the mountains (in Britain orthographic by day the
+others move the frame by at most 0.07 ms):
+
+| View | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| Perspective, 1900 x 1000 | 2.02 / 1.74 → 1.97 / 1.67 | 3.39 / 3.14 → 3.10 / 3.03 | 4.68 / 4.22 → 4.07 / 4.03 | 6.93 / 6.03 → **6.29** / 5.84 |
+| Orthographic, 2880 x 1692 | 4.27 / 3.81 → 4.18 / 3.78 | 8.00 / 7.76 → 7.43 / 7.58 | 11.80 / 11.50 → 10.67 / 11.38 | 16.97 / 15.41 → **15.85** / 15.06 |
+
+So UOD-Painterly meets its two GPU targets, the last ones open
+([where the targets stand](fps_and_cpu_targets.md#where-the-targets-stand)).
+
+Registers and waves are as before: the art's pixel shaders hold 72 VGPRs and 14 waves, the ground's 56 and 18, the
+mobiles' 168 and 6. Over the four styles the art's pixel shaders have 8,888 instructions instead of 8,828, its vertex
+shaders 1,024 instead of 981.
+
+What it took to keep the picture:
+- **Fused products named in the source.** What feeds the `@invariant` clip position is computed as written, and the
+  compiler fuses no product into a sum there. The same formulas gave depths a unit in the last place apart once the
+  position took them, and at far zooms single pixels changed hands between cards that tie. With `fma` in the source
+  every shader and stage gives the value that dev's fused sums gave.
+- **One depth for the light scene too.** It draws the statics again and keeps the texel whose depth equals the drawn
+  one, and dev made the two depths in two fragment shaders. In a free orthographic camera turned away from the isometric
+  view they could miss by a unit in the last place, and a glow went over the static unclipped: in one of 48 random night
+  poses in Britain 1,100 pixels, by up to 81 levels. Now both are made by the same lines of the vertex stage, and the
+  mask holds. This is the one place where the picture changes for the better.
+- **The near plane.** The bound moves the clip z, and with it the place where the near plane cuts a card. Within 48
+  units of a perspective camera the art therefore keeps its own cut and has no early test there. What is left are
+  single pixels on the edges of art cut right in front of a free perspective camera, where the cut's new corner rounds
+  to another place. Of 108 random poses low among the plants 97 are identical to dev; in eight of the others at most
+  nine pixels move by more than a level, in the last three 54, 161 and 285, by up to 128 levels, along the leaves that
+  the plane cuts.
+
+Checked with the day's other changes against dev 25f2dd82:
+- 615 captures of the regression harness: the quick tier, the far and wide views, both cameras, by day and at night,
+  the three light covers, light levels 1 and 30, caves. None lies further from dev than a second launch of dev does.
+  Dev itself moves single pixels from launch to launch, by up to 39 levels, at Minoc at zoom 50 and at one spot of
+  Britain at zoom 10.
+- A night of 13 steps (covers, window sizes, day and back, zoom 10) in the four styles: the same.
+- 49 captures at zoom 50 in a window of 2880 x 1692: in perspective at most four pixels move by more than a level. In
+  orthographic 160-340 do, by up to 163 levels, all on the edges of the two empty bands that dev leaves at the top and
+  the bottom of so large a view: its depth range ends there ([TODO](../TODO.md)), and the cards are cut where their own
+  depth passes it, no longer where the card itself does.
+- Random poses of a free camera, 48 to 60 a style and camera: identical but for the two cases above, the light scene's
+  correction and the near plane's cut.
+- `depth_tests.rs`: `gpu_art_depth_bound_covers_its_depths_and_keeps_the_planes` reads back that the bound covers every
+  depth in both cameras and that neither plane cuts elsewhere.
 
 ## The materials' CPU work a frame
 

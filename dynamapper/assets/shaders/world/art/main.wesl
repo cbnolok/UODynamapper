@@ -67,8 +67,9 @@ import package::shaders::world::ec_item_water::{ec_item_is_water, sample_ec_item
 import package::shaders::world::ec_liquid_camera::ec_liquid_camera_reflection_uv;
 import package::shaders::world::ec_item_liquid::SHORELINE_FILTER_TAPS_PER_AXIS;
 import package::shaders::world::art::depth::{sprite_priority_view_z, cell_priority_view_z, view_z_depth,
-    cave_lifted_view_z, cave_outside_rgb, wall_cap_may_move, wall_cap_row_shift,
-    wall_cap_priority_z, WALL_CAP_TIE_LEVEL, mobile_fragment_view_z};
+    cave_lifted_view_z, cave_outside_rgb, wall_cap_may_move, wall_cap_may_come_nearer, wall_cap_row_shift,
+    wall_cap_priority_z, WALL_CAP_TIE_LEVEL, mobile_fragment_view_z, clip_with_depth_bound, NEAREST_DEPTH,
+    perspective_view, isometric_view};
 import package::shaders::world::art::mobile_ground::mobile_ground_hit;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
@@ -81,9 +82,10 @@ import package::shaders::world::art::art_stats::{art_stats, art_stats_cutout, ar
 struct ArtVertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    // The view z of the fragment's logical point (art/depth.wesl): constant over the instance. Handed on, it shares
-    // the instance index's flat slot; computed again in the fragment, it would cost the pixel shader registers.
-    @location(1) @interpolate(flat) logical_view_z: f32,
+    // The depth of the instance's logical point (art/depth.wesl). A projected shadow's fragments, a wall's moved cap and
+    // a mobile's pixels take their own (`shade_fragment`). Handed on, it shares the instance index's flat slot;
+    // computed again in the fragment, it would cost the pixel shader registers.
+    @location(1) @interpolate(flat) depth: f32,
     @location(2) world_pos: vec3<f32>,
     @location(3) @interpolate(flat) instance_index: u32,
     @location(4) reflection_uv: vec2<f32>,
@@ -181,15 +183,10 @@ fn projected_shadow_wall_height(inst: SpriteInstance) -> f32 {
     return max(inst.world_y + inst.local_max.y - inst.base_world_y, 0.0);
 }
 
-// The default isometric view looks along -(1, 1, 1) / sqrt(3): the camera's backward axis against this direction.
-const ISOMETRIC_VIEW_BACKWARD_COMPONENT: f32 = 0.577350269;
-const ISOMETRIC_VIEW_MIN_ALIGNMENT: f32 = 0.999999;
-
 // An EC camera quad (flat_quad 3) takes UOSA 0x45a080's screen quad, with its overlap margin, only in the
 // orthographic default isometric view; perspective and rotated views keep the horizontal cell.
 fn ec_camera_quad_geometry(flat_quad: u32) -> bool {
-    return flat_quad == 3u && view.clip_from_view[3][3] == 1.0
-        && dot(view.world_from_view[2].xyz, vec3<f32>(ISOMETRIC_VIEW_BACKWARD_COMPONENT)) >= ISOMETRIC_VIEW_MIN_ALIGNMENT;
+    return flat_quad == 3u && !perspective_view() && isometric_view();
 }
 
 @vertex
@@ -305,19 +302,24 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> ArtVertex
         out.uv = mix(stats.box_min, stats.box_max, corner);
     }
     out.shadow_ground_xz = vec2<f32>(0.0);
+    var logical_view_z = 0.0;
     if (sprite_params.pass_mode == PASS_MODE_SHADOW) {
         // The fragment takes the depth of the cell it falls on (`shade_fragment`).
         out.shadow_ground_xz = projected_world_pos.xz;
-        out.logical_view_z = 0.0;
     } else if (sprite_params.pass_mode == PASS_MODE_CLIENT_SHADOW) {
-        out.logical_view_z = client_shadow_logical_view_z(inst);
+        logical_view_z = client_shadow_logical_view_z(inst);
     } else {
         // An upright card at its anchor; a flat quad (CC water and dry ground diamonds, flat_quad 1; EC item surfaces,
         // 2) at its cell's anchor, which the instance carries, at tie level 0, as the land under it.
-        out.logical_view_z = sprite_logical_view_z(inst);
+        logical_view_z = sprite_logical_view_z(inst);
     }
     // A cave drawn over the map shows in front of the land around it, its shadows with it.
-    out.logical_view_z = cave_lifted_view_z(out.logical_view_z, inst.is_wet_flags, scene.cave_lift_z);
+    out.depth = view_z_depth(cave_lifted_view_z(logical_view_z, inst.is_wet_flags, scene.cave_lift_z),
+        scene_frame.perspective_depth);
+    @if(!MOBILE_FRAMES && !STATIC_PICK && !LIGHT_SCENE) {
+        let own_depths = sprite_params.pass_mode == PASS_MODE_SHADOW || wall_cap_may_come_nearer(inst.is_wet_flags);
+        out.position = clip_with_depth_bound(out.position, select(out.depth, NEAREST_DEPTH, own_depths));
+    }
     out.world_pos = world_pos;
     out.instance_index = instance_index;
     out.reflection_uv = vec2<f32>(0.0);
@@ -614,7 +616,7 @@ fn mobile_outline_cross_alpha(page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, u
 
 fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     var out: ArtFragmentOutput;
-    out.depth = view_z_depth(in.logical_view_z, scene_frame.perspective_depth);
+    out.depth = in.depth;
 
     @if(!MOBILE_FRAMES)
     let inst = instances[in.instance_index];
@@ -1118,6 +1120,11 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     return out;
 }
 
+@if(!MOBILE_FRAMES)
+@fragment @early_depth_test(less_equal)
+fn fragment(in: ArtVertexOutput) -> ArtFragmentOutput { return shade_fragment(in, 0u); }
+
+@if(MOBILE_FRAMES)
 @fragment
 fn fragment(in: ArtVertexOutput) -> ArtFragmentOutput { return shade_fragment(in, 0u); }
 

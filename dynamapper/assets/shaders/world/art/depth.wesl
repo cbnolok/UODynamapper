@@ -34,19 +34,25 @@ const LAND_PRIORITY_Z_OFFSET: f32 = -2.0;
 // instance's tile_x, tile_y.
 const CELL_DEPTH_ANCHOR: vec2<f32> = vec2<f32>(1.0, 1.0);
 
-// The logical height, in world units, of a priority z and a tie level.
-fn priority_logical_height(priority_z: f32, tie_level: f32) -> f32 {
-    return (priority_z + tie_level / PRIORITY_TIE_LEVELS_PER_Z) / PRIORITY_Z_STEPS_PER_ROW;
+// The logical height of a priority z and a tie level, in priority z steps: PRIORITY_Z_STEPS_PER_ROW of them make a world
+// unit.
+fn priority_height_steps(priority_z: f32, tie_level: f32) -> f32 {
+    return fma(tie_level, 1.0 / PRIORITY_TIE_LEVELS_PER_Z, priority_z);
 }
 
-// The view z of the logical point at world `world_xz` and logical height `logical_height` from a camera at
-// `camera_position` whose view z axis is `view_z_axis` in the world. Camera-relative, so a far map position keeps the
-// tie levels: one is about 4e-4 world units, a unit in the last place at x 4096.
-fn logical_view_z_from(world_xz: vec2<f32>, logical_height: f32, camera_position: vec3<f32>,
+// The view z of the logical point at world `world_xz` and logical height `height_steps` (priority_height_steps) from a
+// camera at `camera_position` whose view z axis is `view_z_axis` in the world. Camera-relative, so a far map position
+// keeps the tie levels: one is about 4e-4 world units, a unit in the last place at x 4096.
+//
+// The sums of the height, here and in the depth's maps below fuse their products by name (fma). Written as products and
+// sums they are the compiler's to fuse, and it did so in one shader and not in another: the same art's depth then came
+// out a unit in the last place apart in two passes or stages, and what must tie did not (a light's glow lost a patch at
+// night, and statics changed places at far zooms).
+fn logical_view_z_from(world_xz: vec2<f32>, height_steps: f32, camera_position: vec3<f32>,
     view_z_axis: vec3<f32>) -> f32 {
-    let relative = vec3<f32>(world_xz.x - camera_position.x, logical_height - camera_position.y,
-        world_xz.y - camera_position.z);
-    return dot(view_z_axis, relative);
+    let relative = vec3<f32>(world_xz.x - camera_position.x,
+        fma(height_steps, 1.0 / PRIORITY_Z_STEPS_PER_ROW, -camera_position.y), world_xz.y - camera_position.z);
+    return fma(view_z_axis.x, relative.x, fma(view_z_axis.y, relative.y, view_z_axis.z * relative.z));
 }
 
 // The perspective camera's depth. Its view z from the camera rounds by a tie level from zoom 17 (the camera is 2,557
@@ -67,6 +73,15 @@ fn perspective_view() -> bool {
     return view.clip_from_view[3][3] != 1.0;
 }
 
+// The isometric view looks along -(1, 1, 1) / sqrt 3: the camera's backward axis against this direction.
+const ISOMETRIC_VIEW_BACKWARD_COMPONENT: f32 = 0.577350269;
+const ISOMETRIC_VIEW_MIN_ALIGNMENT: f32 = 0.999999;
+
+// Whether the active camera looks along the isometric view's axis, as it does unless a free camera is turned.
+fn isometric_view() -> bool {
+    return dot(view.world_from_view[2].xyz, vec3<f32>(ISOMETRIC_VIEW_BACKWARD_COMPONENT)) >= ISOMETRIC_VIEW_MIN_ALIGNMENT;
+}
+
 // The origin of the perspective camera's logical view z: the camera at `camera_position`, moved along its view axis
 // `view_z_axis` by PERSPECTIVE_DEPTH_ORIGIN_RISE times its height, rounded to whole world units in each axis. Every
 // pipeline rounds it alike, as no product is left to fuse into the subtraction; view/camera/perspective/depth.rs
@@ -77,66 +92,89 @@ fn perspective_depth_origin(camera_position: vec3<f32>, view_z_axis: vec3<f32>) 
 
 // `logical_view_z_from` for the active camera: from the camera in the orthographic camera, from
 // `perspective_depth_origin` in the perspective one. Only differences of view z are read, so the origin is free.
-fn logical_view_z(world_xz: vec2<f32>, logical_height: f32) -> f32 {
+fn logical_view_z(world_xz: vec2<f32>, height_steps: f32) -> f32 {
     let view_z_axis = vec3<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z);
     var origin = view.world_from_view[3].xyz;
     if (perspective_view()) {
         origin = perspective_depth_origin(origin, view_z_axis);
     }
-    return logical_view_z_from(world_xz, logical_height, origin, view_z_axis);
+    return logical_view_z_from(world_xz, height_steps, origin, view_z_axis);
 }
 
-// The depth of view z `view_z` (logical_view_z) in the active camera: through its projection in the orthographic
-// camera, by the scene's `perspective_depth` (SceneFrame) in the perspective one.
+// The depth of view z `view_z` (logical_view_z) in the active camera.
 fn view_z_depth(view_z: f32, perspective_depth: vec2<f32>) -> f32 {
+    return linear_view_z_depth(view_z, active_depth_mapping(perspective_depth));
+}
+
+// The active camera's linear map of view z to depth, depth = x view_z + y: the scene's `perspective_depth`
+// (SceneFrame) in the perspective camera, the projection's own in the orthographic one, whose clip w is 1.
+fn active_depth_mapping(perspective_depth: vec2<f32>) -> vec2<f32> {
     if (perspective_view()) {
-        return linear_view_z_depth(view_z, perspective_depth);
+        return perspective_depth;
     }
-    return projected_view_z_depth(view_z, view.clip_from_view);
+    return vec2<f32>(view.clip_from_view[2].z, view.clip_from_view[3].z);
+}
+
+// The near plane's depth (reversed z), as the bound of the art whose fragments take depths of their own
+// (`clip_with_depth_bound`).
+const NEAREST_DEPTH: f32 = 1.0;
+// How much nearer than the art's depth the perspective camera's bound lies: its rasteriser divides the clip z by w at
+// each vertex and interpolates the quotient, a few units in the last place of the depth off; this is 16 of a depth
+// near the near plane (2^-24 each).
+const PERSPECTIVE_DEPTH_BOUND_MARGIN: f32 = 1.0 / 1048576.0;
+// The view depth, in world units, under which the perspective camera's near plane may cut an art on screen: the plane
+// lies at most half the way to the nearest point shown (view/camera/perspective/depth.rs NEAR_PLANE_SHARE), so an art
+// that shows and reaches over the plane spans at least the plane's own distance. The widest art, 512 pixels, and the
+// tallest, 647 (both the Enhanced client's), would span 22 units together; no corner of an art cut on screen lies
+// farther than twice that.
+const NEAR_PLANE_CUT_REACH: f32 = 48.0;
+// How far under NEAREST_DEPTH that bound lies at a vertex, as a share of the vertex's own distance from the near plane:
+// enough to keep the plane's line through the art to a fraction of a pixel, and little enough that the bound lies over
+// every depth the art takes (the nearest the perspective camera maps lies 3 units of view z short of the end of its
+// range, view/camera/perspective/depth.rs LOGICAL_POINT_MARGIN, a thousandth of which is less up to 3,072 units).
+const NEAREST_DEPTH_BOUND_SLOPE: f32 = 1.0 / 1024.0;
+
+// The clip position `position` of an art instance whose fragments write the depth `depth`, or a farther one, with that
+// bound in its z: the fragment entries declare it (@early_depth_test(less_equal)), so the GPU rejects the art behind
+// what was drawn before it unshaded. Art whose fragments take depths of their own passes NEAREST_DEPTH.
+fn clip_with_depth_bound(position: vec4<f32>, depth: f32) -> vec4<f32> {
+    return vec4<f32>(position.xy, depth_bound_clip_z(position, depth, perspective_view()), position.w);
+}
+
+// The clip z of `clip_with_depth_bound`, in the perspective camera or not. The near and the far plane cut the art where
+// its own z has them: a vertex past one of them keeps that z, and where the near plane may cut an art on screen, or the
+// bound is the plane itself, z moves toward the plane by a share of its distance at every vertex, which leaves it on the
+// side of the plane it was on and the plane's line through the art in its place.
+fn depth_bound_clip_z(position: vec4<f32>, depth: f32, perspective: bool) -> f32 {
+    if (depth >= NEAREST_DEPTH || (perspective && position.w < NEAR_PLANE_CUT_REACH)) {
+        let near_z = position.w - (position.w - position.z) * NEAREST_DEPTH_BOUND_SLOPE;
+        return select(near_z, position.z, position.z < 0.0);
+    }
+    let bound = min(depth + select(0.0, PERSPECTIVE_DEPTH_BOUND_MARGIN, perspective), NEAREST_DEPTH);
+    return select(bound * position.w, position.z, position.z < 0.0 || position.z > position.w);
 }
 
 // The depth of view z `view_z` by the linear map `mapping`: depth = x view_z + y.
 fn linear_view_z_depth(view_z: f32, mapping: vec2<f32>) -> f32 {
-    return clamp(mapping.x * view_z + mapping.y, 0.0, 1.0);
+    return clamp(fma(mapping.x, view_z, mapping.y), 0.0, 1.0);
 }
 
-// The depth of view z `view_z` through `projection`.
-fn projected_view_z_depth(view_z: f32, projection: mat4x4<f32>) -> f32 {
-    let clip_w = projection[2].w * view_z + projection[3].w;
-    if (clip_w <= 0.0) {
-        return 1.0;
-    }
-    return clamp((projection[2].z * view_z + projection[3].z) / clip_w, 0.0, 1.0);
-}
-
-// The view z of the depth `depth`: view_z_depth inverted.
-fn depth_view_z(depth: f32, perspective_depth: vec2<f32>) -> f32 {
-    if (perspective_view()) {
-        return (depth - perspective_depth.y) / perspective_depth.x;
-    }
-    let projection = view.clip_from_view;
-    return (projection[3].z - depth * projection[3].w) / (depth * projection[2].w - projection[2].z);
-}
-
-// How far apart in view z the depths `a` and `b` lie. The perspective camera's map is linear: their difference is
-// exact when they are near, as the light scene's are (light_scene.wesl light_scene_drawn).
+// How far apart in view z the depths `a` and `b` lie. The map is linear: their difference is exact when they are near,
+// as the light scene's are (light_scene.wesl light_scene_drawn).
 fn depth_view_z_distance(a: f32, b: f32, perspective_depth: vec2<f32>) -> f32 {
-    if (perspective_view()) {
-        return abs(a - b) / perspective_depth.x;
-    }
-    return abs(depth_view_z(a, perspective_depth) - depth_view_z(b, perspective_depth));
+    return abs(a - b) / active_depth_mapping(perspective_depth).x;
 }
 
 // An upright sprite's depth: its anchor `tile_xy` at its priority z and tie level, constant over the card. A flat quad's
 // or a ground art's too, at its cell's anchor and tie level 0, constant over its cell.
 fn sprite_priority_view_z(tile_xy: vec2<f32>, priority_z: f32, tie_level: f32) -> f32 {
-    return logical_view_z(tile_xy, priority_logical_height(priority_z, tie_level));
+    return logical_view_z(tile_xy, priority_height_steps(priority_z, tie_level));
 }
 
 // The view z of a fragment at world `world_xz` of a surface lying over its cell at `priority_z`, as the land and the
 // projected shadows: its cell's anchor at tie level 0, one depth for the whole cell.
 fn cell_priority_view_z(world_xz: vec2<f32>, priority_z: f32) -> f32 {
-    return logical_view_z(floor(world_xz) + CELL_DEPTH_ANCHOR, priority_logical_height(priority_z, 0.0));
+    return logical_view_z(floor(world_xz) + CELL_DEPTH_ANCHOR, priority_height_steps(priority_z, 0.0));
 }
 
 // How level a line of sight may run, in world y per world unit along it, and still order a mobile's pixel by where it
@@ -278,6 +316,14 @@ const STATIC_FLAG_CAP_MEETS_FLOOR: u32 = 1u << 24u;
 // Whether a static's cap may move back a row (wall_cap_row_shift), by its is_wet_flags.
 fn wall_cap_may_move(is_wet_flags: u32) -> bool {
     return (is_wet_flags & STATIC_FLAG_CAP_MEETS_FLOOR) != 0u;
+}
+
+// Whether that may bring the cap nearer than its card: in a turned view alone. The isometric view has the row behind
+// farther than any height of the cap's brings it nearer (depth_tests.rs
+// `a_cap_moved_back_a_row_lies_farther_than_its_card`); as the free camera turns right that row nears, until it lies in
+// front: from 37 degrees for a wall 20 z high, from fewer for a higher one.
+fn wall_cap_may_come_nearer(is_wet_flags: u32) -> bool {
+    return wall_cap_may_move(is_wet_flags) && !isometric_view();
 }
 
 // How far under its top's z a cap moved back a row (wall_cap_row_shift) is ordered: a floor laid on the top

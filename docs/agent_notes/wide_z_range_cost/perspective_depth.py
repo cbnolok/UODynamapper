@@ -23,7 +23,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np  # noqa: E402
 from depth_precision import (F, SQRT3, TIE_LEVELS, UO_Z_TO_WORLD, PX_PER_Z, PX_PER_ROW, CAMERA_FRACTION,  # noqa: E402
-                             PZ_SAMPLES, ROW_SAMPLES, ORTHO_SIZE_FACTOR, fl, view_z, logical_height, depth_of,
+                             PZ_SAMPLES, ROW_SAMPLES, ORTHO_SIZE_FACTOR, fl, view_z, height_steps, depth_of,
                              PERSPECTIVE_NEAR, PERSPECTIVE_FOV)
 
 STEPS = 264.0
@@ -122,24 +122,24 @@ def analyse(zoom, focus, player_z, fma, mode, band):
     cy = np.floor(focus[1]) + r - np.floor(r / 2.0)
     X, P, T = np.meshgrid(cx, pz, np.arange(TIE_LEVELS), indexing='ij')
     Y, _, _ = np.meshgrid(cy, pz, np.arange(TIE_LEVELS), indexing='ij')
-    lh = logical_height(P, T, STEPS)
+    height = height_steps(P, T, fma)
     # The logical points the camera can show: inside the needed range short of its margins and the cave lift (depth.rs's
     # tests check that every point the view shows is inside the range).
-    u = ((X - origin[0]) + (lh - origin[1]) + (Y - origin[2])) / SQRT3
+    u = ((X - origin[0]) + (height / STEPS - origin[1]) + (Y - origin[2])) / SQRT3
     visible = np.all((u >= need[0] + LOGICAL_POINT_MARGIN) & (u <= need[1] - need[2] - LOGICAL_POINT_MARGIN), axis=2)
     info = ''
     level_view_z = F(axis[1] / (TIE_LEVELS * STEPS))
     if mode == 'today':
-        d = depth_of(view_z(X, Y, lh, camera, axis, fma), (F(0.0), PERSPECTIVE_NEAR, F(-1.0), F(0.0)), fma)
+        d = depth_of(view_z(X, Y, height, STEPS, camera, axis, fma), (F(0.0), PERSPECTIVE_NEAR, F(-1.0), F(0.0)), fma)
 
         def depth_distance(a, b):
-            # art/depth.wesl depth_view_z through the infinite projection: near / -depth.
+            # The view z of a depth through the infinite projection: near / -depth.
             return np.abs(fl(PERSPECTIVE_NEAR / b) - fl(PERSPECTIVE_NEAR / a))
     else:
         pad = RANGE_SLACK * (need[1] - need[0])
         far, near = need[0] - pad, need[1] + pad
         scale, offset, top, row = fit(camera, axis, origin, fl(player), far, near)
-        u32 = view_z(X, Y, lh, origin, axis, fma)
+        u32 = view_z(X, Y, height, STEPS, origin, axis, fma)
         if fma:
             d = (np.float64(scale) * u32.astype(np.float64) + np.float64(offset)).astype(np.float32)
         else:

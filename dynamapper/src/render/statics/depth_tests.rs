@@ -2,8 +2,10 @@ use bevy::{asset::{uuid::Uuid, AssetId}, prelude::*,
     shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource}};
 use wgpu::util::DeviceExt;
 
-use super::static_placement::{logical_draw_distance, CC_WORLD_Y_PER_PIXEL};
+use super::static_placement::{logical_draw_distance, resolve_priority_z_units, CC_WORLD_Y_PER_PIXEL};
 use super::static_batches::STATIC_FLAG_CAVE_OUTSIDE;
+use super::static_source::{TILE_FLAG_BACKGROUND, TILE_FLAG_MULTI_MOVABLE};
+use crate::render::lighting::light_scene::STATIC_LIGHT_HEIGHT_MASK;
 use crate::render::view::camera::{perspective, ORTHO_WIDTH_SCALE_FACTOR};
 use crate::util_lib::wesl_source::{wesl_const, wesl_f32_const};
 use crate::world::coords::scale_uo_z_to_bevy_units;
@@ -76,25 +78,23 @@ fn gpu_depth_follows_the_cpu_draw_order_in_both_cameras() {
         shaders.set_shader(id(1), Shader::from_wesl(
             include_str!("../../../assets/shaders/world/art/depth.wesl"), "shaders/world/art/depth.wesl"));
         shaders.set_shader(id(0), Shader::from_wesl(r#"
-import package::shaders::world::art::depth::{priority_logical_height, logical_view_z_from, projected_view_z_depth,
-    perspective_depth_origin, linear_view_z_depth};
-struct DepthCase { projection: mat4x4<f32>, camera: vec4<f32>, axis: vec4<f32>, cell: vec4<f32>, mapping: vec4<f32> }
+import package::shaders::world::art::depth::{priority_height_steps, logical_view_z_from, perspective_depth_origin,
+    linear_view_z_depth};
+struct DepthCase { camera: vec4<f32>, axis: vec4<f32>, cell: vec4<f32>, mapping: vec4<f32> }
 @group(0) @binding(0) var<storage, read> cases: array<DepthCase>;
 @group(0) @binding(1) var<storage, read_write> result: array<f32>;
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) index: vec3<u32>) {
     let test = cases[index.x];
-    let height = priority_logical_height(test.cell.z, test.cell.w);
-    // view_z_depth: the perspective camera's view z from its depth origin, mapped by the scene's perspective_depth
-    // (mapping.xy, mapping.z 1); the orthographic camera's from the camera, through its projection.
+    let height = priority_height_steps(test.cell.z, test.cell.w);
+    // view_z_depth: the perspective camera's view z from its depth origin (mapping.z 1), the orthographic camera's from
+    // the camera, each by the camera's map (active_depth_mapping, mapping.xy).
+    var origin = test.camera.xyz;
     if (test.mapping.z != 0.0) {
-        let origin = perspective_depth_origin(test.camera.xyz, test.axis.xyz);
-        result[index.x] = linear_view_z_depth(logical_view_z_from(test.cell.xy, height, origin, test.axis.xyz),
-            test.mapping.xy);
-    } else {
-        result[index.x] = projected_view_z_depth(logical_view_z_from(test.cell.xy, height, test.camera.xyz,
-            test.axis.xyz), test.projection);
+        origin = perspective_depth_origin(origin, test.axis.xyz);
     }
+    result[index.x] = linear_view_z_depth(logical_view_z_from(test.cell.xy, height, origin, test.axis.xyz),
+        test.mapping.xy);
 }
 "#, "shaders/test/art_depth.wesl"));
         let wgsl = shaders.get(0, id(0), &[]).unwrap();
@@ -108,7 +108,7 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {
         #[repr(C)]
         #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
         struct DepthCase {
-            projection: [[f32; 4]; 4], camera: [f32; 4], axis: [f32; 4], cell: [f32; 4], mapping: [f32; 4]
+            camera: [f32; 4], axis: [f32; 4], cell: [f32; 4], mapping: [f32; 4]
         }
         let mut inputs = Vec::new();
         // Each case's camera, CPU logical distance and cell.
@@ -131,9 +131,10 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {
                 .looking_at(TEST_FOCUS, Vec3::Y);
             let mut axis = *camera.back();
             let mut centres = vec![TEST_FOCUS.xz()];
-            // The perspective camera's map over what it shows (camera/perspective/depth.rs), and its view z axis as
-            // the shaders read it.
-            let mut mapping = [0.0; 4];
+            // The orthographic projection's map. The perspective camera's over what it shows
+            // (camera/perspective/depth.rs), and its view z axis as the shaders read it.
+            let mut mapping = [matrix.z_axis.z, matrix.w_axis.z, 0.0, 0.0];
+            assert!(is_perspective || (matrix.z_axis.w, matrix.w_axis.w) == (0.0, 1.0), "the orthographic clip w is 1");
             if is_perspective {
                 let world_from_view = GlobalTransform::from(camera);
                 let view_from_world = world_from_view.to_matrix().inverse();
@@ -156,8 +157,7 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {
                     for priority_z in TEST_PRIORITY_Z {
                         for level in TEST_TIE_LEVELS {
                             let cell = [centre.x + dx, centre.y + dy, priority_z, level as f32];
-                            inputs.push(DepthCase { projection: matrix.to_cols_array_2d(),
-                                camera: camera.translation.extend(0.0).to_array(),
+                            inputs.push(DepthCase { camera: camera.translation.extend(0.0).to_array(),
                                 axis: axis.extend(0.0).to_array(), cell, mapping });
                             expected.push(((camera_index, group), logical_draw_distance(f64::from(cell[0] + cell[1]),
                                 f64::from(priority_z), level), cell));
@@ -259,6 +259,115 @@ fn shadows_sort_between_their_ground_and_their_caster() {
         assert!(shadow >= logical_draw_distance(ROW, BASE_Z, 0), "over or level with a floor at its priority z");
         assert!(shadow > logical_draw_distance(ROW, BASE_Z - 1.0, levels - 1), "over a lower priority z");
         assert!(shadow > logical_draw_distance(ROW - 1.0, HIGHEST_PRIORITY_Z, levels - 1), "over a farther row");
+    }
+}
+
+/// A wall's cap moved back a row (art/depth.wesl `wall_cap_row_shift`) lies farther than its card in every view that
+/// passes for the isometric one, so the card's depth bounds it there (`wall_cap_may_come_nearer`): whatever the wall's
+/// flags, its height, the tiledata's byte, and its tie level.
+#[test]
+fn a_cap_moved_back_a_row_lies_farther_than_its_card() {
+    // A row of Britain, and the z of a wall in it.
+    const ROW: f64 = 3124.0;
+    const WALL_Z: i16 = 20;
+    let below_top = f64::from(wesl_f32_const(DEPTH_WESL, "WALL_CAP_PRIORITY_Z_BELOW_TOP"));
+    let levels = wesl_f32_const(DEPTH_WESL, "PRIORITY_TIE_LEVELS_PER_Z") as u32;
+    assert_eq!(wesl_const(DEPTH_WESL, "WALL_CAP_TIE_LEVEL"), "PRIORITY_TIE_LEVELS_PER_Z - 1.0");
+    // The sine of the widest angle `isometric_view` leaves the view axis: times the distance between the two logical
+    // points, a row back and under a row's height up, it bounds how much nearer the angle brings the cap. A row is
+    // 1 / sqrt 3 of view z.
+    let alignment = f64::from(wesl_f32_const(DEPTH_WESL, "ISOMETRIC_VIEW_MIN_ALIGNMENT"));
+    let lean_rows = (1.0 - alignment * alignment).sqrt() * 2f64.sqrt() * 3f64.sqrt();
+    for flags in [0, TILE_FLAG_BACKGROUND, TILE_FLAG_MULTI_MOVABLE, TILE_FLAG_BACKGROUND | TILE_FLAG_MULTI_MOVABLE] {
+        let tile = udd_assets::tilemeta::TileMetaItemTile { flags, height: 1, ..bytemuck::Zeroable::zeroed() };
+        let priority_z = f64::from(resolve_priority_z_units(WALL_Z, Some(&tile)));
+        for height in 1..=STATIC_LIGHT_HEIGHT_MASK {
+            let cap_priority_z = priority_z.max(f64::from(WALL_Z) + f64::from(height) - below_top);
+            let cap = logical_draw_distance(ROW - 1.0, cap_priority_z, levels - 1);
+            for level in 0..levels {
+                let gap = logical_draw_distance(ROW, priority_z, level) - cap;
+                assert!(gap > lean_rows, "flags {flags:#x}, height {height}, level {level}: {gap} rows farther");
+            }
+        }
+    }
+}
+
+/// The depth bound of the art's vertices (art/depth.wesl `depth_bound_clip_z`), run on the GPU: at or over the depth
+/// the fragments write, or the GPU would reject art that shows, with the near and the far plane where the art's own z has
+/// them.
+#[test]
+#[ignore = "requires a Vulkan adapter; run explicitly for changes to the art's early depth test"]
+fn gpu_art_depth_bound_covers_its_depths_and_keeps_the_planes() {
+    // The edges the near plane cuts, from the vertex in front of it to the one past it, as (w, z): in the orthographic
+    // camera, whose w is 1, and in the perspective one with the plane half a unit and 20 units away, within
+    // NEAR_PLANE_CUT_REACH.
+    const ORTHO_EDGES: [[[f32; 2]; 2]; 2] = [[[1.0, 1.01], [1.0, 0.95]], [[1.0, 1.0005], [1.0, 0.9999]]];
+    const PERSPECTIVE_EDGES: [[[f32; 2]; 2]; 3] =
+        [[[0.1, 0.5], [12.0, 0.5]], [[0.49, 0.5], [0.6, 0.5]], [[19.0, 20.0], [47.0, 20.0]]];
+    // How far the cut may move, in world units: one is under a pixel where the orthographic near plane shows (zoom 50 in
+    // a large window), and 200 pixels 20 units from the perspective camera.
+    const ORTHO_CUT_TOLERANCE: f64 = 0.25;
+    const PERSPECTIVE_CUT_TOLERANCE: f64 = 0.002;
+    // Vertices between the planes, far from the near one in the perspective camera too, and past the far one.
+    const SHOWN: [(bool, [f32; 2]); 5] =
+        [(false, [1.0, 0.0]), (false, [1.0, 0.5]), (false, [1.0, 1.0]), (true, [128.0, 30.0]), (true, [6400.0, 900.0])];
+    const PAST_THE_FAR_PLANE: [(bool, [f32; 2]); 2] = [(false, [1.0, -0.02]), (true, [7000.0, -1.0])];
+    const DEPTHS: [f32; 5] = [0.0, 0.1234567, 0.5, 0.99, 1.0];
+    // The nearest depth art writes under a bound of 1 (NEAREST_DEPTH_BOUND_SLOPE).
+    const NEAREST_WRITTEN_DEPTH: f32 = 0.999;
+
+    let mut inputs: Vec<[f32; 4]> = Vec::new();
+    let mut push = |[w, z]: [f32; 2], depth: f32, perspective: bool| {
+        inputs.push([w, z, depth, f32::from(u8::from(perspective))]);
+        inputs.len() - 1
+    };
+    // The bound is the near plane for the art with depths of its own, in both cameras; the perspective camera takes the
+    // same within the reach for any depth.
+    let mut edges = Vec::new();
+    for [past, shown] in ORTHO_EDGES {
+        let length = f64::from((past[1] - shown[1]) * (TEST_ORTHO_FAR - TEST_ORTHO_NEAR));
+        edges.push(([push(past, 1.0, false), push(shown, 1.0, false)], length, ORTHO_CUT_TOLERANCE));
+    }
+    for (depth, [past, shown]) in DEPTHS.iter().flat_map(|&depth| PERSPECTIVE_EDGES.map(|edge| (depth, edge))) {
+        let length = f64::from(shown[0] - past[0]);
+        edges.push(([push(past, depth, true), push(shown, depth, true)], length, PERSPECTIVE_CUT_TOLERANCE));
+    }
+    let mut shown: Vec<usize> = DEPTHS.iter()
+        .flat_map(|&depth| SHOWN.map(|(perspective, vertex)| (vertex, depth, perspective)))
+        .map(|(vertex, depth, perspective)| push(vertex, depth, perspective)).collect();
+    let past: Vec<usize> = DEPTHS.iter()
+        .flat_map(|&depth| PAST_THE_FAR_PLANE.map(|(perspective, vertex)| (vertex, depth, perspective)))
+        .map(|(vertex, depth, perspective)| push(vertex, depth, perspective)).collect();
+
+    let source = r#"
+import package::shaders::world::art::depth::depth_bound_clip_z;
+@group(0) @binding(0) var<storage, read> vertices: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) index: vec3<u32>) {
+    let vertex = vertices[index.x];
+    result[index.x] = vec4<f32>(depth_bound_clip_z(vec4<f32>(0.0, 0.0, vertex.y, vertex.x), vertex.z, vertex.w != 0.0));
+}
+"#;
+    let bounds = run_depth_compute(source.to_owned(), &inputs, inputs.len());
+    // Where the near plane, z = w, cuts an edge, as a share of it.
+    let cut = |edge: [usize; 2], z: &dyn Fn(usize) -> f32| {
+        let [past, shown] = edge.map(|vertex| f64::from(z(vertex)) - f64::from(inputs[vertex][0]));
+        past / (past - shown)
+    };
+    for (edge, length, tolerance) in edges {
+        let moved = (cut(edge, &|vertex| bounds[vertex][0]) - cut(edge, &|vertex| inputs[vertex][1])) * length;
+        assert!(moved.abs() < tolerance, "{:?}: the cut moves by {moved} units", edge.map(|vertex| inputs[vertex]));
+        shown.push(edge[1]);
+    }
+    for vertex in shown {
+        let [w, _, depth, _] = inputs[vertex];
+        let bound = bounds[vertex][0];
+        assert!((0.0..=w).contains(&bound), "{:?}: {bound} leaves the planes", inputs[vertex]);
+        assert!(bound / w >= depth.min(NEAREST_WRITTEN_DEPTH), "{:?}: {bound}", inputs[vertex]);
+    }
+    for vertex in past {
+        assert_eq!(bounds[vertex][0], inputs[vertex][1], "{:?} stays past the far plane", inputs[vertex]);
     }
 }
 

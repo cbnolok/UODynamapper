@@ -195,20 +195,19 @@ entity a sprite, by day too. The launches of one build differ by up to 0.5 ms of
 
 ## Where the targets stand
 
-On AC, 2026-12-16, after [the land's registers](gpu_frame_profile.md#registers-and-work-once-a-fragment) (frame ms,
-Britain, the slower place; three launches each, with the render diagnostics on as in the timings above). Classic's
-orthographic frame and the fullscreen ones of Classic and Enhanced are 2026-12-15's, on dev 23844f27, which was slower;
-the CPU row is 2026-12-17's, from [its own section](#the-cpu-at-the-cap).
+On AC, 2026-12-17, after [the art's early depth test](gpu_frame_profile.md#the-arts-early-depth-test) (frame ms,
+Britain, the slower place; three launches each, with the render diagnostics on as in the timings above); the CPU row is
+from [its own section](#the-cpu-at-the-cap).
 
 | Target | Classic | Enhanced | KR-like | UOD-Painterly |
 |---|---|---|---|---|
-| Orthographic, 2.5 ms (Classic's) | met (2.08) | - | - | - |
-| Perspective, 6.9 ms | met (2.01) | met (3.38) | met (4.66) | 6.91, the mountains 6.01 (11.61 on 2026-12-15) |
-| Fullscreen, 16.7 ms | met (4.6) | met (9.55) | met (11.86) | 16.91, the mountains 15.36 (28.9 on 2026-12-15) |
+| Orthographic, 2.5 ms (Classic's) | met (1.90) | - | - | - |
+| Perspective, 6.9 ms | met (1.97) | met (3.10) | met (4.07) | met (6.29, the mountains 5.84; 11.61 on 2026-12-15) |
+| Fullscreen, 16.7 ms | met (4.18) | met (7.43) | met (10.67) | met (15.85, the mountains 15.06; 28.9 on 2026-12-15) |
 | CPU at the cap, 4.2 ms | met (2.8, at night 3.3) | met (2.8, at night 3.5) | met (3.3, at night 3.6) | met by day (3.7), at night 4.5 |
 
-UOD-Painterly misses its two targets in Britain alone, by 0.01 ms in perspective and 0.21 (1.3 %) fullscreen.
-What brought it there from 2026-12-15 on, each step with its picture kept or the user's approval:
+UOD-Painterly's GPU targets in Britain were the last to be met. What brought it there from 2026-12-15 on, each step with
+its picture kept or the user's approval:
 
 - its fog at half resolution (0.6 ms off at 1900x1000, 1.5 fullscreen; [gpu_frame_profile.md](gpu_frame_profile.md)
   item 8) and its grunge noise baked into a texture (1.2 and 3 ms;
@@ -220,7 +219,8 @@ What brought it there from 2026-12-15 on, each step with its picture kept or the
 - the texture variation's weights by multiplications instead of a power (f88835ec: 0.1-0.3 ms);
 - the faint tails of the land's layers not drawn ([approved](gpu_frame_profile.md#faint-layer-tails): 0.7-0.8 and 2.45
   ms);
-- the land's registers, and its static lights once a fragment (0.7 and 2.1 ms).
+- the land's registers, and its static lights once a fragment (0.7 and 2.1 ms);
+- the art's early depth test, which spares the art behind other art (0.6 and 1.1 ms).
 
 The user declined a render scale, cheaper effects and a land baked into a texture (2026-12-15), and no tighter land
 depth bound keeps every pixel ([hidden_pixel_work.md](hidden_pixel_work.md)). KR-like's 6.97 and 17.34 ms of 2026-12-14

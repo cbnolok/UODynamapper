@@ -1,6 +1,6 @@
 """f32 emulation of art/depth.wesl's draw-order depth for wider z ranges.
 
-Evaluates priority_logical_height -> logical_view_z_from -> projected_view_z_depth in float32 (each operation
+Evaluates priority_height_steps -> logical_view_z_from -> view_z_depth in float32 (each operation
 rounded, and a variant with fused multiply-adds), over the logical points a 1900x1000 view can show at each zoom,
 and reports how far apart adjacent keys land in units in the last place (ulp) of the depth, and how many adjacent
 pairs collide (equal depth) or invert.
@@ -37,15 +37,26 @@ def fl(x):
     return np.asarray(x, dtype=np.float32)
 
 
-def view_z(cells_x, cells_y, lh, cam, axis, fma):
+def fused(a, b, c):
+    """a * b + c with one rounding, as fma."""
+    return (np.float64(a) * fl(b).astype(np.float64) + fl(c).astype(np.float64)).astype(np.float32)
+
+
+def height_steps(pz, level, fma):
+    """art/depth.wesl priority_height_steps."""
+    if fma:
+        return fused(F(1.0 / TIE_LEVELS), level, pz)
+    return fl(pz) + fl(level) / F(TIE_LEVELS)
+
+
+def view_z(cells_x, cells_y, height, steps, cam, axis, fma):
+    """art/depth.wesl logical_view_z_from, `steps` priority z steps to a world unit."""
     rx = fl(cells_x) - cam[0]
-    ry = fl(lh) - cam[1]
     rz = fl(cells_y) - cam[2]
     if fma:
-        # fma(az, rz, fma(ay, ry, ax * rx)): one rounding per fused step.
-        t = (axis[0] * rx).astype(np.float32)
-        t = (np.float64(axis[1]) * ry.astype(np.float64) + t.astype(np.float64)).astype(np.float32)
-        return (np.float64(axis[2]) * rz.astype(np.float64) + t.astype(np.float64)).astype(np.float32)
+        ry = fused(F(1.0 / steps), height, -cam[1])
+        return fused(axis[0], rx, fused(axis[1], ry, axis[2] * rz))
+    ry = height / F(steps) - cam[1]
     return ((axis[0] * rx + axis[1] * ry).astype(np.float32) + axis[2] * rz).astype(np.float32)
 
 
@@ -58,10 +69,6 @@ def depth_of(vz, projection, fma):
         w = (p23 * vz + p33).astype(np.float32)
         n = (p22 * vz + p32).astype(np.float32)
     return (n / w).astype(np.float32)
-
-
-def logical_height(pz, level, steps):
-    return ((fl(pz) + fl(level) / F(TIE_LEVELS)) / F(steps)).astype(np.float32)
 
 
 def analyse(name, steps, z_half, zoom, perspective, focus, player_z, fit=None, fma=False):
@@ -108,7 +115,7 @@ def analyse(name, steps, z_half, zoom, perspective, focus, player_z, fit=None, f
             projection = (F(rcp), F(rcp * ORTHO_FAR), F(0.0), F(1.0))
     X, P, T = np.meshgrid(cx, pz, np.arange(TIE_LEVELS), indexing='ij')
     Y, _, _ = np.meshgrid(cy, pz, np.arange(TIE_LEVELS), indexing='ij')
-    d = depth_of(view_z(X, Y, logical_height(P, T, steps), cam, axis, fma), projection, fma)
+    d = depth_of(view_z(X, Y, height_steps(P, T, fma), steps, cam, axis, fma), projection, fma)
     # Adjacent tie levels within one priority z, and the last level of pz against level 0 of the next sampled pz
     # (sampled pz are 7 apart, so that pair is far apart: only the level pairs are the margin).
     a = d[:, :, :-1].ravel()

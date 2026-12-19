@@ -25,7 +25,7 @@ const PERSPECTIVE_DEPTH_ORIGIN_RISE: f32 = 1.7320508;
 const TALLEST_SPRITE_PIXELS: f32 = 591.0;
 /// How far from 0 a logical height reaches at least, in world units: on a map within the client files' z the priority
 /// z range, -130 to 129, spans less than one row of PRIORITY_Z_STEPS_PER_ROW (art/depth.wesl
-/// `priority_logical_height`). A higher map's reaches further (`logical_height_reach`).
+/// `priority_height_steps`). A higher map's reaches further (`logical_height_reach`).
 const LOGICAL_HEIGHT_REACH: f32 = 0.5;
 /// art/depth.wesl PRIORITY_Z_STEPS_PER_ROW: a logical height is a priority z over it. Keep in sync with the shader.
 const PRIORITY_Z_STEPS_PER_ROW: f32 = 264.0;

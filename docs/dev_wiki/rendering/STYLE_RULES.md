@@ -227,7 +227,7 @@ setting.
 
 Open items (full list in [DEPTH_SCALE_AND_KR_CLIENT.md § Open items](DEPTH_SCALE_AND_KR_CLIENT.md#open-items)):
 
-- the land's depth export turns off its early depth test: KR-like costs 3.5 to 4 % on land views, 2 % in a city, over the geometric scale. Rerun the measure with [`frame_benchmark.py`](../../../skills/renderer-reference-validation/SKILL.md#frame-time-benchmark), not a test;
+- the land's depth export cost KR-like 3.5 to 4 % on land views, 2 % in a city, over the geometric scale, before its early depth test came back on 2026-12-04; it is not measured since. Rerun the measure with [`frame_benchmark.py`](../../../skills/renderer-reference-validation/SKILL.md#frame-time-benchmark), not a test;
 - a moved cap still loses to a static rising over the wall's top in the farther row; a wall with no floor on its top keeps a hairline where a perspective ray meets a farther floor at another z;
 - the player cube keeps its rasterised depth; a free perspective camera is row-dominant only near (1, 1, 1); statics beyond 4 ranks share the last tie level.
 

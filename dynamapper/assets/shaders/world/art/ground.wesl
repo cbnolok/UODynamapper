@@ -1,7 +1,7 @@
 import package::shaders::world::art::picking::{pick_clip, pick_pass, pick_color};
 import package::shaders::world::art::batch_mesh::art_batch_vertex;
 import package::shaders::world::art::light_scene::{light_scene_drawn, light_scene_texel, LIGHT_SCENE_CLASS_HEIGHT};
-import package::shaders::world::art::depth::{sprite_priority_view_z, view_z_depth, cave_lifted_view_z, cave_outside_rgb};
+import package::shaders::world::art::depth::{sprite_priority_view_z, view_z_depth, cave_lifted_view_z, cave_outside_rgb, clip_with_depth_bound};
 import bevy_pbr::render::{
     forward_io::Vertex,
     view_transformations,
@@ -44,6 +44,7 @@ struct GroundVertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) uv_b: vec2<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) @interpolate(flat) depth: f32,
     @location(4) @interpolate(flat) is_wet: u32,
     @location(5) world_pos: vec3<f32>,
     @location(6) @interpolate(flat) instance_index: u32,
@@ -75,6 +76,10 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> GroundVer
     var out: GroundVertexOutput;
     out.position = camera_relative_world_to_clip(vec3<f32>(inst.world_x, inst.world_y, inst.world_z),
         vec3<f32>(local.x, 0.0, local.y));
+    out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(vec2<f32>(inst.tile_x, inst.tile_y),
+        inst.priority_z_units, 0.0), inst.is_wet_flags, scene.cave_lift_z), scene_frame.perspective_depth);
+    @if(!STATIC_PICK && !LIGHT_SCENE)
+    out.position = clip_with_depth_bound(out.position, out.depth);
     out.uv = mix(inst.uv_min, inst.uv_max, corner);
     out.uv_b = art_page_varying(inst.layer);
     out.color = inst.color_rgba;
@@ -101,8 +106,7 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
     let page = art_page(in.uv_b);
     let inst = instances[in.instance_index];
     // A cave drawn over the map shows in front of the land around it.
-    out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(vec2<f32>(inst.tile_x, inst.tile_y),
-        inst.priority_z_units, 0.0), inst.is_wet_flags, scene.cave_lift_z), scene_frame.perspective_depth);
+    out.depth = in.depth;
     // The light scene keeps the fragment the opaque pass drew at its pixel (light_scene.wesl): a ground static lies
     // flat, a floor with no halves, and fills its diamond, so its depth decides.
     @if(LIGHT_SCENE) {
@@ -258,7 +262,7 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
     return out;
 }
 
-@fragment
+@fragment @early_depth_test(less_equal)
 fn fragment(in: GroundVertexOutput) -> GroundFragmentOutput { return shade_fragment(in, 0u); }
 
 @if(STATIC_PICK)

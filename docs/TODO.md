@@ -9,7 +9,7 @@ It intentionally excludes work that is already landed or already reduced to comp
 Primary targets:
 - 400+ FPS in military orthographic gameplay mode.
 - 144+ FPS minimum in advanced perspective features.
-- 60+ FPS at fullscreen on integrated GPUs, in every preset. Not met yet: `docs/agent_notes/renderer_release_performance.md`.
+- 60+ FPS at fullscreen on integrated GPUs, in every preset. Met by day at zoom 1 since 2026-12-17 (`docs/agent_notes/fps_and_cpu_targets.md`); at night and zoomed out not timed at that size.
 - Low RAM/VRAM footprint with strict batching and cache discipline.
 - Baseline hardware: GTX 1060 class GPU.
 
@@ -145,8 +145,8 @@ style, so the GPU items below now pay there.
 - The frame rate and CPU targets ([fps_and_cpu_targets.md](agent_notes/fps_and_cpu_targets.md), 2026-12-14): time them
   on AC with that note's changes in (orthographic, perspective, fullscreen, the CPU at the 60 fps cap). The CPU at the
   cap is met on AC since 2026-12-15 (2.7-4.2 ms a frame against 4.2, UOD-Painterly in Britain the closest), and so
-  are KR-like's Britain in perspective and fullscreen (4.66 and 11.86 ms since 2026-12-16). Open: UOD-Painterly's GPU in
-  Britain, 0.01 ms over the perspective target and 0.21 over the fullscreen one. The land's blur,
+  are KR-like's Britain in perspective and fullscreen (4.66 and 11.86 ms since 2026-12-16) and, the last,
+  UOD-Painterly's (6.29 and 15.85 ms since 2026-12-17). The land's blur,
   off in every shipped preset since 2026-12-16, does nothing over the Classic land source when turned on: only the
   Enhanced and Kingdom Reborn land has the pre-blurred copies.
 - CPU, a zoom's material modifications: since the scene frame buffer (2026-12-10,
@@ -184,13 +184,16 @@ style, so the GPU items below now pay there.
   where the art spans 2.5 texels a pixel and more. No exact form was cheaper, and the separable 3 x 3 window changed
   28 % of that view and was slower.
 - GPU, parked by the user (2026-12-06): KR-like's transparent pass rejected by depth (hidden-pixel option 4, branch
-  `parked/hp-art-depth-from-vertex`), held on its exact ties.
+  `parked/hp-art-depth-from-vertex`), held on its exact ties. Its first half, the art's depth from the vertex under an
+  early depth test, is in since 2026-12-17
+  ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#the-arts-early-depth-test)); what stays parked is the strict
+  test, which would reject a card's own opaque texels too.
   - Broken down 2026-12-10 ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md), item 4, "The pass at zooms
     4.9 to 19"): at zoom 12 the pass's 4.9 ms are the art's fragments (3.0, 2.2 of them before the alpha test) and the
     KR client shadows (1.3); the client filter's loads are 1.9 ms of it. Exact early tests per fragment (the art's
     alpha from hardware taps, the item surfaces' and item water's alpha before the art's filter) measured 0.1-0.8 ms
-    slower: a wave holds fragments of many cards. Depth from the vertex, above, is what is left; it would also be
-    the shadows' lever (1.3-1.5 ms at zooms 12 and 19).
+    slower: a wave holds fragments of many cards. The depth from the vertex, above, was the lever left for both; these
+    zooms are not timed again since.
   - Not taken: the KR client shadow's alpha through the hardware's bilinear taps, 0.16-0.19 ms less at zooms 12 and
     19 (one launch), within a level; it needs a linear sampler for the art atlases.
 - GPU, UOD-Painterly's land ([gpu_frame_profile.md](agent_notes/gpu_frame_profile.md#uod-painterlys-land)): the
