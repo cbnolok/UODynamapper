@@ -347,11 +347,22 @@ These need a person at the GUI or in a running client; the code side is done.
   - submerged art and mobiles
   - transparent water final pass
 - Keep classic water as the baseline mode and treat enhanced procedural water as benchmark-first.
-- Fit the orthographic camera's depth range to the view. It is fixed at 1000 units either way along the line of sight
-  (`render/view/camera.rs`, `ORTHO_NEAR`, `ORTHO_FAR`), and the isometric view reaches past it at zoom 50 in a window
-  taller than about 1540 px: at 2880 x 1692 some 70-85 px along the top and the bottom edges stay empty (found
-  2026-12-17, an older fault). The perspective camera's range is fitted already. The options and what they do to the
-  depth's precision: [wide_z_range_cost.md](agent_notes/wide_z_range_cost.md#depth-key-precision), option B.
+- Fit the orthographic camera's depth range to the view (done 2026-12-17, the pictures approved by the user
+  2026-12-19). It was fixed at 1000 units either way along the line of sight, and the isometric view reached past
+  it at zoom 50 in a window taller than about 1540 px: at 2880 x 1692 some 70-85 px along the top and the bottom edges
+  stayed empty (found 2026-12-17, an older fault). `orthographic_depth_range` (`render/view/camera.rs`) keeps
+  `ORTHO_NEAR` and `ORTHO_FAR` while they hold the view, so every window up to about 1,415 px tall keeps its depth bit
+  for bit at every zoom, and past them covers half the view's height along the line of sight plus the heights the map
+  can show. The camera's setup, the per-frame projection update (zoom, window, map) and the webmap export set it; the
+  light buffer camera copies the world's projection. A tie level at zoom 50 is then 1.72 units in the last place of
+  the depth instead of 2.04 in 2880 x 1692 (0.06 % of adjacent levels collide instead of 0.02 %), and 1.37 in
+  3840 x 2160 (0.9 % instead of 0.03 %); nothing inverts
+  ([wide_z_range_cost.md](agent_notes/wide_z_range_cost.md#the-orthographic-range-at-zoom-50-in-tall-windows)).
+  `orthographic_depth_range_holds_the_view_and_is_the_fixed_one_until_the_view_needs_more` (camera.rs) checks the
+  view's edges and the far zooms' land quads past the bottom edge. The harness in the four styles: at 1900 x 1000 no
+  capture moves more than a second launch of dev does; at zoom 50 in 2880 x 1692 the bands along the top (about 92 px)
+  and the bottom (96-102 px) are drawn in every orthographic view, and the perspective views move single pixels at
+  most. Open: the free orthographic camera, which can turn and climb, keeps the follow view's range.
 
 ### Classic Equipment And Mount Animation Sources
 

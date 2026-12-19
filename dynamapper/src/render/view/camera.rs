@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::Window;
+use udd_assets::map_metadata::MapZBounds;
 
 pub const UO_TILE_PIXEL_SIZE: f32 = 44.0;
 
@@ -28,8 +29,17 @@ pub(crate) mod perspective;
 pub struct UiCameraResource(pub Option<Entity>);
 
 /* RENDERING MAGIC CONSTANTS */
+/// The orthographic camera's depth range, in view z from the camera: from ORTHO_NEAR behind it to ORTHO_FAR in front.
+/// Only a view that reaches past them widens it (`orthographic_depth_range`); every other keeps them exactly.
 const ORTHO_NEAR: f32 = -1000.0;
 const ORTHO_FAR: f32 = 1000.0;
+/// How much farther along the line of sight the isometric view shows the ground at a point of the screen one view unit
+/// higher: the view's up axis (-1, 2, -1) / sqrt 6 rises 2 / sqrt 6 a unit, its back axis (1, 1, 1) / sqrt 3 rises
+/// 1 / sqrt 3, so level ground one view unit up the screen lies sqrt 2 units farther.
+const ORTHO_SIGHT_DEPTH_PER_VIEW_HEIGHT: f32 = std::f32::consts::SQRT_2;
+/// How much nearer along the line of sight the isometric view shows a point one world unit higher at the same point of
+/// the screen: sqrt 3 (from the two rises above).
+const ORTHO_SIGHT_DEPTH_PER_WORLD_HEIGHT: f32 = 1.7320508;
 
 /// sqrt(3) makes the two ground diagonals project to equal lengths at the
 /// isometric pitch. The former trial-and-error value 1.79 stretched the grid.
@@ -51,6 +61,44 @@ pub(crate) const ORTHO_SIZE_FACTOR: f32 = {
     // Calculate correction factor to scale down the rendered size via the projection settings.
     DESIRED_TILE_PIXEL_SIZE / TILE_SIZE_FACTOR
 };
+
+/// The orthographic camera's depth range, near and far, for a view `view_height` view units tall (its
+/// `ScalingMode::Fixed` height times its scale, the zoom) on a map of the z band `z_band`: ORTHO_NEAR and ORTHO_FAR
+/// exactly while they hold what the view shows, as far either way as it reaches past them.
+///
+/// The camera sits `PlayerCamera::BASE_OFFSET_FROM_PLAYER` from the player, at the view's centre. The view's top and
+/// bottom edges show the ground at the player's height half the view's height times ORTHO_SIGHT_DEPTH_PER_VIEW_HEIGHT
+/// beyond and before the player. Everything else it shows lies within the heights the camera can show
+/// (`perspective::shown_heights`: the lowest land, the tallest sprite on the highest), and the logical points the depth
+/// takes (art/depth.wesl) near height 0: at most that span of heights from the player's, each world unit of it
+/// ORTHO_SIGHT_DEPTH_PER_WORLD_HEIGHT along the line of sight. The range reaches as far either way, the camera's
+/// distance from the player included, which only the far end needs.
+///
+/// The near end must also hold the land's vertices past the bottom edge: a land triangle with a vertex past the near
+/// plane is clipped whole, its part on the screen too (land/main.wesl `vertex`), and the far zooms' land quads, 32
+/// cells a side at zoom 50 (terrain/draw_mesh.rs `mesh_for_scale`), reach up to 2 x 32 / sqrt 3 units nearer than the
+/// ground shown along the bottom edge. With the highest land there under a player on the lowest, they need 68.4 of the
+/// 72.1 units the range reaches past the ground at the player's height on a map within the client files' z, and leave
+/// the same 3.6 units to spare on any z band. The range holds them only because it takes the camera's distance and the
+/// sprite tops on the near side too, so it cannot be narrowed to the points the view shows.
+///
+/// A cave's fragments, moved nearer by its lift (art/depth.wesl `cave_lift`), can pass the near end along the bottom
+/// edge: a logical depth is clamped to the range (`projected_view_z_depth`), so they still draw over the land they show
+/// through, but every clamped fragment takes the near depth, and among themselves they fall back to the draw order.
+/// The perspective camera's range takes in the lift (perspective/depth.rs `needed_range`); this one leaves it
+/// out on purpose, so that more views keep ORTHO_NEAR and ORTHO_FAR. At worst, a cave static 591 px tall on the highest
+/// land along the bottom edge with the player on the lowest, they pass the near end by about 10 units on a map within
+/// the client files' z and about 110 on one of the full 10-bit z band.
+///
+/// On a map within the client files' z the range widens from zoom 50 in a window about 1,415 px tall, to 1,182 units
+/// either way in 2880 x 1692.
+pub(crate) fn orthographic_depth_range(view_height: f32, z_band: MapZBounds) -> (f32, f32) {
+    let (low, high) = perspective::shown_heights(z_band);
+    let ground = 0.5 * view_height * ORTHO_SIGHT_DEPTH_PER_VIEW_HEIGHT;
+    let heights = (high.max(0.0) - low.min(0.0)) * ORTHO_SIGHT_DEPTH_PER_WORLD_HEIGHT;
+    let reach = ground + heights + PlayerCamera::BASE_OFFSET_FROM_PLAYER.length();
+    (ORTHO_NEAR.min(-reach), ORTHO_FAR.max(reach))
+}
 
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct RenderZoom(pub f32);
@@ -164,6 +212,8 @@ fn sys_setup_cam(
     let ortho_width = window_width / ORTHO_SIZE_FACTOR;
     let ortho_height = window_height / ORTHO_SIZE_FACTOR;
     //println!("Ortographic camera width={ortho_width}, height={ortho_height}");
+    // The map is not known yet: sys_update_camera_projection_to_view fits the depth range to its z band.
+    let (ortho_near, ortho_far) = orthographic_depth_range(ortho_height * zoom, MapZBounds::CLIENT_FILES);
 
     // Find player start position for focus (if needed).
     let start_p = settings.session_state.world.last_p;
@@ -179,8 +229,8 @@ fn sys_setup_cam(
                 width: ortho_width,
                 height: ortho_height,
             },
-            near: ORTHO_NEAR,
-            far: ORTHO_FAR,
+            near: ortho_near,
+            far: ortho_far,
             ..OrthographicProjection::default_3d()
         })
     };
@@ -378,6 +428,8 @@ fn sys_update_camera_projection_to_view(
     render_zoom: Res<RenderZoom>,
     mut chunk_recompute_writer: MessageWriter<RecomputeVisibleChunksEvent>,
     settings: Res<Settings>,
+    scene_state: Res<crate::render::scene::SceneStateData>,
+    map_planes: Option<Res<crate::content::MapPlanesRes>>,
 ) {
     let main_window = windows.single().unwrap();
     let window_width = main_window.resolution.width();
@@ -403,11 +455,8 @@ fn sys_update_camera_projection_to_view(
         *proj = perspective::projection();
         projection_changed = true;
     } else if transition_to_ortho {
-        *proj = Projection::Orthographic(OrthographicProjection {
-            near: ORTHO_NEAR,
-            far: ORTHO_FAR,
-            ..OrthographicProjection::default_3d()
-        });
+        // Its scaling, scale and depth range are set below.
+        *proj = Projection::Orthographic(OrthographicProjection::default_3d());
         projection_changed = true;
     }
 
@@ -436,6 +485,13 @@ fn sys_update_camera_projection_to_view(
 
             if (ortho.scale - zoom).abs() > f32::EPSILON {
                 ortho.scale = 1.0 * zoom;
+                projection_changed = true;
+            }
+
+            let z_band = crate::world::maps::map_z_band(map_planes.as_deref(), scene_state.map_id);
+            let depth_range = orthographic_depth_range(ortho_height * zoom, z_band);
+            if (ortho.near, ortho.far) != depth_range {
+                (ortho.near, ortho.far) = depth_range;
                 projection_changed = true;
             }
         }
@@ -536,19 +592,21 @@ fn sys_stream_free_camera_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use udd_assets::map_metadata::MapZBounds;
+    use crate::render::statics::static_placement::cell_depth_anchor;
+    use crate::world::coords::scale_uo_z_to_bevy_units;
 
     const TEST_MAP_SIZE: (u32, u32) = (7168, 4096);
     const TEST_VIEWPORT: Vec2 = Vec2::new(1900.0, 1000.0);
 
-    fn follow_orthographic_projection(viewport: Vec2, zoom: f32) -> Projection {
+    /// The follow camera's projection in a window `viewport` px at zoom `zoom` on a map of the z band `z_band`, as
+    /// `sys_update_camera_projection_to_view` sets it.
+    fn follow_orthographic_projection(viewport: Vec2, zoom: f32, z_band: MapZBounds) -> Projection {
+        let height = viewport.y / ORTHO_WIDTH_SCALE_FACTOR / ORTHO_SIZE_FACTOR;
+        let (near, far) = orthographic_depth_range(height * zoom, z_band);
         Projection::Orthographic(OrthographicProjection {
-            near: ORTHO_NEAR,
-            far: ORTHO_FAR,
-            scaling_mode: ScalingMode::Fixed {
-                width: viewport.x / ORTHO_SIZE_FACTOR,
-                height: viewport.y / ORTHO_WIDTH_SCALE_FACTOR / ORTHO_SIZE_FACTOR,
-            },
+            near,
+            far,
+            scaling_mode: ScalingMode::Fixed { width: viewport.x / ORTHO_SIZE_FACTOR, height },
             scale: zoom,
             ..OrthographicProjection::default_3d()
         })
@@ -585,7 +643,7 @@ mod tests {
             let transform = Transform::from_translation(focus + PlayerCamera::BASE_OFFSET_FROM_PLAYER)
                 .looking_at(focus, Vec3::Y);
             let footprint = camera_ground_footprint(
-                &follow_orthographic_projection(TEST_VIEWPORT, zoom),
+                &follow_orthographic_projection(TEST_VIEWPORT, zoom, MapZBounds::CLIENT_FILES),
                 &transform,
                 TEST_VIEWPORT,
                 zoom,
@@ -677,5 +735,95 @@ mod tests {
                     "window height {height}, zoom {zoom}: {offset:?}");
             }
         }
+    }
+
+    /// The orthographic depth range is ORTHO_NEAR and ORTHO_FAR exactly while they hold the view, as in 1900 x 1000 at
+    /// every zoom. At zoom 50 in 2880 x 1692, where the fixed range left 70-85 px along the top and the bottom edges
+    /// empty (found 2026-12-17), the range holds what the view's corners and edge midpoints show: the lowest land, the
+    /// player's height and the tallest sprite on the highest land, and the logical points the depth takes for them
+    /// (art/depth.wesl), for a player on the lowest land, at height 0 and on the highest land. Its near end also holds
+    /// the far zooms' land quads that cross the bottom edge, with the highest land there under a player on the lowest.
+    #[test]
+    fn orthographic_depth_range_holds_the_view_and_is_the_fixed_one_until_the_view_needs_more() {
+        const TALL_VIEWPORT: Vec2 = Vec2::new(2880.0, 1692.0);
+        const FOCUS_XZ: Vec2 = Vec2::new(1500.0, 1600.0);
+        const SCREEN_EDGES_NDC: [f32; 3] = [-1.0, 0.0, 1.0];
+        const BOTTOM_EDGE_NDC: f32 = -1.0;
+        // Any depth on the line of sight will do: the camera is orthographic.
+        const LINE_OF_SIGHT_NDC_DEPTH: f32 = 0.5;
+        // Reverse z: the range ends at the near plane.
+        const DEPTH_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+        let band = MapZBounds::CLIENT_FILES;
+        for zoom in [MIN_ZOOM, DEFAULT_ZOOM, MAX_ZOOM] {
+            let Projection::Orthographic(ortho) = follow_orthographic_projection(TEST_VIEWPORT, zoom, band) else {
+                unreachable!()
+            };
+            assert_eq!((ortho.near, ortho.far), (ORTHO_NEAR, ORTHO_FAR), "1900 x 1000, zoom {zoom}");
+        }
+
+        let (low, high) = perspective::shown_heights(band);
+        // A logical height is a priority z over a row (art/depth.wesl), at its cell's anchor.
+        let logical_reach = perspective::logical_height_reach(band);
+        // A follow camera for a player at `player_height`: the point its line of sight through a screen point (in
+        // normalized device coordinates) meets at a height, and a point's depth.
+        let follow_view = |projection: &Projection, player_height: f32| {
+            let focus = Vec3::new(FOCUS_XZ.x, player_height, FOCUS_XZ.y);
+            let transform = Transform::from_translation(focus + PlayerCamera::BASE_OFFSET_FROM_PLAYER)
+                .looking_at(focus, Vec3::Y);
+            let clip_from_view = projection.get_clip_from_view();
+            let view_from_world = transform.to_matrix().inverse();
+            let world_from_clip = transform.to_matrix() * clip_from_view.inverse();
+            let forward = *transform.forward();
+            let meet = move |ndc: Vec2, height: f32| {
+                let sight = world_from_clip.project_point3(ndc.extend(LINE_OF_SIGHT_NDC_DEPTH));
+                sight + forward * ((height - sight.y) / forward.y)
+            };
+            let depth = move |point: Vec3| clip_from_view.project_point3(view_from_world.transform_point3(point)).z;
+            (meet, depth)
+        };
+        // The depths of what the view's corners and edge midpoints show, for a player at `player_height`.
+        let shown_depths = |projection: &Projection, player_height: f32| -> Vec<f32> {
+            let (meet, depth) = follow_view(projection, player_height);
+            let mut depths = Vec::new();
+            for x in SCREEN_EDGES_NDC {
+                for y in SCREEN_EDGES_NDC {
+                    for height in [low, player_height, high] {
+                        let point = meet(Vec2::new(x, y), height);
+                        let (anchor_x, anchor_z) = cell_depth_anchor(point.x.floor(), point.z.floor());
+                        let logical = [-logical_reach, logical_reach]
+                            .map(|logical_height| Vec3::new(anchor_x, logical_height, anchor_z));
+                        for shown in std::iter::once(point).chain(logical) {
+                            depths.push(depth(shown));
+                        }
+                    }
+                }
+            }
+            depths
+        };
+
+        let mut fitted = follow_orthographic_projection(TALL_VIEWPORT, MAX_ZOOM, band);
+        fitted.update(TALL_VIEWPORT.x, TALL_VIEWPORT.y);
+        let mut fixed = fitted.clone();
+        let Projection::Orthographic(fixed_ortho) = &mut fixed else { unreachable!() };
+        (fixed_ortho.near, fixed_ortho.far) = (ORTHO_NEAR, ORTHO_FAR);
+        let [lowest_land, zero_height, highest_land] =
+            [band.min, 0, band.max].map(|z| scale_uo_z_to_bevy_units(f32::from(z)));
+        for player_height in [lowest_land, zero_height, highest_land] {
+            let depths = shown_depths(&fitted, player_height);
+            assert!(depths.iter().all(|depth| DEPTH_RANGE.contains(depth)),
+                "2880 x 1692, zoom {MAX_ZOOM}, player at height {player_height}: {depths:?}");
+        }
+        // A land triangle with a vertex past the near plane is clipped whole (land/main.wesl `vertex`), and at zoom 50
+        // a land quad is a chunk scale of cells a side (terrain/draw_mesh.rs `mesh_for_scale`): a quad that crosses the
+        // bottom edge reaches its diagonal along x and z nearer than the ground shown there.
+        let land_quad_side = scale_from_zoom(MAX_ZOOM) as f32;
+        let (meet, depth) = follow_view(&fitted, lowest_land);
+        for x in SCREEN_EDGES_NDC {
+            let vertex = meet(Vec2::new(x, BOTTOM_EDGE_NDC), highest_land)
+                + Vec3::new(land_quad_side, 0.0, land_quad_side);
+            assert!(depth(vertex) <= *DEPTH_RANGE.end(), "the land quad past the bottom edge at x {x}: {vertex}");
+        }
+        // The view the fault was found in: the fixed range does not hold it.
+        assert!(!shown_depths(&fixed, 0.0).iter().all(|depth| DEPTH_RANGE.contains(depth)));
     }
 }

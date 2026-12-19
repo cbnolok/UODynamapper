@@ -56,7 +56,9 @@ const LIGHT_SCENE_CELL_DEPTH: f32 = 1.0;
 // How far a fragment's depth may lie from the depth drawn at its pixel and still be the static drawn there, in tie
 // levels of the draw order (art/depth.wesl): the fragments recompute the opaque pass's depth exactly, and two statics
 // of one cell and priority z lie one level apart. Under half a level, so in the orthographic camera, where a level is
-// about 2 units in the last place of the depth, only the depth drawn or the next value passes.
+// about 2 units in the last place of the depth at most, fewer where view/camera.rs orthographic_depth_range widens the
+// range (1.7 at 2880 x 1692, 1.4 at 3840 x 2160, about 1 in a window 2880 px tall at zoom 50), the tolerance stays
+// under one unit in the last place for any range of 1000 either way or wider, and nothing past the next value passes.
 const LIGHT_SCENE_DEPTH_TOLERANCE_LEVELS: f32 = 0.45;
 
 @if(LIGHT_SCENE && !LIGHT_SCENE_MSAA)

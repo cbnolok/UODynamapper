@@ -210,7 +210,8 @@ mod tests {
         // Reverse z: depth 0 is the far plane.
         const REVERSE_Z_FAR_DEPTH: f32 = 0.0;
         // The deepest view: the perspective camera's far plane (camera/perspective.rs `projection`), beyond the
-        // orthographic one's (camera.rs ORTHO_FAR, 1000).
+        // orthographic one's (camera.rs `orthographic_depth_range`: 1000, more at zoom 50 in a window over about
+        // 1,415 px tall, 20000 only past some 30,000 px).
         const DEEPEST_VIEW: f32 = 20000.0;
         assert!(VEIL_SORT_BIAS > DEEPEST_VIEW && BACKDROP_SORT_BIAS < -DEEPEST_VIEW);
         assert!(VEIL_SHADER_MODE != 0.0 && BACKDROP_SHADER_MODE != 0.0 && VEIL_SHADER_MODE != BACKDROP_SHADER_MODE,

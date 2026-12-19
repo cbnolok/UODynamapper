@@ -1344,8 +1344,10 @@ Checked with the day's other changes against dev 25f2dd82:
 - A night of 13 steps (covers, window sizes, day and back, zoom 10) in the four styles: the same.
 - 49 captures at zoom 50 in a window of 2880 x 1692: in perspective at most four pixels move by more than a level. In
   orthographic 160-340 do, by up to 163 levels, all on the edges of the two empty bands that dev leaves at the top and
-  the bottom of so large a view: its depth range ends there ([TODO](../TODO.md)), and the cards are cut where their own
-  depth passes it, no longer where the card itself does.
+  the bottom of so large a view: its depth range ended there, and the cards are cut where their own depth passes it,
+  no longer where the card itself does. The range holds the whole view since 2026-12-19
+  ([wide_z_range_cost.md](wide_z_range_cost.md#the-orthographic-range-at-zoom-50-in-tall-windows)), which drew those
+  bands and their edges.
 - Random poses of a free camera, 48 to 60 a style and camera: identical but for the two cases above, the light scene's
   correction and the near plane's cut.
 - `depth_tests.rs`: `gpu_art_depth_bound_covers_its_depths_and_keeps_the_planes` reads back that the bound covers every

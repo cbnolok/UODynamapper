@@ -298,8 +298,9 @@ which projects onto the lowest and highest land, takes the map's z band instead 
 **Setup.** Every depth writer uses the key `L = row + (priority z + tie/9) / S`, with S = 264. The logical point is
 `(x, (priority z + tie/9) / S, y)` in world units. Its view z is computed relative to the camera (`art/depth.wesl:44`) and projected by the active
 camera (`:63`).
-- **Ortho:** `Depth32Float` with reverse Z and near/far ±1000. Logical points sit behind the camera plane, so their
-  depth is at least 0.5, where one ulp is 2^-24, or 1.19e-4 view units.
+- **Ortho:** `Depth32Float` with reverse Z and near/far ±1000 (since 2026-12-17 wider only where the view reaches
+  past it, [at zoom 50 in tall windows](#the-orthographic-range-at-zoom-50-in-tall-windows)). Logical points sit behind
+  the camera plane, so their depth is at least 0.5, where one ulp is 2^-24, or 1.19e-4 view units.
 - **One tie level** is 1/(9·264·√3) = 2.43e-4 view units, which is **2.04 ulps**.
 - **Perspective:** `perspective_infinite_reverse`, near 0.1, so depth = 0.1/(-vz). Its precision is relative.
 - **What relies on it:** the light scene tolerance of 0.45 levels (`light_scene.wesl:58`) assumes adjacent levels
@@ -448,6 +449,57 @@ its order; only pairs across batches or passes could flip. Elsewhere one capture
 wall it falls on, as it covers the wall sprites beside it. The shadow sits one level behind its caster and passes an
 equal depth; the sliver is most likely a wall sprite at that same level, where rounding decides (the sprite was not
 identified).
+
+### The orthographic range at zoom 50 in tall windows
+
+Until 2026-12-17 the orthographic camera kept near/far at ±1000. The view's top and bottom edges show the ground half
+the view's height times √2 along the line of sight beyond and before the player, so at zoom 50 that ground lay past the
+far plane in a window over about 1,510 px tall and past the near one over about 1,540 px: at 2880 x 1692, 70-85 px
+along both edges stayed empty.
+`orthographic_depth_range` (`render/view/camera.rs`) now keeps ±1000 while it holds what the view can show, and past
+that takes half the view's height times √2, plus √3 times the span of the heights the camera can show (the lowest land
+to the tallest sprite on the highest, and 0, near which the logical points lie), plus the camera's offset, 5√3. On a
+map within the client files' z that margin is 72 units, so the range widens from zoom 50 in a window about 1,415 px
+tall (from zoom 42 in 1692 px, from zoom 33 in 2160 px). Every view of a window up to about 1,415 px tall keeps ±1000
+at every zoom, bit for bit. It is one range either way, not option B's fit to the visible logical range: the land's
+real vertices must stay inside the clip range, and the view's height makes most of it.
+
+The near end needs nearly all of that margin. A land triangle with a vertex past the near plane is clipped whole
+(`land/main.wesl` `vertex`), and at zoom 50 the land quads, 32 cells a side, reach 2 × 32 / √3 = 37 units nearer than
+the ground along the bottom edge: with the highest land there under a player on the lowest they take 68.4 of the 72.1
+units, 3.6 to spare on any z band, which the unit test checks. They fit only because the margin counts the camera's
+offset and the sprite tops on the near side too. A cave's fragments, moved toward the camera by its lift, are left out
+(the perspective range takes the lift in): at worst they pass the near end by about 10 units, about 110 on a map of the
+full 10-bit z band, and tie at the near depth, where only the draw order sorts them.
+
+`ortho_fit_far_zoom.py` runs `depth_precision.py`'s emulation over such views at zoom 50: every row they show, at the
+screen's centre column and at its left and right edges, where the terms of a logical point's view z are largest (the
+runs above took the centre column only), at three map positions, with the player at z 0 and 127, plain rounding and
+FMA. The worst of each case:
+
+| window | near/far | pairs | 1 level in ulps (exact, coarsest depth) | min adjacent separation, ulps | collisions | inversions |
+|---|---|---:|---:|---:|---:|---:|
+| 1900 x 1000 | -+1000 | 2853576 | 2.04 | 0 | 0.004 % | 0.000 % |
+| 2880 x 1692 | -+1000, the pairs inside it | 2504304 | 2.04 | 0 | 0.024 % | 0.000 % |
+| 2880 x 1692 | -+1182 (fitted) | 2853576 | 1.72 | 0 | 0.069 % | 0.000 % |
+| 2880 x 1692 | -+1182, the same pairs | 2504304 | 1.72 | 0 | 0.059 % | 0.000 % |
+| 3840 x 2160 | -+1000, the pairs inside it | 1972080 | 2.04 | 0 | 0.031 % | 0.000 % |
+| 3840 x 2160 | -+1489 (fitted) | 2853576 | 1.37 | 0 | 1.635 % | 0.000 % |
+| 3840 x 2160 | -+1489, the same pairs | 1972080 | 1.37 | 0 | 0.925 % | 0.000 % |
+
+- In the view's near half (the bottom of the screen, depth 0.5 to 1) a level is 2.04 × 1000 / R ulps for a range of
+  ±R: 1.72 at 2880 x 1692 and 1.37 at 3840 x 2160. The far half has twice as many.
+- Over the pairs that ±1000 drew, collisions rise from 0.024 % to 0.059 % at 2880 x 1692, and from 0.031 % to 0.93 %
+  at 3840 x 2160. With the bands that are now drawn, they are 0.069 % and 1.6 % of all pairs. Nothing inverts. As in
+  the perspective camera before its fix, a colliding pair falls back to its draw order within a chunk batch.
+- The 0.004 % at 1900 x 1000 is not new: it comes from the screen's edge columns, where a logical point's view z sums
+  terms up to about 950 units.
+- The light scene's tolerance, 0.45 levels, stays under one ulp (0.77 ulp at 1.72 ulps a level, 0.62 at 1.37), so
+  nothing past the next value passes, as at ±1000.
+- The regression harness in the four styles (2026-12-17; the user approved the pictures 2026-12-19): at 1900 x 1000
+  no capture of the quick tier moves more than a second launch of dev does. At zoom 50 in 2880 x 1692 the twelve
+  orthographic views draw the bands along the top (about 92 px) and the bottom (96-102 px), and elsewhere move a few
+  single pixels; the perspective views, whose range was fitted already, move single pixels at most.
 
 ## Formats for custom maps
 

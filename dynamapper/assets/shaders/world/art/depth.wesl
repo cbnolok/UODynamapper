@@ -25,7 +25,9 @@ import bevy_pbr::render::mesh_view_bindings::view;
 const PRIORITY_Z_STEPS_PER_ROW: f32 = 264.0;
 // Tie levels in one priority z: level 0 for land, flat quads and the ground art, the KR client shadow one level
 // behind its caster, and 1..8 for upright sprites (statics_collect.rs assign_sprite_tie_levels). One level is about
-// 2 units in the last place of the orthographic depth, the least that survives its rounding.
+// 2 units in the last place of the orthographic depth, the least that survives its rounding. From zoom 50 in a window
+// about 1,415 px tall the orthographic range widens to hold the view (view/camera.rs orthographic_depth_range), and a
+// level is less: 1.7 units at 2880 x 1692, 1.4 at 3840 x 2160.
 const PRIORITY_TIE_LEVELS_PER_Z: f32 = 9.0;
 // ClassicUO's land priority: z - 1, and - 1 again when the land is added to the cell's list (Map.cs AddGameObject).
 const LAND_PRIORITY_Z_OFFSET: f32 = -2.0;

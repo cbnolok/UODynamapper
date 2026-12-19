@@ -1,7 +1,7 @@
 //! The capture: the world camera pointed at an offscreen target, the frame placed and its pixels cut out of the
 //! capture, and the check that the camera put the anchor tile where the projection says.
 
-use crate::render::view::camera::{ORTHO_SIZE_FACTOR, ORTHO_WIDTH_SCALE_FACTOR, PlayerCamera};
+use crate::render::view::camera::{orthographic_depth_range, ORTHO_SIZE_FACTOR, ORTHO_WIDTH_SCALE_FACTOR, PlayerCamera};
 use crate::world::teleport::teleport_player;
 use bevy::prelude::*;
 use bevy::{
@@ -51,11 +51,12 @@ pub(super) fn setup_export_camera(job: &ExportJob, scene: &mut ExportScene) -> e
     };
     // The same pixel scale as the window: `sys_update_camera_projection_to_view` at the target's size.
     let size = target_size as f32;
+    let height = (size / ORTHO_WIDTH_SCALE_FACTOR) / ORTHO_SIZE_FACTOR;
     ortho.scale = EXPORT_ZOOM;
-    ortho.scaling_mode = ScalingMode::Fixed {
-        width: size / ORTHO_SIZE_FACTOR,
-        height: (size / ORTHO_WIDTH_SCALE_FACTOR) / ORTHO_SIZE_FACTOR,
-    };
+    ortho.scaling_mode = ScalingMode::Fixed { width: size / ORTHO_SIZE_FACTOR, height };
+    // Its own view's depth range, not the window's at startup.
+    let z_band = crate::world::maps::map_z_band(scene.map_planes.as_deref(), job.facet);
+    (ortho.near, ortho.far) = orthographic_depth_range(height * EXPORT_ZOOM, z_band);
     Ok(handle)
 }
 

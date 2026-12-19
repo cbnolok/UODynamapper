@@ -120,6 +120,7 @@ struct ExportScene<'w, 's> {
         &'static mut RenderTarget, &'static GlobalTransform), (With<PlayerCamera>, Without<Player>)>,
     player: Query<'w, 's, (&'static mut Player, &'static mut Transform), Without<PlayerCamera>>,
     world: Res<'w, WorldGeoData>,
+    map_planes: Option<Res<'w, crate::content::MapPlanesRes>>,
     images: ResMut<'w, Assets<Image>>,
     settings: Res<'w, Settings>,
     recompute: MessageWriter<'w, RecomputeVisibleChunksEvent>,

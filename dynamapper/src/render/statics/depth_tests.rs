@@ -19,7 +19,9 @@ const TEST_FOCUS: Vec3 = Vec3::new(1496.0, 0.9, 1628.0);
 const TEST_ORTHO_OFFSET: f32 = 5.0;
 const TEST_PERSPECTIVE_ZOOMS: [f32; 5] = [1.0, 4.0, 10.0, 20.0, 50.0];
 const TEST_WINDOW: Vec2 = Vec2::new(1900.0, 1000.0);
-// The art view's orthographic range (camera.rs ORTHO_NEAR, ORTHO_FAR), the perspective lens (camera/perspective.rs).
+// The art view's orthographic range in TEST_WINDOW at every zoom (camera.rs ORTHO_NEAR, ORTHO_FAR, which
+// `orthographic_depth_range` widens only for taller windows at the far zooms), and the perspective lens
+// (camera/perspective.rs).
 const TEST_ORTHO_NEAR: f32 = -1000.0;
 const TEST_ORTHO_FAR: f32 = 1000.0;
 const TEST_PERSPECTIVE_FOV: f32 = 0.25;

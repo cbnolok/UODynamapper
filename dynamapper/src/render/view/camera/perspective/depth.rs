@@ -108,8 +108,8 @@ pub(crate) struct PerspectiveView {
 }
 
 /// The world heights the camera can show anything between on a map of the z band `band`: the lowest land, and the
-/// tallest sprite on the highest.
-fn shown_heights(band: MapZBounds) -> (f32, f32) {
+/// tallest sprite on the highest. The orthographic camera's depth range holds them too (`orthographic_depth_range`).
+pub(in crate::render::view::camera) fn shown_heights(band: MapZBounds) -> (f32, f32) {
     let low = scale_uo_z_to_bevy_units(f32::from(band.min));
     let high = scale_uo_z_to_bevy_units(f32::from(band.max)) + TALLEST_SPRITE_PIXELS * CC_WORLD_Y_PER_PIXEL;
     (low, high)
@@ -117,7 +117,7 @@ fn shown_heights(band: MapZBounds) -> (f32, f32) {
 
 /// How far from 0 a logical height reaches on a map of the z band `band`, in world units: its priority z over a row,
 /// `LOGICAL_HEIGHT_REACH` at least, which a map within the client files' z keeps.
-fn logical_height_reach(band: MapZBounds) -> f32 {
+pub(in crate::render::view::camera) fn logical_height_reach(band: MapZBounds) -> f32 {
     let z = f32::from(band.min.unsigned_abs().max(band.max.unsigned_abs()));
     ((z + PRIORITY_Z_PAST_BAND) / PRIORITY_Z_STEPS_PER_ROW).max(LOGICAL_HEIGHT_REACH)
 }

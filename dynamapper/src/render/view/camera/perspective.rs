@@ -4,6 +4,9 @@ use super::{ORTHO_SIZE_FACTOR, ORTHO_WIDTH_SCALE_FACTOR};
 
 mod depth;
 pub(crate) use depth::sys_fit_perspective_depth;
+pub(super) use depth::shown_heights;
+#[cfg(test)]
+pub(super) use depth::logical_height_reach;
 #[cfg(test)]
 pub(crate) use depth::{PerspectiveDepth, PerspectiveView};
 
