@@ -29,6 +29,7 @@ Project skills live in [`skills/`](skills/). Read the relevant `SKILL.md` before
 - [`kde-x11-preview`](skills/kde-x11-preview/SKILL.md): launch an owned X11/XWayland window on a named KDE virtual desktop without changing the user's active desktop; verify placement and clean up only that run's child and KWin script.
 - [`renderer-reference-validation`](skills/renderer-reference-validation/SKILL.md): isolate settings, drive the renderer, capture complete native screenshots on inactive desktops, and compare actual pixels against original-client references. Prefer the existing renderer control socket over temporary capture instrumentation.
 - [`renderer-profiling`](skills/renderer-profiling/SKILL.md): measure where a frame's time goes: GPU- or CPU-bound, per render pass, per effect (probe trees), per CPU thread and function, shader registers; tell a gain from noise; make lossless before/after clips for visual review.
+- [`shared-machine-runs`](skills/shared-machine-runs/SKILL.md): share the GPU, CPU and disk with other agents and the user: the timing marker and the preview lock, low-priority builds, bounded waits, leftover processes, and the rules to give a sub-agent.
 
 ## Context Preservation
 

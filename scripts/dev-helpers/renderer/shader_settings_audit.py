@@ -503,7 +503,7 @@ def load_plan():
 
 SCRATCH_ROOT = Path('/home/claudio/rust-target/uodynamapper-scratch')
 PREVIEW_LOCK = SCRATCH_ROOT / 'preview.lock'
-LOWPRIO = SCRATCH_ROOT / 'lowprio.sh'
+LOWPRIO = REPO / 'skills/shared-machine-runs/scripts/lowprio.sh'
 LAUNCH_ATTEMPTS = 2
 
 

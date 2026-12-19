@@ -24,20 +24,16 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'skills/renderer-reference-validation/scripts'))
 import visual_harness as vh  # noqa: E402
 import frame_benchmark as fb  # noqa: E402
+import shared_machine as sm  # noqa: E402  (visual_harness puts its folder on the path)
 
 # The preview helper refuses more than 300 s: a launch measures at most SCENES_PER_LAUNCH scenes of one map (a map's
 # seven scenes with statics on and off took about 175 s).
 SCENES_PER_LAUNCH = 8
 
-SCRATCH = Path('/home/claudio/rust-target/uodynamapper-scratch')
+SCRATCH = sm.SCRATCH
 # Launch directories, sockets and outputs: HP_SCRATCH, by default a folder of the shared scratch.
 ROOT = Path(os.environ.get('HP_SCRATCH', SCRATCH / 'hidden-pixels'))
-# The shared timing lock (agent-rules.md): created for each timed launch only, with the owner, date and PID.
-BENCHMARK_LOCK = SCRATCH / 'BENCHMARK_RUNNING'
-BENCHMARK_POLL_SECONDS = 2
-# How long a launch waits after releasing it (agent-rules.md), so the next launch of a chain, in this process or the
-# next, does not retake it before the agents waiting for it see it free.
-BENCHMARK_RELEASE_PAUSE_SECONDS = 10
+# Who holds the shared timing marker during a timed launch (the shared-machine-runs skill).
 BENCHMARK_OWNER = 'hidden-pixels agent (hidden pixel work: prototype timings)'
 WINDOW = (1900, 1000)
 TIME_OF_DAY = 'afternoon'
@@ -59,53 +55,9 @@ DIAGNOSTICS = (('enable_render_diagnostics', True), ('dump_to_console', True), (
                ('log_render_breakdown', True))
 
 
-def benchmark_owner_alive(text):
-    """Whether the lock's PID runs: None when its first line names none."""
-    match = re.search(r'\bpid\s*[=:]?\s*(\d+)', text.splitlines()[0] if text else '', re.IGNORECASE)
-    return None if not match else Path(f'/proc/{match.group(1)}').exists()
-
-
-def wait_benchmark_free():
-    reported = None
-    while BENCHMARK_LOCK.exists():
-        try:
-            text = BENCHMARK_LOCK.read_text()
-        except OSError:
-            continue
-        if benchmark_owner_alive(text) is False:
-            vh.log(f'  BENCHMARK_RUNNING of a dead PID removed: {text.strip()}')
-            BENCHMARK_LOCK.unlink(missing_ok=True)
-            continue
-        if text != reported:
-            vh.log(f'  waiting for BENCHMARK_RUNNING: {text.strip()}')
-            reported = text
-        time.sleep(BENCHMARK_POLL_SECONDS)
-
-
-@contextlib.contextmanager
 def benchmark_hold(enabled):
-    if not enabled:
-        yield
-        return
-    while True:
-        wait_benchmark_free()
-        # Stamped when created, not when the wait began: created exclusively (noclobber), never over another's.
-        mine = f'{BENCHMARK_OWNER} {time.strftime("%Y-%m-%d %H:%M:%S")} pid {os.getpid()}\n'
-        try:
-            with open(BENCHMARK_LOCK, 'x') as lock:
-                lock.write(mine)
-            break
-        except FileExistsError:
-            continue
-    try:
-        yield
-    finally:
-        try:
-            if BENCHMARK_LOCK.read_text() == mine:
-                BENCHMARK_LOCK.unlink()
-        except OSError:
-            pass
-        time.sleep(BENCHMARK_RELEASE_PAUSE_SECONDS)
+    """The timing marker for one launch, or nothing for a launch that times nothing."""
+    return sm.benchmark_hold(BENCHMARK_OWNER, vh.log) if enabled else contextlib.nullcontext()
 
 
 def fixture(scene):
@@ -239,7 +191,7 @@ class HpLaunch(vh.Launch):
 
     def measure(self):
         results = []
-        # BENCHMARK_RUNNING outside, the preview lock inside (agent-rules.md).
+        # BENCHMARK_RUNNING outside, the preview lock inside (the shared-machine-runs skill).
         with benchmark_hold(self.args.bench), self.preview_lock():
             self.start()
             try:
@@ -278,7 +230,7 @@ WALK_SECONDS = 20.0
 class WalkLaunch(HpLaunch):
     def measure(self):
         results = []
-        # BENCHMARK_RUNNING outside, the preview lock inside (agent-rules.md).
+        # BENCHMARK_RUNNING outside, the preview lock inside (the shared-machine-runs skill).
         with benchmark_hold(self.args.bench), self.preview_lock():
             self.start()
             try:

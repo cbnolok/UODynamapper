@@ -381,29 +381,12 @@ under 30 MiB: the script splits a larger clip into parts (`--max-mib`).
 
 ## Housekeeping
 
-- **Before timing**, see what else runs and wait on it by PID, never by a `pgrep -f` pattern that matches your own
-  waiter:
+The [shared-machine-runs skill](../shared-machine-runs/SKILL.md) has the locks, the waits and the clean-up:
 
-  ```sh
-  ps -eo pid,etime,args | grep -E '[c]argo |[r]ustc |[v]isual_harness|[f]rame_profile|[p]review\.py|[p]g\.py'
-  cat /home/claudio/rust-target/uodynamapper-scratch/BENCHMARK_RUNNING 2>/dev/null
-  while kill -0 PID 2>/dev/null; do sleep 10; done   # PID from the list; run it in the background if sleeps are blocked
-  ```
-
-  Timed launches hold `BENCHMARK_RUNNING` and the harness's preview lock, and wait for each other's; compiles do not.
-  To wait for your own background run, count its rows in the result JSON, not processes.
-- **After previews**, kill the session daemons they leak (about 9 a launch: dbus, xdg portals, at-spi, `sleep`),
-  only orphans whose working folder is under the scratch:
-
-  ```sh
-  S=/home/claudio/rust-target/uodynamapper-scratch
-  for d in /proc/[0-9]*; do
-    case "$(readlink "$d/cwd" 2>/dev/null)" in "$S"/*) ;; *) continue ;; esac
-    [ "$(awk '/^PPid:/ {print $2}' "$d/status" 2>/dev/null)" = 1 ] || continue
-    case "$(cat "$d/comm" 2>/dev/null)" in dbus-*|xdg-*|at-spi*|knighttimed|sleep) kill "${d#/proc/}" ;; esac
-  done
-  ```
-
+- **Before timing**, `python3 -I -B skills/shared-machine-runs/scripts/shared_machine.py status` shows what else runs.
+  Timed launches hold `BENCHMARK_RUNNING` and the harness's preview lock, and wait for each other's; compiles do not:
+  wait for theirs by PID. To wait for your own background run, count its rows in the result JSON, not processes.
+- **After previews**, `shared_machine.py leftovers --under YOUR-FOLDER --kill` stops the session daemons they leak.
 - **When done**, remove the launch folders, about 10 MB for every launch of every round
   (`rm -r /home/claudio/rust-target/uodynamapper-scratch/renderer-profiling/work`), perf data, probe trees and
   worktrees (`git worktree remove`) for real, not to the Trash; keep the result JSONs a note quotes.

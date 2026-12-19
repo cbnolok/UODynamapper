@@ -46,7 +46,6 @@ fixtures' tolerances, 1 unexpected changes, 2 errors (failed launches or views, 
 import argparse
 import concurrent.futures
 import datetime
-import fcntl
 import fnmatch
 import hashlib
 import importlib.util
@@ -72,10 +71,13 @@ REPO = SCRIPT.parents[3]
 FIXTURES = SKILL / 'fixtures.toml'
 CONTROL = REPO / 'scripts/dev-helpers/renderer/control.py'
 PREVIEW = REPO / 'skills/kde-x11-preview/scripts/preview.py'
-SCRATCH_ROOT = Path('/home/claudio/rust-target/uodynamapper-scratch')
+SHARED = REPO / 'skills/shared-machine-runs/scripts'
+sys.path.insert(0, str(SHARED))
+import shared_machine as sm  # noqa: E402
+
+SCRATCH_ROOT = sm.SCRATCH
 DEFAULT_ROOT = SCRATCH_ROOT / 'visual-baselines'
-PREVIEW_LOCK = SCRATCH_ROOT / 'preview.lock'
-LOWPRIO = SCRATCH_ROOT / 'lowprio.sh'
+LOWPRIO = SHARED / 'lowprio.sh'
 DEFAULT_PACKAGES = Path('/home/claudio/test/uddp')
 DESKTOP = 'Desktop 4'
 HARNESS_VERSION = 1
@@ -804,26 +806,6 @@ def load_control():
     return module
 
 
-class PreviewLock:
-    """The shared preview lock (the same flock(2) lock as `flock preview.lock`), held around one launch only."""
-
-    def __enter__(self):
-        PREVIEW_LOCK.parent.mkdir(parents=True, exist_ok=True)
-        self.stream = open(PREVIEW_LOCK, 'a')
-        began = time.monotonic()
-        try:
-            fcntl.flock(self.stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            log('  waiting for the preview lock (another agent is capturing)')
-            fcntl.flock(self.stream, fcntl.LOCK_EX)
-        self.waited = round(time.monotonic() - began, 2)
-        return self
-
-    def __exit__(self, *_):
-        fcntl.flock(self.stream, fcntl.LOCK_UN)
-        self.stream.close()
-
-
 def log(message):
     print(message, flush=True)
 
@@ -1201,7 +1183,7 @@ class Launch:
         return results, left
 
     def preview_lock(self):
-        return PreviewLock()
+        return sm.PreviewLock(log)
 
 
 # ----------------------------------------------------------------------------------------------------------------
