@@ -32,6 +32,7 @@ Project skills live in [`skills/`](skills/). Read the relevant `SKILL.md` before
 - [`shared-machine-runs`](skills/shared-machine-runs/SKILL.md): share the GPU, CPU and disk with other agents and the user: the timing marker and the preview lock, low-priority builds, bounded waits, leftover processes, and the rules to give a sub-agent.
 - [`renderer-scripted-capture`](skills/renderer-scripted-capture/SKILL.md): drive one launch through a written plan (places, zooms, walks, free camera, styles, settings, clicks), record real motion, and make labelled lossless clips, flipping pictures and shimmer figures for before/after review.
 - [`renderer-state-stress`](skills/renderer-state-stress/SKILL.md): after changes to streaming, caches, eviction or per-map resources: tour the maps, overtake the loading with a second teleport, or stand idle, and compare memory, the longest frame and the pictures with a fresh launch.
+- [`world-data-probe`](skills/world-data-probe/SKILL.md): ask the client files what a place of the map holds (land, statics, z, heights, tile flags), how often a graphic is placed, and where a place is that shows a given case, with `uocf-cli facet` instead of a new parser.
 
 ## Context Preservation
 

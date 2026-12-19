@@ -6,6 +6,7 @@ mod classicanim;
 mod exe;
 mod facet;
 mod facet_convert;
+mod facet_query;
 mod housing;
 mod hues;
 mod image_census;

@@ -327,12 +327,12 @@ fn open_source(request: &FacetConversion, source_size: eyre::Result<Option<MapSi
     let (sources, dir) = match &request.source {
         ConversionSource::Package(path) => return Ok(OpenedSource::Package(open_package(path, request.facet, report)?)),
         ConversionSource::ClassicFolder { dir, edition } => {
-            let difs = dif_options(request.difs, dir, facet, hints, report);
+            let difs = dif_options(request.difs, dir, facet, hints.bake_difs, report);
             (ClassicFacetSources::resolve(std::slice::from_ref(dir), facet, &SOURCE_MAP_FORMATS, difs, *edition)?, dir.clone())
         }
         ConversionSource::ClassicFiles { map, index, statics } => {
             let dir = map.parent().map(Path::to_path_buf).unwrap_or_default();
-            let difs = dif_options(request.difs, &dir, facet, hints, report);
+            let difs = dif_options(request.difs, &dir, facet, hints.bake_difs, report);
             (classic_files(facet, map, index, statics, difs), dir)
         }
     };
@@ -426,8 +426,9 @@ pub fn client_source_size(dir: &Path, facet: u32) -> Option<MapSizeCells> {
     TargetClient::open(dir).ok().filter(|client| client.family() == ClientFamily::Classic).and_then(|client| client.facet_size(facet).ok())
 }
 
-/// The dif kinds to bake from `dir`, and a note when the choice could not be told.
-fn dif_options(difs: SourceDifs, dir: &Path, facet: u32, hints: &ConvertHints, report: Report<'_>) -> ClassicDifOptions {
+/// The dif kinds to bake from `dir`, and a note when the choice could not be told, which names `bake_difs` as the
+/// option that bakes them all.
+pub fn dif_options(difs: SourceDifs, dir: &Path, facet: u32, bake_difs: &str, report: Report<'_>) -> ClassicDifOptions {
     match difs {
         SourceDifs::Bake => ClassicDifOptions::ALL,
         SourceDifs::Ignore => ClassicDifOptions::NONE,
@@ -455,7 +456,7 @@ fn dif_options(difs: SourceDifs, dir: &Path, facet: u32, hints: &ConvertHints, r
                         "warning: {} has dif files for facet {facet}, but whether its client applies them is unknown (no \
                          readable client.exe): not baked; {} to bake them.",
                         dir.display(),
-                        hints.bake_difs
+                        bake_difs
                     ));
                     ClassicDifOptions::NONE
                 }

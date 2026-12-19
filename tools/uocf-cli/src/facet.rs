@@ -203,6 +203,16 @@ pub enum FacetCmd {
     /// Edit one cell of one Classic map edition (land, z, statics) and write the map in its container (a UOP keeps
     /// its layout) with staidxN.mul and staticsN.mul. An added static goes after the cell's statics.
     PatchClassic(crate::facet_convert::PatchClassicArgs),
+    /// List the statics of a rectangle or around a cell, with their tile names, heights and flags and the land's z,
+    /// and with --land the land too. Filters combine. Without an area they search the whole facet; --near sorts by
+    /// distance.
+    ListArea(crate::facet_query::ListAreaArgs),
+    /// Count the statics of an area or of the whole facet by graphic, the most placed first, or with --squares by
+    /// square of the map, the fullest first. The filters are those of list-area.
+    CountStatics(crate::facet_query::CountStaticsArgs),
+    /// Find the cells that hold a static passing the filters of list-area and, with it, another static (--other-...) or
+    /// the land (--land-dz) at a given z from it: a roof over a floor, a wall that rises through one, a buried static.
+    FindCells(crate::facet_query::FindCellsArgs),
     /// Print the facet definitions of facets.uop.
     DumpDef {
         #[arg(long)]
@@ -429,6 +439,9 @@ pub fn run(cmd: FacetCmd) -> eyre::Result<()> {
         }
         FacetCmd::Convert(args) => crate::facet_convert::run_convert(args)?,
         FacetCmd::PatchClassic(args) => crate::facet_convert::run_patch_classic(args)?,
+        FacetCmd::ListArea(args) => crate::facet_query::run_list_area(args)?,
+        FacetCmd::CountStatics(args) => crate::facet_query::run_count_statics(args)?,
+        FacetCmd::FindCells(args) => crate::facet_query::run_find_cells(args)?,
         FacetCmd::DumpDef { uop, facet } => {
             let package = load_package(&uop)?;
             let ids: Vec<u32> = match facet {

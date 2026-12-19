@@ -82,6 +82,25 @@
   folder has the facet's `facetNN.mul` (with `radarcol.mul` and `tiledata.mul`), the
   edited tile is re-rendered into a copy in `-o`, as are the tiles left of and above it
   when its land z changed. Only those rows change; the pixels touched are reported.
+- `facet list-area`: the statics of `--rect X0,Y0,X1,Y1` (corners included), of `--near X,Y
+  --radius N` or of the whole facet, each with its z, graphic, tile height, name, flags, hue
+  and the z of its land; `--land` lists the land cells too. Filters combine: `--graphic` ids
+  or ranges, `--flag` (all of them) and `--without-flag`, `--name` and `--not-name`, `--z`
+  and `--height` (`20`, `20..40`, `20..`, `..-5`). `--near` sorts by distance, `--limit N`
+  keeps the first ones and `--one-per SIDE` one a square of the map.
+- `facet count-statics`: how often each graphic is placed, with the same area and filters,
+  or with `--squares SIDE` how many statics each square of the map holds.
+- `facet find-cells`: the statics that pass those filters and share their cell with another
+  static (`--other-flag`, `--other-graphic`, ..., `--other-dz` for its z less the static's,
+  `--other-inside` for a z between the static's base and top) or stand at a given z from
+  the land (`--land-dz`, the land's z less the static's).
+
+  These three read a Classic client folder or files, with the difs `facet convert` would
+  bake (`--difs`), or an Enhanced Client or Kingdom Reborn package (`--uop`, with a Classic
+  `--tiledata`). Records go to stdout, as text or with `--json` one object a line; what was
+  read and the totals go to stderr. Flags have the names of the Enhanced Client's tileart,
+  whose bits are those of `tiledata.mul`. The recipes are in
+  [the world-data-probe skill](../../skills/world-data-probe/SKILL.md).
 - `mul-convert extract|pack <directory> [--output-dir <directory>]`: convert the art,
   gump, sound, multi, and map files found in the directory. Multi extraction writes a
   High Seas `multi.mul` / `multiidx.mul` pair and the loose `housing.bin` when present.
