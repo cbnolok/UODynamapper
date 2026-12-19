@@ -154,7 +154,8 @@ STABLE_INTERVAL_SECONDS = 0.5
 # socket in a 36-character temporary folder under tempfile's directory.
 SUN_PATH_MAX = 107
 CONTROL_REPLY_SUFFIX = len('/dynamapper-ctl-xxxxxxxx/reply.sock')
-LOG_ERROR_WORDS = ('ERROR', 'panicked', 'Validation Error', 'wgpu error')
+# Bevy logs the last for a shader that does not compile; the app runs on and draws nothing with it.
+LOG_ERROR_WORDS = ('ERROR', 'panicked', 'Validation Error', 'wgpu error', 'failed to process shader')
 LOG_TAIL_LINES = 40
 # The collections whose digests (status.<key>.digest) must not depend on the loading order: (name, status key).
 DIGESTS = (('statics', 'art'), ('static lights', 'static_lights'), ('light sprites', 'client_light_sprites'))

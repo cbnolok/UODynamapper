@@ -93,6 +93,7 @@ result) and `app.log`. The exit status is 0 when all went well, 1 when the pictu
 | `step N: the preview helper closes the window` | the plan takes over 280 s; split it, or add `--virtual` |
 | `... exists: pass --replace` | the label has results; another label keeps both |
 | `(the app is gone)` | the build crashed at that step; read `app.log` |
+| `PROBLEM: N error lines in the app log` | read the line: `failed to process shader` means that a shader does not compile, and what it draws is missing from every picture |
 
 ## 3. Record movement
 
