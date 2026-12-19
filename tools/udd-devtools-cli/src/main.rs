@@ -1,4 +1,6 @@
 mod gumps;
+#[cfg(feature = "mobile-frames")]
+mod mobile_frames;
 mod package_compare;
 mod paperdoll;
 mod video_pace;
@@ -23,6 +25,9 @@ enum Command {
     PaperdollCompare(paperdoll::Arguments),
     /// The ground speed and the walker's cycle rate in a walking recording, decoded through ffmpeg.
     VideoPace(video_pace::Arguments),
+    /// Export the five native views of one body and action for offline reconstruction.
+    #[cfg(feature = "mobile-frames")]
+    MobileFrames(mobile_frames::Arguments),
 }
 
 fn main() -> eyre::Result<()> {
@@ -32,5 +37,7 @@ fn main() -> eyre::Result<()> {
         Command::Gumps(args) => gumps::run(args),
         Command::PaperdollCompare(args) => paperdoll::run(args),
         Command::VideoPace(args) => video_pace::run(args),
+        #[cfg(feature = "mobile-frames")]
+        Command::MobileFrames(args) => mobile_frames::run(args),
     }
 }

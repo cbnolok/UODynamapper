@@ -29,6 +29,26 @@ composed over its body. It reports known glow and pure-black differences
 separately and fails on other composition differences. It is a migration oracle,
 not a validator of arbitrary gump packages.
 
+## Mobile reconstruction source frames
+
+```sh
+cargo run -p udd-devtools-cli --features dev-tool-tests,mobile-frames --bin udd-devtools-cli -- \
+  mobile-frames cc /path/to/mobile_anim_cc.uddp --body 200 --action 0 --output /tmp/horse-trot
+```
+
+Use `ec` for Enhanced packages and `--disable-flying` to select the alternate
+sequence route. The command exports the five native facings (world directions
+3–7) at the package's original 1× size with straight alpha. It requires the exact
+action to exist and checks that the frame spans represent distinct facings.
+
+`manifest.json` is published after all PNGs have been written into the new
+output directory. Each direction keeps its source timing and every original
+slot, including skipped and missing slots. A present slot links its PNG and
+its index in the compact playback sequence. Coordinates use the crop's upper
+left corner and positive Y down. `anchor_px` is the frame anchor and `offset_px`
+is the displayed layer translation from the cell centre. Subtract the latter
+from the former to obtain the world ground origin in crop coordinates.
+
 ## GPU experiments
 
 ```sh

@@ -12,6 +12,7 @@ workspace = true
 dev-tool-tests = []
 gpu-bench = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:wesl", "dep:dds"]
 web-codecs = ["dep:libwebp-sys", "dep:image"]
+mobile-frames = ["dep:image", "dep:serde", "dep:serde_json"]
 # The supercompression experiments on the BC7 mobile animation pages, lossless and lossy (udd-bc7-supercompress).
 bc7-supercompress = ["dep:zstd", "dep:lz4", "dep:liblzma", "dep:guillotiere", "dep:uot-texture-codecs"]
 
@@ -30,6 +31,8 @@ wesl = { version = "0.6", optional = true }
 dds = { workspace = true, optional = true }
 libwebp-sys = { version = "0.14.4", optional = true }
 image = { workspace = true, features = ["png"], optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 zstd = { workspace = true, optional = true }
 # The container's LZ4 HC; its C library also has the dictionary functions the experiments declare.
 lz4 = { version = "1.28", optional = true }

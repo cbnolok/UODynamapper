@@ -7250,6 +7250,8 @@ dependencies = [
  "lz4",
  "pollster 0.4.0",
  "rayon",
+ "serde",
+ "serde_json",
  "ssimulacra2",
  "udd-assets",
  "udd-container",
