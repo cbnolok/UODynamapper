@@ -1,0 +1,4 @@
+interface:
+  display_name: "Renderer Scripted Capture"
+  short_description: "Drive the renderer through a plan and record it"
+  default_prompt: "Use $renderer-scripted-capture to show this view or movement in the old and the new build."

@@ -48,7 +48,7 @@ STOP_SECONDS = 30
 # The jobs that disturb a timing or wait for the same locks: by program name, or by the script an interpreter runs.
 HEAVY_PROGRAMS = ('cargo', 'rustc', 'dynamapper', 'udd-cli', 'ffmpeg')
 HEAVY_SCRIPTS = ('visual_harness.py', 'frame_profile.py', 'frame_benchmark.py', 'hp_measure.py', 'capture_views.py',
-                 'preview.py', 'scripted_capture.py', 'record_motion.py', 'state_stress.py', 'shared_machine.py')
+                 'preview.py', 'scripted_capture.py', 'state_stress.py', 'shared_machine.py')
 ARGS_SHOWN = 150
 # The programs a preview's session leaves behind, about nine a launch.
 LEFTOVER_NAMES = ('dbus-', 'xdg-', 'at-spi', 'knighttimed', 'sleep')
