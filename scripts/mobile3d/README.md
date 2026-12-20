@@ -98,3 +98,36 @@ previews show ridges and thickened appendages that remain after camera fitting.
 Some meshes have non-manifold edges. This is a credible baseline for studying
 shadow casters. Free-angle surface quality and production shadow integration
 require further evidence.
+
+## Test shape sharing across horse actions
+
+Export the Classic gallop (action 1). The experiment registers a small torso
+region from the stand and gallop with translations up to three model pixels,
+then builds a median contour field. It blends that field into each trot pose
+inside a feathered box. The remaining pose geometry comes from the original
+independent hull. The torso settings are fixed across all folds.
+
+```sh
+python3 scripts/mobile3d/share_shape.py "$work/horse-trot/manifest.json" \
+    --train "$work/horse-stand/manifest.json" --train "$work/horse-gallop/manifest.json" \
+    --landmarks scripts/mobile3d/horse-stand-landmarks.json \
+    --grid-report "$work/horse-calibrated/report.json" --out "$work/horse-shared-shape"
+python3 scripts/mobile3d/preview.py "$work/horse-trot/manifest.json" \
+    "$work/horse-shared-shape/full/independent" --out "$work/horse-independent-preview"
+python3 scripts/mobile3d/preview.py "$work/horse-trot/manifest.json" \
+    "$work/horse-shared-shape/full/shared" --out "$work/horse-shared-preview"
+```
+
+| Evaluation across 25 slot/view pairs | Independent | Shared torso |
+|---|---:|---:|
+| All five views in the target fit | 88.51% | 88.41% |
+| Withhold the target view, retain it in training | 71.79% | 71.89% |
+| Withhold the direction from target, training, and calibration | 71.64% | 71.62% |
+
+These are mean silhouette IoUs. Average consecutive shadow-mask IoU,
+including the loop seam, was 88.23% independent and 88.26% shared under
+the fixed light. Mean shadow area changed by about two pixels out of 2,802.
+The torso prior changed hundreds of occupied samples per pose, entirely
+within its support. This experiment provides little evidence that sharing
+the rigid torso improves the trot. An articulated prior would have to be
+tested in the regions the current hull struggles with, especially limbs.
