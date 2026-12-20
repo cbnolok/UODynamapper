@@ -13,6 +13,7 @@ dev-tool-tests = []
 gpu-bench = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:wesl", "dep:dds"]
 web-codecs = ["dep:libwebp-sys", "dep:image"]
 mobile-frames = ["dep:image", "dep:serde", "dep:serde_json"]
+mobile-flow = ["mobile-frames", "dep:uot-gpu-compute"]
 # The supercompression experiments on the BC7 mobile animation pages, lossless and lossy (udd-bc7-supercompress).
 bc7-supercompress = ["dep:zstd", "dep:lz4", "dep:liblzma", "dep:guillotiere", "dep:uot-texture-codecs"]
 
@@ -42,6 +43,7 @@ liblzma = { version = "0.4.9", default-features = false, features = ["static"], 
 guillotiere = { version = "0.7", optional = true }
 # The converter's BC7 encoder and RDO, which the lossy conditioning experiments start from.
 uot-texture-codecs = { path = "../../lib/support/uot-texture-codecs", features = ["bc7-encode"], optional = true }
+uot-gpu-compute = { path = "../../lib/support/uot-gpu-compute", optional = true }
 
 [[bin]]
 name = "udd-devtools-cli"

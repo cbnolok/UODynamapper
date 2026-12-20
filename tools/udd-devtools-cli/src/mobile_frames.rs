@@ -9,12 +9,16 @@ use serde::Serialize;
 use udd_assets::animation::{mobile_anim_cc as cc, mobile_anim_ec as ec, mobile_strides::PageMemo};
 use udd_container::uddp::UddpReader;
 
+#[cfg(feature = "mobile-flow")]
+pub(crate) mod motion;
+
 const SCHEMA_VERSION: u32 = 1;
 const CLASSIC_FRAME_SECS: f32 = 0.08;
 const MANIFEST: &str = "manifest.json";
 const PARTIAL_MANIFEST: &str = "manifest.json.partial";
 
 #[derive(Clone, Copy, Debug, Serialize, ValueEnum)]
+#[cfg_attr(feature = "mobile-flow", derive(serde::Deserialize))]
 #[serde(rename_all = "lowercase")]
 enum Family {
     Cc,
@@ -42,12 +46,13 @@ pub(crate) struct Arguments {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "mobile-flow", derive(serde::Deserialize))]
 struct Manifest {
     schema_version: u32,
     family: Family,
     package: String,
     package_hash64: String,
-    page_format: &'static str,
+    page_format: String,
     body: u32,
     action: u16,
     flying_enabled: Option<bool>,
@@ -55,6 +60,7 @@ struct Manifest {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "mobile-flow", derive(serde::Deserialize))]
 struct View {
     direction: u8,
     azimuth_step: u8,
@@ -75,6 +81,7 @@ struct View {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "mobile-flow", derive(serde::Deserialize))]
 struct Slot {
     slot: usize,
     status: SlotStatus,
@@ -87,6 +94,7 @@ struct Slot {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mobile-flow", derive(serde::Deserialize))]
 #[serde(rename_all = "lowercase")]
 enum SlotStatus {
     Present,
@@ -128,7 +136,7 @@ pub(crate) fn run(args: Arguments) -> eyre::Result<()> {
         family: args.family,
         package: args.package.display().to_string(),
         package_hash64,
-        page_format,
+        page_format: page_format.to_owned(),
         body: args.body,
         action: args.action,
         flying_enabled,

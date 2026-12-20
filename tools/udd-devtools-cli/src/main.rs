@@ -28,6 +28,9 @@ enum Command {
     /// Export the five native views of one body and action for offline reconstruction.
     #[cfg(feature = "mobile-frames")]
     MobileFrames(mobile_frames::Arguments),
+    /// Export RIFE midpoint flows between native mobile frames for offline motion analysis.
+    #[cfg(feature = "mobile-flow")]
+    MobileFlow(mobile_frames::motion::Arguments),
 }
 
 fn main() -> eyre::Result<()> {
@@ -39,5 +42,7 @@ fn main() -> eyre::Result<()> {
         Command::VideoPace(args) => video_pace::run(args),
         #[cfg(feature = "mobile-frames")]
         Command::MobileFrames(args) => mobile_frames::run(args),
+        #[cfg(feature = "mobile-flow")]
+        Command::MobileFlow(args) => mobile_frames::motion::run(args),
     }
 }

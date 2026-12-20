@@ -131,3 +131,45 @@ The torso prior changed hundreds of occupied samples per pose, entirely
 within its support. This experiment provides little evidence that sharing
 the rigid torso improves the trot. An articulated prior would have to be
 tested in the regions the current hull struggles with, especially limbs.
+
+## Check whether RIFE can supply motion constraints
+
+```sh
+cargo run -p udd-devtools-cli --features dev-tool-tests,mobile-flow \
+    --bin udd-devtools-cli -- mobile-flow "$work/horse-trot/manifest.json" \
+    --cyclic --output "$work/horse-flow"
+python3 scripts/mobile3d/score_motion.py "$work/horse-flow/manifest.json" \
+    "$work/horse-camera.json" scripts/mobile3d/horse-trot-motion-landmarks.json \
+    --out "$work/horse-motion.json"
+```
+
+The flow manifest gives the pivot-relative card origin and padded width and
+height per facing, plus the endpoint slots for each pair. The files referenced
+by `planes` hold five consecutive planes of little-endian `f32`, each
+row-major with the card dimensions. They contain X/Y backward to the first
+endpoint, X/Y backward to the second, and merged alpha. The inferred position
+at either endpoint is the midpoint sample's pixel center plus its backward
+flow. The observed displacement is their difference. `--cyclic` adds the
+final-to-first pair. The exporter uses the stride tool's RIFE model and its
+bilinear final warp.
+
+The motion check uses neighbors whose projected points are covered at both
+endpoints. It fits a 3D displacement from consistent source-view samples, then
+scores it in a withheld direction against the manual landmark displacement.
+The scorer also includes stationary and manual-fit controls. A focused
+`uot-gpu-compute` regression test recovers a known (4, −3) pixel translation
+with different endpoint crops and checks the reverse pair across the loop seam.
+
+```sh
+cargo test -p uot-gpu-compute clip_flow_recovers_translation_between_different_crops -- --ignored
+```
+
+In the horse's first trot transition, the muzzle had a mean error of 0.96 px
+across four held-out views. The stationary control had 1.84 px error and the
+manual-fit control 0.91 px. Each fore hoof had only one eligible direction,
+too few for a 3D fit. On direction 3 the unfolding hoof actually moved 19 px
+down in pivot-relative coordinates, while the otherwise consistent RIFE
+samples moved 0.32 px. The real-clip run used Mesa llvmpipe. These observations
+cover one manually marked transition. Keep RIFE as a gated correspondence cue
+where multiple views agree. For this trot, use independent shadow meshes as
+the current control and prioritize an articulated shape fit for the forelegs.

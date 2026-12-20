@@ -103,6 +103,23 @@ pub struct StrideClip<'a> {
     pub frames: Vec<StrideFrame<'a>>,
 }
 
+/// RIFE at the midpoint of each pair, in a common card aligned to the frame anchors.
+pub struct ClipFlow {
+    /// Top left of the card, in source pixels relative to the frame anchor.
+    pub origin: [i32; 2],
+    pub size: [u32; 2],
+    values: Vec<f32>,
+}
+
+impl ClipFlow {
+    /// Each pair gives five row-major planes: backward X/Y to the first frame,
+    /// backward X/Y to the second, and the blended alpha. Units are card pixels.
+    pub fn pairs(&self) -> impl Iterator<Item = &[f32]> {
+        let pixels = self.size[0] as usize * self.size[1] as usize;
+        self.values.chunks_exact((RIFE_FLOW_CHANNELS as usize + 1) * pixels)
+    }
+}
+
 /// The GPU device, the RIFE model, and the workspaces of the frame sizes measured last.
 pub struct StrideMeasurer {
     gpu: Gpu,
@@ -149,14 +166,13 @@ impl StrideMeasurer {
         Ok(&self.workspaces[index].1)
     }
 
-    /// The body's travel over one cycle of `clip`, in screen pixels along `(ux, uy)` in the clip's stored frames;
-    /// none when an in-between shows no body.
-    fn travel_px(&mut self, clip: &StrideClip, ux: f32, uy: f32) -> eyre::Result<Option<f32>> {
-        let frames = &clip.frames;
+    /// Flow for each adjacent pair in playback order. With `cyclic`, the last pair leads back to the first frame.
+    pub fn clip_flow(&mut self, frames: &[StrideFrame<'_>], cyclic: bool) -> eyre::Result<Option<ClipFlow>> {
         let count = frames.len();
         if count < 2 {
             return Ok(None);
         }
+        let pair_count = if cyclic { count } else { count - 1 };
         let bounds = (|| {
             let left = frames.iter().map(|frame| -frame.anchor_x).min()? - CANVAS_MARGIN;
             let top = frames.iter().map(|frame| -frame.anchor_y).min()? - CANVAS_MARGIN;
@@ -206,12 +222,12 @@ impl StrideMeasurer {
             .expect("the workspace just made or kept").1;
         let pair_bytes = workspace.flow_and_alpha_bytes();
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("stride flow"), size: pair_bytes * count as u64, mapped_at_creation: false,
+            label: Some("clip flow"), size: pair_bytes * pair_count as u64, mapped_at_creation: false,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         });
         let image_bytes = image_floats as u64 * F32_BYTES;
         let mut encoder = device.create_command_encoder(&Default::default());
-        for index in 0..count {
+        for index in 0..pair_count {
             let next = (index + 1) % count;
             encoder.copy_buffer_to_buffer(&upload, index as u64 * image_bytes, workspace.input(), 0, image_bytes);
             encoder.copy_buffer_to_buffer(&upload, next as u64 * image_bytes, workspace.input(), image_bytes,
@@ -236,9 +252,18 @@ impl StrideMeasurer {
             .map_err(|error| eyre::eyre!("read the flow: {error}"))?).to_vec();
         readback.unmap();
 
+        Ok(Some(ClipFlow { origin: [left, top], size: [width, height], values }))
+    }
+
+    /// The body's travel over one cycle of `clip`, in screen pixels along `(ux, uy)` in the clip's stored frames;
+    /// none when an in-between shows no body.
+    fn travel_px(&mut self, clip: &StrideClip, ux: f32, uy: f32) -> eyre::Result<Option<f32>> {
+        let Some(flow) = self.clip_flow(&clip.frames, true)? else { return Ok(None) };
+        let [width, height] = flow.size;
+        let plane = (width * height) as usize;
         let mut travel = 0.0;
         let mut along = Vec::new();
-        for pair in values.chunks_exact((pair_bytes / F32_BYTES) as usize) {
+        for pair in flow.pairs() {
             let [to_first_x, to_first_y, to_second_x, to_second_y] =
                 std::array::from_fn(|channel| &pair[channel * plane..][..plane]);
             let alpha = &pair[RIFE_FLOW_CHANNELS as usize * plane..][..plane];
@@ -312,6 +337,55 @@ impl<const FACINGS: usize> Measurement<FACINGS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a RIFE compute adapter; run explicitly for changes to clip flow"]
+    fn clip_flow_recovers_translation_between_different_crops() {
+        use image::{Rgba, RgbaImage};
+
+        const MOTIF_SIZE: (u32, u32) = (41, 39);
+        const FRAME_LAYOUT: [((u16, u16), (u32, u32), (i32, i32)); 2] =
+            [((58, 64), (9, 17), (25, 32)), ((53, 52), (7, 5), (19, 23))];
+        const MIN_INTERIOR_ALPHA: f32 = 0.85;
+        const TOLERANCE_PX: f32 = 1.5;
+
+        let motif = RgbaImage::from_fn(MOTIF_SIZE.0, MOTIF_SIZE.1, |x, y| {
+            let color = match (x, y) {
+                (5..=18, 7..=18) => [234, 187, 86, 255],
+                (17..=35, 14..=32) => [39, 197, 137, 255],
+                (1..=39, 1..=37) => [137, 75, 171, 255],
+                _ => [0, 0, 0, 0],
+            };
+            Rgba(color)
+        });
+        let frames = FRAME_LAYOUT.map(|((width, height), (left, top), _)| {
+            let mut canvas = RgbaImage::new(u32::from(width), u32::from(height));
+            image::imageops::replace(&mut canvas, &motif, i64::from(left), i64::from(top));
+            canvas
+        });
+        let input = std::array::from_fn::<_, { FRAME_LAYOUT.len() }, _>(|i| {
+            let ((width, height), _, (anchor_x, anchor_y)) = FRAME_LAYOUT[i];
+            StrideFrame { width, height, anchor_x, anchor_y, rgba: frames[i].as_raw() }
+        });
+        let mut rife = StrideMeasurer::new().unwrap();
+        let open = rife.clip_flow(&input, false).unwrap().unwrap();
+        let cyclic = rife.clip_flow(&input, true).unwrap().unwrap();
+        assert_eq!(open.origin, [-33, -40]);
+        assert_eq!(open.size, cyclic.size);
+        assert_eq!(open.pairs().count(), 1);
+        let [forward, reverse]: [&[f32]; 2] = cyclic.pairs().collect::<Vec<_>>().try_into().unwrap();
+        assert_eq!(open.pairs().next().unwrap(), forward);
+        let plane = open.size[0] as usize * open.size[1] as usize;
+        for (pair, expected) in [(forward, [4.0, -3.0]), (reverse, [-4.0, 3.0])] {
+            for (axis, target) in expected.into_iter().enumerate() {
+                let mut deltas: Vec<_> = (0..plane).filter(|&i| pair[RIFE_FLOW_CHANNELS as usize * plane + i]
+                    > MIN_INTERIOR_ALPHA).map(|i| pair[(axis + 2) * plane + i] - pair[axis * plane + i]).collect();
+                assert!(!deltas.is_empty(), "RIFE lost the translated motif");
+                let median = percentile(&mut deltas, PERCENT / 2.0);
+                assert!((median - target).abs() <= TOLERANCE_PX, "axis {axis}: expected {target}, got {median}");
+            }
+        }
+    }
 
     #[test]
     fn the_side_facings_travel_across_the_screen_a_tile_at_a_time() {

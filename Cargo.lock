@@ -7255,6 +7255,7 @@ dependencies = [
  "ssimulacra2",
  "udd-assets",
  "udd-container",
+ "uot-gpu-compute",
  "uot-texture-codecs",
  "wesl",
  "wgpu",
