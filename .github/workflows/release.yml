@@ -496,9 +496,65 @@ jobs:
           path: artifact/dynamapper-macos-arm64-tools/*
           retention-days: ${{ github.ref_name == 'prereleases' && 7 || 90 }}
 
+  # The workspace's tests on the three desktop systems, with the cargo settings developers get from .cargo/config.toml,
+  # then the test that compiles every entry shader on the system's own device: Vulkan through lavapipe on Linux, DirectX
+  # 12 through WARP (its software device) and FXC on Windows, Metal on a Mac. Publishing waits for it.
+  test:
+    name: Test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-22.04
+            backend: vulkan
+          - name: Windows x86_64
+            os: windows-latest
+            backend: dx12
+            software_device: "1"
+          - name: macOS ARM64
+            os: macos-latest
+            backend: metal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Install system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev \
+            pkg-config clang mold mesa-vulkan-drivers
+          # .cargo/config.toml links with wild, which the image lacks: mold instead.
+          echo "RUSTFLAGS=-C force-frame-pointers=yes -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+          key: "test-${{ matrix.os }}"
+
+      - name: Run the tests
+        run: cargo test --workspace --locked
+
+      - name: Compile every entry shader on the device
+        env:
+          WGPU_BACKEND: ${{ matrix.backend }}
+          WGPU_FORCE_FALLBACK_ADAPTER: ${{ matrix.software_device }}
+        run: cargo test --locked -p dynamapper the_platforms_compiler_takes_every_entry_shader -- --ignored --nocapture
+
   publish:
     name: Publish Release
-    needs: [build-linux, build-linux-arm64, build-windows, build-windows-clang, build-windows-arm64, build-macos-x86_64, build-macos-arm64]
+    needs: [test, build-linux, build-linux-arm64, build-windows, build-windows-clang, build-windows-arm64, build-macos-x86_64, build-macos-arm64]
     runs-on: ubuntu-24.04
     if: (github.event_name == 'workflow_dispatch' && inputs.publish) || github.ref_type == 'tag' || github.ref_name == 'main'
     permissions:
