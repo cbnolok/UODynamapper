@@ -195,7 +195,8 @@ fn export_anim_patch_wraps_ec_animationframe_entry() {
     let uop_path = temp.path().join("AnimationFrame1.uop");
     let output_path = temp.path().join("ec.uop");
     let payload = b"ec animationframe payload";
-    write_uop_entry(&uop_path, "data/animationframe/000321.bin", payload);
+    // The Enhanced Client's name for body 321's action 5.
+    write_uop_entry(&uop_path, "build/animationframe/000321/05.bin", payload);
 
     let output = asset_cli()
         .arg("export-anim-patch")
@@ -205,6 +206,8 @@ fn export_anim_patch_wraps_ec_animationframe_entry() {
         .arg(&uop_path)
         .arg("--body")
         .arg("321")
+        .arg("--group")
+        .arg("5")
         .arg("--target-index")
         .arg("777")
         .arg("--extra")

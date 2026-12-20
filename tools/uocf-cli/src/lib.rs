@@ -24,7 +24,9 @@ use std::path::{Path, PathBuf};
 use uocf::classic::michelangelo_uop_codec::{
     export_anim_blocks_from_mul, MichelangeloPatch, MichelangeloPatchEntry,
 };
+use uocf::classic::animation::animationframe_cc::AnimationFrameCc;
 use uocf::classic::vd_codec::VdFile;
+use uocf::enhanced::animation::animationframe::AnimationFrame;
 use uocf::uop_container::hash::hash_file_name_single;
 use uocf::uop_container::package::UopPackage;
 
@@ -71,7 +73,9 @@ enum Commands {
         #[arg(long)]
         body: Option<u32>,
 
-        /// Classic Client AnimationFrame group id, used in build/animationlegacyframe/{body}/{group}.bin.
+        /// AnimationFrame action (group) id of cc-animation-frame and ec-animation-frame sources, the {group} of
+        /// build/animationlegacyframe/{body}/{group}.bin (Classic Client) or build/animationframe/{body}/{group}.bin
+        /// (Enhanced Client).
         #[arg(long, default_value_t = 0)]
         group: u8,
 
@@ -263,7 +267,8 @@ fn build_animation_patch(
                 .ok_or_else(|| eyre::eyre!("cc-animation-frame export requires --body"))?;
             let uop = uop
                 .ok_or_else(|| eyre::eyre!("cc-animation-frame export requires --uop"))?;
-            let payload = read_animationframe_payload(uop, &cc_animationframe_path(body, group))?;
+            let payload =
+                read_animationframe_payload(uop, &AnimationFrameCc::animationframe_path(body, u16::from(group)))?;
             Ok(single_payload_patch(target_index.unwrap_or(body as i32), extra, payload))
         }
         AnimationPatchSource::EcAnimationFrame => {
@@ -271,7 +276,8 @@ fn build_animation_patch(
                 .ok_or_else(|| eyre::eyre!("ec-animation-frame export requires --body"))?;
             let uop = uop
                 .ok_or_else(|| eyre::eyre!("ec-animation-frame export requires --uop"))?;
-            let payload = read_animationframe_payload(uop, &ec_animationframe_path(body))?;
+            let payload =
+                read_animationframe_payload(uop, &AnimationFrame::animationframe_path(body, u16::from(group)))?;
             Ok(single_payload_patch(target_index.unwrap_or(body as i32), extra, payload))
         }
     }
@@ -324,10 +330,3 @@ fn single_payload_patch(index: i32, extra: i32, payload: Vec<u8>) -> Michelangel
     }
 }
 
-fn cc_animationframe_path(body: u32, group: u8) -> String {
-    format!("build/animationlegacyframe/{:06}/{:02}.bin", body, group)
-}
-
-fn ec_animationframe_path(body: u32) -> String {
-    format!("data/animationframe/{:06}.bin", body)
-}

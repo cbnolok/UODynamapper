@@ -135,8 +135,10 @@ zero. `suppinfo.txt` and the multi geometry are separate client data.
 Supported animation sources:
 
 - `classic-mul`: reads raw blocks from `anim*.idx` / `anim*.mul`.
-- `cc-animation-frame`: reads Classic Client `AnimationFrame*.uop` entries.
-- `ec-animation-frame`: reads Enhanced Client `AnimationFrame*.uop` entries.
+- `cc-animation-frame`: reads Classic Client `AnimationFrame*.uop` entries
+  (`build/animationlegacyframe/{body}/{group}.bin`, `--body` and `--group`).
+- `ec-animation-frame`: reads Enhanced Client `AnimationFrame*.uop` entries
+  (`build/animationframe/{body}/{group}.bin`, `--body` and `--group`).
 
 Example:
 
