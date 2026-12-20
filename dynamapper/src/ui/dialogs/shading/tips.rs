@@ -14,7 +14,7 @@ pub(super) const SHOW_ADVANCED: &str =
 pub(super) const RESET_PRESET: &str =
     "Puts the current render style and time of day back to the factory values, and in KR-like, Enhanced and UOD-Painterly the style's Local Lights, shared by every time of day.";
 pub(super) const UNDO_TO_SAVED: &str =
-    "Restores the values saved when this window was last closed.";
+    "Puts the current render style and time of day back to their values as last saved: when this window or World Scene was closed, or the app with one of them open.";
 
 // --- Whole scene ---
 

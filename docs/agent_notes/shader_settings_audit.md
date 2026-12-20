@@ -767,7 +767,7 @@ have no tooltip.
 | Time of day buttons | the preset slot | Loads this render style's preset for the time of day. Your edits to the current preset are kept until you save or undo. |
 | Show Advanced | none | Opens every raw shader value in a second window. Its controls edit the same values as the ones here. |
 | Reset Current Preset to Factory Defaults | the current slot | Puts the current render style and time of day back to the factory values. |
-| Undo to Last Saved | every value | Restores the values saved when this window was last closed. |
+| Undo to Last Saved | the current slot | Puts the current render style and time of day back to their values as last saved: when this window or World Scene was closed, or the app with one of them open. |
 
 ### Main panel: whole scene
 

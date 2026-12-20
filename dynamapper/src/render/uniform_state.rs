@@ -1,5 +1,5 @@
 //! The live shader uniforms: what the land, art, lighting and post-process passes read this frame, with the active
-//! preset they came from and the snapshot Undo restores. The shader presets (`settings::shader_presets`) build it at
+//! preset they came from. The shader presets (`settings::shader_presets`) build it at
 //! startup and save from it; the Shading window edits it.
 use crate::render::lighting::light_cover::{LightCover, LightCoverRule};
 use crate::render::terrain::mesh_material::{
@@ -12,8 +12,8 @@ use crate::settings::shader_presets::{
 };
 use bevy::prelude::*;
 
-// Holds current values, a dirty flag, a saved snapshot for undo, and the active
-// preset name (e.g. "kr.morning") so we know which mode × time to save into.
+// Holds current values, a dirty flag and the active preset name (e.g. "kr.morning"),
+// so we know which mode × time to save into.
 #[derive(Resource, Clone)]
 pub struct UniformState {
     pub effects: LandEffectsUniform, // texture/rendering pipeline controls
@@ -46,8 +46,6 @@ pub struct UniformState {
     pub covered_sun: f32,
     pub sun: SunAngles,              // static light direction (maps to scene.light_direction)
     pub dirty: bool,                 // when true, push to GPU materials this frame
-    /// Snapshot of the last values saved to disk (for undo). `None` until first save.
-    pub saved_snapshot: Option<UniformSnapshot>,
     /// Active preset key, e.g. "kr.morning" — used to decide which slot to save into
     /// and to record which preset to restore on next launch.
     pub active_preset: String,
@@ -89,24 +87,6 @@ impl UniformState {
             covered_sun: self.covered_sun,
             sun: self.sun,
         }
-    }
-
-    /// Restore from a snapshot (used by Undo).
-    pub fn restore(&mut self, snap: &UniformSnapshot) {
-        self.effects = snap.effects;
-        self.lighting = snap.lighting;
-        self.land_lighting = snap.land_lighting;
-        self.global_lighting = snap.global_lighting;
-        self.client_lighting = snap.client_lighting;
-        self.client_shadows = snap.client_shadows;
-        self.local_lights = snap.local_lights;
-        self.land_texture_variation = snap.land_texture_variation;
-        self.light_cover = snap.light_cover;
-        self.player_floor_rule = snap.player_floor_rule;
-        self.mobile_sharpening = snap.mobile_sharpening;
-        self.covered_sun = snap.covered_sun;
-        self.sun = snap.sun;
-        self.dirty = true;
     }
 
     /// The rule the active style's `light_cover` gives: "clients" follows the KR client in KR-like and UOD-Painterly
@@ -182,7 +162,6 @@ impl UniformState {
             covered_sun: crate::render::terrain::mesh_material::COVERED_SUN_FULL,
             sun: SunAngles::default(),
             dirty: false,
-            saved_snapshot: None,
             active_preset: String::new(),
         }
     }

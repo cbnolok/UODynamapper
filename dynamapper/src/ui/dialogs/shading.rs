@@ -15,8 +15,8 @@ use crate::render::lighting::{light_cover::LightCover, static_lights::ClientLoca
 use crate::input::input_actions::ActionToggleShaderSettings;
 use crate::{
     settings::shader_presets::{
-        build_save_presets, get_preset_group, get_preset_slot, preset_scene_multiplier, reset_preset_to_factory,
-        save_shader_settings, store_active_preset, FactoryShaderPresets,
+        get_preset_group, get_preset_slot, preset_scene_multiplier, reset_preset_to_factory, save_live_presets,
+        store_active_preset, undo_to_saved, FactoryShaderPresets, SavedShaderPresets,
         CLASSIC_PRESET_GROUP, ENHANCED_PRESET_GROUP, KR_PRESET_GROUP, PAINTERLY_PRESET_GROUP,
     },
     render::{
@@ -392,6 +392,7 @@ pub fn shading_ui_system(
     mut u: ResMut<UniformState>,
     mut shader_presets: ResMut<LandShaderModePresets>,
     factory_shader_presets: Res<FactoryShaderPresets>,
+    mut saved_shader_presets: ResMut<SavedShaderPresets>,
     settings: ResMut<Settings>,
     mut ui_state: ResMut<ShadingUiState>,
     mut was_open: Local<bool>,
@@ -516,9 +517,7 @@ pub fn shading_ui_system(
             // Undo button: restore the last saved values.
             ui.horizontal(|ui| {
                 if with_tip(ui.button("⟲ Undo to Last Saved"), tips::UNDO_TO_SAVED).clicked() {
-                    if let Some(snap) = u.saved_snapshot {
-                        u.restore(&snap);
-                    }
+                    undo_to_saved(&mut u, &saved_shader_presets);
                 }
                 // Show active preset label
                 ui.label(format!("Active: {}", u.active_preset));
@@ -1027,9 +1026,7 @@ pub fn shading_ui_system(
 
     // Closing the panel saves the shader settings to land.toml.
     if *was_open && !ui_state.open {
-        let save_presets = build_save_presets(&u, &shader_presets);
-        save_shader_settings(&save_presets);
-        u.saved_snapshot = Some(u.snapshot());
+        save_live_presets(&u, &shader_presets, &mut saved_shader_presets);
     }
     *was_open = ui_state.open;
 }
@@ -1524,7 +1521,6 @@ mod tests {
             covered_sun: crate::render::terrain::mesh_material::COVERED_SUN_FULL,
             sun: SunAngles::default(),
             dirty: false,
-            saved_snapshot: None,
             active_preset: "classic.morning".to_string(),
         }
     }

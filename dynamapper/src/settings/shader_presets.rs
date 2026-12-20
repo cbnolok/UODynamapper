@@ -100,6 +100,13 @@ pub fn preset_group_has_land_texture_variation(group: &str) -> bool {
 #[derive(Resource)]
 pub struct FactoryShaderPresets(pub LandShaderModePresets);
 
+/// The presets as last saved, or as loaded at launch until then: what "Undo to Last Saved" goes back to.
+///
+/// The effective `LandShaderModePresets` resource takes the live edits at every switch of style or time of day, saved
+/// or not.
+#[derive(Resource)]
+pub struct SavedShaderPresets(LandShaderModePresets);
+
 pub struct ShaderPresetsPlugin {
     pub registered_by: &'static str,
 }
@@ -113,7 +120,8 @@ impl Plugin for ShaderPresetsPlugin {
         let factory_presets = load_factory_presets().unwrap_or_else(exit);
         let effective_presets = load_effective_presets(&factory_presets).unwrap_or_else(exit);
 
-        app.insert_resource(effective_presets)
+        app.insert_resource(SavedShaderPresets(clone_presets(&effective_presets)))
+            .insert_resource(effective_presets)
             .insert_resource(FactoryShaderPresets(factory_presets))
             .add_systems(Startup, setup_uniform_state);
     }
@@ -617,14 +625,15 @@ fn toml_number(value: &toml::Value) -> Option<f64> {
 /// Save the active shader settings to the cache dir's `settings/shaders/land.toml`
 /// (never the read-only asset tree — the bundled `assets/` copy is the fallback default).
 /// Overwrites the full preset structure (all modes × time-of-day) plus the active preset key.
-pub fn save_shader_settings(presets: &LandShaderModePresets) {
+/// Returns whether the file was written; a failure is logged.
+fn save_shader_settings(presets: &LandShaderModePresets) -> bool {
     let path = crate::app::paths::valid_cache_dir().join(SHADER_SETTINGS_FILE_NAME);
 
     // Ensure parent directory exists
     if let Some(parent) = path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             bevy::log::error!("Failed to create shaders settings dir: {e}");
-            return;
+            return false;
         }
     }
 
@@ -632,24 +641,49 @@ pub fn save_shader_settings(presets: &LandShaderModePresets) {
         Ok(toml_str) => {
             if let Err(e) = std::fs::write(&path, toml_str) {
                 bevy::log::error!("Failed to save land.toml: {e}");
+                false
             } else {
                 console_logger::one(
                     LogSev::Info,
                     LogAbout::Settings,
                     "Saved shader settings to land.toml",
                 );
+                true
             }
         }
         Err(e) => {
             bevy::log::error!("Failed to serialize shader settings: {e}");
+            false
         }
     }
+}
+
+/// Save the live shader values with the other presets, as closing a window that edits them does, and keep them in
+/// `saved` once they are on disk.
+pub fn save_live_presets(u: &UniformState, presets: &LandShaderModePresets, saved: &mut SavedShaderPresets) {
+    let live = build_save_presets(u, presets);
+    if save_shader_settings(&live) {
+        saved.0 = live;
+    }
+}
+
+/// Put the live values back to the active preset's as last saved, whichever preset was active at that save.
+///
+/// The water animation is one playback choice for every preset, so it goes back to the one of the preset active at the
+/// save; the terrain transitions follow the graphics settings and stay.
+pub fn undo_to_saved(u: &mut UniformState, saved: &SavedShaderPresets) {
+    let mut state = uniform_state_of_preset(&saved.0, &u.active_preset);
+    if let Some(selected) = get_preset_slot(&saved.0, &saved.0.default_preset) {
+        state.effects.enable_water_animation = selected.effects.enable_water_animation;
+    }
+    state.effects.terrain_transition_flags = u.effects.terrain_transition_flags;
+    *u = state;
 }
 
 /// Build a full `LandShaderModePresets` from the current `UniformState`, writing
 /// the live values into the slot matching `active_preset` and keeping the rest
 /// from the base presets.
-pub fn build_save_presets(u: &UniformState, base: &LandShaderModePresets) -> LandShaderModePresets {
+fn build_save_presets(u: &UniformState, base: &LandShaderModePresets) -> LandShaderModePresets {
     // Start with a clone of the base (either user-saved or factory defaults).
     // We only overwrite the active preset's slot so other modes are preserved.
     let mut out = clone_presets(base);
@@ -661,7 +695,8 @@ pub fn build_save_presets(u: &UniformState, base: &LandShaderModePresets) -> Lan
 /// texture variation, light cover, player floor rule, mobile sharpening and sun under a cover in its group.
 ///
 /// The UI calls this before changing presets so edits are not discarded when the
-/// next slot is applied. Disk persistence remains tied to closing the shader panel.
+/// next slot is applied. Disk persistence remains tied to closing a window that edits them, or the app
+/// (`save_live_presets`).
 pub fn store_active_preset(presets: &mut LandShaderModePresets, u: &UniformState) {
     if let Some(slots) = preset_key_group(&u.active_preset).and_then(|group| get_preset_group_mut(presets, group)) {
         slots.local_lights = u.local_lights;
@@ -842,8 +877,11 @@ fn setup_uniform_state(mut commands: Commands, shader_presets: Res<LandShaderMod
 }
 
 fn uniform_state_from_presets(source: &LandShaderModePresets) -> UniformState {
-    let preset_key = source.default_preset.clone();
-    let preset = get_preset_slot(source, &preset_key).unwrap_or_else(|| {
+    uniform_state_of_preset(source, &source.default_preset)
+}
+
+fn uniform_state_of_preset(source: &LandShaderModePresets, preset_key: &str) -> UniformState {
+    let preset = get_preset_slot(source, preset_key).unwrap_or_else(|| {
         let msg = format!(
             "Invalid active preset '{}', falling back to classic.morning",
             preset_key
@@ -853,7 +891,7 @@ fn uniform_state_from_presets(source: &LandShaderModePresets) -> UniformState {
     });
 
     let global_lighting = preset_scene_multiplier(preset);
-    let style = preset_key_group(&preset_key).and_then(|group| get_preset_group(source, group));
+    let style = preset_key_group(preset_key).and_then(|group| get_preset_group(source, group));
     let local_lights = style.and_then(|slots| slots.local_lights);
     let land_texture_variation = style.and_then(|slots| slots.land_texture_variation);
     // An invalid active preset falls back to classic.morning, and so to Classic's light cover.
@@ -876,14 +914,12 @@ fn uniform_state_from_presets(source: &LandShaderModePresets) -> UniformState {
         covered_sun,
         sun: preset.sun,
         dirty: true,
-        saved_snapshot: None,
-        active_preset: preset_key,
+        active_preset: preset_key.to_string(),
     };
     state.sync_local_light_intensity();
     state.sync_land_texture_variation();
     state.sync_mobile_sharpening();
     state.sync_covered_sun();
-    state.saved_snapshot = Some(state.snapshot());
     state
 }
 
@@ -1082,10 +1118,44 @@ mod tests {
         assert_eq!(stored.painterly.light_cover, LightCover::ClassicUo);
 
         // Undo brings the saved value back.
-        let snapshot = u.snapshot();
         u.light_cover = LightCover::Clients;
-        u.restore(&snapshot);
+        undo_to_saved(&mut u, &SavedShaderPresets(stored));
         assert_eq!(u.light_cover, LightCover::ClassicUo);
+    }
+
+    /// Undo after a switch of style or time of day gives the preset in view its own saved values, not those of the
+    /// preset that was in view at the save, which closing the window would then store in the wrong slot.
+    #[test]
+    fn undo_restores_the_active_preset_after_a_switch() {
+        const EDITED: f32 = 0.25;
+        const TRANSITION_FLAGS: u32 = 3;
+        let saved = SavedShaderPresets(presets());
+        let mut effective = presets();
+        let mut u = uniform_state_from_presets(&effective);
+        assert_eq!(u.active_preset, "kr.afternoon");
+
+        // An edit of the first preset, a switch, then an edit of the second.
+        u.lighting.exposure = EDITED;
+        store_active_preset(&mut effective, &u);
+        u = uniform_state_of_preset(&effective, "classic.morning");
+        u.lighting.exposure = EDITED;
+        u.global_lighting = EDITED;
+        u.effects.enable_water_animation = 1 - u.effects.enable_water_animation;
+        u.effects.terrain_transition_flags = TRANSITION_FLAGS;
+        undo_to_saved(&mut u, &saved);
+
+        assert_eq!(u.active_preset, "classic.morning");
+        assert_eq!(u.effects.shading_mode, 0);
+        assert_eq!(u.lighting.exposure, saved.0.classic.morning.lighting.exposure);
+        assert_eq!(u.global_lighting, 1.0);
+        assert_eq!(u.effects.enable_water_animation, saved.0.kr.afternoon.effects.enable_water_animation);
+        assert_eq!(u.effects.terrain_transition_flags, TRANSITION_FLAGS);
+        assert!(u.dirty);
+
+        // The first preset keeps its edit, as no undo was asked for it.
+        let closed = build_save_presets(&u, &effective);
+        assert_eq!(closed.classic.morning.global_lighting, Some(1.0));
+        assert_eq!(closed.kr.afternoon.lighting.exposure, EDITED);
     }
 
     /// "clients" is the KR client's rule in KR-like and UOD-Painterly, which draws KR-like's light sprites, and the

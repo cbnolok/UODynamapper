@@ -11,6 +11,8 @@ use crate::world::player::Player;
 use crate::prelude::*;
 use crate::util_lib::tracked_plugin::set_plugin_log_toggles;
 use bevy::{
+    app::OnAppExitSystems,
+    ecs::system::ScheduleSystem,
     pbr::wireframe::WireframeConfig,
     prelude::*,
     window::WindowResolution,
@@ -913,9 +915,22 @@ impl Plugin for SettingsPlugin {
                     .before(sys_debounced_save)
                     .run_if(not(resource_exists::<ExportJob>)),
             )
-            .add_systems(FixedUpdate, sys_debounced_save.run_if(not(resource_exists::<ExportJob>)))
-            .add_systems(Last, sys_flush_settings_on_exit.run_if(not(resource_exists::<ExportJob>)));
+            .add_systems(FixedUpdate, sys_debounced_save.run_if(not(resource_exists::<ExportJob>)));
+        add_exit_save(app, sys_flush_settings_on_exit);
     }
+}
+
+/// Runs `save` as the app closes, but not in export mode, which never saves its settings.
+///
+/// Closing the window raises `AppExit` in `Last`, and no update follows it: `OnAppExitSystems` comes after that, where
+/// a system without an order could run before it and never save.
+pub fn add_exit_save<M>(app: &mut App, save: impl IntoScheduleConfigs<ScheduleSystem, M>) {
+    app.add_systems(
+        Last,
+        save.in_set(OnAppExitSystems)
+            .run_if(on_message::<AppExit>)
+            .run_if(not(resource_exists::<ExportJob>)),
+    );
 }
 
 /// Syncs runtime resources back to Settings so they can be persisted by sys_debounced_save.
@@ -939,16 +954,11 @@ fn sys_sync_resources_to_settings(
 }
 
 fn sys_flush_settings_on_exit(
-    mut exits: MessageReader<AppExit>,
     zoom: Option<Res<RenderZoom>>,
     mut settings: ResMut<Settings>,
     windows: Query<&Window>,
     player_q: Query<&Player>,
 ) {
-    if exits.read().next().is_none() {
-        return;
-    }
-
     sync_runtime_resources_to_settings(
         &mut settings,
         zoom.as_ref().map(|zoom| zoom.0),
@@ -1192,6 +1202,25 @@ mod tests {
 
         assert!(!settings.logging.filters.is_empty());
         assert!(settings.app.window.ui_scale > 0.0);
+    }
+
+    /// The update that closes the last window is the app's last one, so the saves must run in it.
+    #[test]
+    fn exit_saves_run_in_the_update_that_closes_the_app() {
+        #[derive(Resource, Default)]
+        struct Saves(u32);
+
+        let mut app = App::new();
+        app.add_plugins(bevy::window::WindowPlugin::default()).init_resource::<Saves>();
+        add_exit_save(&mut app, |mut saves: ResMut<Saves>| saves.0 += 1);
+        app.update();
+        assert_eq!(app.world().resource::<Saves>().0, 0);
+
+        let window = app.world_mut().query_filtered::<Entity, With<Window>>().single(app.world()).unwrap();
+        app.world_mut().despawn(window);
+        app.update();
+        assert!(app.should_exit().is_some());
+        assert_eq!(app.world().resource::<Saves>().0, 1);
     }
 
     /// A teleport to another map is saved with the session's position, its map included, which the next launch

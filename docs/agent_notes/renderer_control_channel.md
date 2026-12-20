@@ -197,7 +197,8 @@ and a preset switch keeps the current water-animation flag.
 
 Persistence is the UI's. Preset switches stay in memory (the Shading window
 writes land.toml only when it closes, and World Scene when it closes after
-changing the time of day or light level). A `sources` or `set` change of `Settings`
+changing the time of day or light level; closing the app with one of them open
+counts as closing it). A `sources` or `set` change of `Settings`
 reaches `cache/settings/` of the process's working directory through the app's
 debounced save, as a preference picked in the window does. In a harness or
 preview run that directory is the run's own isolated copy; never point a

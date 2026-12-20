@@ -24,7 +24,7 @@ use crate::render::lighting::client_night::{
 use crate::render::terrain::mesh_material::LandShaderModePresets;
 use crate::render::uniform_state::UniformState;
 use crate::render::view::camera::UiCameraResource;
-use crate::settings::shader_presets::{build_save_presets, save_shader_settings};
+use crate::settings::shader_presets::{save_live_presets, SavedShaderPresets};
 use crate::ui::dialogs;
 use crate::ui::dialogs::shading::{
     active_render_style, store_active_and_apply_render_preset, ShaderPresetPeriod, PRESET_PERIOD_BUTTONS,
@@ -76,7 +76,7 @@ const SHOW_ONLY_PLAYER_FLOOR_TIP: &str =
 #[derive(Resource, Default)]
 pub struct WorldSceneUiState {
     pub open: bool,
-    presets_edited: bool,
+    pub presets_edited: bool,
 }
 
 pub struct WorldScenePlugin {
@@ -203,6 +203,7 @@ fn sys_render_world_scene(
     mut state: ResMut<WorldSceneUiState>,
     mut u: ResMut<UniformState>,
     mut shader_presets: ResMut<LandShaderModePresets>,
+    mut saved_shader_presets: ResMut<SavedShaderPresets>,
     mut settings: ResMut<Settings>,
     mut player_q: Query<(&mut Player, &mut Transform)>,
     ground: GroundData,
@@ -336,9 +337,7 @@ fn sys_render_world_scene(
 
     // Closing the window saves the presets it changed, as closing Shading Controls does.
     if *was_open && !state.open && state.presets_edited {
-        let save_presets = build_save_presets(&u, &shader_presets);
-        save_shader_settings(&save_presets);
-        u.saved_snapshot = Some(u.snapshot());
+        save_live_presets(&u, &shader_presets, &mut saved_shader_presets);
         state.presets_edited = false;
     }
     *was_open = state.open;
