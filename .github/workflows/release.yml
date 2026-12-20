@@ -560,6 +560,18 @@ jobs:
             fi
           fi
 
+      # The page's text is written here: the strings of a GitHub expression know no escapes, so a \n there stays as
+      # written. A tag's page gets the generated release notes instead.
+      - name: Write the release text
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] || [ "$GITHUB_REF_NAME" = "main" ]; then
+            printf 'Auto-generated build from commit `%s` on branch `%s`.\n\nBuilt on: %s\n\n> UO game data files are not included. You must supply your own.\n' \
+              "$GITHUB_SHA" "$GITHUB_REF_NAME" "$(date -u '+%Y-%m-%d %H:%M UTC')" > release-notes.md
+          else
+            : > release-notes.md
+          fi
+
       - name: Create or update Release
         uses: softprops/action-gh-release@v2
         with:
@@ -571,5 +583,4 @@ jobs:
             release-assets/*.tar.xz
           overwrite_files: true
           generate_release_notes: ${{ steps.tag_info.outputs.is_prerelease == 'false' }}
-          body: |
-            ${{ (github.event_name == 'workflow_dispatch' || github.ref_name == 'main') && format('Auto-generated build from commit `{0}` on branch `{1}`.  \n\nBuilt on: {2}  \n\n> UO game data files are not included. You must supply your own.', github.sha, github.ref_name, github.event.repository.updated_at) || '' }}
+          body_path: release-notes.md

@@ -70,9 +70,6 @@ Builds, releases and platforms:
 - CI runs no tests. It builds and packages every target again since 2026-12-20: 298a8ba4, pushed to `prereleases` and
   `main`, is the first published release (the prerelease `main-latest`, "Main Snapshot"). Of its packages only the Linux
   x86_64 ones were run.
-- The text of that release's page is wrong (`.github/workflows/release.yml`, the `body` of "Create or update Release"): it
-  shows `\n` as written, since the strings of a GitHub expression know no escapes, and its "Built on" is the
-  repository's `updated_at`, months old, not the build's date.
 - udd-conv's integration tests do not compile on Windows and macOS: `posix_fadvise` without a cfg gate in
   `lib/udd-conv/tests/integration/map_statics_retrieval.rs`.
 - `.cargo/config.toml` sends the build output to the maintainer's home folder, so a source build elsewhere on Linux or

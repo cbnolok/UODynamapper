@@ -10,7 +10,7 @@ Dynamapper streams converted **UDDP packages** built from Classic and Enhanced C
 
 ## Quick start
 
-1. Open a successful **Build Release** run, download the app and tools artifacts for your platform, and unpack them. Keep `assets/` beside `dynamapper`. [Build downloads](https://github.com/cbnolok/UODynamapper/actions/workflows/release.yml)
+1. Download the app and tools archives for your platform from the [latest snapshot](https://github.com/cbnolok/UODynamapper/releases/tag/main-latest) and unpack them: `.7z` on Windows, `.tar.xz` on Linux and macOS. Keep `assets/` beside `dynamapper`.
 2. If you need packages, open `udd-conv-gui`. On **Quick Convert**, choose your Classic Client folder and set the output to `uddp/` in the app directory. Choose **Create metadata** and **Convert Classic textures** for a Classic setup. For Enhanced and Kingdom Reborn terrain too, add your Enhanced Client folder and choose **Create everything**. [Converter guide](tools/udd-conv-gui/README.md#quick-convert)
 3. Launch `dynamapper` from its directory. Press **F2 → Graphics** to choose the art and land sources you packed and **F3** to choose a render style. Use **WASD** to move and the mouse wheel to zoom. [Default controls](docs/keybindings.md)
 
