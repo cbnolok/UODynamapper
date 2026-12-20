@@ -1325,6 +1325,9 @@ pub fn sys_update_player_cave(
     if *last_inputs == inputs {
         return;
     }
+    // A map without a finder (no statics package, or the tile data not loaded) has no player's cave, not the last
+    // map's; its finder is tried again on the next frame.
+    let mut retry = false;
     let next = match inputs {
         None => None,
         Some((_, x, y, z, _)) => {
@@ -1337,30 +1340,38 @@ pub fn sys_update_player_cave(
                         Some(PlayerCaveFinder::new(map_id, size.width, size.height, plane.package(),
                             statics.lock().package(), tilemeta.for_world_analyses()))
                     }
-                    // Tried again on the next move.
-                    _ => return,
+                    _ => None,
                 };
             }
-            let finder = finder.as_mut().expect("a player cave finder");
-            let started = Instant::now();
-            match finder.find(i32::from(x), i32::from(y), i32::from(z), surroundings) {
-                Ok(cave) => {
-                    if let Some(cave) = cave.as_ref().filter(|cave| caves.player.as_deref() != Some(cave)) {
-                        console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
-                            "The player's cave: {} cells from floor z {}, found in {} us.",
-                            cave.inside_cells(), cave.floor_z(), started.elapsed().as_micros()));
-                    }
-                    cave
-                }
-                Err(error) => {
-                    console_logger::one(LogSev::Warn, LogAbout::RenderWorldLand,
-                        &format!("The player's cave is not drawn: {error:#}"));
+            match finder.as_mut() {
+                None => {
+                    retry = true;
                     None
+                }
+                Some(finder) => {
+                    let started = Instant::now();
+                    match finder.find(i32::from(x), i32::from(y), i32::from(z), surroundings) {
+                        Ok(cave) => {
+                            if let Some(cave) = cave.as_ref().filter(|cave| caves.player.as_deref() != Some(cave)) {
+                                console_logger::one(LogSev::Info, LogAbout::RenderWorldLand, &format!(
+                                    "The player's cave: {} cells from floor z {}, found in {} us.",
+                                    cave.inside_cells(), cave.floor_z(), started.elapsed().as_micros()));
+                            }
+                            cave
+                        }
+                        Err(error) => {
+                            console_logger::one(LogSev::Warn, LogAbout::RenderWorldLand,
+                                &format!("The player's cave is not drawn: {error:#}"));
+                            None
+                        }
+                    }
                 }
             }
         }
     };
-    *last_inputs = inputs;
+    if !retry {
+        *last_inputs = inputs;
+    }
     if caves.player.as_deref() == next.as_ref() {
         return;
     }

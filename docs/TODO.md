@@ -82,7 +82,6 @@ Startup and damaged data:
   without one and its layer counts as ready (art.rs `queue_page_upload`); an unreadable block of statics counts as having
   none, in the drawing, the lights, the z-view and the walk; an unreadable land block drops its load batch and prints to
   stderr only (T4, A7). The land atlas page's case is under "UDDP, UDDF, Streaming, And Upload Scheduling".
-- On a map whose statics package is missing, the z-view's cut and the player's cave keep the last map's result (NEW2).
 
 Settings, input and dialogs:
 

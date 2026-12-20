@@ -828,21 +828,20 @@ pub fn sys_update_z_view_limit(
         limit.set_if_neq(ZViewLimit(without_idle_land_cut(player_cave_z_view_cut(z, cave.surroundings()), band)));
         return;
     }
-    let Some(statics_store) = statics_res.0.get(map_id as usize).and_then(|x| x.as_ref()) else {
-        return;
-    };
     // At most the four package chunks of the cell's corners, read once per change of the inputs: after their gate.
     let land_z = PackageLand::default().averaged_land_z(map_planes.as_deref(), map_id, x, y);
-    let region = ZViewRegion::read(
-        &mut statics_store.lock(),
-        tilemeta.for_world_analyses(),
-        multis.0.as_deref(),
-        &multis.1,
-        inputs.show_hidden_multi_parts,
-        map_id,
-        (x, y),
-        Z_VIEW_REGION_RADIUS,
-    );
+    // On a map without a statics package the land alone cuts, not the last map's statics.
+    let region = statics_res.0.get(map_id as usize).and_then(|store| store.as_ref()).map_or_else(ZViewRegion::default,
+        |statics_store| ZViewRegion::read(
+            &mut statics_store.lock(),
+            tilemeta.for_world_analyses(),
+            multis.0.as_deref(),
+            &multis.1,
+            inputs.show_hidden_multi_parts,
+            map_id,
+            (x, y),
+            Z_VIEW_REGION_RADIUS,
+        ));
     *last_inputs = Some(inputs);
     let mut cut = match rule {
         PlayerFloorRule::ClassicUo => compute_z_view_cut(x, y, z, land_z, &region),
