@@ -111,12 +111,27 @@ pub fn write_sequence(
     sequence: &AnimationSequence,
     dialect: ClientDialect,
 ) -> eyre::Result<EntryChange> {
+    let changes = write_sequences(source, output, &[(sequence_id, sequence)], dialect)?;
+    Ok(changes[0])
+}
+
+/// [`write_sequence`] for several entries, (sequence id, entry), written into one copy of `source`; what each
+/// write did, in order. Nothing is written when any entry is refused.
+pub fn write_sequences(
+    source: impl AsRef<Path>,
+    output: impl AsRef<Path>,
+    entries: &[(u32, &AnimationSequence)],
+    dialect: ClientDialect,
+) -> eyre::Result<Vec<EntryChange>> {
     let (source, output) = (source.as_ref(), output.as_ref());
     uop_entries::refuse_to_overwrite(source, output)?;
     let mut package = UopPackage::load(source).wrap_err_with(|| format!("failed to load {}", source.display()))?;
-    let change = put_sequence(&mut package, sequence_id, sequence, dialect)?;
+    let changes = entries
+        .iter()
+        .map(|&(sequence_id, sequence)| put_sequence(&mut package, sequence_id, sequence, dialect))
+        .collect::<eyre::Result<Vec<_>>>()?;
     uop_entries::save_package_as(&mut package, source, output)?;
-    Ok(change)
+    Ok(changes)
 }
 
 /// Checks and encodes `sequence`, and puts it in `package` as the `sequence_id` entry.

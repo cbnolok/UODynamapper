@@ -6,10 +6,11 @@
 //! The entry is read from the `AnimationSequence.uop` of the selected source's folder (the Classic folder for MUL
 //! and CC UOP, the Enhanced or KR folder shown for the others), in that folder's dialect.
 
-use crate::app::{ArtSource, UocfEditorApp};
+use crate::app::{ArtSource, UocfEditorApp, ViewMode};
 use crate::logic::uop_cache::LoadedUop;
 use crate::ui::animation_frames::PlaybackTiming;
 use crate::ui::animation_list::ActionKey;
+use crate::ui::unsaved_changes::TabEditor;
 use crate::ui::animations::{
     animationframe_uop_entries, body_definition, is_ec_source, selected_body_definition, selected_frames_body_id,
     selected_sequence_id, ANIMATION_SEQUENCE_UOP_NAME, FLYING_ANIMATIONS_ENABLED, UOP_FILE_FILTER,
@@ -28,7 +29,7 @@ use uocf::animation_sequence::summary::{group_name, movement_name, ride_timings,
 use uocf::animation_sequence::{
     AnimationSequence, GROUP_MOUNTED, STORED_DIRECTION_COUNT, UNSET_BYTE_OFFSET, UNSET_SHORT_OFFSET,
 };
-use uocf::enhanced::animationframe::package::{read_sequence, write_sequence};
+use uocf::enhanced::animationframe::package::{read_sequence, write_sequences, EntryChange};
 use uocf::enhanced::client_dialect::ClientDialect;
 use uocf::enhanced::mobile_body::FALLBACK_FRAMES_BODY;
 
@@ -91,6 +92,8 @@ pub(crate) struct SequencePanelState {
     original: Option<AnimationSequence>,
     /// Edited entries by (package, sequence id), kept while other bodies are shown.
     edits: BTreeMap<(PathBuf, u32), AnimationSequence>,
+    /// The edited entries as last saved, by (package, sequence id): the edits that differ are unsaved.
+    saved: BTreeMap<(PathBuf, u32), AnimationSequence>,
     /// Bumped by the edits that change how the frames split (frame count, alias): part of the decode key.
     pub(super) frames_generation: u64,
     stored: Option<StoredFramesJob>,
@@ -188,6 +191,44 @@ fn record_edit(app: &mut UocfEditorApp, frames_change: bool) {
     }
 }
 
+/// The editor of the Animations tab: the edited entries, saved into one copy per package.
+pub(super) const TAB_EDITOR: TabEditor = TabEditor {
+    tab: ViewMode::Animations,
+    label: "the AnimationSequence.uop entries",
+    is_dirty: |app| !unsaved_packages(&app.animations_view.sequence).is_empty(),
+    save: |app| {
+        for package in unsaved_packages(&app.animations_view.sequence) {
+            save_package_edits(app, &package);
+        }
+    },
+    discard: discard_edits,
+};
+
+/// The packages whose edits differ from their last save (an entry edited, or reverted after a save).
+fn unsaved_packages(state: &SequencePanelState) -> BTreeSet<PathBuf> {
+    let keys = state.edits.keys().chain(state.saved.keys());
+    keys.filter(|key| state.edits.get(*key) != state.saved.get(*key)).map(|(path, _)| path.clone()).collect()
+}
+
+/// Records the edits of `package` as saved.
+fn mark_package_saved(state: &mut SequencePanelState, package: &Path) {
+    state.saved.retain(|(path, _), _| path != package);
+    let edits = state.edits.iter().filter(|((path, _), _)| path == package);
+    state.saved.extend(edits.map(|(key, sequence)| (key.clone(), sequence.clone())));
+}
+
+/// Back to the entries as stored, with nothing left to save.
+fn discard_edits(app: &mut UocfEditorApp) {
+    let state = &mut app.animations_view.sequence;
+    state.edits.clear();
+    state.saved.clear();
+    if let (Some((_, shown)), Some(original)) = (&mut app.selected_anim_sequence, &state.original) {
+        *shown = original.clone();
+    }
+    state.frames_generation += 1;
+    state.skip_text = None;
+}
+
 fn is_edited(app: &UocfEditorApp) -> bool {
     let state = &app.animations_view.sequence;
     matches!((&state.original, &app.selected_anim_sequence), (Some(original), Some((_, shown))) if original != shown)
@@ -251,37 +292,65 @@ fn show_save_controls(app: &mut UocfEditorApp, ui: &mut egui::Ui) {
             state.skip_text = None;
         }
     }
-    let can_save = app.selected_anim_sequence.is_some() && app.animations_view.sequence.package.is_some();
+    let state = &app.animations_view.sequence;
+    let package = state.package.as_ref().map(|(path, _)| path.clone());
+    let package_edits =
+        package.as_ref().map_or(0, |package| state.edits.keys().filter(|(path, _)| path == package).count());
     if ui
-        .add_enabled(can_save, egui::Button::new("Save sequence..."))
+        .add_enabled(package_edits > 0, egui::Button::new("Save edited entries..."))
         .on_hover_text(format!(
-            "Writes a copy of the {ANIMATION_SEQUENCE_UOP_NAME} with this entry as shown, in the source's format; the \
-             source package is refused as the target.\n{}",
+            "Writes a copy of the {ANIMATION_SEQUENCE_UOP_NAME} with this package's edited entries ({package_edits}), \
+             in its format; the source package is refused as the target.\n{}",
             crate::ui::UOP_PATCHER_NOTE
         ))
+        .on_disabled_hover_text("No entry of this package is edited.")
         .clicked()
+        && let Some(package) = package
     {
-        app.status_message = match save_sequence(app) {
-            Ok(message) => message,
-            Err(error) => format!("Sequence save failed: {error:#}"),
-        };
+        save_package_edits(app, &package);
     }
 }
 
-/// Writes the shown entry into a new `AnimationSequence.uop` picked by the user.
-fn save_sequence(app: &UocfEditorApp) -> eyre::Result<String> {
-    let (source, dialect) = app.animations_view.sequence.package.clone().ok_or_else(|| eyre::eyre!("no sequence package"))?;
-    let (id, sequence) = app.selected_anim_sequence.as_ref().ok_or_else(|| eyre::eyre!("no sequence entry"))?;
+/// Writes the edited entries of `package` into a copy of it picked by the user; the outcome goes to the status bar.
+fn save_package_edits(app: &mut UocfEditorApp, package: &Path) {
+    app.status_message = match write_package_edits(app, package) {
+        Ok(message) => message,
+        Err(error) => format!("Sequence save failed: {error:#}"),
+    };
+}
+
+fn write_package_edits(app: &mut UocfEditorApp, package: &Path) -> eyre::Result<String> {
+    let state = &app.animations_view.sequence;
+    let entries: Vec<(u32, &AnimationSequence)> =
+        state.edits.iter().filter(|((path, _), _)| path == package).map(|((_, id), sequence)| (*id, sequence)).collect();
     let Some(output) = crate::dialog::file_dialog()
-        .set_title(format!("{ANIMATION_SEQUENCE_UOP_NAME} with entry {id}"))
+        .set_title(format!(
+            "{ANIMATION_SEQUENCE_UOP_NAME} of {} with {} edited entries",
+            package_folder_name(package),
+            entries.len()
+        ))
         .add_filter(UOP_FILE_FILTER.0, UOP_FILE_FILTER.1)
         .set_file_name(ANIMATION_SEQUENCE_UOP_NAME)
         .save_file()
     else {
         return Ok("Sequence save cancelled".to_string());
     };
-    let change = write_sequence(&source, &output, *id, sequence, dialect)?;
-    Ok(format!("Wrote {} with sequence entry {id} ({change:?}, {})", output.display(), dialect.label()))
+    let dialect = ClientDialect::of_package_path(package);
+    let changes = write_sequences(package, &output, &entries, dialect)?;
+    let ids: Vec<String> = entries.iter().map(|(id, _)| id.to_string()).collect();
+    let count = |change| changes.iter().filter(|&&made| made == change).count();
+    let message = format!(
+        "Wrote {} with sequence entries {} ({} replaced, {} added, {} unchanged; {} layout)",
+        output.display(),
+        if ids.is_empty() { "none edited".to_string() } else { ids.join(", ") },
+        count(EntryChange::Replaced),
+        count(EntryChange::Added),
+        count(EntryChange::Unchanged),
+        dialect.label()
+    );
+    mark_package_saved(&mut app.animations_view.sequence, package);
+    app.log(message.clone());
+    Ok(message)
 }
 
 /// The frame body whose frames the selected body draws from the source's packages: the placeholder's frames body,
@@ -907,6 +976,38 @@ mod tests {
         assert_eq!(parse_frames("none"), Ok(BTreeSet::new()));
         assert_eq!(parse_frames(""), Ok(BTreeSet::new()));
         assert!(parse_frames("1,x").is_err());
+    }
+
+    fn entry(stored_id: u32) -> AnimationSequence {
+        AnimationSequence {
+            stored_id,
+            offsets: Default::default(),
+            extra_offsets: Default::default(),
+            actions: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            repeated_actions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn edits_stay_unsaved_until_their_package_is_saved() {
+        let (classic, enhanced) = (PathBuf::from("/classic/AnimationSequence.uop"), PathBuf::from("/ec/AnimationSequence.uop"));
+        let mut app = crate::app::tests::test_app();
+        let state = &mut app.animations_view.sequence;
+        state.edits.insert((classic.clone(), 400), entry(1));
+        state.edits.insert((classic.clone(), 401), entry(2));
+        state.edits.insert((enhanced.clone(), 400), entry(3));
+        assert_eq!(unsaved_packages(state), BTreeSet::from([classic.clone(), enhanced.clone()]));
+
+        mark_package_saved(state, &classic);
+        assert_eq!(unsaved_packages(state), BTreeSet::from([enhanced.clone()]));
+        state.edits.remove(&(classic.clone(), 401));
+        assert_eq!(unsaved_packages(state), BTreeSet::from([classic.clone(), enhanced]), "a revert after a save is a change");
+        assert!((TAB_EDITOR.is_dirty)(&app));
+
+        (TAB_EDITOR.discard)(&mut app);
+        assert!(!(TAB_EDITOR.is_dirty)(&app));
+        assert!(app.animations_view.sequence.edits.is_empty());
     }
 
     #[test]

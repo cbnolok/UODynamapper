@@ -138,9 +138,11 @@ Kingdom Reborn next to `UOKR.exe`). The panel has four tabs:
 For UOP sources with the entry loaded, the player plays at the requested action's sequence timing:
 the resolved action's fps, passing over skipped frames. MUL sources keep the fixed preview rate.
 
-Edits are kept per entry until reverted. `Save sequence...` writes a copy of the source package
-with the shown entry, in the source's format, through the same code as `uocf-cli sequence set`.
-The source package is refused as the target.
+Edits are kept per entry until reverted. `Save edited entries...` writes one copy of the source
+package with all its edited entries, in the source's format, through the same code as
+`uocf-cli sequence set`. The source package is refused as the target. Edited entries not yet saved
+hold a tab switch, a reload or closing the app behind the "Unsaved changes" question, like the
+other editors; its Save asks for one copy per package with edits.
 
 ### Reference XML files
 

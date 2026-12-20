@@ -11,7 +11,7 @@ use crate::common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use uocf::animation_sequence::{AnimationSequence, MoveActions, GROUP_PEACE, MOVE_WALK};
-use uocf::enhanced::animationframe::package::{read_sequence, write_sequence, EntryChange};
+use uocf::enhanced::animationframe::package::{read_sequence, write_sequence, write_sequences, EntryChange};
 use uocf::enhanced::client_dialect::ClientDialect;
 use uocf::uop_container::hash::hash_file_name_single;
 use uocf::uop_container::package::UopPackage;
@@ -104,9 +104,23 @@ fn edited_sequence_is_written_to_a_new_package() {
         assert_eq!(read_sequence(&written, EDITED_SEQUENCE, dialect).unwrap().unwrap(), sequence, "{env}");
         assert_eq!(payload(&written, UNTOUCHED_SEQUENCE), payload(&source, UNTOUCHED_SEQUENCE), "{env}");
 
+        // Two edited entries in one copy; a refused one writes nothing.
+        let mut second = read_sequence(&source, UNTOUCHED_SEQUENCE, dialect).unwrap().expect("second sequence");
+        let second_action = *second.actions.iter().find(|(_, record)| record.alias.is_none()).unwrap().0;
+        second.set_fps(second_action, EDITED_FPS).unwrap();
+        let both = output.with_extension("both.uop");
+        let changes = write_sequences(&path, &both, &[(EDITED_SEQUENCE, &sequence), (UNTOUCHED_SEQUENCE, &second)], dialect);
+        assert_eq!(changes.unwrap(), [EntryChange::Replaced; 2], "{env}");
+        let written = load(&both);
+        assert_eq!(read_sequence(&written, EDITED_SEQUENCE, dialect).unwrap().unwrap(), sequence, "{env}");
+        assert_eq!(read_sequence(&written, UNTOUCHED_SEQUENCE, dialect).unwrap().unwrap(), second, "{env}");
+
         let mut broken = sequence.clone();
         broken.actions.get_mut(&plain).unwrap().fps = f32::NAN;
         assert!(write_sequence(&path, output.with_extension("broken.uop"), EDITED_SEQUENCE, &broken, dialect).is_err());
+        let refused = output.with_extension("refused.uop");
+        assert!(write_sequences(&path, &refused, &[(UNTOUCHED_SEQUENCE, &second), (EDITED_SEQUENCE, &broken)], dialect).is_err());
+        assert!(!refused.exists(), "{env}");
         std::fs::remove_dir_all(output.parent().unwrap()).unwrap();
         println!("{env}: sequence {EDITED_SEQUENCE} action {plain} edited and written");
     }
