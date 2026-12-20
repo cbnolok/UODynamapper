@@ -6,13 +6,13 @@ use color_eyre::eyre::{self, WrapErr};
 use serde::Serialize;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 use udd_container::UddpReader;
 use super::job::{ExportJob, ExportJobFrame};
+use crate::app::paths::write_atomically;
 
 const SIDECAR_FORMAT_VERSION: u32 = 1;
-const TEMPORARY_SUFFIX: &str = ".tmp";
 const PIXELS_EXTENSION: &str = "rgba";
 const SIDECAR_EXTENSION: &str = "toml";
 
@@ -74,14 +74,6 @@ pub(super) fn write_frame(
     // The pixels first; the sidecar's rename is the commit marker.
     write_atomically(&job.spool_dir.join(format!("{}.{PIXELS_EXTENSION}", frame.id)), pixels)?;
     write_atomically(&job.spool_dir.join(format!("{}.{SIDECAR_EXTENSION}", frame.id)), sidecar.as_bytes())
-}
-
-fn write_atomically(path: &Path, bytes: &[u8]) -> eyre::Result<()> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(TEMPORARY_SUFFIX);
-    let temporary = PathBuf::from(temporary);
-    fs::write(&temporary, bytes).wrap_err_with(|| format!("write {}", temporary.display()))?;
-    fs::rename(&temporary, path).wrap_err_with(|| format!("rename {} into place", temporary.display()))
 }
 
 /// Every package the export draws from, with its embedded hash, in a fixed order.

@@ -1,5 +1,20 @@
 //! Where the app reads its bundled assets and writes its cache (the settings and spec files the user saves).
-use std::path::PathBuf;
+use color_eyre::eyre::{self, WrapErr};
+use std::path::{Path, PathBuf};
+
+/// What a file being written whole carries until it is renamed into place (`write_atomically`).
+pub const TEMPORARY_SUFFIX: &str = ".tmp";
+
+/// Writes `bytes` to `path` whole or not at all: into `path` + `TEMPORARY_SUFFIX`, then renamed over it, so a crash
+/// or a full disk midway leaves the file as it was.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> eyre::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(TEMPORARY_SUFFIX);
+    let temporary = PathBuf::from(temporary);
+    std::fs::write(&temporary, bytes).wrap_err_with(|| format!("write {}", temporary.display()))?;
+    std::fs::rename(&temporary, path).wrap_err_with(|| format!("rename {} into place", temporary.display()))
+        .inspect_err(|_| { let _ = std::fs::remove_file(&temporary); })
+}
 
 /// Determines the default directory for assets.
 ///

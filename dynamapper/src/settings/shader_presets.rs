@@ -639,8 +639,8 @@ fn save_shader_settings(presets: &LandShaderModePresets) -> bool {
 
     match toml::to_string_pretty(presets) {
         Ok(toml_str) => {
-            if let Err(e) = std::fs::write(&path, toml_str) {
-                bevy::log::error!("Failed to save land.toml: {e}");
+            if let Err(e) = crate::app::paths::write_atomically(&path, toml_str.as_bytes()) {
+                bevy::log::error!("Failed to save land.toml: {e:#}");
                 false
             } else {
                 console_logger::one(

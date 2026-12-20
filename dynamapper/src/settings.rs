@@ -19,6 +19,7 @@ use bevy::{
 };
 use color_eyre::eyre;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Clone, Deserialize, Serialize, Resource, TypePath)]
 pub struct Settings {
@@ -432,10 +433,6 @@ impl AntiAliasingMode {
     }
 }
 
-/// Resource used to debounce saving settings to disk.
-#[derive(Resource)]
-pub struct SettingsSaveTimer(pub Timer);
-
 /// Tracks file modification times for hot-reload detection.
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -677,66 +674,34 @@ pub fn apply_logging_settings(logging: &SectLogging) {
     });
 }
 
-pub fn save_app_settings(settings: &Settings) {
-    // User settings: written to the cache dir, never the read-only asset tree.
-    let user_path = crate::app::paths::valid_cache_dir().join(USER_PREFERENCES_CONFIG_FILE);
-    if let Some(parent) = user_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+/// Writes `contents` to `path` of the cache dir whole or not at all (`write_atomically`), with the folders it needs.
+fn write_cache_file(path: &std::path::Path, contents: &str) -> eyre::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
     }
-
-    match toml::to_string_pretty(&settings.app) {
-        Ok(toml_str) => {
-            if let Err(e) = std::fs::write(&user_path, toml_str) {
-                console_logger::one(
-                    LogSev::Error,
-                    LogAbout::Settings,
-                    &format!("Failed to save user_preferences.toml: {}", e),
-                );
-            } else {
-                console_logger::one(
-                    LogSev::Info,
-                    LogAbout::Settings,
-                    "Saved user_preferences.toml",
-                );
-            }
-        }
-        Err(e) => {
-            console_logger::one(
-                LogSev::Error,
-                LogAbout::Settings,
-                &format!("Failed to serialize user preferences: {}", e),
-            );
-        }
-    }
+    crate::app::paths::write_atomically(path, contents.as_bytes())
 }
 
-pub fn save_session_state_settings(settings: &Settings) {
-    // Session state: written to the cache dir, never the read-only asset tree.
-    let path = crate::app::paths::valid_cache_dir().join(SESSION_STATE_CONFIG_FILE);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+/// Writes `value` to the settings file `rel` of the cache dir, never the read-only asset tree. Returns whether it was
+/// written; a failure is logged.
+fn save_settings_file<T: Serialize>(rel: &str, value: &T) -> bool {
+    let path = crate::app::paths::valid_cache_dir().join(rel);
+    let saved = toml::to_string_pretty(value)
+        .map_err(eyre::Report::from)
+        .and_then(|contents| write_cache_file(&path, &contents));
+    match &saved {
+        Ok(()) => console_logger::one(LogSev::Info, LogAbout::Settings, &format!("Saved {rel}")),
+        Err(error) => console_logger::one(LogSev::Error, LogAbout::Settings, &format!("Failed to save {rel}: {error:#}")),
     }
+    saved.is_ok()
+}
 
-    match toml::to_string_pretty(&settings.session_state) {
-        Ok(toml_str) => {
-            if let Err(e) = std::fs::write(&path, toml_str) {
-                console_logger::one(
-                    LogSev::Error,
-                    LogAbout::Settings,
-                    &format!("Failed to save session_state.toml: {}", e),
-                );
-            } else {
-                console_logger::one(LogSev::Info, LogAbout::Settings, "Saved session_state.toml");
-            }
-        }
-        Err(e) => {
-            console_logger::one(
-                LogSev::Error,
-                LogAbout::Settings,
-                &format!("Failed to serialize session state: {}", e),
-            );
-        }
-    }
+pub fn save_app_settings(settings: &Settings) -> bool {
+    save_settings_file(USER_PREFERENCES_CONFIG_FILE, &settings.app)
+}
+
+pub fn save_session_state_settings(settings: &Settings) -> bool {
+    save_settings_file(SESSION_STATE_CONFIG_FILE, &settings.session_state)
 }
 
 /// What the cache copy of the settings file `rel` should hold. There is none while the settings equal the bundled
@@ -752,7 +717,8 @@ where
 }
 
 /// Writes or removes the cache copy of the settings file `rel`. The bundled file under `assets/` is never written.
-fn save_cache_copy<T>(rel: &str, value: &T)
+/// Returns whether the cache holds what it should; a failure is logged.
+fn save_cache_copy<T>(rel: &str, value: &T) -> bool
 where
     T: Serialize + serde::de::DeserializeOwned + PartialEq,
 {
@@ -764,69 +730,49 @@ where
                 _ => Ok(false),
             };
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, contents)?;
+        write_cache_file(&path, &contents)?;
         Ok(true)
     });
-    match saved {
+    match &saved {
         Ok(true) => console_logger::one(LogSev::Info, LogAbout::Settings, &format!("Saved {rel}")),
         Ok(false) => {}
         Err(error) => {
             console_logger::one(LogSev::Error, LogAbout::Settings, &format!("Failed to save {rel}: {error:#}"));
         }
     }
+    saved.is_ok()
 }
 
-pub fn save_keybindings(settings: &Settings) {
-    save_cache_copy(KEYBINDINGS_CONFIG_FILE, &settings.keybindings);
+pub fn save_keybindings(settings: &Settings) -> bool {
+    save_cache_copy(KEYBINDINGS_CONFIG_FILE, &settings.keybindings)
 }
 
-pub fn save_graphics_settings(settings: &Settings) {
-    // User graphics prefs: written to the cache dir, never the read-only asset tree.
-    let graphics_path = crate::app::paths::valid_cache_dir().join(GRAPHICS_CONFIG_FILE);
-    if let Some(parent) = graphics_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
-    match toml::to_string_pretty(&GraphicsFile {
-        graphics: settings.graphics.clone(),
-    }) {
-        Ok(toml_str) => {
-            if let Err(e) = std::fs::write(&graphics_path, toml_str) {
-                console_logger::one(
-                    LogSev::Error,
-                    LogAbout::Settings,
-                    &format!("Failed to save graphics.toml: {}", e),
-                );
-            } else {
-                console_logger::one(LogSev::Info, LogAbout::Settings, "Saved graphics.toml");
-            }
-        }
-        Err(e) => {
-            console_logger::one(
-                LogSev::Error,
-                LogAbout::Settings,
-                &format!("Failed to serialize graphics settings: {}", e),
-            );
-        }
-    }
+pub fn save_graphics_settings(settings: &Settings) -> bool {
+    save_settings_file(GRAPHICS_CONFIG_FILE, &GraphicsFile { graphics: settings.graphics.clone() })
 }
 
-pub fn save_core_settings(settings: &Settings) {
+pub fn save_core_settings(settings: &Settings) -> bool {
     let core = CoreFile { core: settings.core.clone(), logging: settings.logging.clone() };
-    save_cache_copy(CORE_CONFIG_FILE, &core);
+    save_cache_copy(CORE_CONFIG_FILE, &core)
 }
 
-pub fn save_world_rendering_settings(settings: &Settings) {
-    save_cache_copy(WORLD_RENDERING_CONFIG_FILE, &settings.world_rendering);
+pub fn save_world_rendering_settings(settings: &Settings) -> bool {
+    save_cache_copy(WORLD_RENDERING_CONFIG_FILE, &settings.world_rendering)
 }
 
-pub fn save_runtime_assets_settings(settings: &Settings) {
-    save_cache_copy(RUNTIME_ASSETS_CONFIG_FILE, &settings.runtime_assets);
+pub fn save_runtime_assets_settings(settings: &Settings) -> bool {
+    save_cache_copy(RUNTIME_ASSETS_CONFIG_FILE, &settings.runtime_assets)
 }
 
+/// How long a settings file's settings have to stay unchanged before it is saved.
+const SETTINGS_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
+/// The longest a changed settings file waits while its settings keep changing, as the session state does at every step
+/// of a walk.
+const SETTINGS_SAVE_MAX_WAIT: Duration = Duration::from_secs(10);
+/// How long after a failed write the file is written again.
+const SETTINGS_SAVE_RETRY: Duration = Duration::from_secs(30);
+
+/// The settings, as the files hold them.
 #[derive(Clone, PartialEq)]
 struct SettingsSaveSnapshot {
     app: SectApp,
@@ -837,6 +783,44 @@ struct SettingsSaveSnapshot {
     logging: SectLogging,
     runtime_assets: SectRuntimeAssets,
     world_rendering: SectWorldRendering,
+}
+
+/// The settings files, each saved on its own (`sys_debounced_save`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsFile {
+    App,
+    SessionState,
+    Graphics,
+    Keybindings,
+    /// The core settings and the logging, in one file.
+    Core,
+    RuntimeAssets,
+    WorldRendering,
+}
+
+impl SettingsFile {
+    const ALL: [Self; 7] = [
+        Self::App,
+        Self::SessionState,
+        Self::Graphics,
+        Self::Keybindings,
+        Self::Core,
+        Self::RuntimeAssets,
+        Self::WorldRendering,
+    ];
+
+    /// Writes the file of `settings`; returns whether it was written.
+    fn save(self, settings: &Settings) -> bool {
+        match self {
+            Self::App => save_app_settings(settings),
+            Self::SessionState => save_session_state_settings(settings),
+            Self::Graphics => save_graphics_settings(settings),
+            Self::Keybindings => save_keybindings(settings),
+            Self::Core => save_core_settings(settings),
+            Self::RuntimeAssets => save_runtime_assets_settings(settings),
+            Self::WorldRendering => save_world_rendering_settings(settings),
+        }
+    }
 }
 
 impl SettingsSaveSnapshot {
@@ -853,42 +837,96 @@ impl SettingsSaveSnapshot {
         }
     }
 
-    fn changes_from(&self, other: &Self) -> SettingsChangeSet {
-        SettingsChangeSet {
-            app: self.app != other.app,
-            session_state: self.session_state != other.session_state,
-            graphics: self.graphics != other.graphics,
-            keybindings: self.keybindings != other.keybindings,
-            core: self.core != other.core,
-            logging: self.logging != other.logging,
-            runtime_assets: self.runtime_assets != other.runtime_assets,
-            world_rendering: self.world_rendering != other.world_rendering,
+    /// Whether the two differ in what `file` holds.
+    fn differs(&self, other: &Self, file: SettingsFile) -> bool {
+        match file {
+            SettingsFile::App => self.app != other.app,
+            SettingsFile::SessionState => self.session_state != other.session_state,
+            SettingsFile::Graphics => self.graphics != other.graphics,
+            SettingsFile::Keybindings => self.keybindings != other.keybindings,
+            SettingsFile::Core => self.core != other.core || self.logging != other.logging,
+            SettingsFile::RuntimeAssets => self.runtime_assets != other.runtime_assets,
+            SettingsFile::WorldRendering => self.world_rendering != other.world_rendering,
+        }
+    }
+
+    /// Takes what `file` holds from `other`.
+    fn take(&mut self, other: &Self, file: SettingsFile) {
+        match file {
+            SettingsFile::App => self.app = other.app.clone(),
+            SettingsFile::SessionState => self.session_state = other.session_state.clone(),
+            SettingsFile::Graphics => self.graphics = other.graphics.clone(),
+            SettingsFile::Keybindings => self.keybindings = other.keybindings.clone(),
+            SettingsFile::Core => {
+                self.core = other.core.clone();
+                self.logging = other.logging.clone();
+            }
+            SettingsFile::RuntimeAssets => self.runtime_assets = other.runtime_assets.clone(),
+            SettingsFile::WorldRendering => self.world_rendering = other.world_rendering.clone(),
         }
     }
 }
 
-#[derive(Default)]
-struct SettingsChangeSet {
-    app: bool,
-    session_state: bool,
-    graphics: bool,
-    keybindings: bool,
-    core: bool,
-    logging: bool,
-    runtime_assets: bool,
-    world_rendering: bool,
+/// A settings file whose settings differ from those saved: when they first and last changed, and when a write that
+/// failed is tried again.
+#[derive(Clone, Copy)]
+struct PendingSave {
+    first_change: Duration,
+    last_change: Duration,
+    retry_at: Option<Duration>,
 }
 
-impl SettingsChangeSet {
-    fn any(&self) -> bool {
-        self.app
-            || self.session_state
-            || self.graphics
-            || self.keybindings
-            || self.core
-            || self.logging
-            || self.runtime_assets
-            || self.world_rendering
+impl PendingSave {
+    fn due(&self, now: Duration) -> bool {
+        match self.retry_at {
+            Some(retry_at) => now >= retry_at,
+            None => now >= self.last_change + SETTINGS_SAVE_DEBOUNCE || now >= self.first_change + SETTINGS_SAVE_MAX_WAIT,
+        }
+    }
+}
+
+/// What `sys_debounced_save` keeps from run to run.
+#[derive(Default)]
+struct SettingsSaveState {
+    /// The settings as the files hold them.
+    saved: Option<SettingsSaveSnapshot>,
+    /// The settings at the previous run, which tell a change.
+    previous: Option<SettingsSaveSnapshot>,
+    /// The files whose settings differ from `saved`, in the order of `SettingsFile::ALL`.
+    pending: [Option<PendingSave>; SettingsFile::ALL.len()],
+}
+
+impl SettingsSaveState {
+    /// Takes the settings `current` at `now` and writes the files due through `save`, which returns whether it wrote
+    /// the file: one not written is tried again after `SETTINGS_SAVE_RETRY`.
+    fn update(&mut self, current: SettingsSaveSnapshot, now: Duration, mut save: impl FnMut(SettingsFile) -> bool) {
+        let Self { saved, previous, pending } = self;
+        let saved = saved.get_or_insert_with(|| current.clone());
+        for (file, pending) in SettingsFile::ALL.into_iter().zip(pending.iter_mut()) {
+            if !current.differs(saved, file) {
+                *pending = None;
+                continue;
+            }
+            let changed = previous.as_ref().is_none_or(|previous| current.differs(previous, file));
+            let waiting = pending.get_or_insert_with(|| {
+                let severity = if file == SettingsFile::SessionState { LogSev::DebugVerbose } else { LogSev::Debug };
+                console_logger::one(severity, LogAbout::Settings, &format!("{file:?} settings changed"));
+                PendingSave { first_change: now, last_change: now, retry_at: None }
+            });
+            if changed {
+                waiting.last_change = now;
+            }
+            if !waiting.due(now) {
+                continue;
+            }
+            if save(file) {
+                saved.take(&current, file);
+                *pending = None;
+            } else {
+                waiting.retry_at = Some(now + SETTINGS_SAVE_RETRY);
+            }
+        }
+        *previous = Some(current);
     }
 }
 
@@ -902,11 +940,6 @@ impl Plugin for SettingsPlugin {
         app.add_message::<ToggleWireframe>()
             .add_systems(PreStartup, sys_startup_load_file)
             .add_systems(Startup, sys_apply)
-            .insert_resource(SettingsSaveTimer({
-                let mut t = Timer::from_seconds(1.0, TimerMode::Once);
-                t.pause();
-                t
-            }))
             .add_systems(FixedUpdate, sys_evlisten_switch_wireframe)
             // Export mode overrides the settings in memory and must never save them.
             .add_systems(
@@ -966,13 +999,9 @@ fn sys_flush_settings_on_exit(
         first_player_position(&player_q),
     );
 
-    save_app_settings(&settings);
-    save_session_state_settings(&settings);
-    save_graphics_settings(&settings);
-    save_keybindings(&settings);
-    save_core_settings(&settings);
-    save_runtime_assets_settings(&settings);
-    save_world_rendering_settings(&settings);
+    for file in SettingsFile::ALL {
+        file.save(&settings);
+    }
 }
 
 fn first_window_size(windows: &Query<&Window>) -> Option<(f32, f32)> {
@@ -1072,115 +1101,98 @@ fn sys_evlisten_switch_wireframe(
     }
 }
 
-/// Automatically saves user preferences if they have been modified, with a 1s debounce timer.
-fn sys_debounced_save(
-    time: Res<Time>,
-    settings: Res<Settings>,
-    mut save_timer: ResMut<SettingsSaveTimer>,
-    mut last_saved: Local<Option<SettingsSaveSnapshot>>,
-    mut pending_save: Local<Option<SettingsSaveSnapshot>>,
-) {
-    let current = SettingsSaveSnapshot::from_settings(&settings);
-
+/// Saves each settings file once its settings have stayed unchanged for `SETTINGS_SAVE_DEBOUNCE`, or kept changing for
+/// `SETTINGS_SAVE_MAX_WAIT`, apart from the others: the session state changing at every step of a walk delays no other
+/// file. A write that failed is tried again after `SETTINGS_SAVE_RETRY`.
+fn sys_debounced_save(time: Res<Time>, settings: Res<Settings>, mut state: Local<SettingsSaveState>) {
     if settings.is_added() {
-        *last_saved = Some(current);
-        pending_save.take();
-        return;
+        *state = SettingsSaveState::default();
     }
-
-    if last_saved.is_none() {
-        *last_saved = Some(current.clone());
-    }
-
-    let changes = current.changes_from(last_saved.as_ref().unwrap());
-
-    if changes.any() {
-        // Debounce: reset only when the pending settings snapshot changes.
-        // If the snapshot stays stable, the timer is allowed to finish and persist it.
-        if pending_save.as_ref() != Some(&current) {
-            if changes.app {
-                console_logger::one(LogSev::Debug, LogAbout::Settings, "App settings changed");
-            }
-            if changes.session_state {
-                console_logger::one(
-                    LogSev::DebugVerbose,
-                    LogAbout::Settings,
-                    "Session state changed",
-                );
-            }
-            if changes.graphics {
-                console_logger::one(
-                    LogSev::Debug,
-                    LogAbout::Settings,
-                    "Graphics settings changed",
-                );
-            }
-            if changes.keybindings {
-                console_logger::one(LogSev::Debug, LogAbout::Settings, "Keybindings changed");
-            }
-            if changes.core {
-                console_logger::one(LogSev::Debug, LogAbout::Settings, "Core settings changed");
-            }
-            if changes.world_rendering {
-                console_logger::one(
-                    LogSev::Debug,
-                    LogAbout::Settings,
-                    "World rendering settings changed",
-                );
-            }
-            *pending_save = Some(current.clone());
-            save_timer.0.reset();
-            save_timer.0.unpause();
-        }
-    } else {
-        pending_save.take();
-        save_timer.0.pause();
-    }
-
-    if !save_timer.0.is_paused() {
-        save_timer.0.tick(time.delta());
-        if save_timer.0.just_finished() {
-            let pending = pending_save.as_ref().unwrap_or(&current);
-            let changes = pending.changes_from(last_saved.as_ref().unwrap());
-
-            if changes.app {
-                save_app_settings(&settings);
-            }
-
-            if changes.session_state {
-                save_session_state_settings(&settings);
-            }
-
-            if changes.graphics {
-                save_graphics_settings(&settings);
-            }
-
-            if changes.keybindings {
-                save_keybindings(&settings);
-            }
-
-            if changes.core || changes.logging {
-                save_core_settings(&settings);
-            }
-
-            if changes.runtime_assets {
-                save_runtime_assets_settings(&settings);
-            }
-
-            if changes.world_rendering {
-                save_world_rendering_settings(&settings);
-            }
-
-            *last_saved = Some(pending.clone());
-            pending_save.take();
-            save_timer.0.pause();
-        }
-    }
+    state.update(SettingsSaveSnapshot::from_settings(&settings), time.elapsed(), |file| file.save(&settings));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the debounced save of `SettingsSaveState::update` writes over `runs` runs `STEP` apart, the settings
+    /// changed before each run by `change`, the writes failing while `fails` says so: each file with the time of each
+    /// write tried.
+    fn saves_over(runs: u32, mut change: impl FnMut(u32, &mut Settings), fails: impl Fn(SettingsFile, Duration) -> bool)
+        -> Vec<(SettingsFile, Duration)> {
+        let mut settings = bundled_settings();
+        let mut state = SettingsSaveState::default();
+        let mut tried = Vec::new();
+        for run in 0..runs {
+            change(run, &mut settings);
+            let now = STEP * run;
+            state.update(SettingsSaveSnapshot::from_settings(&settings), now, |file| {
+                tried.push((file, now));
+                !fails(file, now)
+            });
+        }
+        tried
+    }
+
+    /// The runs of the settings save in the tests: FixedUpdate's default rate.
+    const STEP: Duration = Duration::from_micros(15_625);
+
+    /// A walk changing the session state at every run delays no other file: an option changed once is saved a
+    /// debounce later, the session state at the longest wait, while it still changes.
+    #[test]
+    fn walking_does_not_delay_saving_another_settings_file() {
+        const OPTION_RUN: u32 = 10;
+        let runs = (SETTINGS_SAVE_MAX_WAIT.as_micros() / STEP.as_micros()) as u32 + OPTION_RUN;
+        let tried = saves_over(runs, |run, settings| {
+            settings.session_state.world.last_p.x = run as u16;
+            if run == OPTION_RUN {
+                settings.graphics.vsync = !settings.graphics.vsync;
+            }
+        }, |_, _| false);
+        let first = |file| tried.iter().find(|(tried, _)| *tried == file).map(|(_, at)| *at);
+        let graphics = first(SettingsFile::Graphics).expect("the option saved");
+        assert!(graphics >= STEP * OPTION_RUN + SETTINGS_SAVE_DEBOUNCE && graphics < STEP * OPTION_RUN
+            + SETTINGS_SAVE_DEBOUNCE + STEP, "{graphics:?}");
+        let session = first(SettingsFile::SessionState).expect("the session state saved while it changes");
+        assert!(session >= STEP + SETTINGS_SAVE_MAX_WAIT && session < STEP * 2 + SETTINGS_SAVE_MAX_WAIT, "{session:?}");
+        assert_eq!(tried.len(), 2, "{tried:?}");
+    }
+
+    /// A write that fails is tried again after `SETTINGS_SAVE_RETRY`, with no other change, until it is written; a
+    /// file written is not written again.
+    #[test]
+    fn a_failed_settings_write_is_tried_again() {
+        const FAILED_WRITES: u32 = 2;
+        let runs = ((STEP + SETTINGS_SAVE_DEBOUNCE + SETTINGS_SAVE_RETRY * (FAILED_WRITES + 1)).as_micros()
+            / STEP.as_micros()) as u32;
+        // The first run takes the settings as saved: the change comes after it.
+        let recovered = STEP + SETTINGS_SAVE_DEBOUNCE + SETTINGS_SAVE_RETRY * FAILED_WRITES;
+        let tried = saves_over(runs, |run, settings| if run == 1 { settings.graphics.vsync = !settings.graphics.vsync },
+            |_, at| at < recovered);
+        assert_eq!(tried.len(), FAILED_WRITES as usize + 1, "{tried:?}");
+        assert!(tried.iter().all(|(file, _)| *file == SettingsFile::Graphics));
+        for pair in tried.windows(2) {
+            let gap = pair[1].1 - pair[0].1;
+            assert!(gap >= SETTINGS_SAVE_RETRY && gap < SETTINGS_SAVE_RETRY + STEP, "{tried:?}");
+        }
+    }
+
+    /// A file is written whole or left as it was, by way of a temporary file that does not remain.
+    #[test]
+    fn settings_files_are_replaced_whole() {
+        let directory = std::env::temp_dir().join(format!("dynamapper-settings-write-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("graphics.toml");
+        std::fs::write(&path, "old").unwrap();
+        crate::app::paths::write_atomically(&path, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        // A write into a folder that is not there fails and leaves nothing.
+        let missing = directory.join("missing").join("graphics.toml");
+        assert!(crate::app::paths::write_atomically(&missing, b"new").is_err());
+        let names: Vec<_> = std::fs::read_dir(&directory).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, ["graphics.toml"]);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
     use uocf::utils::config_toml::{parse_app_state, parse_strict};
     use crate::world::caves::{CaveSurroundings, CaveView};
     use crate::render::mobiles::in_between::MobileInBetweenFrames;

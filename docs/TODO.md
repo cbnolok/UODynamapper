@@ -78,8 +78,6 @@ Builds, releases and platforms:
 
 Settings, input and dialogs:
 
-- The debounced save shares one timer between every section, the player's position too, so walking postpones it; a
-  failed write counts as saved; the files are written in place (ST1-ST3).
 - An open Options window writes its whole draft, so it undoes what World Scene or the control socket changed meanwhile
   (D10, NEW35; waits for the maintainer's choice of the dialog's model).
 - A `target_fps` that is none of Options' choices shows as 15 there, and the next option changed writes 15 (D9).
