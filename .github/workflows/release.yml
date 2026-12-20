@@ -544,9 +544,12 @@ jobs:
           key: "test-${{ matrix.os }}"
 
       - name: Run the tests
-        run: cargo test --workspace --locked
+        # Every crate's tests, whichever fail: one run names every failure.
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Compile every entry shader on the device
+        # Also after a failed unit test: the platform's shader compiler is checked all the same.
+        if: ${{ !cancelled() }}
         env:
           WGPU_BACKEND: ${{ matrix.backend }}
           WGPU_FORCE_FALLBACK_ADAPTER: ${{ matrix.software_device }}

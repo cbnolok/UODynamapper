@@ -184,9 +184,13 @@ mod tests {
         for name in ["animationframe2.uop", "AnimationFrame3.uop"] {
             std::fs::write(dir.join(name), []).unwrap();
         }
-        let found = |index| classic_animationframe_path(&dir, index).map(|path| path.file_name().unwrap().to_owned());
-        assert_eq!(found(LOWERCASE_INDEX).unwrap(), "animationframe2.uop");
-        assert_eq!(found(CAPITALISED_INDEX).unwrap(), "AnimationFrame3.uop");
+        let found = |index| classic_animationframe_path(&dir, index);
+        // A file system that ignores case (macOS's, Windows') opens the file by any spelling, so the name can come
+        // back as asked rather than as stored.
+        for (index, name) in [(LOWERCASE_INDEX, "animationframe2.uop"), (CAPITALISED_INDEX, "AnimationFrame3.uop")] {
+            let path = found(index).unwrap();
+            assert!(path.is_file() && path.file_name().unwrap().eq_ignore_ascii_case(name), "{}", path.display());
+        }
         assert!(found(MISSING_INDEX).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }

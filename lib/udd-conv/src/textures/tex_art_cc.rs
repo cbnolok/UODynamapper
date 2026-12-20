@@ -1407,7 +1407,11 @@ mod tests {
         let dir = temp_source_dir("tiledata_is_found_in_the_classic_folder_ignoring_case");
         fs::write(dir.join("TileData.mul"), b"").unwrap();
 
-        assert_eq!(find_tex_art_cc_tiledata(&dir).unwrap(), dir.join("TileData.mul"));
+        // A file system that ignores case (macOS's, Windows') opens the file by any spelling, so the name can come back
+        // as asked rather than as stored.
+        let found = find_tex_art_cc_tiledata(&dir).unwrap();
+        assert!(found.is_file() && found.parent() == Some(dir.as_path()), "{}", found.display());
+        assert!(found.file_name().unwrap().eq_ignore_ascii_case("TileData.mul"), "{}", found.display());
         let _ = fs::remove_dir_all(dir);
     }
 
