@@ -425,3 +425,57 @@ fn load_rejects_invalid_magic() {
 
     let _ = fs::remove_file(path);
 }
+
+/// A damaged package is refused, without hanging or allocating what a damaged count or size asks for: a block that
+/// points back at itself or past the end of the file, a block table longer than the file, an entry stored past it.
+#[test]
+fn load_rejects_damaged_block_chains_and_tables() {
+    /// The header field holding the first block's address.
+    const START_ADDRESS_FIELD: usize = 12;
+    /// A block's fields: its entry count, then the next block's address; then its entry records.
+    const NEXT_BLOCK_FIELD: usize = 4;
+    const ENTRY_RECORDS: usize = 12;
+    /// An entry record's compressed size.
+    const COMPRESSED_SIZE_FIELD: usize = 12;
+    const PAST_THE_END: u64 = 1 << 40;
+
+    let source = temp_uop_path("uop_damaged_source");
+    let mut package = UopPackage::new(5, 1).expect("small block package");
+    package.add_file_from_memory(b"first", "build/block/00000000.bin", CompressionFlag::None).expect("add first entry");
+    package.add_file_from_memory(b"second", "build/block/00000001.bin", CompressionFlag::None).expect("add second entry");
+    package.finalize_and_save(&source).expect("save package");
+    let bytes = fs::read(&source).expect("read package");
+    let field = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let first_block = field(START_ADDRESS_FIELD) as usize;
+
+    let damage: [(&str, Box<dyn Fn(&mut Vec<u8>)>); 4] = [
+        ("loops back", Box::new(|bytes| {
+            let at = first_block + NEXT_BLOCK_FIELD;
+            bytes[at..at + 8].copy_from_slice(&(first_block as u64).to_le_bytes());
+        })),
+        ("points at", Box::new(|bytes| {
+            let at = first_block + NEXT_BLOCK_FIELD;
+            bytes[at..at + 8].copy_from_slice(&PAST_THE_END.to_le_bytes());
+        })),
+        ("of 4294967295 entries", Box::new(|bytes| {
+            bytes[first_block..first_block + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        })),
+        ("bytes at", Box::new(|bytes| {
+            let at = first_block + ENTRY_RECORDS + COMPRESSED_SIZE_FIELD;
+            bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        })),
+    ];
+    for (message, damage) in damage {
+        let path = temp_uop_path("uop_damaged");
+        let mut damaged = bytes.clone();
+        damage(&mut damaged);
+        fs::write(&path, damaged).expect("write damaged copy");
+        for mode in [LoadMode::Lazy, LoadMode::Eager] {
+            let error = UopPackage::load_with_mode(&path, mode).err().expect("a damaged package must fail");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
+            assert!(error.to_string().contains(message), "{message}: {error}");
+        }
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_file(source);
+}

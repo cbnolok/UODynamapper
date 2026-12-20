@@ -11,6 +11,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use byteorder::{LittleEndian, ReadBytesExt};
 use crate::uop_container::file::UopFile;
+use crate::uop_container::package::block_table_length;
 
 /// Where a block's table was in the package file it was loaded from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,14 +60,37 @@ impl UopBlock {
     /// # Arguments
     ///
     /// * `reader` - The reader to read from.
+    ///
+    /// A table or an entry's stored bytes that run past the end of the file are `InvalidData`: a damaged count or
+    /// size allocates nothing.
     pub fn read(reader: &mut File) -> Result<Self, std::io::Error> {
         let address = reader.stream_position()?;
+        let file_length = reader.metadata()?.len();
         let file_count = reader.read_u32::<LittleEndian>()?;
         let next_block_address = reader.read_u64::<LittleEndian>()?;
+        let past_end = |what: String| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{what} runs past the end of the file ({file_length} bytes)"),
+            )
+        };
+        if address + block_table_length(u64::from(file_count)) > file_length {
+            return Err(past_end(format!("the table of the block at {address:#x}, of {file_count} entries,")));
+        }
 
         let mut files = Vec::with_capacity(file_count as usize);
         for _ in 0..file_count {
             let file = UopFile::read(reader)?;
+            if let Some(extent) = file.source_extent()
+                && extent.address.checked_add(extent.length).is_none_or(|end| end > file_length)
+            {
+                return Err(past_end(format!(
+                    "entry {:016X} of the block at {address:#x}, {} bytes at {:#x},",
+                    file.filename_hash(),
+                    extent.length,
+                    extent.address
+                )));
+            }
             files.push(file);
         }
 

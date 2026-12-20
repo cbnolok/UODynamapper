@@ -88,8 +88,6 @@ Tools:
   Quick Convert stages and asks.
 - `uocf-editor-gui` drops edited animation sequences without its "Unsaved changes" question (the sequence panel is not in
   `TAB_EDITORS`), and saves them one entry at a time.
-- A damaged UOP can hang the tools (a block pointing at itself) or abort them on a huge allocation (an unchecked file
-  count; both run on damaged copies).
 - The current Classic client's compressed Cliloc can be viewed but not exported or edited.
 - The login patch for the 1.23 and 1.25 clients removes only the outgoing cipher
   ([ENCRYPTION.md](../tools/uo-client-patcher-gui/docs/ENCRYPTION.md)).

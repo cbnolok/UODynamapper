@@ -177,7 +177,7 @@ enum PlacedRegion {
 }
 
 /// The bytes a block table of `file_count` records occupies.
-fn block_table_length(file_count: u64) -> u64 {
+pub(crate) fn block_table_length(file_count: u64) -> u64 {
     BLOCK_HEADER_SIZE + FILE_ENTRY_SIZE * file_count
 }
 
@@ -287,10 +287,25 @@ impl UopPackage {
             ));
         }
 
+        let file_length = reader.metadata()?.len();
         let mut blocks = Vec::new();
+        let mut block_addresses = std::collections::HashSet::new();
         let mut next_block_address = start_address;
 
         while next_block_address != 0 {
+            // A damaged chain must not run forever or read nowhere.
+            if next_block_address >= file_length {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the block chain points at {next_block_address:#x}, past the end of the file ({file_length} bytes)"),
+                ));
+            }
+            if !block_addresses.insert(next_block_address) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the block chain loops back to the block at {next_block_address:#x}"),
+                ));
+            }
             reader.seek(SeekFrom::Start(next_block_address))?;
             let mut block = UopBlock::read(&mut reader)?;
             next_block_address = block.next_block_address();
@@ -301,7 +316,6 @@ impl UopPackage {
         }
 
         // The header's bytes after the fixed fields run up to the first block table or payload.
-        let file_length = reader.metadata()?.len();
         let first_region = blocks
             .iter()
             .filter_map(UopBlock::source)
