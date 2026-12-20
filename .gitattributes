@@ -1,4 +1,6 @@
-* text text=auto
+# LF on every platform: the presets, shaders and KDL files that the code embeds (include_str!) are read as text with
+# LF line ends, by the tests as by the app.
+* text=auto eol=lf
 
 *.rs       text diff=rust
 *.toml     text diff=toml
