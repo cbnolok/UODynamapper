@@ -17,6 +17,17 @@ use bevy::{pbr::wireframe::WireframeConfig, prelude::*};
 use bevy_egui::{egui, EguiContexts, EguiPrimaryContextPass};
 
 const FPS_PRESETS: &[u32] = &[15, 30, 60, 75, 120, 144, 165, 240];
+
+/// The Target FPS choices: the presets, with `current` in its place among them when the settings file holds another
+/// rate, so that it shows and stays until another is chosen.
+fn fps_choices(current: u32) -> Vec<u32> {
+    let mut choices = FPS_PRESETS.to_vec();
+    if !choices.contains(&current) {
+        choices.push(current);
+        choices.sort_unstable();
+    }
+    choices
+}
 const DEFAULT_FPS_LIMIT: u32 = 60;
 /// Where the dialog opens, and the width of each of its columns.
 const PREFERENCES_POS: [f32; 2] = [200.0, 80.0];
@@ -62,7 +73,7 @@ pub struct PreferencesDialogState {
     /// Currently selected tab (`GRAPHICS_TAB` or `UI_TAB`).
     pub selected_tab: usize,
     pub frame_limit_enabled: bool,
-    pub fps_preset_idx: usize,
+    pub target_fps: u32,
     pub movement_speed_multiplier: f32,
     pub smooth_movement: bool,
     pub hide_player: bool,
@@ -114,15 +125,11 @@ impl PreferencesDialogState {
 
 impl Default for PreferencesDialogState {
     fn default() -> Self {
-        let fps_preset_idx = FPS_PRESETS
-            .iter()
-            .position(|&fps| fps == DEFAULT_FPS_LIMIT)
-            .unwrap_or(0);
         Self {
             open: false,
             selected_tab: GRAPHICS_TAB,
             frame_limit_enabled: true,
-            fps_preset_idx,
+            target_fps: DEFAULT_FPS_LIMIT,
             movement_speed_multiplier: 1.0,
             smooth_movement: false,
             hide_player: false,
@@ -210,10 +217,7 @@ fn sys_sync_settings_to_state(
         state.show_cursor_inspect_overlay =
             settings.app.performance.show_cursor_inspect_overlay;
         state.frame_limit_enabled = settings.app.performance.frame_limit_enabled;
-        state.fps_preset_idx = FPS_PRESETS
-            .iter()
-            .position(|&fps| fps == settings.app.performance.target_fps)
-            .unwrap_or(0);
+        state.target_fps = settings.app.performance.target_fps;
         state.free_camera = settings.app.window.free_camera;
         state.ui_scale = settings.app.window.ui_scale;
         state.player_position_scale = settings.app.window.player_position_scale;
@@ -330,9 +334,8 @@ pub fn sys_render_preferences_dialog(
         if settings.as_ref().app.performance.frame_limit_enabled != state.frame_limit_enabled {
             settings.app.performance.frame_limit_enabled = state.frame_limit_enabled;
         }
-        let target_fps = FPS_PRESETS[state.fps_preset_idx];
-        if settings.as_ref().app.performance.target_fps != target_fps {
-            settings.app.performance.target_fps = target_fps;
+        if settings.as_ref().app.performance.target_fps != state.target_fps {
+            settings.app.performance.target_fps = state.target_fps;
         }
         if settings.as_ref().app.window.free_camera != state.free_camera {
             settings.app.window.free_camera = state.free_camera;
@@ -478,18 +481,16 @@ pub fn sys_render_preferences_dialog(
 
                                     // ---- FPS combobox ----
                                     ui.add_enabled_ui(state.frame_limit_enabled, |ui| {
-                                        let previous_idx = state.fps_preset_idx;
-                                        let current_fps = FPS_PRESETS[previous_idx];
+                                        let previous_fps = state.target_fps;
                                         egui::ComboBox::from_label("Target FPS")
-                                            .selected_text(format!("{} fps", current_fps))
+                                            .selected_text(format!("{} fps", previous_fps))
                                             .show_ui(ui, |ui| {
-                                                for (idx, &fps) in FPS_PRESETS.iter().enumerate() {
-                                                    let label = format!("{} fps", fps);
-                                                    ui.selectable_value(&mut state.fps_preset_idx, idx, label);
+                                                for fps in fps_choices(previous_fps) {
+                                                    ui.selectable_value(&mut state.target_fps, fps, format!("{} fps", fps));
                                                 }
                                             });
-                                        // The combo box's own response never reports a selection as changed: compare the index.
-                                        if state.fps_preset_idx != previous_idx {
+                                        // The combo box's own response never reports a selection as changed: compare the value.
+                                        if state.target_fps != previous_fps {
                                             state.apply_timer.reset();
                                             state.apply_timer.unpause();
                                         }
@@ -499,7 +500,7 @@ pub fn sys_render_preferences_dialog(
                                 // Apply frame limiter changes immediately to frame limiter resource
                                 let desired_limiter = frame_limiter_for_options(
                                     state.frame_limit_enabled,
-                                    FPS_PRESETS[state.fps_preset_idx],
+                                    state.target_fps,
                                     state.vsync,
                                 );
                                 if frame_limiter.limiter != desired_limiter {
@@ -523,7 +524,7 @@ pub fn sys_render_preferences_dialog(
                                     }
                                     let desired_limiter = frame_limiter_for_options(
                                         state.frame_limit_enabled,
-                                        FPS_PRESETS[state.fps_preset_idx],
+                                        state.target_fps,
                                         state.vsync,
                                     );
                                     if frame_limiter.limiter != desired_limiter {
@@ -1126,5 +1127,27 @@ mod tests {
         app.world_mut().resource_mut::<Settings>().app.performance.show_overlay = true;
         app.update();
         assert!(app.world().resource::<PreferencesDialogState>().show_overlay);
+    }
+
+    /// A target FPS from the settings file that is none of the presets is what the dialog holds, and so what it
+    /// applies with any other choice, and it is listed in its place among them.
+    #[test]
+    fn a_target_fps_outside_the_presets_is_kept() {
+        const CUSTOM_FPS: u32 = 100;
+        assert!(!FPS_PRESETS.contains(&CUSTOM_FPS));
+        let mut settings = crate::settings::bundled_settings();
+        settings.app.performance.target_fps = CUSTOM_FPS;
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .init_resource::<PreferencesDialogState>()
+            .init_resource::<WireframeConfig>()
+            .add_systems(Update, sys_sync_settings_to_state);
+        app.update();
+        assert_eq!(app.world().resource::<PreferencesDialogState>().target_fps, CUSTOM_FPS);
+
+        let choices = fps_choices(CUSTOM_FPS);
+        assert_eq!(choices.len(), FPS_PRESETS.len() + 1);
+        assert!(choices.is_sorted() && choices.contains(&CUSTOM_FPS));
+        assert_eq!(fps_choices(FPS_PRESETS[0]), FPS_PRESETS);
     }
 }

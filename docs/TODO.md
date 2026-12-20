@@ -80,7 +80,6 @@ Settings, input and dialogs:
 
 - An open Options window writes its whole draft, so it undoes what World Scene or the control socket changed meanwhile
   (D10, NEW35; waits for the maintainer's choice of the dialog's model).
-- A `target_fps` that is none of Options' choices shows as 15 there, and the next option changed writes 15 (D9).
 - W, A, S and D move the player while a text field has the keyboard, with the pointer over the world (C3). Teleport
   ignores an empty or invalid field without a message (D3).
 - Gump windows of the same title share one egui window, and Enter in any field of Open Gump opens the gump (D6, D7).
