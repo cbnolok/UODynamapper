@@ -1147,6 +1147,8 @@ mod tests {
         for gump_id in [RESIZED_PAPERDOLL, ENHANCED_PAPERDOLL] {
             assert!(enhanced.atlas_slot(gump_id).is_some(), "gump {gump_id}");
         }
+        // Windows writes no file another mapping holds open.
+        drop((classic, enhanced));
 
         let summary = convert_ec_gumps_to_uddp_from_sources(&[dir.clone()], &output, &EcGumpsOptions::default()).unwrap();
         assert_eq!((summary.single_shared_classic_count, summary.paperdoll_shared_classic_count), (0, 0));
