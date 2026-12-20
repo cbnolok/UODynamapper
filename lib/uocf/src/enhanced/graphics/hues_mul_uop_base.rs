@@ -121,6 +121,7 @@ pub fn convert_hues_mul_to_uop_on_base(
     filetime: Option<u64>,
 ) -> eyre::Result<BaseReuse> {
     refuse_to_overwrite(base_path, uop_path)?;
+    crate::utils::output_file::refuse_same_file([mul_path], uop_path, "source hues.mul")?;
     let hues = HuesMul::load(mul_path)?;
     let base = UopPackage::load_with_mode(base_path, LoadMode::Eager)
         .wrap_err_with(|| format!("failed to load {}", base_path.display()))?;

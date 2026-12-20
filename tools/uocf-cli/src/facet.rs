@@ -17,6 +17,7 @@ use uocf::kr::facet::facet_encoder as kr_facet_encoder;
 use uocf::kr::facet::kr_land_map::KrLandMap;
 use uocf::map_edition::MapEdition;
 use uocf::uop_container::package::UopPackage;
+use uocf::utils::output_file::{refuse_same_file, write_through_temp};
 
 /// Values in a `--add-static` / `--add-rect` list.
 const STATIC_FIELDS: usize = 3;
@@ -221,7 +222,7 @@ pub enum FacetCmd {
         #[arg(long)]
         facet: Option<u32>,
     },
-    /// Edit one facet definition of facets.uop and save the package.
+    /// Edit one facet definition of facets.uop and save the package as --output, a new path.
     PatchDef {
         #[arg(long)]
         uop: PathBuf,
@@ -467,6 +468,7 @@ pub fn run(cmd: FacetCmd) -> eyre::Result<()> {
             add_rect,
             output,
         } => {
+            refuse_same_file([uop.as_path()], &output, "source package")?;
             let mut package = load_package(&uop)?;
             let mut definition = read_facet_definition(&package, facet)?
                 .ok_or_else(|| eyre::eyre!("{} has no definition of facet {facet}", uop.display()))?;
@@ -500,7 +502,9 @@ pub fn run(cmd: FacetCmd) -> eyre::Result<()> {
                 }
             }
             write_facet_definition(&mut package, &definition)?;
-            package.finalize_and_save(&output).wrap_err_with(|| format!("save {}", output.display()))?;
+            write_through_temp(&output, |temp| {
+                package.finalize_and_save(temp).wrap_err_with(|| format!("save {}", output.display()))
+            })?;
             print_definition(&definition);
             println!("Wrote {}.", output.display());
         }

@@ -207,6 +207,35 @@ fn own_packages_convert_back_to_the_identical_hues_mul_in_both_modes() {
     }
 }
 
+/// The conversions refuse an output that is one of their sources, which stays as it was.
+#[test]
+fn conversions_refuse_to_write_over_their_sources() {
+    let hues = synthetic_hues();
+    let mul = temp_path("hues.mul");
+    hues.save(&mul).unwrap();
+    let uop = temp_path("Hues.uop");
+    convert_hues_mul_to_uop(&mul, &uop, HueRampMode::Linear, Some(TEST_FILETIME)).unwrap();
+    let (mul_bytes, uop_bytes) = (std::fs::read(&mul).unwrap(), std::fs::read(&uop).unwrap());
+
+    for refused in [
+        convert_hues_mul_to_uop(&mul, &mul, HueRampMode::Linear, None).map(|_| ()),
+        convert_hues_mul_to_uop_on_base(&mul, &uop, &mul, None).map(|_| ()),
+        convert_hues_uop_to_mul(&uop, &uop).map(|_| ()),
+    ] {
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("refusing to overwrite"), "{error}");
+    }
+    assert_eq!(std::fs::read(&mul).unwrap(), mul_bytes);
+    assert_eq!(std::fs::read(&uop).unwrap(), uop_bytes);
+
+    let back = temp_path("back.mul");
+    convert_hues_uop_to_mul(&uop, &back).unwrap();
+    assert_eq!(std::fs::read(&back).unwrap(), mul_bytes);
+    for path in [mul, uop, back] {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 #[test]
 fn packages_without_metadata_keep_colours_and_default_the_rest() {
     let mut hues = synthetic_hues();

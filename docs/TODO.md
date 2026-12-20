@@ -88,8 +88,6 @@ Tools:
   Quick Convert stages and asks.
 - `uocf-editor-gui` drops edited animation sequences without its "Unsaved changes" question (the sequence panel is not in
   `TAB_EDITORS`), and saves them one entry at a time.
-- `uocf-cli hues uop-to-mul` and `facet patch-def` overwrite their input when the output is the same path (run on
-  copies); `uoppackage-cli replace` and `rebuild` always change the given package.
 - A damaged UOP can hang the tools (a block pointing at itself) or abort them on a huge allocation (an unchecked file
   count; both run on damaged copies).
 - The current Classic client's compressed Cliloc can be viewed but not exported or edited.

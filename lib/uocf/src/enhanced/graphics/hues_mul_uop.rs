@@ -38,6 +38,7 @@ use crate::enhanced::hues::{
 use crate::uop_container::file::CompressionFlag;
 use crate::uop_container::hash::hash_file_name_single;
 use crate::uop_container::package::{LoadMode, NewEntryCompression, UopPackage};
+use crate::utils::output_file::{refuse_same_file, write_through_temp};
 
 /// Entry holding what `hues.mul` has and EA's format drops (see [`HuesMulMetadata`]).
 pub const HUES_MUL_METADATA_PATH: &str = "build/hues/huesmul_metadata.bin";
@@ -475,16 +476,17 @@ pub fn write_hues_uop(entries: &[HuesUopEntry], path: &Path, filetime: Option<u6
             .add_entry(entry.hash, &entry.data, NewEntryCompression::Flag(CompressionFlag::Zlib))
             .wrap_err_with(|| format!("failed to add {}", entry.path.as_deref().unwrap_or("the swatch texture")))?;
     }
-    package.finalize_and_save(path).wrap_err_with(|| format!("failed to write {}", path.display()))
+    write_through_temp(path, |temp| package.finalize_and_save(temp).wrap_err_with(|| format!("failed to write {}", path.display())))
 }
 
-/// Converts a `hues.mul` file to a `Hues.uop` file.
+/// Converts a `hues.mul` file to a `Hues.uop` file, which must not be the `hues.mul`; a failed write leaves it as it was.
 pub fn convert_hues_mul_to_uop(
     mul_path: &Path,
     uop_path: &Path,
     mode: HueRampMode,
     filetime: Option<u64>,
 ) -> eyre::Result<()> {
+    refuse_same_file([mul_path], uop_path, "source hues.mul")?;
     let hues = HuesMul::load(mul_path)?;
     write_hues_uop(&build_hues_uop_entries(&hues, mode), uop_path, filetime)
 }
@@ -581,12 +583,13 @@ pub fn hues_mul_from_uop_package(package: &UopPackage) -> eyre::Result<HuesFromU
     Ok(HuesFromUop { hues, had_metadata: metadata.is_some(), colors_from_atlas, missing_colors })
 }
 
-/// Converts a `Hues.uop` file to a `hues.mul` file.
+/// Converts a `Hues.uop` file to a `hues.mul` file, which must not be the `Hues.uop`; a failed write leaves it as it was.
 pub fn convert_hues_uop_to_mul(uop_path: &Path, mul_path: &Path) -> eyre::Result<HuesFromUop> {
+    refuse_same_file([uop_path], mul_path, "source Hues.uop")?;
     let package = UopPackage::load_with_mode(uop_path, LoadMode::Eager)
         .wrap_err_with(|| format!("failed to load {}", uop_path.display()))?;
     let recovered = hues_mul_from_uop_package(&package)?;
-    recovered.hues.save(mul_path)?;
+    write_through_temp(mul_path, |temp| recovered.hues.save(temp))?;
     Ok(recovered)
 }
 

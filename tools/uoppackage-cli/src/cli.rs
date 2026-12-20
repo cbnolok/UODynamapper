@@ -5,7 +5,6 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use color_eyre::eyre::{self, Context};
@@ -15,6 +14,7 @@ use uocf::uop_container::hash_bruteforce;
 use uocf::uop_container::hash_dictionary::HashDictionary;
 use uocf::uop_container::package::{SaveLayout, UopPackage};
 use uocf::uop_container::template::UopTemplate;
+use uocf::utils::output_file::{refuse_same_file, write_through_temp};
 use uot_logging::progress::{ProgressBar, ProgressStyle};
 
 use crate::parse_hex_u64;
@@ -66,7 +66,7 @@ enum Commands {
         #[arg(long, default_value = "parallel-simd")]
         method: String,
     },
-    /// Replace a file in the UOP package.
+    /// Replace a file of a UOP package and save the result as --output, a new path.
     ///
     /// The file is stored zlib-compressed. The entry gets a fresh timestamp data block header stamped with the
     /// current time; an entry that already holds the file is left untouched. The package keeps its layout: the
@@ -82,8 +82,11 @@ enum Commands {
         /// The path to the new file.
         #[arg(required = true)]
         new_file: PathBuf,
+        /// The edited package; not the source.
+        #[arg(short, long)]
+        output: PathBuf,
     },
-    /// Rebuild the UOP package, recompressing all files.
+    /// Rebuild a UOP package, recompressing all files, and save it as --output, a new path.
     ///
     /// Every entry keeps its data block header. The package is laid out compactly: block tables first, then the
     /// payloads, without gaps.
@@ -92,6 +95,9 @@ enum Commands {
         /// The path to the UOP file.
         #[arg(required = true)]
         uop_file: PathBuf,
+        /// The rebuilt package; not the source.
+        #[arg(short, long)]
+        output: PathBuf,
     },
     /// Extract all files from a UOP package.
     Extract {
@@ -223,7 +229,9 @@ pub fn run() -> eyre::Result<()> {
             uop_file,
             hash,
             new_file,
+            output,
         } => {
+            refuse_same_file([uop_file.as_path()], output, "source package")?;
             log::info!(
                 "Replacing file with hash 0x{:016x} in {}",
                 *hash,
@@ -243,11 +251,12 @@ pub fn run() -> eyre::Result<()> {
             uop.replace_file(*hash, &new_file_data, CompressionFlag::Zlib)
                 .with_context(|| format!("Failed to replace file with hash 0x{:016x}", *hash))?;
 
-            save_package_atomically(&mut uop, uop_file, SaveLayout::Preserve)?;
+            save_package(&mut uop, output, SaveLayout::Preserve)?;
 
-            log::info!("Successfully replaced file and saved the UOP package.");
+            log::info!("Successfully replaced the file and saved the package as {}.", output.display());
         }
-        Commands::Rebuild { uop_file } => {
+        Commands::Rebuild { uop_file, output } => {
+            refuse_same_file([uop_file.as_path()], output, "source package")?;
             log::info!("Rebuilding UOP package: {}", uop_file.display());
 
             let mut uop = UopPackage::load(uop_file)
@@ -256,9 +265,9 @@ pub fn run() -> eyre::Result<()> {
             uop.recompress(flate2::Compression::best())
                 .with_context(|| "Failed to recompress UOP package")?;
 
-            save_package_atomically(&mut uop, uop_file, SaveLayout::Compact)?;
+            save_package(&mut uop, output, SaveLayout::Compact)?;
 
-            log::info!("Successfully rebuilt and saved the UOP package.");
+            log::info!("Successfully rebuilt the package as {}.", output.display());
         }
         Commands::Extract {
             uop_file,
@@ -509,47 +518,14 @@ fn check_extract_containment(canonical_root: &Path, destination: &Path) -> eyre:
     }
 }
 
-fn save_package_atomically(package: &mut UopPackage, target_path: &Path, layout: SaveLayout) -> eyre::Result<()> {
-    let temp_path = unique_temp_path_for(target_path)?;
-    package
-        .finalize_and_save_with_layout(&temp_path, layout)
-        .with_context(|| format!("Failed to save temporary UOP file: {}", temp_path.display()))?;
-
-    if let Err(error) = fs::rename(&temp_path, target_path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(error).with_context(|| "Failed to replace old UOP file with the new one");
-    }
-
-    Ok(())
-}
-
-fn unique_temp_path_for(target_path: &Path) -> eyre::Result<PathBuf> {
-    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = target_path
-        .file_name()
-        .ok_or_else(|| eyre::eyre!("target UOP path has no file name: {}", target_path.display()))?
-        .to_string_lossy();
-
-    for attempt in 0..100u32 {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let candidate = parent.join(format!(
-            ".{file_name}.tmp.{}.{}.{}",
-            std::process::id(),
-            nonce,
-            attempt
-        ));
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-
-    Err(eyre::eyre!(
-        "failed to allocate a temporary UOP path beside {}",
-        target_path.display()
-    ))
+/// Saves `package` with `layout` as `output`, through a temporary file beside it, so a failed save leaves `output` as
+/// it was.
+fn save_package(package: &mut UopPackage, output: &Path, layout: SaveLayout) -> eyre::Result<()> {
+    write_through_temp(output, |temp| {
+        package
+            .finalize_and_save_with_layout(temp, layout)
+            .with_context(|| format!("Failed to save {}", output.display()))
+    })
 }
 
 #[cfg(test)]
@@ -588,6 +564,7 @@ mod tests {
     #[test]
     fn extraction_rejects_symlink_parents_and_dangling_leaf_links() {
         use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("uop_extract_containment_{stamp}"));
         let output = root.join("output");
@@ -603,15 +580,5 @@ mod tests {
         assert!(check_extract_containment(&output, &output.join("safe/subdir/image.dds")).is_ok());
         assert!(!outside.join("worldart").exists());
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn unique_temp_path_is_sibling_and_not_fixed_name() {
-        let target = Path::new("/tmp/client.uop");
-        let temp = unique_temp_path_for(target).unwrap();
-
-        assert_eq!(temp.parent(), Some(Path::new("/tmp")));
-        assert_ne!(temp, target.with_extension("uop.temp"));
-        assert!(temp.file_name().unwrap().to_string_lossy().contains("client.uop"));
     }
 }

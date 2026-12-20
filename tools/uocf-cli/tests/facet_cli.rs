@@ -147,3 +147,24 @@ fn from_classic_applies_verdata_to_the_standard_map_only_when_asked() {
 
     let _ = fs::remove_dir_all(dir);
 }
+
+/// `facet patch-def` refuses to save over its source package, which stays as it was.
+#[test]
+fn patch_def_refuses_to_write_over_its_source() {
+    const SOURCE_BYTES: &[u8] = b"not touched";
+    let dir = temp_dir("patch-def-same-file");
+    let source = dir.join("facets.uop");
+    fs::write(&source, SOURCE_BYTES).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_uocf-cli"))
+        .args(["facet", "patch-def", "--uop"])
+        .arg(&source)
+        .args(["--facet", &FACET.to_string(), "--name-cliloc", "1", "--output"])
+        .arg(&source)
+        .output()
+        .expect("run uocf-cli");
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("refusing to overwrite the source package"), "{stderr}");
+    assert_eq!(fs::read(&source).unwrap(), SOURCE_BYTES);
+    let _ = fs::remove_dir_all(dir);
+}
