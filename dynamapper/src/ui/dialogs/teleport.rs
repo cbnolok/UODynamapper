@@ -94,30 +94,72 @@ pub fn sys_render_teleport_dialog(
                 ui.text_edit_singleline(&mut state.m);
             });
             if ui.button("Teleport").clicked() {
-                if let (Ok(x), Ok(y), Ok(z), Ok(m)) = (
-                    state.x.parse::<u16>(),
-                    state.y.parse::<u16>(),
-                    state.z.parse::<i16>(),
-                    state.m.parse::<u8>(),
-                ) {
-                    if let Ok((mut player, mut transform)) = player_q.single_mut() {
-                        // Validate target coordinates
-                        let uo_pos = UOVec4::new(x, y, z, m);
-                        if let Err(error) = teleport_player(&mut player, &mut transform, uo_pos, &world_geo_data) {
-                            ingame_sysmessage_logger::error(error);
-                            return;
-                        }
-                        // Always force a full recompute — same-map teleports must also
-                        // despawn the old chunks and spawn the new visible set.
-                        chunk_recompute_writer.write(RecomputeVisibleChunksEvent {});
-
-                        ingame_sysmessage_logger::normal(format!(
-                            "Teleported to [{}, {}, {}, {}]",
-                            x, y, z, m
-                        ));
-                        state.open = false;
+                let uo_pos = match parse_teleport_target(&state) {
+                    Ok(uo_pos) => uo_pos,
+                    Err(error) => {
+                        ingame_sysmessage_logger::error(error);
+                        return;
                     }
+                };
+                if let Ok((mut player, mut transform)) = player_q.single_mut() {
+                    if let Err(error) = teleport_player(&mut player, &mut transform, uo_pos, &world_geo_data) {
+                        ingame_sysmessage_logger::error(error);
+                        return;
+                    }
+                    // Always force a full recompute — same-map teleports must also
+                    // despawn the old chunks and spawn the new visible set.
+                    chunk_recompute_writer.write(RecomputeVisibleChunksEvent {});
+
+                    ingame_sysmessage_logger::normal(format!(
+                        "Teleported to [{}, {}, {}, {}]",
+                        uo_pos.x, uo_pos.y, uo_pos.z, uo_pos.m
+                    ));
+                    state.open = false;
                 }
             }
         });
+}
+
+/// The place the fields name, or a message naming the first field that holds none.
+fn parse_teleport_target(state: &TeleportDialogState) -> Result<UOVec4, String> {
+    fn field<T: TryFrom<i64>>(name: &str, text: &str, range: std::ops::RangeInclusive<i64>) -> Result<T, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(format!("Teleport: {name} is empty"));
+        }
+        text.parse::<i64>()
+            .ok()
+            .filter(|value| range.contains(value))
+            .and_then(|value| T::try_from(value).ok())
+            .ok_or_else(|| {
+                format!("Teleport: {name} must be a whole number from {} to {}, not {text}", range.start(), range.end())
+            })
+    }
+    Ok(UOVec4::new(
+        field("X", &state.x, u16::MIN.into()..=u16::MAX.into())?,
+        field("Y", &state.y, u16::MIN.into()..=u16::MAX.into())?,
+        field("Z", &state.z, i16::MIN.into()..=i16::MAX.into())?,
+        field("M", &state.m, u8::MIN.into()..=u8::MAX.into())?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(x: &str, y: &str, z: &str, m: &str) -> TeleportDialogState {
+        TeleportDialogState { open: true, x: x.into(), y: y.into(), z: z.into(), m: m.into() }
+    }
+
+    /// A place is read from fields with spaces around the numbers; an empty or wrong field is named in the message.
+    #[test]
+    fn teleport_fields_name_a_place_or_what_is_wrong() {
+        assert!(parse_teleport_target(&fields(" 1496", "1628 ", "-5", "0")) == Ok(UOVec4::new(1496, 1628, -5, 0)));
+        let error = |state| parse_teleport_target(&state).err();
+        assert_eq!(error(fields("", "1628", "0", "0")).as_deref(), Some("Teleport: X is empty"));
+        assert_eq!(error(fields("1496", "abc", "0", "0")).as_deref(),
+            Some("Teleport: Y must be a whole number from 0 to 65535, not abc"));
+        assert_eq!(error(fields("1496", "1628", "0", "256")).as_deref(),
+            Some("Teleport: M must be a whole number from 0 to 255, not 256"));
+    }
 }

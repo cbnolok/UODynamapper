@@ -96,23 +96,25 @@ fn sys_player_input(
     egui_ui_camera: Res<UiCameraResource>,
     settings: Res<Settings>,
 ) {
-    // Keep movement and mouse cursor input separate.
+    // Keep movement and mouse cursor input separate. The keys typed into a text field move nothing, wherever the
+    // pointer is.
+    let mut keyboard_taken = false;
     if let Ok(ctx) = egui_contexts.ctx_mut() {
-        // ctx()
         if ctx.egui_wants_pointer_input() {
             move_dir.dir = None;
             move_dir.vertical_dir = 0;
             return;
         }
+        keyboard_taken |= ctx.egui_wants_keyboard_input();
     }
     if let Some(ui_cam) = egui_ui_camera.0 {
         if let Ok(ctx) = egui_contexts.ctx_for_entity_mut(ui_cam) {
-            // ctx_for_entity
             if ctx.egui_wants_pointer_input() {
                 move_dir.dir = None;
                 move_dir.vertical_dir = 0;
                 return;
             }
+            keyboard_taken |= ctx.egui_wants_keyboard_input();
         }
     }
 
@@ -123,6 +125,10 @@ fn sys_player_input(
         move_dir.dir = Some(mouse_dir);
         move_dir.speed_multiplier = mouse_speed;
         move_dir.run = mouse_speed >= MOUSE_RUN_SPEED_MULTIPLIER;
+    } else if keyboard_taken {
+        move_dir.dir = None;
+        move_dir.speed_multiplier = 1.0;
+        move_dir.run = false;
     } else {
         // Fallback to WASD.
         move_dir.dir = parse_wasd_movement(&keyboard_input);
@@ -130,7 +136,7 @@ fn sys_player_input(
         move_dir.run = keyboard_input.pressed(settings.keybindings.run);
     }
 
-    move_dir.vertical_dir = parse_vertical_movement(&keyboard_input, &settings);
+    move_dir.vertical_dir = if keyboard_taken { 0 } else { parse_vertical_movement(&keyboard_input, &settings) };
 }
 
 fn advance_horizontal_position(current_pos: UOVec4, dir: IVec2, max_x: u32, max_y: u32) -> UOVec4 {
@@ -489,6 +495,36 @@ mod tests {
     use super::*;
     use crate::world::mobile_motion::{STEP_SECS_MOUNTED_RUN, STEP_SECS_WALK};
     use std::time::Duration;
+
+    /// The keys typed into a text field move nothing, the pointer over the world: W held moves the player only once
+    /// the field gives the keyboard back.
+    #[test]
+    fn keys_typed_into_a_text_field_do_not_move_the_player() {
+        use bevy_egui::{EguiContext, PrimaryEguiContext, egui};
+        let mut app = App::new();
+        app.insert_resource(crate::settings::bundled_settings())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<MoveDirection>()
+            .init_resource::<UiCameraResource>()
+            .init_resource::<bevy_egui::EguiUserTextures>()
+            .add_systems(Update, sys_player_input);
+        let context = app.world_mut().spawn((PrimaryEguiContext, EguiContext::default())).id();
+        let field = egui::Id::new("text field");
+        let focus = |app: &mut App, focused: bool| {
+            let mut egui_context = app.world_mut().get_mut::<EguiContext>(context).unwrap();
+            egui_context.get_mut().memory_mut(|memory| if focused { memory.request_focus(field) } else {
+                memory.surrender_focus(field)
+            });
+        };
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyW);
+        focus(&mut app, true);
+        app.update();
+        assert_eq!(app.world().resource::<MoveDirection>().dir, None);
+        focus(&mut app, false);
+        app.update();
+        assert_eq!(app.world().resource::<MoveDirection>().dir, Some(IVec2::new(0, -1)));
+    }
 
     #[test]
     fn the_movement_speed_divides_every_step_time() {
