@@ -45,12 +45,106 @@ Current execution decisions:
 ## Canonical Milestones
 
 - [ ] Close remaining EC material parity and runtime cleanup gaps.
-- [ ] Finish the production static-art pipeline and explicit UO-style static depth follow-up.
+- [x] Finish the production static-art pipeline and explicit UO-style static depth follow-up (in by 2026-11-20; the draw order accepted 2026-11-16).
+- [ ] Draw what is placed on the map: animated statics, multis and dynamic items.
 - [ ] Harden UDDP packaging, streaming, and validation.
 - [ ] Move from transitional terrain scaling toward clipmap-based terrain.
 - [ ] Expand mobiles, paperdoll, and export tooling.
 
 ## Now
+
+### Defects And Gaps Found By The 2026-12-20 Audit
+
+The open items of this file, the notes, the reviews, the tests and the tools were checked against the code at fab82cc3
+on 2026-12-20. Where no run is named, an entry was read in the code, not seen happening. More open defects of the
+renderer stand in the [architecture audit](reviews/2026-11-08-dynamapper-architecture-audit.md) and its
+[revalidation](reviews/2026-11-18-dynamapper-audit-revalidation.md); the ids in brackets are theirs.
+
+Builds, releases and platforms:
+
+- The land, the item art and the ground art declare `@early_depth_test(less_equal)` (land/main.wesl, art/main.wesl,
+  art/ground.wesl; since 61a9a9ef and 68a04b5a), which wgpu offers on Vulkan and GLES only: the shader validator refuses
+  them for Metal and DX12 (checked on the composed shaders), so a Mac, or Windows on DX12, would draw no land and no
+  statics. A shader def set from the adapter's features would leave the attribute out there; the mobiles already have
+  a variant without it.
+- The release workflow stops before it compiles: `just check-dep-alignment` fails on unicode-width (0.1.14 in uot-kdl,
+  kept on purpose, against 0.2.2; the script's exception list lacks it) and `just check-shell` on SC2086 and SC2164 in
+  `docs/agent_notes/gpu_frame_profile/runs.sh` and `docs/agent_notes/hidden_pixel_work/run_timings.sh` (both run
+  2026-12-20).
+- No CI build on any platform since 2026-11-06 (dev at 69ec45ea): the downloads the README points at are that build, and
+  the packaging written since (2026-11-29) has never run there. CI runs no tests.
+- udd-conv's integration tests do not compile on Windows and macOS: `posix_fadvise` without a cfg gate in
+  `lib/udd-conv/tests/integration/map_statics_retrieval.rs`.
+- `.cargo/config.toml` sends the build output to the maintainer's home folder, so a source build elsewhere on Linux or
+  macOS fails until the line is edited; `docs/DEVELOPER_SETUP.md` calls it a checkout-local folder.
+- On Windows the app and the GUI tools also open a console window (no `windows_subsystem`).
+
+Startup and damaged data:
+
+- The app panics at every launch when the saved session's map has no package ("Requested metadata for uncached map",
+  render/scene.rs): nothing falls back to a map that is there (W3).
+- A missing or unreadable required package ends in a panic, and tilemeta's, the Classic land's and the art packages'
+  leaves out the reason, such as an old format (content.rs; U3).
+- Damaged package data draws as empty with little or no message: an item art page that cannot be read is dropped
+  without one and its layer counts as ready (art.rs `queue_page_upload`); an unreadable block of statics counts as having
+  none, in the drawing, the lights, the z-view and the walk; an unreadable land block drops its load batch and prints to
+  stderr only (T4, A7). The land atlas page's case is under "UDDP, UDDF, Streaming, And Upload Scheduling".
+- On a map whose statics package is missing, the z-view's cut and the player's cave keep the last map's result (NEW2).
+
+Settings, input and dialogs:
+
+- The debounced save shares one timer between every section, the player's position too, so walking postpones it; a
+  failed write counts as saved; the files are written in place (ST1-ST3).
+- An open Options window writes its whole draft, so it undoes what World Scene or the control socket changed meanwhile
+  (D10, NEW35; waits for the maintainer's choice of the dialog's model).
+- A `target_fps` that is none of Options' choices shows as 15 there, and the next option changed writes 15 (D9).
+- W, A, S and D move the player while a text field has the keyboard, with the pointer over the world (C3). Teleport
+  ignores an empty or invalid field without a message (D3).
+- Gump windows of the same title share one egui window, and Enter in any field of Open Gump opens the gump (D6, D7).
+- With Smooth Movement off, walking against a map's edge or a height limit moves the drawn player away from the
+  reported position (C2).
+- `graphics.sharpening_strength` is read by nothing, and `docs/keybindings.md` still calls Ctrl+G's teleport planned.
+
+Tools:
+
+- The per-asset jobs of `udd-conv-gui` and every `udd-cli pack` write over the package in place, without asking: a
+  failure leaves it truncated, and a bad Kingdom Reborn source leaves the land and aux packages without that section.
+  Quick Convert stages and asks.
+- `uocf-editor-gui` drops edited animation sequences without its "Unsaved changes" question (the sequence panel is not in
+  `TAB_EDITORS`), and saves them one entry at a time.
+- `uocf-cli hues uop-to-mul` and `facet patch-def` overwrite their input when the output is the same path (run on
+  copies); `uoppackage-cli replace` and `rebuild` always change the given package.
+- A damaged UOP can hang the tools (a block pointing at itself) or abort them on a huge allocation (an unchecked file
+  count; both run on damaged copies).
+- `udd-cli pack`'s help calls the Classic art, Enhanced land and aux packages lossless by default; they are BC7.
+- `uocf-cli export-anim-patch --source ec-animation-frame` finds nothing in real packages (wrong path; `animframe
+  export` works).
+- The current Classic client's compressed Cliloc can be viewed but not exported or edited.
+- `uddp-inspector-gui`'s raw Extract says nothing when the entry cannot be decoded or written.
+- The login patch for the 1.23 and 1.25 clients removes only the outgoing cipher
+  ([ENCRYPTION.md](../tools/uo-client-patcher-gui/docs/ENCRYPTION.md)).
+
+### Placed Objects: Animated Statics, Multis And Dynamic Items
+
+- Animated statics (first: dynamic items need the same): `animdata.mul` and `AnimationDefinition.uop` reach neither the
+  packages nor the renderer, so torches, fires, braziers, candles and waterfalls show one frame in every style. The
+  Classic maps hold 34,087 statics with tiledata's Animation flag, 29,938 of them not Wet (`uocf-cli facet count-statics
+  --flag Animation`; only the Wet ones move today). Needed: the frame lists in a package (a repack), the art pages of
+  all frames kept resident, and a frame chosen by time in the art shaders, for drawing and picking alike, without
+  rebuilding chunks.
+- Classic art ignores PartialHue and picks the hue's shade by brightness instead of the red channel
+  (art/hue.wesl `apply_static_hue`, static_batches.rs `static_hue_payload`; the gumps follow the client's rule): hued
+  flowers and tent walls come out coloured whole. Small on today's maps, common on items.
+- Multis: every reader is there (statics, z-view, light cover), but nothing outside the tests fills
+  `PlacedMultisRes`. Missing: a source (a file or a socket command before any network); the invalidation of what
+  depends on a placed multi, by changed 8x8 blocks as the caves do (`CavesRes::changed_after`): static chunks, z-view,
+  light scans, mobiles' ground; the light of a multi's own lamps (both collectors read map statics only); a pick that
+  names the multi; a definitions package (`load_multi_definitions` reads the raw `multi.mul` or `MultiCollection.uop`
+  from the package folder, where no converter puts them); walking (under "Mobiles, Animation, Hues, And Paperdoll").
+- Dynamic items: nothing exists yet. They need an instance list of their own, as the mobiles have: a change in the static
+  chunks assembles every visible chunk again and uploads the whole list. Also their lights, stacked and corpse
+  art, picking, the z-view's cut, and a rule for the draw order: a cell has 4 tie ranks per priority z, the statics past
+  the fourth share the last, the mobiles take the two levels above, and more levels do not fit the depth's precision.
 
 ### Current Renderer Focus: Visual Fidelity
 
@@ -67,25 +161,19 @@ Older captures apply to their recorded package revisions.
 - Validate remaining individual/degenerate sprite windows and anchors against [the descriptor contracts](agent_notes/ec_sprite_descriptor_geometry.md). Required per-owner source scales, positive ordinary world-window edges and matching art/tilemeta rebuilding are implemented; retain the visible legacy-crane and scaled-plant controls.
 - Effect reachability is now checked for grunge, KR boundary grime/color wash and projected shadows. Keep remaining source/strength parity distinct from inactive controls; [the effect audit](agent_notes/effect_visibility_validation.md) records normal-layer eligibility and the morning lighting cap's suppressed snow response.
 - Validate broader camera/facet/large-art/multi coverage of terrain and static queries. Terrain cursor/teleport follows displaced triangles and original signed Z; static inspection uses shared GPU material coverage and rendered depth, with a stated exact-coincident-opaque tie limit. Use original logical surfaces and movement flags for future walking. See [terrain query contracts](agent_notes/terrain_cursor_surface.md) and [hover geometry contracts](agent_notes/static_hover_geometry.md).
-- Investigate the translucent triangular artifacts over water with animated MSAA4x; see [the picking review](reviews/2026-11-01-visible-static-picking.md). The thin lines along the water tiles were the land shaded outside its triangle at the next cell's depth; the land's world position is now interpolated at the centroid (fixture `minoc-river-water-msaa`).
-- Validate wider equal-priority overlaps while keeping the repaired town and bridge histories as regression controls. Transparent batch sorting fixes the tree-edge defect; visible-set sprite tie assignment fixes the separate opaque bridge-edge tie across chunk boundaries. See [the depth notes](agent_notes/static_depth_ordering.md).
+- Settle the translucent triangular artifacts over water with animated MSAA4x (map 0 near 2834,987), not seen again nor cleared since; see [the picking review](reviews/2026-11-01-visible-static-picking.md). One capture with MSAA proven on would do.
+- Keep the repaired town and bridge histories as regression controls for equal-priority overlaps: each upright static of a cell and priority z takes a tie level of its own, up to four (`assign_sprite_tie_levels`); the 246 statics of map 1 past the fourth share the last. See [the depth notes](agent_notes/static_depth_ordering.md).
 - Legacy Translucent source weights and blended-pass admission are repaired from original executable evidence; the isolated coast mark is verified original artwork. Keep [the matching-pair controls](agent_notes/classic_static_translucency.md); exact 5-bit/gamma composition remains parity work.
 - Mandatory-trim art/tilemeta integration and the earlier 20-mask recovery have recorded validation. The subsequent source audit traced package differences to the fp/plain client split; plain Enhanced is canonical. Missing-source aliases now carry the client's `missing.tga`; KR-only art uses the actual Classic/missing-image fallback. The complete Classic atlas and matching current EC set are installed. Keep remaining material/reflection parity separate from this accepted source integration; see [the corrected coverage note](agent_notes/tex_aux_ec_coverage.md).
 - Use the focused contracts and acceptance reports linked above. Historical repaired items must reproduce before being reopened.
 
 ### Baseline And Instrumentation
 
-- Add frame-time breakdown telemetry for CPU update, extraction, upload, and render.
-- Add upload statistics for queued writes, bytes per frame, and batch count.
-- Add cache diagnostics for LRU hit rate, eviction reason, hysteresis counters, and queue backlog depth.
-- Define golden benchmark scenes and reproducible camera paths.
-- Make metrics visible in the debug overlay and persist them in logs for A/B runs.
-- BC7 pre-RDO audit: solid blocks (the empty and gutter area of a page) already take the encoder's solid fast path in `pack_bc7_rgb`/`pack_bc7_rgba`; the remaining encode time is content blocks. Reusing repeated non-solid blocks is the open option.
-- Re-measure BC7 RDO before relying on the older results in [proposal (d)](agent_notes/proposals/2026-11-01-data-track-open-items.md): they predate the mode 4 and alpha-plane fixes.
+- Add cache diagnostics for LRU hit rate, eviction reason, hysteresis counters, and queue backlog depth. The frame-time breakdown, the upload figures, the benchmark scenes and the traces are in (`dynamapper/src/diagnostics.rs`, the performance overlay, [`renderer-profiling`](../skills/renderer-profiling/SKILL.md)).
 
 ### EC Runtime: Open Correctness Gaps
 
-- Surface-like routing has no open failures (census 2026-11-01, installed packages: 9222 Enhanced surface-like items, none left without an image). An item with a `tex_art_ec` slot draws its own image (`EcSurface`/`EcRegular`), which wins over any `ec_land` match, and one without falls back to Classic art first, so `ec_land` decides only the 261 water-shader liquid payloads. The former samples `1345` (cave floor, `UOStaticTerrainShader`) and `1395..1399` (stone roof, `UOSpriteShader` with `1000034`) draw their own tileart textures, as the client does; their support maps are all in `tex_aux_ec`. The 61 unmatched `UOWaterShader` items now use direct authored stages and native primary extents; see [item-water acceptance](reviews/2026-11-01-item-water-materials.md). The unreached routes are gone (user decision 2026-11-02, done 2026-11-27): `resolve_surface_like_tex_land_ec_slot_id` resolves only the terrain liquid match, and `resolve_ec_static_visual_kind` has no non-liquid `TexLandEc` branch (the `unresolved_surface_like` counter went earlier, 20cd8076). A census of every item's Enhanced and Kingdom Reborn visual kind over the installed packages was the same before and after: 261 liquids, no dry-land `TexLandEc`, 1374 surfaces, 11682 sprites.
+- Surface-like routing is closed: the census of 2026-11-01 found an image for each of the 9222 Enhanced surface-like items, and `ec_land` decides only the 261 water-shader liquid payloads; see [item-water acceptance](reviews/2026-11-01-item-water-materials.md).
 - Keep the safe static runtime precedence:
   - a present tileart-owned EC image wins over an `ec_land` match
   - otherwise try Classic art before the terrain-liquid fallback
@@ -93,40 +181,20 @@ Older captures apply to their recorded package revisions.
 - Preserve the safe `ec_land` runtime rule:
   - direct populated slot wins
   - only then fall back through provenance or canonical mapping
-- Revisit runtime terrain-id override coverage, including the documented forest-family `196` case in `runtime_material_id_overrides`.
 - The bump terrain layer (`UOBumpMapTerrainLayer`, material 8, snow) is drawn whole (2026-11-27): items 0..2 as before, and item 4, the environment map, added over the lit colour at the camera-space reflection coordinates moved by item 3's du/dv, its colour scaled by item 3's luminance (`sample_ec_bump_environment`, `land/sampling.wesl`; stage setup in `docs/client_research/ghidra-terrain-layers/results/uosa_terrain_layers.md`). Item 3 is no longer read as a normal map, and the snow takes the derived bump. Fixture `dagger-isle-snow-environment-map`. Only the materials with both items read them: the CPU sets a flag on their base lookup slot, which the land shader moves into the tile's `terrain_flags` (`TERRAIN_FLAG_BUMP_ENVIRONMENT`, land/land_bindings.wesl), so every other EC land pixel skips the two lookup reads.
   - Open: the reflection coordinates are the water's (`ec_liquid_camera_reflection_uv`, which fades out at high zoom); where the glints fall on screen is unchecked against an Enhanced capture of known framing; the Kingdom Reborn client's bump layer is untraced; the add sits after the static light decals and before the KR colour wash, steps the client does not have.
-  - Open: the add costs the land pixel shader on land with no snow too (2026-11-28, 4 GB AMD under RADV, GPU-bound at 98 %, `frame_benchmark.py` ortho, 3 runs): without it, Enhanced and KR-like city and mountain frames run 0.7 to 1.6 % faster (ranges 0.2 to 0.4 ms) and snow 6 to 8 %. The shader sits at 256 VGPRs with 18 spilled (16 without the add, 82,108 instructions against 79,086). Every in-shader variant measured kept the spills or added more: a uniform branch, slot reads reordered, the gating folded into one early value (18); the add deferred out of the pass loop, its state carried exactly, in f16, or approximately (24 to 30); the sampler in a rolled two-stage loop (24). The remaining lever is a second land pipeline with the add behind a shader def, drawn only by chunks that a bump-environment material can reach (their own cells or a neighbour's coverage); it needs a material key on `LandMaterialExtension` and a choice of when the variant compiles.
-    Measure it again first: since c3bcebf0 (2026-11-28) the shader no longer spills and fits 168 VGPRs, 6 waves,
-    at a register demand of 151 (the next step down, 8 waves, needs 122 or less), so the numbers above, taken at
-    256 VGPRs with spills, no longer hold ([shader_compile_progress.md](agent_notes/shader_compile_progress.md),
-    "The land pipeline's registers").
+  - Open: what the add costs the land pixel shader on land with no snow. The 0.7 to 1.6 % measured 2026-11-28 was taken at 256 VGPRs with spills; since de7539db (2026-12-15) the shader needs 72 VGPRs in Enhanced and 96 in KR-like and UOD-Painterly ([shader_compile_progress.md](agent_notes/shader_compile_progress.md)), so measure it again first. The lever then left is a second land pipeline with the add behind a shader def, drawn only by chunks that a bump-environment material can reach.
 
 ### Static Art Pipeline And Residency
 
-- Finish the production-grade clustered static-art pipeline.
-- Validate art atlas storage choices by content, alpha fidelity and device support. RGBA8 and BC7 are used for art pages; BC1 (DXT1) is also used in other packages. Evaluate ASTC and ETC2 for mobile devices later; see [the format research](agent_notes/uddp_anim_format_requirements.md).
-- Build metadata lookup per art id for atlas layer, UV rectangle, pivot or offset, and behavior flags.
-- Keep metadata lookup O(1) and exact, with partial writes only when atlas slot assignment changes.
-- Implement the alpha-mask plus depth-write shader path for clean overlap.
-- Keep draw submission batched by material and atlas page or layer set rather than by object.
-- Art packages of different page formats: the shared Enhanced/KR-like sprite atlas is then RGBA8 and every BC7 page is decoded on the CPU at upload (one startup warning names the repack). A second atlas array per page format would keep both packages as stored.
+- Evaluate ASTC and ETC2 art pages for mobile devices later; see [the format research](agent_notes/uddp_anim_format_requirements.md). RGBA8 and BC7 pages, the O(1) metadata per art id, the alpha and depth passes and the batching by atlas page are in, each package with an atlas of its own page size and format.
 
 ### Static Depth, Transparency, And Building Occlusion Follow-Up
 
-- Replace projected clip-space-derived static ordering with an explicit UO-style logical depth key.
-- Keep visual billboard placement and logical depth computation independent.
-- Preserve the split between:
-  - visual position and billboard offsets
-  - logical ordering inputs such as `tile_x`, `tile_y`, `priority_z_units`, and class depth offset
-- Freeze the explicit depth-key formula in code comments, docs, and shader or Rust contracts before further tuning.
-- Add `tile_x`, `tile_y`, and `priority_z_units` as first-class logical-depth inputs for static instances.
-- Stop using projected clip depth as the final ordering source for statics; use the explicit UO depth key instead.
-- Reapply class offset tables on top of `priority_z_units`, not visual Y bias.
-- Re-tune foliage only after the explicit depth key is live.
+- The explicit depth key is in (accepted 2026-11-16): ClassicUO's order from `tile_x`, `tile_y` and `priority_z_units`, written out in `art/depth.wesl` and `static_placement.rs`, the same on the CPU and the GPU. Its small gaps left for the user's review are the Open items of [DEPTH_SCALE_AND_KR_CLIENT.md](dev_wiki/rendering/DEPTH_SCALE_AND_KR_CLIENT.md#open-items).
 - Implement timer-based alpha lerp for fade-in and fade-out behavior rather than abrupt opacity changes.
 - Player-local building ceiling scan state (`_maxZ`, `_maxGroundZ`): done as the z-view limit below.
-- Z-view limit (done as a hard cut; `world/z_view.rs`, view setting `world_rendering.show_only_player_floor`, off by default). It follows ClassicUO's `UpdateMaxDrawZ` (GameSceneDrawingSorting.cs lines 57 to 212) in every style: statics and multi parts at or above `max_z` and roofs while hidden are not emitted (so not picked either), land above `max_ground_z` (set only under land, in a cave) is discarded in the land shader, and the light cover and light sprite scan take `max_z`. KR (UOKR.exe `0x0043c350`) tests the same two cells, then hides whole 20-z layers (`0x0043c950`, `0x0043c5b0`, `0x0043c7d0`): with a ceiling found, every layer above the player's own (`0x0043c9f0`; the ceiling's z is not used; traced 2026-11-14, see the lighting doc); the EC rule (UOSA.exe candidates `0x00474360`, `0x004776d0`, which test 0x20004) is not traced. KR-like and UOD-Painterly follow KR's cut with `player_floor_rule = "kr"` (their default; `compute_kr_z_view_cut`): statics and multi parts in a layer above the player's are not emitted, every layer counted from the averaged land z of the player's cell (KR counts each from its own cell's, which drops whole walls where a building stands on uneven land, such as the Britain house at 1409,1596 on map 1 on the river bank; Dynamapper diverges there), so the cut is one `max_z` (`kr_layer_cut_z`); land is never cut by height and is hidden whole while the player is below the land of the player's cell, and the light cover takes the same `max_z`. Open: KR's cave view draws every static of the cave, the rock statics high over it too, where ClassicUO caps them at player z + 16. The Enhanced client's light cull (0x00449f60) reads its own limit at 0x00dba01c, set by 0x0044f090 the ClassicUO way: 0x80 (none); land over the player's cell above player z + 16 sets it to player z + 16; a static there above player z + 14, with none of 0x2020004 and not a Roof unless a Surface, sets it to its z; a Roof above player z + 14 in the next cell, with none of 0x2000204, sets it (through 0x0044eab0); it is then raised to at least player z + 16 (`CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md`, Lights under a roof or a floor). Follow-ups: fade instead of the hard cut (the alpha lerp above); tag cached static instances with z and roof so a cap change re-appends the cached chunks instead of rebuilding them; the webmap export always hides the caves; giving it the cave view needs a CLI option and a wait for the caves found in each view (`CaveFinder`).
+- Z-view limit (done as a hard cut; `world/z_view.rs`, view setting `world_rendering.show_only_player_floor`, off by default). It follows ClassicUO's `UpdateMaxDrawZ` (GameSceneDrawingSorting.cs lines 57 to 212) in every style: statics and multi parts at or above `max_z` and roofs while hidden are not emitted (so not picked either), land above `max_ground_z` (set only under land, in a cave) is discarded in the land shader, and the light cover and light sprite scan take `max_z`. KR (UOKR.exe `0x0043c350`) tests the same two cells, then hides whole 20-z layers (`0x0043c950`, `0x0043c5b0`, `0x0043c7d0`): with a ceiling found, every layer above the player's own (`0x0043c9f0`; the ceiling's z is not used; traced 2026-11-14, see the lighting doc). KR-like and UOD-Painterly follow KR's cut with `player_floor_rule = "kr"` (their default; `compute_kr_z_view_cut`): statics and multi parts in a layer above the player's are not emitted, every layer counted from the averaged land z of the player's cell (KR counts each from its own cell's, which drops whole walls where a building stands on uneven land, such as the Britain house at 1409,1596 on map 1 on the river bank; Dynamapper diverges there), so the cut is one `max_z` (`kr_layer_cut_z`); land is never cut by height and is hidden whole while the player is below the land of the player's cell, and the light cover takes the same `max_z`. In a cave every style draws the player's cave whole (0e0839cd, a7de9a29). The Enhanced client's light cull (0x00449f60) reads its own limit at 0x00dba01c, set by 0x0044f090 the ClassicUO way: 0x80 (none); land over the player's cell above player z + 16 sets it to player z + 16; a static there above player z + 14, with none of 0x2020004 and not a Roof unless a Surface, sets it to its z; a Roof above player z + 14 in the next cell, with none of 0x2000204, sets it (through 0x0044eab0); it is then raised to at least player z + 16 (`CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md`, Lights under a roof or a floor). Follow-ups: fade instead of the hard cut (the alpha lerp above); the webmap export always hides the caves; giving it the cave view needs a CLI option and a wait for the caves found in each view (`CaveFinder`).
 - Caves drawn over the map (done; `world/caves.rs`, view setting `world_rendering.caves`, "Hidden Until Entered" by default, "Drawn Over the Map" as ReMapRenderer's `RENDER_UNDERGROUND`). A cell is a candidate when its highest floor static (Surface, neither Roof nor Impassable, a Bridge at half height) lies 16 z or more below its own land; the candidates flood through 8-neighbours whose floors are within a walking step (2 z), and a component shows only when one of its cells is a step from the walkable ground of an open neighbour, so basements reached by stairs and sealed floors stay hidden. Map 0 shows 12930 cells: the Minoc mine 470, north of Britain 899, the Britain basements 0, Buccaneer's Den 0 (its tunnels reach the open only by basement stairs, 5 to 7 z apart). Since 2026-12-11 the caves are found from the view outward, not by a scan of the whole map: the candidates in the package chunks under the view are flooded, each component until it closes, every component kept (hidden ones too) until out of view for the idle timeout; the caves in view are the whole-map scan's (an ignored test, `caves_from_the_view_are_the_whole_map_scans`, compares them on the packages). A shown cell's land is drawn at the cave floor, its statics at or above floor + 16 are not drawn, and its statics below, with the buried statics of the cells around (the walls), are lifted toward the camera in depth; lights there take the z-view's cover for a player standing in the cave. Since 2026-12-12 a change of the caves (a component found or dropped, the player's cave found again as the player walks) rebuilds only the static chunks, light blocks, mobiles' ground and land chunks that read the 8x8 blocks it changed (`CavesRes::changed_after`); the player entering or leaving a cave rebuilds them all, as the statics outside it are then drawn as such. Follow-ups: a cave whose only mouth is an item (a ladder, a teleporter) stays hidden; shadows of lifted statics are lifted with them; light sprites are not.
 - Validate the result in dense town and building scenes with equal-Z walls, foliage near walls, and terrain-versus-land-static overlap.
 
@@ -139,9 +207,6 @@ release before/after table says where each view is CPU- or GPU-bound. Since the 
 ([fps_and_cpu_targets.md](agent_notes/fps_and_cpu_targets.md#the-cpu-at-the-cap)) zoom 50 is GPU-bound in every
 style, so the GPU items below now pay there.
 
-- CPU, zoom 50 (done by 2026-12-15): the compute-pool thread that spent 24 ms of each Enhanced frame on the statics
-  (ec10c900) now spends 0.2-0.3 ms; over Trammel at zoom 50 Enhanced runs at 63 fps with the GPU 98-99 % busy and
-  about 10 ms of CPU a frame.
 - The frame rate and CPU targets ([fps_and_cpu_targets.md](agent_notes/fps_and_cpu_targets.md), 2026-12-14): time them
   on AC with that note's changes in (orthographic, perspective, fullscreen, the CPU at the 60 fps cap). The CPU at the
   cap is met on AC since 2026-12-15 (2.7-4.2 ms a frame against 4.2, UOD-Painterly in Britain the closest), and so
@@ -296,15 +361,10 @@ style, so the GPU items below now pay there.
   - bits `0..3`: base compression type
   - bits `4..6`: custom compression type
   - bits `7..15`: content type id
-- Implement async read and decode tasks through Bevy task pools.
-- Implement upload scheduling that merges writes and emits bounded GPU copy batches each frame.
 - Evaluate per-content dictionaries for small payload classes where measurements justify them; map chunks use plain Zstd after comparison.
 - Implement fallback decode paths per content type.
 - Keep predictive prefetch rings optional until telemetry proves they improve real movement behavior.
 - Keep live editing persistence and delta-merging deferred until editor and gameplay ownership is explicit.
-- Statics of a map left by a teleport stay loaded (`LazyStaticsStore` has no eviction, unlike the map blocks since
-  2026-12-10): bounded by the places visited, at most a map's statics, but a long session over every map holds them
-  all ([map_switch.md](agent_notes/map_switch.md)). An idle eviction like the map blocks' would bound it to the view.
 - The land page atlas (`render/assets/land/page_atlas.rs`, 2026-12-11) never shrinks: it grows, at least doubling,
   and the idle eviction gives its layers back for other pages but keeps them, so it stays the size of the widest view
   since launch. Under Enhanced the first zoom 12 view (Britain, 23 of 35 pages) grows it to every page, 35 MiB as
@@ -337,7 +397,8 @@ style, so the GPU items below now pay there.
 
 ### EC Effects: Manual Checks
 
-These need a person at the GUI or in a running client; the code side is done.
+The packer, the reader, the simulator and the inspector's preview are done; Dynamapper itself draws no particle effects
+(see "Later"). These need a person at the GUI or in a running client:
 
 - Open an `effects_ec.uddp` in `uddp-inspector-gui` (Effects view) and check the overview, tables, texture
   view and preview on screen; nothing has been looked at outside headless tests.
@@ -352,34 +413,16 @@ These need a person at the GUI or in a running client; the code side is done.
 ### Camera Modes, Water, And Terrain Switching
 
 - Keep camera projection concerns in camera setup rather than content data.
-- Implement or harden runtime switches for:
-  - military orthographic
-  - free orthographic
-  - perspective
-  - terrain blend mode
-  - water mode
-  - structural advanced path toggle
+- The switches between the orthographic, perspective and free cameras and for the terrain transitions are in; water has
+  only an animation toggle, its look follows the style.
 - Preserve the mandatory water pass ordering:
   - opaque terrain with water fragments excluded
   - submerged art and mobiles
   - transparent water final pass
 - Keep classic water as the baseline mode and treat enhanced procedural water as benchmark-first.
-- Fit the orthographic camera's depth range to the view (done 2026-12-17, the pictures approved by the user
-  2026-12-19). It was fixed at 1000 units either way along the line of sight, and the isometric view reached past
-  it at zoom 50 in a window taller than about 1540 px: at 2880 x 1692 some 70-85 px along the top and the bottom edges
-  stayed empty (found 2026-12-17, an older fault). `orthographic_depth_range` (`render/view/camera.rs`) keeps
-  `ORTHO_NEAR` and `ORTHO_FAR` while they hold the view, so every window up to about 1,415 px tall keeps its depth bit
-  for bit at every zoom, and past them covers half the view's height along the line of sight plus the heights the map
-  can show. The camera's setup, the per-frame projection update (zoom, window, map) and the webmap export set it; the
-  light buffer camera copies the world's projection. A tie level at zoom 50 is then 1.72 units in the last place of
-  the depth instead of 2.04 in 2880 x 1692 (0.06 % of adjacent levels collide instead of 0.02 %), and 1.37 in
-  3840 x 2160 (0.9 % instead of 0.03 %); nothing inverts
-  ([wide_z_range_cost.md](agent_notes/wide_z_range_cost.md#the-orthographic-range-at-zoom-50-in-tall-windows)).
-  `orthographic_depth_range_holds_the_view_and_is_the_fixed_one_until_the_view_needs_more` (camera.rs) checks the
-  view's edges and the far zooms' land quads past the bottom edge. The harness in the four styles: at 1900 x 1000 no
-  capture moves more than a second launch of dev does; at zoom 50 in 2880 x 1692 the bands along the top (about 92 px)
-  and the bottom (96-102 px) are drawn in every orthographic view, and the perspective views move single pixels at
-  most. Open: the free orthographic camera, which can turn and climb, keeps the follow view's range.
+- The free orthographic camera, which can turn and climb, keeps the follow view's depth range, so it can cut off land. The
+  follow view's range fits the view since 2026-12-17 (`orthographic_depth_range`, `render/view/camera.rs`;
+  [wide_z_range_cost.md](agent_notes/wide_z_range_cost.md#the-orthographic-range-at-zoom-50-in-tall-windows)).
 
 ### Classic Equipment And Mount Animation Sources
 
@@ -392,18 +435,13 @@ These need a person at the GUI or in a running client; the code side is done.
 
 ### Static Light Source Follow-Up
 
-- Upgrade the current static-light support from light-mask quads plus approximate local response into a real projected decal path.
 - Keep using item metadata as the source of truth:
   - `flags & 0x00800000` marks light-source statics
   - `quality` selects the world light id
   - placed static hue can tint the light mask through the configured hue source
-- Preserve the visible static-light mask rendering, but move it to a dedicated light-decal material instead of ordinary `StandardMaterial`.
-- Apply `light_decal_intensity` to the decal draw path, not only to approximate art and land shading response.
-- Feed additive light decals before tonemap and bloom so KR-style local lights can survive the dark material profile.
 - Replace fixed warm local-light response with sampled or projected light color where practical.
-- Improve land response beyond the current first-16-light uniform cap:
-  - tile/chunk-local light lists
-  - stable sorting to avoid flicker when visible-light order changes
+- Improve land response beyond the one list of 16 lights, the ones that score best around the player: lists per tile or
+  chunk. It shows in Classic and UOD-Painterly, whose land takes the lights' colour; the glow itself covers every light.
 - Improve art response beyond per-instance accumulated intensity by considering projected mask coverage or screen-space/local UV coverage.
 - Validate against torch, window, brazier, and spell-light scenes in day, night, and cave presets.
 
@@ -423,11 +461,18 @@ These need a person at the GUI or in a running client; the code side is done.
 - Continue terrain shadow/compression for vertical cliffs and high banks: first KR pass darkens steep neighbor-height transitions through `kr_land_relief_shadow_strength`; remaining work is screenshot validation and metadata-aware cliff family tuning.
 - Continue roof/tree/large-static side falloff: first KR shader pass adds subtle one-sided depth tint for foliage, roofs, and tall non-ground statics; remaining work is screenshot validation and family-specific tuning.
 - Continue projected art shadows: first pass renders opt-in projected shadows for tall sprite statics; second pass samples softened sprite atlas alpha so trees, walls, and large statics cast silhouette-like shadows. Remaining work is screenshot validation, draw ordering review, and material/depth-family tuning.
-- Continue texture-backed grunge/noise: first pass binds a generated repeatable texture to land/art/ground-art and blends it with procedural variation; remaining work is identifying the official KR/EC support texture and replacing the fallback image. The KR client's own grunge on statics (its `01000045` texture, mapped as the client does) is now the separate Client Grunge setting.
+- Texture-backed grunge: the generated repeatable texture is a fallback; the KR client's own grunge on statics (its `01000045` texture, mapped as the client does) is the separate Client Grunge setting.
 - Keep these effects modular and independently tunable in shader settings; each effect must be disableable for regression comparison.
 - Preserve original UO/KR stylistic intent: no heavy bloom, screen-space outlines, modern PBR material treatment, or procedural noise pasted uniformly over every surface.
 
 ## Later
+
+### Effects, Sound
+
+- Draw the Enhanced Client's particle effects in the world: nothing in `dynamapper/src` loads `effects_ec.uddp` or the
+  simulator (`lib/ec-effects/particle-sim`), so items whose tileart names an effect show no smoke, sparks or flames.
+- Sound and music: the clients' formats and playback rules are documented
+  ([ec_audio_formats.md](agent_notes/ec_audio_formats.md)); the app has no audio at all.
 
 ### Terrain Architecture Beyond Current EC Work
 
@@ -448,22 +493,22 @@ These need a person at the GUI or in a running client; the code side is done.
   - the user asked not to apply the land-style rule blindly to tiles used both as floors and as land continuation.
 
   To evaluate later: a per-placement rule (open sky, at land z, on land of the same texture), validated with captures.
-- Finish the switch for dynamic terrain texture blending at transitions for both Classic and KR/Enhanced textures. Dynamic blending can reduce reliance on manually placed transition art.
+- Dynamic terrain texture blending at transitions has its switches (`cc_terrain_transitions`, `ec_terrain_transitions`). It can reduce reliance on manually placed transition art.
 - Keep source logical tile ids immutable in both modes.
 - Treat stochastic or noise seam refinement as optional after the base auto-blend path works.
 - Keep depth-aware tinting for enhanced water bounded and benchmark-first.
 
 ### Mobiles, Animation, Hues, And Paperdoll
 
-- Define the animation asset normalization path for classic and KR or EC sources.
-- Store a hue mask channel for tintable pixels.
-- Keep hue as a runtime parameter applied in the fragment shader rather than duplicating atlases per hue.
-- Reuse an existing secondary UV channel for hue and runtime payload where practical.
-- Build the clustered mobile animation pipeline.
-- Implement mobile streaming cache with LRU and hysteresis.
-- Benchmark and choose between:
-  - multi-quad layered composition
-  - single-quad fragment compositing
+- Bodies are in (`mobile_anim_cc.uddp`, `mobile_anim_ec.uddp`, streamed with eviction); people have no clothes, hair,
+  weapons or hue, and creatures no hue (`hue_id` is always 0). The data is under "Classic Equipment And Mount Animation
+  Sources".
+- Keep hue as a runtime parameter applied in the fragment shader rather than duplicating atlases per hue, with a mask for
+  the tintable pixels.
+- Choose between multi-quad layered composition and single-quad fragment compositing by measurement.
+- All mobiles share 64 instances (`MAX_MOBILE_INSTANCES`, mobiles/draw.rs), and what is past them is left out without a
+  message: 32 riders today, fewer with equipment.
+- Only map statics can be picked: mobiles cannot.
 - Preserve deterministic layering for mount, body, equipment, hair, and overlays.
 - Player creature behaviour the clients have and we lack (not urgent; proposals of 2026-11-23, suggested order as
   listed, multis independent):
@@ -526,10 +571,9 @@ These need a person at the GUI or in a running client; the code side is done.
 
 ### Export And Tooling
 
-- Audit the UOCF editor’s inspection-only views and add edit and save workflows for client files it can display where feasible. Reuse existing format writers and CLI capabilities where appropriate; map painting remains deferred below.
 - Finish remaining export acceptance and portability work (approved 2026-11-01: WebP method 4 q85 sharp YUV only; offscreen export mode after a control-channel pilot; Britannia first; 512 px tiles; Leaflet 1.9.4 vendored; z = 0 readout; sRGB box downsampling). [Web map export proposal](agent_notes/proposals/2026-11-01-web-map-export.md#decisions-2026-11-01).
-  - Broader visual acceptance of the Classic Britannia export and CI builds on Windows, macOS and ARM64. See [export acceptance and remaining limits](reviews/2026-11-01-webmap-export-renderer.md).
-  - Enhanced and KR exports (user decision 2026-11-02, renderer phase, after the format work): the export job can select the preset, with a choice between water reflections at a fixed reflection point and reflections off. Today the Enhanced preset cannot be chosen through an export job, and reflections differ between overlapping frames because they follow the camera.
+  - Broader visual acceptance of the Classic Britannia export. See [export acceptance and remaining limits](reviews/2026-11-01-webmap-export-renderer.md).
+  - Enhanced and KR exports (user decision 2026-11-02, renderer phase, after the format work): the export job can select the preset, with a choice between water reflections at a fixed reflection point and reflections off. Today a job has two fixed looks, the Classic preset for Classic art and UOD-Painterly's for Enhanced art, both in the afternoon; neither Enhanced nor KR-like can be chosen, and reflections differ between overlapping frames because they follow the camera.
 
 ## Validation
 
@@ -584,7 +628,6 @@ These need a person at the GUI or in a running client; the code side is done.
 ## Deferred
 
 - Terrain metadata VRAM optimization (indexed metadata atlases, per-page palettes in a GPU-readable buffer, shader indirection, converter-generated palettes), deferred to the renderer performance work (the user, 2026-11-01). The `Rg16Uint` atlas is 4 B per tile, 16 MiB per 2048² page, 128 MiB for Britannia (8 pages). On `map0` a page holds 318..859 tile ids and 1,817..21,143 (id, Z) pairs (the whole map 1,496 ids, 38,770 pairs); a 32x32 chunk at most 117 ids, an 8x8 block at most 41. So an 8-bit per-page id index does not fit, Z needs its own 8 bits, and the smallest lossless layout is 2 B per tile: -64 MiB for Britannia, for an indirection on the land shader's 63 metadata reads. The converter side is about a day and not needed until the runtime part is chosen. Keep it lossless (see Validation). [Proposal (c)](agent_notes/proposals/2026-11-01-data-track-open-items.md).
-- Renderer FPS optimization is deferred until the desktop workstation session with RenderDoc and rocprofv3. Preserve the accepted cache changes; resume from [the hypotheses and test plan](reviews/2026-10-29-renderer-performance-handoff.md) before choosing another implementation.
 - Full lighting-model parity with original client time-of-day rules.
 - Networking protocol integration.
 - The wide z protocol extension for SphereServer ([spec](protocol/wide_z_extension.md)): keep the design and its open questions (subcommand number, sphere.ini and per-map flag names, vanilla clients on wide maps, probing versus a per-shard setting, bounds in the ACCEPT, widening 0xF4 and 0x38, the custom map source Sphere reads, patching ClassicUO) and the unverified points (RunUO-family servers disconnecting on an early 0xBF, OSI clients' handling); implement nothing yet, on either side (the user, 2026-11-28).
@@ -594,8 +637,8 @@ These need a person at the GUI or in a running client; the code side is done.
 
 ## Suggested Execution Order
 
-1. Continue visual fidelity checks and the specific EC material and routing cleanup above.
-2. Address static depth and art pipeline gaps in narrow, validated slices.
-3. Add instrumentation and harden streaming and bounded uploads.
-4. Extend regression coverage and complete export acceptance.
-5. Continue deferred and longer-term work as priorities and dependencies allow.
+1. Get a release out again: the two failing checks, the Metal and DX12 shaders, a CI build of the current code.
+2. Animated statics, then multis, then dynamic items, which build on each other.
+3. The startup panics and the settings and tool defects of the audit, in small validated slices alongside.
+4. Visual fidelity checks and the EC material cleanup above; regression coverage and export acceptance.
+5. Deferred and longer-term work as priorities and dependencies allow.

@@ -51,7 +51,8 @@ stale or zero cells), T14 (`DEFAULT_KR_TONEMAP_GAIN` removed), F2 (height-bias
 control removed; legacy shader remains), F5 (noise controls gated), O7, U2, U3,
 A11 (light bytes no longer read per light; the scan itself got worse, NEW1).
 
-**Present, unchanged in substance:** C1–C4, C6, C7, P1–P3, V1–V6, S1–S7, L1–L2,
+**Present, unchanged in substance:** C1–C4, C6, C7, P1–P3, V1–V6, S1–S7 (S1
+*fixed 2026-12-20*: the chunks that cross a map's edge are drawn to it), L1–L2,
 W1–W3, N11, T1–T6, T10, T12, T13, T15–T17, GP1–GP4, F1, F3, F4, LC1–LC10, AP1,
 A1–A3, A5–A8, A10, A12, A14–A16, O1–O6, O8, D1–D13, R1–R4, U1, N1–N10, N12,
 N13, H1–H3, ST1–ST5, SP1–SP3, E1–E3.
@@ -60,7 +61,8 @@ N13, H1–H3, ST1–ST5, SP1–SP3, E1–E3.
 gumps migration write and reads `land.toml` three times), SP1 (a key with a
 valid group and bad period, e.g. `kr.dusk`, mixes Classic slot values with KR
 style-level fields), SP2 (a second instance in `saved_preset_key`), D4 (the
-snapshot now carries style-level fields; dev-control slot switches bypass it),
+snapshot now carries style-level fields; dev-control slot switches bypass it;
+*fixed 2026-12-20*, Undo reads the active slot of the presets last saved),
 D8 (amplified by NEW21), D10 (more fields, and the dialog reverts dev-control
 writes while open), E2 (route file/profile, LandTextureVariation and style-level
 fields are unrecorded; the 1 s route watch runs during export), E3 (a second
