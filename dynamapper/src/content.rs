@@ -4,7 +4,7 @@ pub mod land_texture_variation;
 pub mod paperdoll;
 
 use crate::settings::{ClientTextureSource, Settings};
-use crate::world::maps::MapPlane;
+use crate::world::maps::{package_chunk_cell, read_package_chunk_land_z, MapPlane};
 use crate::world::multis::MultiDefinitionsRes;
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 use crate::app::system_sets::StartupSystems;
@@ -18,6 +18,7 @@ use udd_assets::AtlasCacheOptions;
 use udd_assets::tex_art_cc::PagePixelFormat;
 use udd_assets::tilemeta::TileMetaPackage;
 use udd_container::{UddpReader, UddpReaderOptions};
+use uocf::classic::map::MapSizeCells;
 
 const MAX_MAP_INDEX: u32 = 5; // inclusive max, so map0..=map5
 
@@ -299,30 +300,73 @@ impl Plugin for UOFilesPlugin {
 /// How many unresolved terrain override texture refs the load log names.
 const UNRESOLVED_OVERRIDE_REF_LOG_SAMPLE: usize = 8;
 
-/// Loads an optional land package in the EC land layout (tex_land_ec.uddp) and logs its coverage;
-/// `None` when the file is not in `udd_path`.
+/// Loads an optional land package in the EC land layout (tex_land_ec.uddp) and logs its coverage; `None`, logged as an
+/// error, when the file is not in `udd_path` or cannot be read.
 fn load_optional_enhanced_land_package(
     lg: &impl Fn(&str),
+    lg_err: &impl Fn(&str),
     udd_path: &Path,
     file_name: &str,
     label: &str,
     reader_options: UddpReaderOptions,
 ) -> Option<udd_assets::tex_land_ec::TexLandEcPackage> {
-    let path = resolve_optional_uddp_path(udd_path, file_name)?;
-    log_source_choice(
-        lg,
-        &format!("{} land package", label.to_lowercase()),
-        SourceContainerKind::Uddp,
-        std::slice::from_ref(&path),
-    );
-    let package = udd_assets::tex_land_ec::TexLandEcPackage::from_uddp_package_with_options(
-        UddpReader::load_with_options(&path, reader_options)
-            .unwrap_or_else(|_| panic!("Error loading {}", path.display())),
-        AtlasCacheOptions::enabled(),
-    )
-    .unwrap_or_else(|error| panic!("Error loading {}: {error:#}", path.display()));
+    let label_lower = label.to_lowercase();
+    let Some(path) = resolve_optional_uddp_path(udd_path, file_name) else {
+        lg_err(&format!("No {label_lower} land package source selected: {file_name} not found in udd_path."));
+        return None;
+    };
+    log_source_choice(lg, &format!("{label_lower} land package"), SourceContainerKind::Uddp, std::slice::from_ref(&path));
+    let package = UddpReader::load_with_options(&path, reader_options)
+        .map_err(|error| format!("{error:#}"))
+        .and_then(|reader| {
+            udd_assets::tex_land_ec::TexLandEcPackage::from_uddp_package_with_options(reader, AtlasCacheOptions::enabled())
+                .map_err(|error| format!("{error:#}"))
+        })
+        .map_err(|error| lg_err(&optional_package_unreadable(&path, &error)))
+        .ok()?;
     log_tex_land_ec_coverage(lg, &package, label, file_name);
     Some(package)
+}
+
+/// The panic of a required package that is not in the package folder.
+fn required_package_missing(file_name: &str, udd_path: &Path) -> String {
+    format!("{file_name} is required: it is not in the package folder '{}' (runtime_assets.udd_path)", udd_path.display())
+}
+
+/// The error of an optional package that is there but cannot be read: it is left out, as a missing one is.
+fn optional_package_unreadable(path: &Path, error: &str) -> String {
+    format!("{} cannot be read, so it is left out: {error}", path.display())
+}
+
+/// Where the session starts: at the saved position when its map is open; else on the first map that is, at the saved
+/// cell when that map holds it and otherwise at its centre (`startup_cell`), standing on the land there. `None` when
+/// no map is open.
+fn startup_position(saved: UOVec4, map_planes: &[Option<MapPlane>]) -> Option<UOVec4> {
+    let sizes: Vec<_> = map_planes.iter().map(|plane| plane.as_ref().map(MapPlane::size_cells)).collect();
+    let start = startup_cell(saved, &sizes)?;
+    if start == saved {
+        return Some(saved);
+    }
+    let plane = map_planes.get(usize::from(start.m))?.as_ref()?;
+    let size = plane.size_cells();
+    let land_z = package_chunk_cell(size.width, size.height, i32::from(start.x), i32::from(start.y))
+        .and_then(|(chunk, cell)| read_package_chunk_land_z(&plane.package(), chunk).ok()?.get(cell).copied());
+    Some(UOVec4 { z: land_z.unwrap_or(start.z), ..start })
+}
+
+/// The cell of `startup_position`, of the maps whose sizes `map_sizes` gives by map id (`None`: not open); the z is
+/// the saved one.
+fn startup_cell(saved: UOVec4, map_sizes: &[Option<MapSizeCells>]) -> Option<UOVec4> {
+    if map_sizes.get(usize::from(saved.m)).is_some_and(Option::is_some) {
+        return Some(saved);
+    }
+    let (map_id, size) = map_sizes.iter().enumerate().find_map(|(map_id, size)| Some((map_id, (*size)?)))?;
+    let (x, y) = if u32::from(saved.x) < size.width && u32::from(saved.y) < size.height {
+        (saved.x, saved.y)
+    } else {
+        (u16::try_from(size.width / 2).ok()?, u16::try_from(size.height / 2).ok()?)
+    };
+    Some(UOVec4::new(x, y, saved.z, u8::try_from(map_id).ok()?))
 }
 
 fn log_tex_land_ec_coverage(
@@ -379,7 +423,7 @@ fn log_tex_land_ec_coverage(
     }
 }
 
-pub fn sys_setup_uo_data(mut commands: Commands, settings: Res<Settings>) {
+pub fn sys_setup_uo_data(mut commands: Commands, mut settings: ResMut<Settings>) {
     log_system_add_startup::<UOFilesPlugin>(StartupSystems::LoadStartupUOFiles, fname!());
     let lg = |text: &str| {
         console_logger::one(
@@ -418,59 +462,74 @@ pub fn sys_setup_uo_data(mut commands: Commands, settings: Res<Settings>) {
         .collect::<Vec<_>>();
 
     // Every map plane udd_path holds is opened, so a teleport can go to any of them; opening reads only the packages'
-    // headers, and the map blocks and statics load as the view needs them.
-    let startup_map = u32::from(settings.session_state.world.last_p.m);
+    // headers, and the map blocks and statics load as the view needs them. A map that cannot be opened is refused as a
+    // teleport target, and the session starts elsewhere if it is the session's (`startup_position`).
     for map_plane_index in 0..=MAX_MAP_INDEX {
         let map_file_name = format!("map{map_plane_index}.uddp");
-        let map_path = resolve_optional_uddp_path(&udd_path, &map_file_name);
-        if let Some(map_path) = map_path {
+        let Some(map_path) = resolve_optional_uddp_path(&udd_path, &map_file_name) else {
+            lg(&format!("Map plane {map_plane_index} not opened: {map_file_name} not found in udd_path."));
+            continue;
+        };
+        log_source_choice(
+            &lg,
+            &format!("map plane {map_plane_index}"),
+            SourceContainerKind::Uddp,
+            std::slice::from_ref(&map_path),
+        );
+        let map_plane = match MapPlane::load(map_path.clone(), map_plane_index) {
+            Ok(map_plane) => map_plane,
+            Err(error) => {
+                lg_err(&format!("Map plane {map_plane_index} not opened: {}: {error:#}", map_path.display()));
+                continue;
+            }
+        };
+
+        let statics_file_name = format!("statics{map_plane_index}.uddp");
+        if let Some(statics_path) = resolve_optional_uddp_path(&udd_path, &statics_file_name) {
             log_source_choice(
                 &lg,
-                &format!("map plane {map_plane_index}"),
+                &format!("statics plane {map_plane_index}"),
                 SourceContainerKind::Uddp,
-                std::slice::from_ref(&map_path),
+                std::slice::from_ref(&statics_path),
             );
-            let map_plane = MapPlane::load(map_path.clone(), map_plane_index)
-                .unwrap_or_else(|error| panic!("Error initializing map plane {map_plane_index}: {error:#}"));
-
-            let statics_file_name = format!("statics{map_plane_index}.uddp");
-            let statics_path = resolve_optional_uddp_path(&udd_path, &statics_file_name);
-            if let Some(statics_path) = statics_path {
-                log_source_choice(
-                    &lg,
-                    &format!("statics plane {map_plane_index}"),
-                    SourceContainerKind::Uddp,
-                    std::slice::from_ref(&statics_path),
-                );
-                let store = LazyStaticsStore::new(
-                    &statics_path,
-                    map_plane_index,
-                    map_plane.size_blocks.width * 8,
-                    map_plane.size_blocks.height * 8,
-                )
-                .unwrap_or_else(|error| {
-                    panic!("Error initializing statics reader for plane {map_plane_index}: {error:#}")
-                });
-                statics_stores[map_plane_index as usize] = Some(Mutex::new(store));
-            } else {
-                lg_err(&format!(
-                    "No statics source selected for plane {map_plane_index}: {statics_file_name} not found in udd_path."
-                ));
+            match LazyStaticsStore::new(
+                &statics_path,
+                map_plane_index,
+                map_plane.size_blocks.width * 8,
+                map_plane.size_blocks.height * 8,
+            ) {
+                Ok(store) => statics_stores[map_plane_index as usize] = Some(Mutex::new(store)),
+                Err(error) => lg_err(&format!(
+                    "No statics for plane {map_plane_index}: {}: {error:#}",
+                    statics_path.display()
+                )),
             }
-
-            map_planes[map_plane_index as usize] = Some(map_plane);
-        } else if map_plane_index == startup_map {
-            lg_err(&format!(
-                "No map source selected for plane {map_plane_index}: {map_file_name} not found in udd_path."
-            ));
         } else {
-            // Only the startup map is required: the others are refused as teleport targets.
-            lg(&format!("Map plane {map_plane_index} not opened: {map_file_name} not found in udd_path."));
+            lg_err(&format!(
+                "No statics source selected for plane {map_plane_index}: {statics_file_name} not found in udd_path."
+            ));
         }
+
+        map_planes[map_plane_index as usize] = Some(map_plane);
+    }
+    let saved_position = settings.session_state.world.last_p;
+    let start = startup_position(saved_position, &map_planes).unwrap_or_else(|| {
+        panic!(
+            "No map can be opened: none of map0.uddp to map{MAX_MAP_INDEX}.uddp in the package folder '{}' \
+             (runtime_assets.udd_path) is there and readable",
+            udd_path.display()
+        )
+    });
+    if start != saved_position {
+        lg_warn(&format!(
+            "Map {} cannot be opened: the session starts on map {} at {}, {}, {} instead.",
+            saved_position.m, start.m, start.x, start.y, start.z
+        ));
+        settings.session_state.world.last_p = start;
     }
 
     let tilemeta_path = resolve_optional_uddp_paths(&udd_path, &["tilemeta.uddp"])
-        .unwrap_or_else(|| panic!("tilemeta.uddp is required in udd_path"));
+        .unwrap_or_else(|| panic!("{}", required_package_missing("tilemeta.uddp", &udd_path)));
     log_source_choice(
         &lg,
         "tile metadata",
@@ -479,12 +538,12 @@ pub fn sys_setup_uo_data(mut commands: Commands, settings: Res<Settings>) {
     );
     let tilemeta_package = Arc::new(
         TileMetaPackage::load(&tilemeta_path)
-            .unwrap_or_else(|_| panic!("Error loading {}", tilemeta_path.display())),
+            .unwrap_or_else(|error| panic!("Error loading {}: {error:#}", tilemeta_path.display())),
     );
     let land_atlas_reader_options = UddpReaderOptions::enable_decoded_entry_cache();
 
     let texmaps_package_path = resolve_optional_uddp_path(&udd_path, "tex_land_cc.uddp")
-        .unwrap_or_else(|| panic!("tex_land_cc.uddp is required in udd_path"));
+        .unwrap_or_else(|| panic!("{}", required_package_missing("tex_land_cc.uddp", &udd_path)));
     log_source_choice(
         &lg,
         "terrain texmaps package",
@@ -493,10 +552,10 @@ pub fn sys_setup_uo_data(mut commands: Commands, settings: Res<Settings>) {
     );
     let texmap_2d = udd_assets::tex_land_cc::TexLandCcPackage::from_uddp_package_with_options(
         UddpReader::load_with_options(&texmaps_package_path, land_atlas_reader_options)
-            .unwrap_or_else(|_| panic!("Error loading {}", texmaps_package_path.display())),
+            .unwrap_or_else(|error| panic!("Error loading {}: {error:#}", texmaps_package_path.display())),
         AtlasCacheOptions::enabled(),
     )
-    .unwrap_or_else(|_| panic!("Error loading {}", texmaps_package_path.display()));
+    .unwrap_or_else(|error| panic!("Error loading {}: {error:#}", texmaps_package_path.display()));
 
     let tex_art_cc_path = resolve_optional_uddp_path(&udd_path, "tex_art_cc.uddp");
     let tex_art_cc_package = if let Some(tex_art_cc_path) = tex_art_cc_path {
@@ -506,14 +565,14 @@ pub fn sys_setup_uo_data(mut commands: Commands, settings: Res<Settings>) {
             SourceContainerKind::Uddp,
             std::slice::from_ref(&tex_art_cc_path),
         );
-        Some(
-            udd_assets::tex_art_cc::TexArtCcPackage::from_uddp_package_with_options(
-                UddpReader::load_with_options(&tex_art_cc_path, UddpReaderOptions::disabled())
-                    .unwrap_or_else(|_| panic!("Error loading {}", tex_art_cc_path.display())),
-                AtlasCacheOptions::disabled(),
-            )
-                .unwrap_or_else(|_| panic!("Error loading {}", tex_art_cc_path.display())),
-        )
+        UddpReader::load_with_options(&tex_art_cc_path, UddpReaderOptions::disabled())
+            .map_err(|error| format!("{error:#}"))
+            .and_then(|reader| {
+                udd_assets::tex_art_cc::TexArtCcPackage::from_uddp_package_with_options(reader, AtlasCacheOptions::disabled())
+                    .map_err(|error| format!("{error:#}"))
+            })
+            .map_err(|error| lg_err(&optional_package_unreadable(&tex_art_cc_path, &error)))
+            .ok()
     } else {
         lg_err("No classic art package source selected: tex_art_cc.uddp not found in udd_path.");
         None
@@ -527,24 +586,21 @@ pub fn sys_setup_uo_data(mut commands: Commands, settings: Res<Settings>) {
             SourceContainerKind::Uddp,
             std::slice::from_ref(&tex_art_ec_path),
         );
-        Some(
-            udd_assets::tex_art_ec::TexArtEcPackage::from_uddp_package_with_options(
-                UddpReader::load_with_options(&tex_art_ec_path, UddpReaderOptions::disabled())
-                    .unwrap_or_else(|_| panic!("Error loading {}", tex_art_ec_path.display())),
-                AtlasCacheOptions::disabled(),
-            )
-                .unwrap_or_else(|_| panic!("Error loading {}", tex_art_ec_path.display())),
-        )
+        UddpReader::load_with_options(&tex_art_ec_path, UddpReaderOptions::disabled())
+            .map_err(|error| format!("{error:#}"))
+            .and_then(|reader| {
+                udd_assets::tex_art_ec::TexArtEcPackage::from_uddp_package_with_options(reader, AtlasCacheOptions::disabled())
+                    .map_err(|error| format!("{error:#}"))
+            })
+            .map_err(|error| lg_err(&optional_package_unreadable(&tex_art_ec_path, &error)))
+            .ok()
     } else {
         lg_err("No enhanced art package source selected: tex_art_ec.uddp not found in udd_path.");
         None
     };
 
-    let tex_land_ec_package =
-        load_optional_enhanced_land_package(&lg, &udd_path, "tex_land_ec.uddp", "Enhanced", land_atlas_reader_options);
-    if tex_land_ec_package.is_none() {
-        lg_err("No enhanced land package source selected: tex_land_ec.uddp not found in udd_path.");
-    }
+    let tex_land_ec_package = load_optional_enhanced_land_package(&lg, &lg_err, &udd_path, "tex_land_ec.uddp", "Enhanced",
+        land_atlas_reader_options);
     warn_obsolete_kr_packages(&lg_warn, &udd_path);
     // The Kingdom Reborn land is optional: its absence is an error only when it is the selected land source, which
     // then draws from the next source of its chain, tex_land_ec.uddp or Classic (texture_cache/land/routing.rs).
@@ -588,10 +644,9 @@ pub fn sys_setup_uo_data(mut commands: Commands, settings: Res<Settings>) {
             SourceContainerKind::Uddp,
             std::slice::from_ref(&world_lights_path),
         );
-        Some(
-            udd_assets::world_lights::WorldLightsPackage::load(&world_lights_path)
-                .unwrap_or_else(|error| panic!("Error loading {}: {error:#}", world_lights_path.display())),
-        )
+        udd_assets::world_lights::WorldLightsPackage::load(&world_lights_path)
+            .map_err(|error| lg_err(&optional_package_unreadable(&world_lights_path, &format!("{error:#}"))))
+            .ok()
     } else {
         lg("No world light mask package selected: world_lights.uddp not found in udd_path.");
         None
@@ -824,6 +879,26 @@ fn load_multi_definitions(
 mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+    use super::{startup_cell, MapSizeCells, UOVec4};
+
+    fn cell(position: Option<UOVec4>) -> Option<(u16, u16, i16, u8)> {
+        position.map(|p| (p.x, p.y, p.z, p.m))
+    }
+
+    /// The session starts where it was saved while that map can be opened; else on the first map that can, at the
+    /// saved cell when that map holds it, at its centre when not; nowhere when no map can.
+    #[test]
+    fn the_session_starts_on_a_map_that_can_be_opened() {
+        const BRITANNIA: MapSizeCells = MapSizeCells { width: 7168, height: 4096 };
+        const ILSHENAR: MapSizeCells = MapSizeCells { width: 2304, height: 1600 };
+        let saved = UOVec4::new(3000, 1000, 12, 1);
+        assert_eq!(cell(startup_cell(saved, &[Some(BRITANNIA), Some(BRITANNIA)])), Some((3000, 1000, 12, 1)));
+        assert_eq!(cell(startup_cell(saved, &[None, None, Some(BRITANNIA), Some(ILSHENAR)])), Some((3000, 1000, 12, 2)));
+        assert_eq!(cell(startup_cell(saved, &[None, None, None, Some(ILSHENAR)])), Some((1152, 800, 12, 3)));
+        let past_the_maps = UOVec4::new(10, 20, 0, 200);
+        assert_eq!(cell(startup_cell(past_the_maps, &[None, Some(ILSHENAR)])), Some((10, 20, 0, 1)));
+        assert_eq!(cell(startup_cell(saved, &[None, None])), None);
+    }
 
     /// A Kingdom Reborn section joins its package's atlas only in the package's page size and format.
     #[test]

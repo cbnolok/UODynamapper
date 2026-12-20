@@ -78,10 +78,6 @@ Builds, releases and platforms:
 
 Startup and damaged data:
 
-- The app panics at every launch when the saved session's map has no package ("Requested metadata for uncached map",
-  render/scene.rs): nothing falls back to a map that is there (W3).
-- A missing or unreadable required package ends in a panic, and tilemeta's, the Classic land's and the art packages'
-  leaves out the reason, such as an old format (content.rs; U3).
 - Damaged package data draws as empty with little or no message: an item art page that cannot be read is dropped
   without one and its layer counts as ready (art.rs `queue_page_upload`); an unreadable block of statics counts as having
   none, in the drawing, the lights, the z-view and the walk; an unreadable land block drops its load batch and prints to
