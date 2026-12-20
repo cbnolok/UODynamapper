@@ -1120,11 +1120,11 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     return out;
 }
 
-@if(!MOBILE_FRAMES)
+@if(EARLY_DEPTH_TEST && !MOBILE_FRAMES)
 @fragment @early_depth_test(less_equal)
 fn fragment(in: ArtVertexOutput) -> ArtFragmentOutput { return shade_fragment(in, 0u); }
 
-@if(MOBILE_FRAMES)
+@if(!EARLY_DEPTH_TEST || MOBILE_FRAMES)
 @fragment
 fn fragment(in: ArtVertexOutput) -> ArtFragmentOutput { return shade_fragment(in, 0u); }
 

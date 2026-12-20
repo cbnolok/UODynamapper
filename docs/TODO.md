@@ -62,11 +62,11 @@ renderer stand in the [architecture audit](reviews/2026-11-08-dynamapper-archite
 
 Builds, releases and platforms:
 
-- The land, the item art and the ground art declare `@early_depth_test(less_equal)` (land/main.wesl, art/main.wesl,
-  art/ground.wesl; since 61a9a9ef and 68a04b5a), which wgpu offers on Vulkan and GLES only: the shader validator refuses
-  them for Metal and DX12 (checked on the composed shaders), so a Mac, or Windows on DX12, would draw no land and no
-  statics. A shader def set from the adapter's features would leave the attribute out there; the mobiles already have
-  a variant without it.
+- No run on a Mac, or on Windows with DX12, is recorded since the early depth test came (2026-12-04), which wgpu takes
+  on Vulkan and GLES only. Since 2026-12-20 the shaders leave it out elsewhere (`render/early_depth_test.rs`, guarded by
+  its tests), and the quick fixtures draw the same on a Vulkan device cut down to the features and limits wgpu gives on
+  Metal and DX12. naga writes every shader they compose in MSL and HLSL; whether Apple's compiler, FXC and DXC take them
+  is not known.
 - No CI build on any platform since 2026-11-06 (dev at 69ec45ea): the downloads the README points at are that build, and
   the packaging written since (2026-11-29) has never run there. CI runs no tests. The two checks that stopped the release
   workflow before it compiled, `just check-dep-alignment` and `just check-shell`, pass again since 2026-12-20.
@@ -634,7 +634,7 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 
 ## Suggested Execution Order
 
-1. Get a release out again: the Metal and DX12 shaders, a CI build of the current code.
+1. Get a release out again: a CI build of the current code, and a run of it on a Mac and on Windows with DX12.
 2. Animated statics, then multis, then dynamic items, which build on each other.
 3. The startup panics and the settings and tool defects of the audit, in small validated slices alongside.
 4. Visual fidelity checks and the EC material cleanup above; regression coverage and export acceptance.

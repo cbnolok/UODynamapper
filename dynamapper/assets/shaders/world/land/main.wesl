@@ -95,8 +95,9 @@ const TERRAIN_FLAG_REVIEWED_LIQUID: u32 = 0x4u;
 const TERRAIN_FLAG_PLAYER_CAVE: u32 = 0x1u;
 // The quad side, in cells, of the full-detail land mesh, the only one whose depth the vertex stage bounds (`vertex`).
 const LAND_FULL_DETAIL_QUAD_CELLS: i32 = 1;
-// How far inside the map's east and south edges, in cells, a fragment on them is taken (`fragment`): the cell past the
-// edge holds nothing, so it was black, and a row nearer than the edge cell's water static, so it was drawn over it.
+// How far inside the map's east and south edges, in cells, a fragment on them is taken (`shade_fragment`): the cell
+// past the edge holds nothing, so it was black, and a row nearer than the edge cell's water static, so it was drawn
+// over it.
 const LAND_MAP_EDGE_INSET_CELLS: f32 = 1.0 / 256.0;
 // How a fragment of a coarser land mesh finds the full-detail surface along its line of sight
 // (`land_full_detail_point`): it stays where it lies within the tolerance of the surface, in z. Else it steps onto the
@@ -464,9 +465,9 @@ struct LandVertexOutput {
   @builtin(position) position: vec4<f32>,
   // Centroid: under MSAA a pixel on a triangle's edge is shaded once for the samples the triangle covers, and at the
   // pixel's centre that point can lie outside the triangle, in the next cell. The fragment takes its cell, its height
-  // and its depth from this position (`fragment`), so a land triangle shaded there drew the next cell's colour at the
-  // next cell's depth over its own samples: where the next cell is a row nearer, that depth beat the water static of
-  // the triangle's own cell along the cell's edge, a line of the seabed along the water tiles.
+  // and its depth from this position (`shade_fragment`), so a land triangle shaded there drew the next cell's colour at
+  // the next cell's depth over its own samples: where the next cell is a row nearer, that depth beat the water static
+  // of the triangle's own cell along the cell's edge, a line of the seabed along the water tiles.
   // At the centroid the point lies inside the covered samples. Without MSAA it is the pixel's centre.
   @location(0) @interpolate(perspective, centroid) world_position: vec4<f32>,
   @location(1) world_normal: vec3<f32>,
@@ -475,7 +476,7 @@ struct LandVertexOutput {
   @location(6) @interpolate(flat) instance_index: u32,
   // The cell whose (x, y) corner the vertex is and its average z (land_cell_average_z). Flat, from each triangle's
   // first vertex: the quad's (x, y) corner (setup_base_mesh.rs), so a fragment of that cell reads its average z here
-  // instead of the atlas (`fragment`).
+  // instead of the atlas (`shade_fragment`).
   @location(7) @interpolate(flat) depth_cell: vec3<i32>,
 }
 
@@ -512,10 +513,10 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
   let local_world_pos = world_from_local * vec4<f32>(flat_local_pos, 0.0) - vec4<f32>(past_edge.x, 0.0, past_edge.y, 0.0);
   out.position = camera_relative_world_to_clip(world_from_local[3].xyz,
       local_world_pos.xyz + vec3<f32>(bank_vertex.x * relax_corner, bank_vertex.y, bank_vertex.z * relax_corner));
-  // The depth is the draw order's (art/depth.wesl), the cell's in the fragment (`fragment`). A corner of the player's
-  // cave's mouth land is lifted toward the camera with the cave's statics (art/depth.wesl cave_lifted_view_z), so the
-  // rock over the opening covers the cave floor behind it as it does without the cut. The lift, in view z, rides in
-  // world_position.w, which nothing else reads, and the rasteriser blends it across the triangle.
+  // The depth is the draw order's (art/depth.wesl), the cell's in the fragment (`shade_fragment`). A corner of the
+  // player's cave's mouth land is lifted toward the camera with the cave's statics (art/depth.wesl cave_lifted_view_z),
+  // so the rock over the opening covers the cave floor behind it as it does without the cut. The lift, in view z, rides
+  // in world_position.w, which nothing else reads, and the rasteriser blends it across the triangle.
   var land_view_z_lift = 0.0;
   // The cells around the vertex and its own cell's corners walk the page table once (atlas_block_texel).
   let corner_origin = vec2<i32>(wx - 1, wz - 1);
@@ -571,7 +572,7 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
   out.world_normal = Nw;
 
   // Classic vertex path: pre-compute Lambert in uv_b.x using the final Nw. The mesh's quad side rides on in uv_b.y, to
-  // the fragment (`fragment`).
+  // the fragment (`shade_fragment`).
   out.uv_b = vec2<f32>(0.0, in.uv_b.x);
   if (shading_mode == 0u) {
     out.uv_b.x = max(dot(normalize(Nw), scene.light_direction), 0.0);
@@ -1225,8 +1226,8 @@ fn land_block_cell_average_z(block_texel: vec3<u32>, origin: vec2<i32>, offset: 
   return (z_left + z_right) >> 1u;
 }
 
-// The view z of the land's cell at `origin + offset` as its fragments take it (`fragment`), before the cave lift, in the
-// block of atlas_block_texel(origin, ...), which holds the cell's corners toward +x and +y.
+// The view z of the land's cell at `origin + offset` as its fragments take it (`shade_fragment`), before the cave lift,
+// in the block of atlas_block_texel(origin, ...), which holds the cell's corners toward +x and +y.
 fn land_cell_view_z(block_texel: vec3<u32>, origin: vec2<i32>, offset: vec2<i32>) -> f32 {
   return cell_priority_view_z(vec2<f32>(origin + offset),
     f32(land_block_cell_average_z(block_texel, origin, offset)) + LAND_PRIORITY_Z_OFFSET);
@@ -1521,11 +1522,7 @@ fn land_full_detail_pixel_point(point: vec3<f32>, point_dx: vec2<f32>, point_dy:
 // from the atlas otherwise. The black opening of the player's cave's mouth (`cave_mouth_opening`) is the cave mouth
 // veil's alone, its black drawn see-through at CAVE_MOUTH_OPENING_OPACITY over what lies behind it, its painted rock
 // opaque (`cave_mouth_veil_opacity`); the land leaves it out.
-// The depth is never nearer than the bound the vertex stage leaves in the clip z (`vertex`), nor is the backdrop's,
-// so the GPU tests the bound before shading: the land draws after the opaque statics (render/assets/land.rs), and
-// those cover most of what they hide before it is shaded.
-@fragment @early_depth_test(less_equal)
-fn fragment(mesh_in: LandVertexOutput) -> LandFragmentOutput {
+fn shade_fragment(mesh_in: LandVertexOutput) -> LandFragmentOutput {
   var out: LandFragmentOutput;
   // A coarser mesh's fragment shows the full-detail surface's point (`land_full_detail_point`), on the triangle the
   // full-detail mesh draws at its pixel (`land_full_detail_pixel_point`). Its depth bound is the near plane (`vertex`),
@@ -1568,6 +1565,18 @@ fn fragment(mesh_in: LandVertexOutput) -> LandFragmentOutput {
   }
   return out;
 }
+
+// The depth is never nearer than the bound the vertex stage leaves in the clip z (`vertex`), nor is the backdrop's,
+// so the GPU tests the bound before shading: the land draws after the opaque statics (render/assets/land.rs), and
+// those cover most of what they hide before it is shaded. Metal and DirectX 12 refuse the declaration
+// (render/early_depth_test.rs).
+@if(EARLY_DEPTH_TEST)
+@fragment @early_depth_test(less_equal)
+fn fragment(in: LandVertexOutput) -> LandFragmentOutput { return shade_fragment(in); }
+
+@if(!EARLY_DEPTH_TEST)
+@fragment
+fn fragment(in: LandVertexOutput) -> LandFragmentOutput { return shade_fragment(in); }
 
 fn land_color(in: LandVertexOutput) -> vec4<f32> {
   // Debug mode: return a flat color immediately to isolate non-fragment bottlenecks.

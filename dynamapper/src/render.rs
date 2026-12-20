@@ -1,4 +1,5 @@
 pub(crate) mod assets;
+pub mod early_depth_test;
 pub mod lighting;
 pub mod mobiles;
 pub mod terrain;
@@ -45,6 +46,9 @@ impl Plugin for RenderPlugin {
                 registered_by: "RenderPlugin",
             },
             shader_compiles::ShaderCompilesPlugin {
+                registered_by: "RenderPlugin",
+            },
+            early_depth_test::EarlyDepthTestPlugin {
                 registered_by: "RenderPlugin",
             },
             world_draw_hold::WorldDrawHoldPlugin {

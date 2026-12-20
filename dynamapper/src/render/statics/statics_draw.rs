@@ -1,5 +1,6 @@
 use super::DrawStaticSpritesPlugin;
 use crate::settings::{ClientTextureSource, Settings};
+use crate::render::early_depth_test::declare_early_depth_test;
 use crate::render::uniform_state::{UniformSnapshot, UniformState};
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::render::terrain;
@@ -313,6 +314,7 @@ impl MaterialExtension for ArtSpriteMaterialExtension {
                 fragment.shader_defs.push(def);
             }
         }
+        declare_early_depth_test(descriptor);
         if !key.bind_group_data.client_shadow {
             return Ok(());
         }
@@ -336,6 +338,16 @@ impl MaterialExtension for ArtGroundMaterialExtension {
     }
     fn fragment_shader() -> bevy::shader::ShaderRef {
         "shaders/world/art/ground.wesl".into()
+    }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        declare_early_depth_test(descriptor);
+        Ok(())
     }
 }
 

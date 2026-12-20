@@ -218,7 +218,7 @@ mod tests {
             "0 is the land's own material");
         assert_eq!(wesl_f32_const(LAND_MAIN_WESL, "CAVE_MOUTH_BACKDROP_MODE"), BACKDROP_SHADER_MODE);
         assert_eq!(wesl_f32_const(LAND_MAIN_WESL, "CAVE_MOUTH_BACKDROP_DEPTH"), REVERSE_Z_FAR_DEPTH);
-        let fragment = wesl_fn_body(LAND_MAIN_WESL, "fragment");
+        let fragment = wesl_fn_body(LAND_MAIN_WESL, "shade_fragment");
         let backdrop = fragment.split("if (scene.cave_mouth_veil == CAVE_MOUTH_BACKDROP_MODE) {").nth(1)
             .and_then(|rest| rest.split("return out;").next())
             .expect("the land fragment draws the backdrop in its own branch");

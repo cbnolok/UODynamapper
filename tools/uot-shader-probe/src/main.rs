@@ -20,7 +20,8 @@ const SHADER_EXTENSION: &str = "wesl";
 /// The shader defs Bevy 0.20 gives the land's mesh (positions, normals and two uvs) in an orthographic view: the
 /// pipeline cache's, `bevy_pbr`'s own and `MeshPipeline::specialize`'s, without those for shadow filters and binding
 /// arrays, which no shader of ours reads. The art's batch mesh has none of the `VERTEX_` ones: with them its shader only
-/// declares vertex inputs nothing reads.
+/// declares vertex inputs nothing reads. `EARLY_DEPTH_TEST` is the app's own, for the land, the art and the art on the
+/// ground on a device that takes it (`dynamapper/src/render/early_depth_test.rs`), as Vulkan ones do.
 const MESH_PIPELINE_DEFS: &[&str] = &[
     "AVAILABLE_STORAGE_BUFFER_BINDINGS=8",
     "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
@@ -44,6 +45,7 @@ const MESH_PIPELINE_DEFS: &[&str] = &[
     "SCREEN_SPACE_SPECULAR_TRANSMISSION_BLUR_TAPS=8",
     "IRRADIANCE_VOLUMES_ARE_USABLE",
     "MATERIAL_BIND_GROUP=3",
+    "EARLY_DEPTH_TEST",
 ];
 
 #[derive(Parser)]

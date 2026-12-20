@@ -126,7 +126,7 @@ there are none. Red where you expect nothing is the lead.
 
 ## 5. Which branch, which value?
 
-Now read the shader from its **end** backwards: `fragment` in `land/main.wesl`, `shade_fragment` in the art files. Pick the
+Now read the shader from its **end** backwards: `shade_fragment` in `land/main.wesl` and the art files. Pick the
 last decision that could give the wrong colour, and mark it. Copy
 [marks/land-branch.toml](marks/land-branch.toml), which marks where the land's material stack came from:
 

@@ -247,10 +247,10 @@ fn chunk_edge_blend_factor(world_x: f32, world_z: f32) -> f32 {
 }
 
 // The cell of the fragment's world position, for compose_land, its passes and what follows them: its floor, taken at
-// each use and written another way than in `fragment` and land_color before them, or the compilers would find that value
-// again and keep it live, as two integers beside the position, through every texture tap. A plain conversion will not
-// do: land_full_detail_point can leave a fragment less than a cell past the map's north or west edge, at a negative
-// position, which it rounds to 0.
+// each use and written another way than in `shade_fragment` and land_color before them, or the compilers would find
+// that value again and keep it live, as two integers beside the position, through every texture tap. A plain conversion
+// will not do: land_full_detail_point can leave a fragment less than a cell past the map's north or west edge, at a
+// negative position, which it rounds to 0.
 fn land_pass_cell(world_xz: vec2<f32>) -> vec2<i32> {
   return -vec2<i32>(ceil(-world_xz));
 }

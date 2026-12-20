@@ -13,6 +13,7 @@ use serde::{self, Deserialize, Serialize};
 
 use crate::content::land_texture_variation::{LandTextureVariationMaterials, LAND_TEXTURE_VARIATION_MASK_WORDS};
 use udd_assets::map_metadata::MapZBounds;
+use crate::render::early_depth_test::declare_early_depth_test;
 use crate::render::lighting::client_night::{CLIENT_NIGHT_OVERLAY_STRENGTH, NIGHT_MAP_MEAN};
 use crate::render::lighting::{light_cover::LightCover, static_lights::ClientLocalLightSource};
 use crate::app::system_sets::StartupSystems;
@@ -229,7 +230,7 @@ impl MaterialExtension for LandMaterialExtension {
         false
     }
 
-    /// The land writes its own depth, the draw order's (land/main.wesl `fragment`): no depth bias. The cave mouth
+    /// The land writes its own depth, the draw order's (land/main.wesl `shade_fragment`): no depth bias. The cave mouth
     /// veil's `depth_bias` only sorts it last (terrain/cave_mouth_veil.rs `VEIL_SORT_BIAS`).
     ///
     /// The land draws after the opaque statics (render/assets/land.rs), and its own pipeline, the one that writes
@@ -255,6 +256,7 @@ impl MaterialExtension for LandMaterialExtension {
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.extend(defs);
         }
+        declare_early_depth_test(descriptor);
         Ok(())
     }
 }

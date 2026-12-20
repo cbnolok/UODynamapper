@@ -262,7 +262,12 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
     return out;
 }
 
+@if(EARLY_DEPTH_TEST)
 @fragment @early_depth_test(less_equal)
+fn fragment(in: GroundVertexOutput) -> GroundFragmentOutput { return shade_fragment(in, 0u); }
+
+@if(!EARLY_DEPTH_TEST)
+@fragment
 fn fragment(in: GroundVertexOutput) -> GroundFragmentOutput { return shade_fragment(in, 0u); }
 
 @if(STATIC_PICK)
