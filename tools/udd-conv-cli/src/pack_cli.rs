@@ -1090,7 +1090,8 @@ fn load_optional_upscale_profile(path: Option<PathBuf>) -> eyre::Result<Option<A
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Packs classic art.mul/artidx.mul into tex_art_cc.uddp atlas pages, lossless RGBA8888 with Zstd 19 unless a format is given.
+    /// Packs classic art.mul/artidx.mul into tex_art_cc.uddp atlas pages: BC7 (no RDO) with Zstd 19 unless a format is
+    /// given; lossless pages with --raw --zstd=19.
     #[command(group(ArgGroup::new("output_format").args(["raw", "bc7", "bc7_rdo"])))]
     PackArt {
         #[command(flatten)]
@@ -1263,12 +1264,13 @@ enum Commands {
         prescale: crate::prescale_cli::PrescaleArgs,
     },
     /// Packs EC art and land in one shared source pass into tex_art_ec.uddp and tex_land_ec.uddp. Without a format flag
-    /// art and land pages are lossless RGBA8888 with Zstd 19; BC7 land blocks take Zstd 19 too. Each holds its Kingdom
-    /// Reborn section, from the Kingdom Reborn files rebuilt beside the output from --ecdir and the shipped delta (or
-    /// --kr-delta, or a --krdir client): tex_land_ec.uddp the Kingdom Reborn land (KR's TerrainDefinition.uop, Texture.uop
-    /// and facet land routes, with what KR lacks from the Enhanced Client, and KR's grunge texture), packed as the
-    /// Enhanced land; tex_art_ec.uddp the item world art Kingdom Reborn draws differently, lossless; and tilemeta.uddp,
-    /// with --tilemeta-output, KR's tileart.uop with the Classic tiledata.mul.
+    /// art and land pages are BC7 (no RDO) with Zstd 19, and land pages after --bc7 or --bc7-rdo take Zstd 19 too;
+    /// lossless pages with --raw --zstd=19. Each holds its Kingdom Reborn section, from the Kingdom Reborn files rebuilt
+    /// beside the output from --ecdir and the shipped delta (or --kr-delta, or a --krdir client): tex_land_ec.uddp the
+    /// Kingdom Reborn land (KR's TerrainDefinition.uop, Texture.uop and facet land routes, with what KR lacks from the
+    /// Enhanced Client, and KR's grunge texture), packed as the Enhanced land; tex_art_ec.uddp the item world art Kingdom
+    /// Reborn draws differently, in the Enhanced art's format; and tilemeta.uddp, with --tilemeta-output, KR's
+    /// tileart.uop with the Classic tiledata.mul.
     #[command(group(ArgGroup::new("output_format").args(["raw", "bc7", "bc7_rdo"])))]
     #[command(group(ArgGroup::new("art_output_format").args(["art_raw", "art_bc7", "art_bc7_rdo"])))]
     #[command(group(ArgGroup::new("land_output_format").args(["land_raw", "land_bc7", "land_bc7_rdo"])))]
@@ -1514,8 +1516,8 @@ enum Commands {
     },
     /// Packs non-base WorldArt auxiliary EC texture refs from tilemeta.uddp into tex_aux_ec.uddp, plus the
     /// client's missing-texture fallback (SystemTextures.uop), aliased by every absent source id, and its day, night and
-    /// night-sight maps (TerrainTexture.uop, always lossless RGBA8888). Textures are lossless RGBA8888 with Zstd 19
-    /// unless a format is given. It holds its Kingdom Reborn section: the material textures Kingdom Reborn draws
+    /// night-sight maps (TerrainTexture.uop, always lossless RGBA8888). Textures are BC7 (no RDO) with Zstd 19 unless a
+    /// format is given; lossless textures with --raw --zstd=19. It holds its Kingdom Reborn section: the material textures Kingdom Reborn draws
     /// differently, in the Enhanced textures' format, from the Kingdom Reborn tile data of --tilemeta (packed by
     /// pack-ec-textures) and the Kingdom Reborn files rebuilt beside the output, as pack-ec-textures takes them.
     /// Requires --ccdir.
