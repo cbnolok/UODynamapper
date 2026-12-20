@@ -9,7 +9,8 @@
 //! order, in a shuffled order and for a 24x24-chunk region around the map centre. Warm
 //! passes run with the file in the page cache and report the time per chunk; cold passes first drop
 //! the file's pages (`posix_fadvise(DONTNEED)`), so every page is read from disk again, and report
-//! the time to open the package and read every chunk once.
+//! the time to open the package and read every chunk once. Only Linux has that call: elsewhere the
+//! cold passes are left out.
 //!
 //! Run with `--release`:
 //! `UDD_PACKAGE_DIR=/home/claudio/test/uddp TMPDIR=<scratch> cargo test --release -p udd-conv --test integration map_statics_retrieval:: -- --ignored --nocapture`.
@@ -154,6 +155,7 @@ fn read_orders(entries: &[Entry], height_chunks: u32) -> [(&'static str, Vec<u32
 
 /// Writes the file's dirty pages back and drops its pages from the page cache, so the next read
 /// comes from disk. No reader may map the file at that point, or its pages stay resident.
+#[cfg(target_os = "linux")]
 fn evict_from_page_cache(path: &Path) {
     use std::os::fd::AsRawFd;
     let file = fs::File::open(path).expect("open for eviction");
@@ -165,6 +167,7 @@ fn evict_from_page_cache(path: &Path) {
 
 /// One cold pass: the file is evicted, then mapped (or read whole, for the in-memory reader, whose
 /// load time is included) and every id read once.
+#[cfg(target_os = "linux")]
 fn cold_pass(path: &Path, ids: &[u32], in_memory: bool, lz4: bool) -> Duration {
     evict_from_page_cache(path);
     let start = Instant::now();
@@ -174,6 +177,28 @@ fn cold_pass(path: &Path, ids: &[u32], in_memory: bool, lz4: bool) -> Duration {
         read_chunk(&reader, id, false, lz4);
     }
     start.elapsed()
+}
+
+/// The cold passes' cells, one per read order.
+#[cfg(target_os = "linux")]
+fn cold_cells(path: &Path, orders: &[(&str, Vec<u32>)], lz4: bool) -> Vec<String> {
+    orders
+        .iter()
+        .map(|(order, ids)| {
+            let mapped_cold = cold_pass(path, ids, false, lz4);
+            let memory_cold = cold_pass(path, ids, true, lz4);
+            format!(
+                "cold {order}: mmap {:.1} ms, in-memory {:.1} ms (open included)",
+                mapped_cold.as_secs_f64() * MILLIS_PER_SECOND,
+                memory_cold.as_secs_f64() * MILLIS_PER_SECOND,
+            )
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cold_cells(_path: &Path, _orders: &[(&str, Vec<u32>)], _lz4: bool) -> Vec<String> {
+    vec!["cold: Linux only".to_string()]
 }
 
 fn time_pass(reader: &UddpReader, ids: &[u32], borrow: bool, lz4: bool) -> Duration {
@@ -199,15 +224,7 @@ fn report(label: &str, path: &Path, entries: &[Entry], height_chunks: u32, lz4: 
     let mut cells = vec![format!("{label:<13}"), format!("{size_mb:>7.2} MB"), format!("pack {pack:>7}")];
 
     // Cold passes first, while no reader maps the file.
-    for (order, ids) in &orders {
-        let mapped_cold = cold_pass(path, ids, false, lz4);
-        let memory_cold = cold_pass(path, ids, true, lz4);
-        cells.push(format!(
-            "cold {order}: mmap {:.1} ms, in-memory {:.1} ms (open included)",
-            mapped_cold.as_secs_f64() * MILLIS_PER_SECOND,
-            memory_cold.as_secs_f64() * MILLIS_PER_SECOND,
-        ));
-    }
+    cells.extend(cold_cells(path, &orders, lz4));
 
     let mapped = UddpReader::load(path).expect("map variant");
     for (id, entry) in entries.iter().enumerate() {
