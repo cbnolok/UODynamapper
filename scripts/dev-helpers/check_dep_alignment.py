@@ -50,6 +50,11 @@ KNOWN_SOURCES = {
     "knuffel": "knuffel 3.2, its latest release (2023), requires syn 1, chumsky 0.9 and miette 5",
     "miette": "miette 5 is the version knuffel 3.2 requires",
 }
+# Declarations that must stay on another version than the reference's: (workspace member, crate) -> why. They are
+# reported, never a failure, whichever check finds them; any other member declaring the same crate still fails.
+KNOWN_DECLARATIONS = {
+    ("uot-kdl", "unicode-width"): "uot-kdl counts columns as knuffel 3.2 does, with the unicode-width 0.1 it requires",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +116,14 @@ def built_packages() -> set:
         if len(parts) >= 2 and parts[1].startswith("v"):
             built.add((parts[0], parts[1][1:]))
     return built
+
+
+def known_reason(via_name: str, members: set) -> str | None:
+    """Why a mismatch reached through `via_name`, declared by `members`, can't be removed; None when it can."""
+    if via_name in KNOWN_SOURCES:
+        return KNOWN_SOURCES[via_name]
+    reasons = {KNOWN_DECLARATIONS.get((member, via_name)) for member in members}
+    return None if None in reasons else "; ".join(sorted(reasons))
 
 
 def dep_kind_set(dep_edge: dict) -> set:
@@ -186,6 +199,7 @@ def main() -> int:
     # Structure: dep_name -> list of {ws_pkg, our_version, ref_versions, dep_kinds}
     mismatches: dict[str, list] = defaultdict(list)
     matches: dict[str, list] = defaultdict(list)
+    known_declarations: list[dict] = []
 
     for ws_id in sorted(workspace_ids, key=lambda i: pkg_map[i]["name"]):
         ws_pkg = pkg_map[ws_id]
@@ -234,6 +248,8 @@ def main() -> int:
 
             if dep_version in ref_vers_for_dep:
                 matches[dep_name].append(entry)
+            elif (ws_name, dep_name) in KNOWN_DECLARATIONS:
+                known_declarations.append(entry | {"dep_name": dep_name})
             else:
                 mismatches[dep_name].append(entry)
 
@@ -263,10 +279,11 @@ def main() -> int:
             vias = transitive[(name, version)]
             # The hack declares everything the members do, so it only decides when it is the sole declarer.
             real = {via: members - {WORKSPACE_HACK} for via, members in vias.items() if members - {WORKSPACE_HACK}}
+            reasons = {known_reason(via_name, members) for (via_name, _), members in real.items()}
             if not real:
                 tag = "stale workspace-hack: run `cargo hakari generate`"
-            elif all(via_name in KNOWN_SOURCES for via_name, _ in real):
-                tag = "known: " + "; ".join(sorted({KNOWN_SOURCES[via_name] for via_name, _ in real}))
+            elif None not in reasons:
+                tag = "known: " + "; ".join(sorted(reasons))
             else:
                 tag = "MISMATCH"
             failed |= tag == "MISMATCH"
@@ -287,8 +304,17 @@ def main() -> int:
                 print(f"    used by: {ws}")
         print()
 
+    if known_declarations:
+        print("=== KNOWN DECLARATIONS ON ANOTHER VERSION ===\n")
+        for e in known_declarations:
+            reason = KNOWN_DECLARATIONS[(e["ws_pkg"], e["dep_name"])]
+            print(f"  {e['dep_name']} {e['our_version']} in {e['ws_pkg']} ({ref_label} resolves "
+                  f"{', '.join(e['ref_versions'])}) [known: {reason}]")
+        print()
+
     if not mismatches:
-        print(f"✓ All workspace direct dependencies already align with {ref_label}'s resolved versions.")
+        others = " other" if known_declarations else ""
+        print(f"✓ All{others} workspace direct dependencies already align with {ref_label}'s resolved versions.")
         return 1 if failed else 0
 
     print(f"=== VERSION MISMATCHES vs {ref_label} ({len(mismatches)} crates) ===\n")

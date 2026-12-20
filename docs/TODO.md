@@ -67,12 +67,9 @@ Builds, releases and platforms:
   them for Metal and DX12 (checked on the composed shaders), so a Mac, or Windows on DX12, would draw no land and no
   statics. A shader def set from the adapter's features would leave the attribute out there; the mobiles already have
   a variant without it.
-- The release workflow stops before it compiles: `just check-dep-alignment` fails on unicode-width (0.1.14 in uot-kdl,
-  kept on purpose, against 0.2.2; the script's exception list lacks it) and `just check-shell` on SC2086 and SC2164 in
-  `docs/agent_notes/gpu_frame_profile/runs.sh` and `docs/agent_notes/hidden_pixel_work/run_timings.sh` (both run
-  2026-12-20).
 - No CI build on any platform since 2026-11-06 (dev at 69ec45ea): the downloads the README points at are that build, and
-  the packaging written since (2026-11-29) has never run there. CI runs no tests.
+  the packaging written since (2026-11-29) has never run there. CI runs no tests. The two checks that stopped the release
+  workflow before it compiled, `just check-dep-alignment` and `just check-shell`, pass again since 2026-12-20.
 - udd-conv's integration tests do not compile on Windows and macOS: `posix_fadvise` without a cfg gate in
   `lib/udd-conv/tests/integration/map_statics_retrieval.rs`.
 - `.cargo/config.toml` sends the build output to the maintainer's home folder, so a source build elsewhere on Linux or
@@ -637,7 +634,7 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 
 ## Suggested Execution Order
 
-1. Get a release out again: the two failing checks, the Metal and DX12 shaders, a CI build of the current code.
+1. Get a release out again: the Metal and DX12 shaders, a CI build of the current code.
 2. Animated statics, then multis, then dynamic items, which build on each other.
 3. The startup panics and the settings and tool defects of the audit, in small validated slices alongside.
 4. Visual fidelity checks and the EC material cleanup above; regression coverage and export acceptance.
