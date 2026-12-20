@@ -1,0 +1,27 @@
+# EXAMPLE of a branch mark, to copy: which way the land's material stack came to a pixel of Enhanced Client or Kingdom
+# Reborn land. Green: read from the terrain page cache. Red: rebuilt in the fragment, as no page held it. Blue: no stack
+# (Classic land, or a cell that never blends). A private variable carries the branch from the helper, where it is
+# known, to the end of `fragment`, where nothing can paint over it.
+[[edit]]
+file = "shaders/world/land/main.wesl"
+old = "fn land_color(in: LandVertexOutput) -> vec4<f32> {"
+new = """
+var<private> mark_branch: u32 = 0u;
+
+fn land_color(in: LandVertexOutput) -> vec4<f32> {"""
+
+[[edit]]
+file = "shaders/world/land/main.wesl"
+old = "    composed = cache.count > 0u;"
+new = """
+    composed = cache.count > 0u;
+    mark_branch = select(2u, 1u, composed);"""
+
+[[edit]]
+file = "shaders/world/land/main.wesl"
+old = "  out.color = land_color(in);"
+new = """
+  out.color = land_color(in);
+  if (mark_branch == 1u) { out.color = vec4<f32>(0.0, 1.0, 0.0, out.color.a); }
+  else if (mark_branch == 2u) { out.color = vec4<f32>(1.0, 0.0, 0.0, out.color.a); }
+  else { out.color = vec4<f32>(0.0, 0.0, 1.0, out.color.a); }"""

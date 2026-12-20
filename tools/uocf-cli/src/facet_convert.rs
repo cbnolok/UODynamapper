@@ -447,7 +447,7 @@ fn patch_facet_image(
 
 /// The size given, else the size table of the Classic client in `dir` when its executable is there; `None` leaves
 /// it to the map file.
-fn source_size(explicit: Option<&str>, dir: &Path, facet: u32) -> eyre::Result<Option<MapSizeCells>> {
+pub(crate) fn source_size(explicit: Option<&str>, dir: &Path, facet: u32) -> eyre::Result<Option<MapSizeCells>> {
     Ok(match explicit {
         Some(size) => Some(parse_size(size)?),
         None => client_source_size(dir, facet),

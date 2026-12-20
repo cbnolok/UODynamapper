@@ -1,0 +1,4 @@
+interface:
+  display_name: "World Data Probe"
+  short_description: "Find what the map holds, and where"
+  default_prompt: "Use $world-data-probe to find a place on the map that shows this case."

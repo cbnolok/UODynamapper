@@ -39,6 +39,8 @@ When animation matters, capture more than one settled frame at recorded times or
 
 ### Walking field for mobile recordings
 
+A plan of [renderer-scripted-capture](../renderer-scripted-capture/SKILL.md) records a walk on this field with the keys, the wait and the checks done for you, and makes the clips. What follows is the field and how to drive it by hand.
+
 Record walking and running mobiles at **2111,790, z 0, map 1** (Trammel, west of Yew): grass and dirt with a few small plants and flowers, no tree, wall or water within 27 cells along any of the 8 directions, and land z 0 along every one of them. Teleport to the centre less 27 steps of the direction and hold its keys until the player is 54 cells along: 54 steps one way, a 21 s walk and an 11 s run on foot. Do not record walks in Britain: around 1472,1714 to 1495,1697 the walker stops at statues and planters and the cycle freezes.
 
 Drive the player with app-only keys through the control socket: `KeyW` north (y - 1), `KeyS` south, `KeyA` west (x - 1), `KeyD` east, two at once for a diagonal (NE is `KeyW` and `KeyD`), `ShiftLeft` held to run; set the body first (`set player_body 9`, the Enhanced daemon; `set player_mount_body 0`). Keys sent one by one land in different frames, so a diagonal can start with a straight step and walk one cell beside the ray; the field is free there too.
@@ -157,7 +159,7 @@ View the baseline, changed capture, and relevant original reference images. Comp
 - Alpha coverage and composition across material/geometry boundaries.
 - Lighting, reflections, animation, and postprocessing.
 
-For texture/material defects, trace representative visible cells or objects through original source references, conversion, packed pixels/provenance, runtime lookup, and shader sampling. An improved runtime selector cannot change pixels already packed from a different source. Fix the earliest incorrect stage and recheck adjacent content families.
+For texture/material defects, trace representative visible cells or objects through original source references, conversion, packed pixels/provenance, runtime lookup, and shader sampling. An improved runtime selector cannot change pixels already packed from a different source. Fix the earliest incorrect stage and recheck adjacent content families. When you cannot tell which surface, map cell or shader branch draws a wrong pixel, let [shader-fault-isolation](../shader-fault-isolation/SKILL.md) show it instead of guessing from the source.
 
 Use source data and preserved metadata to justify behavior. Name third-party reconstructions and shader guesses as such. Avoid coordinate-specific substitutions, arbitrary tinting, or disabling effects simply to conceal an unresolved source-selection problem.
 

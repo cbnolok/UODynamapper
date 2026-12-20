@@ -21,6 +21,7 @@ log.workspace = true
 clap = { workspace = true, features = ["derive", "unicode"] }
 color-eyre.workspace = true
 dds.workspace = true
+serde_json.workspace = true
 #ddsfile.workspace = true
 image = { workspace = true, features = ["bmp", "png"] }
 uot-texture-codecs = { path = "../../lib/support/uot-texture-codecs", features = ["ktx2"] }

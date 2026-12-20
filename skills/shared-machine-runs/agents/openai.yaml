@@ -1,0 +1,4 @@
+interface:
+  display_name: "Shared Machine Runs"
+  short_description: "Share the GPU, CPU and disk with other agents"
+  default_prompt: "Use $shared-machine-runs to run this build or timing without disturbing the other agents."

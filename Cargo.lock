@@ -7417,6 +7417,7 @@ dependencies = [
  "gamebryo-nif",
  "image",
  "log",
+ "serde_json",
  "uocf",
  "uot-logging",
  "uot-texture-codecs",
