@@ -310,12 +310,6 @@ fn sys_player_move(
                     if let (Some(motion), Some(mounted)) = (motion.as_deref_mut(), body) {
                         motion.step(dir, move_dir.run, mounted, speed);
                     }
-                    // Move by exactly 1.0 per tile/step, ignoring the multiplier for distance.
-                    let delta = Vec3::new(dir.x as f32, 0.0, dir.y as f32);
-                    if !smooth_movement {
-                        transform.translation += delta;
-                    }
-
                     // Sync the UO coordinate state
                     let (max_x, max_y) =
                         if let Some(meta) = world_geo_data.maps.get(&(current_pos.m as u32)) {
@@ -326,9 +320,10 @@ fn sys_player_move(
                     let mut next_pos = advance_horizontal_position(current_pos, dir, max_x, max_y);
                     if let Some(z) = ground_z {
                         next_pos.z = z;
-                        if !smooth_movement {
-                            transform.translation.y = crate::world::coords::scale_uo_z_to_bevy_units(f32::from(z));
-                        }
+                    }
+                    // Drawn where it is: a step against the map's edge goes nowhere.
+                    if !smooth_movement {
+                        transform.translation = next_pos.to_bevy_vec3_ignore_map();
                     }
                     let old_map = player.current_pos.map(|p| p.m);
                     player.current_pos = Some(next_pos);
@@ -347,17 +342,11 @@ fn sys_player_move(
                 let current_pos = player
                     .current_pos
                     .unwrap_or_else(|| UOVec4::new(0, 0, 0, 0));
-                // Adjust height. Use the scale utility if available or a standard step.
-                // In UO a height step is often 1, but we scale it for Bevy.
-                let delta_y = crate::world::coords::scale_uo_z_to_bevy_units(
-                    move_dir.vertical_dir as f32,
-                );
-                if !smooth_movement {
-                    transform.translation.y += delta_y;
-                }
-
-                // Sync the UO coordinate state
                 let next_pos = advance_vertical_position(current_pos, move_dir.vertical_dir);
+                // Drawn where it is: a step past the height limit goes nowhere.
+                if !smooth_movement {
+                    transform.translation = next_pos.to_bevy_vec3_ignore_map();
+                }
                 let old_map = player.current_pos.map(|p| p.m);
                 player.current_pos = Some(next_pos);
                 if old_map != Some(next_pos.m) {
@@ -524,6 +513,40 @@ mod tests {
         focus(&mut app, false);
         app.update();
         assert_eq!(app.world().resource::<MoveDirection>().dir, Some(IVec2::new(0, -1)));
+    }
+
+    /// With Smooth Movement off the player is drawn where it is: steps past the map's edge and the height limit move
+    /// neither its position nor its drawing.
+    #[test]
+    fn without_smooth_movement_the_player_is_drawn_where_it_stops() {
+        use crate::world::maps::{MapPlaneMetadata, WorldGeoData};
+        const MAP_CELLS: u32 = 8;
+        const STEPS: u32 = 3;
+        let mut settings = crate::settings::bundled_settings();
+        settings.app.input.smooth_movement = false;
+        // No body: the steps go as asked, with no ground to stop them.
+        settings.core.world.hide_player = true;
+        let interval = step_interval(None, false, movement_speed(&settings), 1.0);
+        let mut world_geo_data = WorldGeoData::default();
+        world_geo_data.maps.insert(0, MapPlaneMetadata { id: 0, width: MAP_CELLS, height: MAP_CELLS });
+        // On the map's east edge, at the top height, walking east and up.
+        let start = UOVec4::new((MAP_CELLS - 1) as u16, 3, clamp_world_z(i32::MAX), 0);
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(world_geo_data)
+            .insert_resource(MoveCooldown(Timer::new(interval, TimerMode::Repeating)))
+            .insert_resource(MoveDirection { dir: Some(IVec2::X), vertical_dir: 1, ..default() })
+            .init_resource::<Time>()
+            .add_message::<RecomputeVisibleChunksEvent>()
+            .add_systems(Update, sys_player_move);
+        let drawn_at = Transform::from_translation(start.to_bevy_vec3_ignore_map());
+        let player = app.world_mut().spawn((Player { current_pos: Some(start), prev_rendered_pos: None }, drawn_at)).id();
+        for _ in 0..STEPS {
+            app.world_mut().resource_mut::<Time>().advance_by(interval);
+            app.update();
+        }
+        assert!(app.world().get::<Player>(player).unwrap().current_pos == Some(start));
+        assert_eq!(app.world().get::<Transform>(player).unwrap().translation, start.to_bevy_vec3_ignore_map());
     }
 
     #[test]

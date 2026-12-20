@@ -80,8 +80,6 @@ Settings, input and dialogs:
 
 - An open Options window writes its whole draft, so it undoes what World Scene or the control socket changed meanwhile
   (D10, NEW35; waits for the maintainer's choice of the dialog's model).
-- With Smooth Movement off, walking against a map's edge or a height limit moves the drawn player away from the
-  reported position (C2).
 
 Tools:
 
