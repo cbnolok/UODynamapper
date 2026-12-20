@@ -67,9 +67,12 @@ Builds, releases and platforms:
   its tests), and the quick fixtures draw the same on a Vulkan device cut down to the features and limits wgpu gives on
   Metal and DX12. naga writes every shader they compose in MSL and HLSL; whether Apple's compiler, FXC and DXC take them
   is not known.
-- No CI build on any platform since 2026-11-06 (dev at 69ec45ea): the downloads the README points at are that build, and
-  the packaging written since (2026-11-29) has never run there. CI runs no tests. The two checks that stopped the release
-  workflow before it compiled, `just check-dep-alignment` and `just check-shell`, pass again since 2026-12-20.
+- CI runs no tests. It builds and packages every target again since 2026-12-20: 298a8ba4, pushed to `prereleases` and
+  `main`, is the first published release (the prerelease `main-latest`, "Main Snapshot"). Of its packages only the Linux
+  x86_64 ones were run.
+- The text of that release's page is wrong (`.github/workflows/release.yml`, the `body` of "Create or update Release"): it
+  shows `\n` as written, since the strings of a GitHub expression know no escapes, and its "Built on" is the
+  repository's `updated_at`, months old, not the build's date.
 - udd-conv's integration tests do not compile on Windows and macOS: `posix_fadvise` without a cfg gate in
   `lib/udd-conv/tests/integration/map_statics_retrieval.rs`.
 - `.cargo/config.toml` sends the build output to the maintainer's home folder, so a source build elsewhere on Linux or
@@ -634,7 +637,7 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 
 ## Suggested Execution Order
 
-1. Get a release out again: a CI build of the current code, and a run of it on a Mac and on Windows with DX12.
+1. Run the packages of the first release (2026-12-20) on a Mac and on Windows with DX12.
 2. Animated statics, then multis, then dynamic items, which build on each other.
 3. The startup panics and the settings and tool defects of the audit, in small validated slices alongside.
 4. Visual fidelity checks and the EC material cleanup above; regression coverage and export acceptance.
