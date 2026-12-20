@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use bytemuck::try_cast_slice;
 use color_eyre::eyre;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
@@ -55,6 +56,9 @@ pub struct LazyStaticsStore {
     item_route_areas: MapRouteAreas,
     /// Counts the changes of `item_routes`, so the caches built from the blocks are rebuilt.
     item_routes_revision: u64,
+    /// The package chunks that could not be read, by package chunk index, with the error: shared with the forks, so
+    /// each is logged once and not read again.
+    unreadable_chunks: Arc<Mutex<HashMap<u32, String>>>,
 }
 
 impl LazyStaticsStore {
@@ -89,6 +93,7 @@ impl LazyStaticsStore {
             item_routes: None,
             item_route_areas: MapRouteAreas::default(),
             item_routes_revision: 0,
+            unreadable_chunks: Arc::default(),
         })
     }
 
@@ -119,6 +124,7 @@ impl LazyStaticsStore {
             item_routes: self.item_routes.clone(),
             item_route_areas: self.item_route_areas.clone(),
             item_routes_revision: self.item_routes_revision,
+            unreadable_chunks: Arc::clone(&self.unreadable_chunks),
         }
     }
 
@@ -136,14 +142,15 @@ impl LazyStaticsStore {
             + (block_y / PACKAGE_CHUNK_BLOCK_DIM)
     }
 
+    /// The statics of the block (`block_x`, `block_y`), none past the map's edges. A package chunk that cannot be
+    /// read is an error, logged the first time and given again without reading it.
     pub fn block_tiles(&mut self, block_x: u32, block_y: u32) -> eyre::Result<&[PackedStaticTile]> {
         if block_x >= self.block_width || block_y >= self.block_height {
             return Ok(&[]);
         }
         let chunk_index = self.package_chunk_index(block_x, block_y) as usize;
         if self.chunks[chunk_index].is_none() {
-            self.chunks[chunk_index] = Some(Box::new(self.load_package_chunk(block_x, block_y)?));
-            self.loaded_chunks += 1;
+            self.read_package_chunk(block_x, block_y)?;
         }
         let chunk = self.chunks[chunk_index].as_deref_mut().expect("the chunk read above");
         chunk.last_accessed = Instant::now();
@@ -196,6 +203,30 @@ impl LazyStaticsStore {
     /// How many package chunks the store holds.
     pub fn loaded_chunks(&self) -> usize {
         self.loaded_chunks
+    }
+
+    /// Reads the package chunk of the block (`block_x`, `block_y`) into the store, unless it could not be read before.
+    fn read_package_chunk(&mut self, block_x: u32, block_y: u32) -> eyre::Result<()> {
+        let chunk_index = self.package_chunk_index(block_x, block_y);
+        if let Some(error) = self.unreadable_chunks.lock().get(&chunk_index) {
+            return Err(eyre::eyre!("{error}"));
+        }
+        let error = match self.load_package_chunk(block_x, block_y) {
+            Ok(chunk) => {
+                self.chunks[chunk_index as usize] = Some(Box::new(chunk));
+                self.loaded_chunks += 1;
+                return Ok(());
+            }
+            Err(error) => format!("{error:#}"),
+        };
+        if self.unreadable_chunks.lock().insert(chunk_index, error.clone()).is_none() {
+            let dim = u32::from(PACKAGE_CHUNK_TILE_DIM);
+            let (x, y) = ((block_x / PACKAGE_CHUNK_BLOCK_DIM) * dim, (block_y / PACKAGE_CHUNK_BLOCK_DIM) * dim);
+            console_logger::one(LogSev::Error, LogAbout::RenderWorldArt, &format!(
+                "The statics of map {} from {x}, {y} to {}, {} are left out: package chunk {chunk_index} cannot be read: \
+                {error}", self.map_id, x + dim - 1, y + dim - 1));
+        }
+        Err(eyre::eyre!("{error}"))
     }
 
     fn load_package_chunk(&self, block_x: u32, block_y: u32) -> eyre::Result<LoadedStaticsChunk> {
@@ -292,7 +323,14 @@ mod tests {
     /// A store of `side` x `side` package chunks, each with a static on every block (its first cell) whose graphic is
     /// the chunk's index.
     fn store_of_chunks(side: u32) -> LazyStaticsStore {
+        store_of_chunks_but(side, None)
+    }
+
+    /// `store_of_chunks`, but with the chunk `damaged` holding bytes that are no statics.
+    fn store_of_chunks_but(side: u32, damaged: Option<u32>) -> LazyStaticsStore {
         use udd_container::{AddFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder};
+        // Shorter than a static.
+        const DAMAGED_BYTES: [u8; 3] = [1, 2, 3];
         let mut builder = UddpBuilder::new(LookupMode::DenseId);
         let block_cells = PACKAGE_CHUNK_TILE_DIM / PACKAGE_CHUNK_BLOCK_DIM as u8;
         for chunk in 0..side * side {
@@ -300,9 +338,10 @@ mod tests {
                 StaticTile { graphic: chunk as u16, x_offset: x * block_cells, y_offset: y * block_cells, z: 0,
                     hue: 0 }))
                 .collect::<Vec<_>>();
+            let data = if damaged == Some(chunk) { DAMAGED_BYTES.as_slice() } else { bytemuck::cast_slice(&tiles) };
             builder.add_file(AddFileRequest {
                 data_type: DataType::Static as u8, compression: CompressionFlag::None, width: 0, height: 0,
-                virtual_path: None, path_hash64: None, id: None, data: bytemuck::cast_slice(&tiles),
+                virtual_path: None, path_hash64: None, id: None, data,
             }).unwrap();
         }
         LazyStaticsStore {
@@ -310,7 +349,25 @@ mod tests {
             block_width: side * PACKAGE_CHUNK_BLOCK_DIM, block_height: side * PACKAGE_CHUNK_BLOCK_DIM,
             package_chunk_height: side, chunks: std::iter::repeat_with(|| None).take((side * side) as usize).collect(),
             loaded_chunks: 0, item_routes: None, item_route_areas: MapRouteAreas::default(), item_routes_revision: 0,
+            unreadable_chunks: Arc::default(),
         }
+    }
+
+    /// A package chunk that cannot be read is an error for each of its blocks, remembered for the forks too, so it is
+    /// not read again; the chunks around it read as before.
+    #[test]
+    fn an_unreadable_statics_chunk_is_remembered() {
+        const DAMAGED: u32 = 1;
+        let mut store = store_of_chunks_but(2, Some(DAMAGED));
+        // Chunk 1 is the second of the first column of chunks.
+        let damaged_block = (0, PACKAGE_CHUNK_BLOCK_DIM);
+        assert!(store.block_tiles(damaged_block.0, damaged_block.1).is_err());
+        assert!(store.block_tiles(damaged_block.0 + 1, damaged_block.1 + 1).is_err(), "another block of the chunk");
+        assert_eq!((store.loaded_chunks(), store.unreadable_chunks.lock().len()), (0, 1));
+        let mut fork = store.fork();
+        assert!(fork.block_tiles(damaged_block.0, damaged_block.1).is_err());
+        assert_eq!(fork.unreadable_chunks.lock().keys().copied().collect::<Vec<_>>(), [DAMAGED]);
+        assert_eq!((graphics(&mut store, 0, 0), graphics(&mut fork, PACKAGE_CHUNK_BLOCK_DIM, 0)), (vec![0], vec![2]));
     }
 
     fn graphics(store: &mut LazyStaticsStore, block_x: u32, block_y: u32) -> Vec<u16> {

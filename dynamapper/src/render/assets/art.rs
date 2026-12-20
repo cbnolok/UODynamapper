@@ -458,6 +458,8 @@ pub struct ArtPageAtlas {
     pub requested_resize_to: Option<u32>,
     /// The pages being read and decoded off the frame (`queue_page_upload`); they wait like a staged upload.
     decoding: HashSet<ArtPageKey>,
+    /// The pages that could not be read, each logged once: their layers hold a blank page (`blank_page_upload`).
+    unreadable_pages: HashSet<ArtPageKey>,
     /// Bumped when the atlas drops its pages (`apply_resize` shrinking it), so the pages decoded for the old layers
     /// are dropped.
     decode_generation: u64,
@@ -465,11 +467,12 @@ pub struct ArtPageAtlas {
     decoded_receiver: Mutex<mpsc::Receiver<DecodedArtPage>>,
 }
 
-/// A page decoded off the frame: its upload, or `None` when it could not be read.
+/// A page decoded off the frame: its upload, a blank page when it could not be read, with the `error`.
 struct DecodedArtPage {
     generation: u64,
     page_index: ArtPageKey,
     upload: Option<ArtPageUpload>,
+    error: Option<String>,
 }
 
 impl ArtPageAtlas {
@@ -500,6 +503,7 @@ impl ArtPageAtlas {
             pixel_format,
             requested_resize_to: None,
             decoding: HashSet::new(),
+            unreadable_pages: HashSet::new(),
             decode_generation: 0,
             decoded_sender,
             decoded_receiver: Mutex::new(decoded_receiver),
@@ -538,7 +542,7 @@ impl ArtPageAtlas {
         background_pool().spawn(Priority::Visible, "art page", move || {
             let ArtPageRequest { atlas_width, atlas_height, used_width, used_height, pixel_format, read, sprite_jobs } =
                 request;
-            let upload = read().ok().and_then(|page_data| prepare_compatible_page_upload(
+            let page = read().and_then(|page_data| prepare_compatible_page_upload(
                 page_data,
                 atlas_width,
                 atlas_height,
@@ -546,7 +550,15 @@ impl ArtPageAtlas {
                 used_height,
                 pixel_format,
                 atlas_pixel_format,
-            )).map(|(bytes, upload_layout, upload_width, upload_height)| {
+            ).ok_or_else(|| eyre::eyre!("its {pixel_format:?} pixels do not make a {used_width}x{used_height} page of \
+                the atlas's {atlas_pixel_format:?}")));
+            // A page that cannot be read leaves its layer blank, not with what the layer held before.
+            let (page, error) = match page {
+                Ok(page) => (Some(page), None),
+                Err(error) => (blank_page_upload(atlas_width, atlas_height, used_width, used_height, atlas_pixel_format),
+                    Some(format!("{error:#}"))),
+            };
+            let upload = page.map(|(bytes, upload_layout, upload_width, upload_height)| {
                 let sprites = sprite_jobs(layer);
                 ArtPageUpload {
                     page_index,
@@ -560,7 +572,7 @@ impl ArtPageAtlas {
                     levels_base: 0,
                 }
             });
-            let _ = sender.send(DecodedArtPage { generation, page_index, upload });
+            let _ = sender.send(DecodedArtPage { generation, page_index, upload, error });
         }).detach();
     }
 
@@ -585,6 +597,12 @@ impl ArtPageAtlas {
             return;
         }
         self.decoding.remove(&page.page_index);
+        if let Some(error) = &page.error
+            && self.unreadable_pages.insert(page.page_index)
+        {
+            console_logger::one(LogSev::Error, LogAbout::RenderWorldArt, &format!(
+                "Atlas page {:?} cannot be read, so it draws transparent: {error}", page.page_index));
+        }
         if let Some(upload) = page.upload
             && self.layer_to_page.get(upload.layer as usize) == Some(&Some(page.page_index))
         {
@@ -916,6 +934,26 @@ fn page_pixel_vram_format(pixel_format: PagePixelFormat) -> VramTextureFormat {
     }
 }
 
+/// The width and height of a page's upload: the part used of an RGBA page, a BC7 page whole.
+fn page_upload_extent(atlas_width: u32, atlas_height: u32, used_width: u32, used_height: u32,
+    pixel_format: PagePixelFormat,
+) -> (u32, u32) {
+    match pixel_format {
+        PagePixelFormat::Rgba8888 => (used_width.max(1), used_height.max(1)),
+        PagePixelFormat::Bc7 => (atlas_width.max(1), atlas_height.max(1)),
+    }
+}
+
+/// A transparent page, for the layer of a page that cannot be read: zero bytes are transparent black in RGBA8 and in
+/// BC7, where a block with no mode bit set decodes to zero.
+fn blank_page_upload(atlas_width: u32, atlas_height: u32, used_width: u32, used_height: u32,
+    pixel_format: PagePixelFormat,
+) -> Option<(Vec<u8>, TextureUploadLayout, u32, u32)> {
+    let (width, height) = page_upload_extent(atlas_width, atlas_height, used_width, used_height, pixel_format);
+    let byte_len = page_pixel_vram_format(pixel_format).expected_byte_len(ImageExtent::new(width, height).ok()?);
+    prepare_page_upload_bytes(vec![0; byte_len], atlas_width, atlas_height, used_width, used_height, pixel_format)
+}
+
 /// The page's upload as stored: its bytes, layout and extent, the part used of an RGBA page, a BC7 page whole.
 fn prepare_page_upload_bytes(
     page_data: Vec<u8>,
@@ -925,10 +963,7 @@ fn prepare_page_upload_bytes(
     used_height: u32,
     pixel_format: PagePixelFormat,
 ) -> Option<(Vec<u8>, TextureUploadLayout, u32, u32)> {
-    let (width, height) = match pixel_format {
-        PagePixelFormat::Rgba8888 => (used_width.max(1), used_height.max(1)),
-        PagePixelFormat::Bc7 => (atlas_width.max(1), atlas_height.max(1)),
-    };
+    let (width, height) = page_upload_extent(atlas_width, atlas_height, used_width, used_height, pixel_format);
     let extent = ImageExtent::new(width, height).ok()?;
     let format = page_pixel_vram_format(pixel_format);
     if page_data.len() != format.expected_byte_len(extent) {
@@ -976,6 +1011,30 @@ mod tests {
         atlas.apply_resize(Handle::default(), 3);
         assert_eq!(atlas.page_to_layer.len(), 2);
         for (key, layer) in keys { assert_eq!(atlas.page_to_layer[&key], layer); }
+    }
+
+    /// A page that cannot be read, or whose pixels do not fit the atlas, fills its layer with a blank page, and is
+    /// named once.
+    #[test]
+    fn an_unreadable_page_uploads_a_blank_page() {
+        const SIDE: u32 = 4;
+        const RGBA_BYTES: usize = 4;
+        let mut atlas = ArtPageAtlas::new(Handle::default(), SIDE, SIDE, 2, 4, PagePixelFormat::Rgba8888);
+        let unreadable = ArtPageKey::Classic(0);
+        let short = ArtPageKey::Classic(1);
+        assert!(atlas.page_layer(unreadable, SIDE, SIDE, SIDE, SIDE, PagePixelFormat::Rgba8888,
+            || Err(eyre::eyre!("damaged"))).is_none());
+        assert!(atlas.page_layer(short, SIDE, SIDE, SIDE, SIDE, PagePixelFormat::Rgba8888, || Ok(vec![9; 3])).is_none());
+        atlas.finish_decodes();
+        assert_eq!(atlas.pending_uploads.len(), 2);
+        for upload in &atlas.pending_uploads {
+            assert_eq!(*upload.bytes, vec![0; (SIDE * SIDE) as usize * RGBA_BYTES], "{:?}", upload.page_index);
+            assert_eq!(Some(upload.layer), atlas.mapped_layer(upload.page_index));
+        }
+        assert_eq!(atlas.unreadable_pages, HashSet::from_iter([unreadable, short]));
+        // The blank pages are uploaded as any page: the layers are ready.
+        assert!(atlas.page_layer(unreadable, SIDE, SIDE, SIDE, SIDE, PagePixelFormat::Rgba8888,
+            || unreachable!("read again")).is_none(), "waits for its upload");
     }
 
     #[test]

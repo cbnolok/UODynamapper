@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use udd_assets::map_metadata::{decode_map_cell_z, decode_map_package_metadata, MapPackageMetadata, MapZBounds};
 use uocf::classic::map::{MapBlock, MapBlockRelPos, MapCell, MapSizeBlocks, MapSizeCells};
+use uocf::classic::maps::world::{VOID_LAND_ID, VOID_LAND_Z};
 use udd_container::{unpack_type, DataType, FileKey, FileRecord, UddpReader};
 
 const PACKAGE_CHUNK_BLOCK_DIM: u32 = 4;
@@ -323,28 +324,52 @@ impl MapPlane {
     }
 }
 
+/// The blocks read from a map package (`load_blocks_from_package`).
+pub struct LoadedMapBlocks {
+    /// One for each position asked for, in their order; a block that cannot be read is void (`void_map_block`).
+    pub blocks: Vec<MapBlock>,
+    /// The package chunks with a block that cannot be read, each once, with the first error.
+    pub unreadable_chunks: Vec<(u32, eyre::Report)>,
+}
+
+/// The blocks at `positions` of the map package; one that cannot be read is void, so the land draws on around it and
+/// does not ask for it again.
 pub fn load_blocks_from_package(
     package: &UddpReader,
     positions: &[MapBlockRelPos],
     size_blocks_height: u32,
-) -> eyre::Result<Vec<MapBlock>> {
+) -> LoadedMapBlocks {
     let package_height_chunks = size_blocks_height.div_ceil(PACKAGE_CHUNK_BLOCK_DIM);
     // A package chunk holds PACKAGE_CHUNK_BLOCK_DIM x PACKAGE_CHUNK_BLOCK_DIM blocks: each is decompressed once.
     let mut chunks = std::collections::HashMap::new();
-    let mut blocks = Vec::with_capacity(positions.len());
+    let mut loaded = LoadedMapBlocks { blocks: Vec::with_capacity(positions.len()), unreadable_chunks: Vec::new() };
     for &pos in positions {
         let package_index = (pos.x / PACKAGE_CHUNK_BLOCK_DIM) * package_height_chunks
             + (pos.y / PACKAGE_CHUNK_BLOCK_DIM);
-        let bytes = match chunks.entry(package_index) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(package
-                .read_file_by_dense_id(package_index)
-                .map_err(|error| eyre::eyre!("{error}"))
-                .wrap_err_with(|| format!("read map chunk {package_index}"))?),
+        let bytes = chunks.entry(package_index).or_insert_with(|| package
+            .read_file_by_dense_id(package_index)
+            .map_err(|error| eyre::eyre!("{error}")));
+        let block = match bytes {
+            Ok(bytes) => decode_map_block_from_chunk(bytes, pos),
+            Err(error) => Err(eyre::eyre!("{error:#}")),
         };
-        blocks.push(decode_map_block_from_chunk(bytes, pos)?);
+        loaded.blocks.push(block.unwrap_or_else(|error| {
+            if loaded.unreadable_chunks.iter().all(|(index, _)| *index != package_index) {
+                loaded.unreadable_chunks.push((package_index, error));
+            }
+            void_map_block(pos)
+        }));
     }
-    Ok(blocks)
+    loaded
+}
+
+/// The block at `pos` with void land (`VOID_LAND_ID` at `VOID_LAND_Z`), what the shipped maps hold where they have
+/// nothing: the land of a block that cannot be read.
+fn void_map_block(pos: MapBlockRelPos) -> MapBlock {
+    MapBlock {
+        internal_coords: pos,
+        cells: [MapCell { id: VOID_LAND_ID, z: VOID_LAND_Z }; MapBlock::CELLS_PER_BLOCK as usize],
+    }
 }
 
 /// The side of a package chunk in cells; a chunk holds `PACKAGE_CHUNK_BLOCK_DIM` x `PACKAGE_CHUNK_BLOCK_DIM` blocks.
@@ -499,6 +524,33 @@ mod tests {
         (x * 256 + y) as u16
     }
 
+    /// A package chunk that cannot be read gives void blocks, and is named once; the blocks of the others load.
+    #[test]
+    fn blocks_of_an_unreadable_chunk_are_void() {
+        const CHUNKS: u32 = 2;
+        const DAMAGED: u32 = 1;
+        // Shorter than a chunk's texels.
+        const DAMAGED_BYTES: [u8; 3] = [1, 2, 3];
+        let texels = vec![PackedMapTexel { tile_id: 3, packed_meta: 128 }; PACKAGE_CHUNK_TEXEL_COUNT];
+        let mut builder = UddpBuilder::new(LookupMode::DenseId);
+        for chunk in 0..CHUNKS * CHUNKS {
+            let data = if chunk == DAMAGED { DAMAGED_BYTES.as_slice() } else { bytemuck::cast_slice(&texels) };
+            builder.add_file(AddFileRequest {
+                data_type: DataType::Metadata as u8, compression: CompressionFlag::ZstdNoDict,
+                width: 0, height: 0, virtual_path: None, path_hash64: None, id: None, data,
+            }).unwrap();
+        }
+        let package = UddpReader::open(builder.build().unwrap()).unwrap();
+        // Chunk 1 is the second of the first column of chunks: blocks 0..4 x 4..8.
+        let positions = [(0, 4), (0, 0), (3, 7)].map(|(x, y)| MapBlockRelPos { x, y });
+        let loaded = load_blocks_from_package(&package, &positions, CHUNKS * PACKAGE_CHUNK_BLOCK_DIM);
+        assert_eq!(loaded.unreadable_chunks.iter().map(|(chunk, _)| *chunk).collect::<Vec<_>>(), [DAMAGED]);
+        let ids = loaded.blocks.iter().map(|block| (block.internal_coords.x, block.internal_coords.y, block.cells[0].id))
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [(0, 4, VOID_LAND_ID), (0, 0, 3), (3, 7, VOID_LAND_ID)]);
+        assert!(loaded.blocks[2].cells.iter().all(|cell| (cell.id, cell.z) == (VOID_LAND_ID, VOID_LAND_Z)));
+    }
+
     #[test]
     fn blocks_load_from_shared_chunks_in_any_order() {
         const CHUNKS: u32 = 2;
@@ -523,7 +575,9 @@ mod tests {
         // Blocks of different chunks interleaved, one block twice.
         let positions = [(0, 0), (5, 1), (1, 0), (2, 7), (7, 7), (0, 0), (4, 4)]
             .map(|(x, y)| MapBlockRelPos { x, y });
-        let blocks = load_blocks_from_package(&package, &positions, size_blocks_height).unwrap();
+        let LoadedMapBlocks { blocks, unreadable_chunks } = load_blocks_from_package(&package, &positions,
+            size_blocks_height);
+        assert!(unreadable_chunks.is_empty());
         assert_eq!(blocks.len(), positions.len());
         for (block, position) in blocks.iter().zip(positions) {
             assert_eq!((block.internal_coords.x, block.internal_coords.y), (position.x, position.y));
@@ -569,10 +623,11 @@ mod tests {
         let package = plane.package();
         let positions = [(0, 0), (1, 2), (side - 1, side - 1)].map(|(x, y)| MapBlockRelPos { x, y });
         assert!(plane.block(positions[0]).is_none() && !plane.is_block_cached(&positions[0]), "a plane not visited");
-        let without_rows = |blocks: Vec<MapBlock>| -> Vec<(MapBlock, Option<BlockLandRows>)> {
-            blocks.into_iter().map(|block| (block, None)).collect()
+        let without_rows = |loaded: LoadedMapBlocks| -> Vec<(MapBlock, Option<BlockLandRows>)> {
+            assert!(loaded.unreadable_chunks.is_empty());
+            loaded.blocks.into_iter().map(|block| (block, None)).collect()
         };
-        plane.insert_preloaded_blocks(without_rows(load_blocks_from_package(&package, &positions, side).unwrap()));
+        plane.insert_preloaded_blocks(without_rows(load_blocks_from_package(&package, &positions, side)));
         assert_eq!(plane.evict_idle_blocks(Duration::MAX), 0);
         assert_eq!(plane.cached_blocks_arena.len(), positions.len(), "a plane still holding blocks keeps them");
 
@@ -582,7 +637,7 @@ mod tests {
         assert_eq!((plane.cached_block_indices.capacity(), plane.cached_blocks_bitmask.capacity()), (0, 0));
         assert!(positions.iter().all(|position| !plane.is_block_cached(position) && plane.block(*position).is_none()));
 
-        plane.insert_preloaded_blocks(without_rows(load_blocks_from_package(&package, &positions[1..], side).unwrap()));
+        plane.insert_preloaded_blocks(without_rows(load_blocks_from_package(&package, &positions[1..], side)));
         assert!(!plane.is_block_cached(&positions[0]));
         for position in &positions[1..] {
             let block = plane.block(*position).expect("a block loaded again");

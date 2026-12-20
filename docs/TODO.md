@@ -76,13 +76,6 @@ Builds, releases and platforms:
   macOS fails until the line is edited; `docs/DEVELOPER_SETUP.md` calls it a checkout-local folder.
 - On Windows the app and the GUI tools also open a console window (no `windows_subsystem`).
 
-Startup and damaged data:
-
-- Damaged package data draws as empty with little or no message: an item art page that cannot be read is dropped
-  without one and its layer counts as ready (art.rs `queue_page_upload`); an unreadable block of statics counts as having
-  none, in the drawing, the lights, the z-view and the walk; an unreadable land block drops its load batch and prints to
-  stderr only (T4, A7). The land atlas page's case is under "UDDP, UDDF, Streaming, And Upload Scheduling".
-
 Settings, input and dialogs:
 
 - The debounced save shares one timer between every section, the player's position too, so walking postpones it; a
@@ -367,9 +360,8 @@ style, so the GPU items below now pay there.
   read them wherever they lie, and no statics build asks for its pages. Asking from those builds, as the land chunks
   do, would free those the view does not draw (at most 10 MiB): 10 of the 23 pages resident at Britain's zoom 12
   under Enhanced are water pages, and 23 outgrow the 20 layers of the startup view.
-- A land atlas page that cannot be read logs a warning and leaves the layer it took as it was: its land draws
-  transparent, or the page that held the layer before. A visible placeholder (the art atlases' have none either)
-  would show it.
+- An atlas page that cannot be read, of the art or of the land page atlas, is logged once and its layer gets a blank
+  page: what it holds draws transparent. A visible placeholder would show it.
 - The regression harness's live mode still groups its captures per map, one launch each; a launch could now teleport
   across maps, at the cost of comparing switched captures with labels recorded from launches on each map.
 - Keep any EC extra-pass exploration behind explicit feature gates and diagnostics.

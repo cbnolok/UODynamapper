@@ -358,9 +358,8 @@ impl LandPageAtlas {
         let pixel_format = self.layers.pixel_format;
         let bc7 = pixel_format == PagePixelFormat::Bc7;
         let ready = self.layers.page_layer(key, extent.x, extent.y, extent.x, extent.y, pixel_format, move || {
-            let layer = source.read(extent).inspect_err(|error| console_logger::one(LogSev::Warn,
-                LogAbout::RenderWorldLand, &format!("Cannot read land atlas page {page}: {error:#}; its land draws \
-                transparent.")))?;
+            // One that cannot be read is logged by the atlas, and draws transparent.
+            let layer = source.read(extent)?;
             if !values.is_empty() {
                 let _ = sender.send(read_texel_values(&values, &layer, extent, bc7));
             }

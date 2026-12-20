@@ -128,11 +128,13 @@ fn load_sub_batch(
         batch_blocks = batch_slice.len(),
         is_final = is_final
     );
-    let loaded_blocks = maps::load_blocks_from_package(map_package, batch_slice, size_blocks_height).unwrap_or_else(|e| {
-        eprintln!("chunk-loader: load_blocks failed: {e}");
-        Vec::new()
-    });
-    let loaded_blocks: Vec<_> = loaded_blocks.into_iter().map(|block| {
+    let maps::LoadedMapBlocks { blocks, unreadable_chunks } =
+        maps::load_blocks_from_package(map_package, batch_slice, size_blocks_height);
+    for (chunk_index, error) in unreadable_chunks {
+        console_logger::one(LogSev::Error, LogAbout::RenderWorldLand, &format!(
+            "Map {map_id}: package chunk {chunk_index} cannot be read, so its land is drawn as void: {error:#}"));
+    }
+    let loaded_blocks: Vec<_> = blocks.into_iter().map(|block| {
         let rows = land::block_lookup_rows(&block, block.internal_coords, land_rows);
         (block, Some(BlockLandRows::new(land_rows_generation, rows)))
     }).collect();
