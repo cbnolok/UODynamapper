@@ -95,6 +95,9 @@ const TERRAIN_FLAG_REVIEWED_LIQUID: u32 = 0x4u;
 const TERRAIN_FLAG_PLAYER_CAVE: u32 = 0x1u;
 // The quad side, in cells, of the full-detail land mesh, the only one whose depth the vertex stage bounds (`vertex`).
 const LAND_FULL_DETAIL_QUAD_CELLS: i32 = 1;
+// How far inside the map's east and south edges, in cells, a fragment on them is taken (`fragment`): the cell past the
+// edge holds nothing, so it was black, and a row nearer than the edge cell's water static, so it was drawn over it.
+const LAND_MAP_EDGE_INSET_CELLS: f32 = 1.0 / 256.0;
 // How a fragment of a coarser land mesh finds the full-detail surface along its line of sight
 // (`land_full_detail_point`): it stays where it lies within the tolerance of the surface, in z. Else it steps onto the
 // plane of the full-detail triangle under it, up to this many times, while its line of sight closes on that plane by at
@@ -489,7 +492,11 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
   let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
   var flat_local_pos = in.position;
   flat_local_pos.y = 0.0;
-  let flat_world_pos = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(flat_local_pos, 1.0));
+  var flat_world_pos = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(flat_local_pos, 1.0));
+  // A chunk may cross the map's east or south edge. Its vertices past the edge are taken back to it: a quad across the
+  // edge ends there, and the quads past it have no area.
+  let past_edge = max(flat_world_pos.xz - vec2<f32>(ATLAS.map_cells), vec2<f32>(0.0));
+  flat_world_pos -= vec4<f32>(past_edge.x, 0.0, past_edge.y, 0.0);
 
   let wx = i32(round(flat_world_pos.x));
   let wz = i32(round(flat_world_pos.z));
@@ -502,7 +509,7 @@ fn vertex(in: Vertex, @builtin(vertex_index) vertex_index: u32) -> LandVertexOut
   final_world_pos += vec4<f32>(bank_vertex.x * relax_corner, bank_vertex.y, bank_vertex.z * relax_corner, 0.0);
 
   out.world_position = final_world_pos;
-  let local_world_pos = world_from_local * vec4<f32>(flat_local_pos, 0.0);
+  let local_world_pos = world_from_local * vec4<f32>(flat_local_pos, 0.0) - vec4<f32>(past_edge.x, 0.0, past_edge.y, 0.0);
   out.position = camera_relative_world_to_clip(world_from_local[3].xyz,
       local_world_pos.xyz + vec3<f32>(bank_vertex.x * relax_corner, bank_vertex.y, bank_vertex.z * relax_corner));
   // The depth is the draw order's (art/depth.wesl), the cell's in the fragment (`fragment`). A corner of the player's
@@ -1534,6 +1541,9 @@ fn fragment(mesh_in: LandVertexOutput) -> LandFragmentOutput {
     in.world_position = vec4<f32>(land_full_detail_pixel_point(in.world_position.xyz, point_dx, point_dy,
       in.position.xy), in.world_position.w);
   }
+  let last_point = vec2<f32>(ATLAS.map_cells) - vec2<f32>(LAND_MAP_EDGE_INSET_CELLS);
+  in.world_position.x = min(in.world_position.x, last_point.x);
+  in.world_position.z = min(in.world_position.z, last_point.y);
   let cell = vec2<i32>(floor(in.world_position.xz));
   let veil = scene.cave_mouth_veil != 0.0;
   if (cave_mouth_opening(atlas_read_meta(cell.x, cell.y)) != veil) {

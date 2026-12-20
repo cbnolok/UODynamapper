@@ -338,7 +338,9 @@ pub struct AtlasParams {
     pub max_layers: u32,
     /// Number of world pages along the X axis, used for flat index calculation.
     pub world_pages_x: u32,
-    pub _pad: UVec2,
+    /// The size in cells of the map the land writes (`TileAtlas::begin_map`), where the land's mesh ends
+    /// (land/main.wesl `vertex`); `UVec2::MAX` until the land begins one, no cell past its edge.
+    pub map_cells: UVec2,
     /// A flattened array mapping page indices to physical layer indices.
     /// Each u32 stores the layer index, or u32::MAX if not mapped.
     pub page_to_layer: [bevy::math::UVec4; PAGE_TABLE_VECTORS], // Stores mapping for up to 256 pages!
@@ -351,7 +353,7 @@ impl Default for AtlasParams {
             tiles_per_page: UVec2::ZERO,
             max_layers: 0,
             world_pages_x: 0,
-            _pad: UVec2::ZERO,
+            map_cells: UVec2::MAX,
             page_to_layer: [bevy::math::UVec4::splat(NO_LAYER); PAGE_TABLE_VECTORS],
         }
     }
@@ -576,8 +578,6 @@ pub struct TileAtlas {
     pub written_revision: u64,
     /// The map the land writes (`begin_map`).
     map: Option<u32>,
-    /// That map's size in cells; `UVec2::MAX` until the land begins one, no cell past its edge.
-    map_cells: UVec2,
     /// Tracks modified regions per layer.
     ///
     /// We keep multiple rectangles and coalesce only overlapping or edge-sharing ones so the
@@ -713,10 +713,10 @@ impl TileAtlas {
     /// written; past the new map's edge, where the land writes none, the atlas holds them as a fresh one would: a page
     /// wholly past it unmapped, and the cells of one it crosses unwritten (`clear_cells_outside_map`).
     pub(crate) fn begin_map(&mut self, map: u32, map_cells: UVec2) {
-        if self.map == Some(map) && self.map_cells == map_cells { return; }
+        if self.map == Some(map) && self.params.map_cells == map_cells { return; }
         if self.map != Some(map) { self.forget_writes(); }
         self.map = Some(map);
-        self.map_cells = map_cells;
+        self.params.map_cells = map_cells;
         let mapped: Vec<u32> = self.page_to_layer.iter().map(|&(_, layer)| layer).collect();
         for layer in mapped {
             let page = self.layer_to_page[layer as usize];
@@ -747,7 +747,7 @@ impl TileAtlas {
     fn clear_cells_outside_map(&mut self, layer: u32) {
         let page_texels = self.params.page_texels;
         let origin = self.layer_to_page[layer as usize].as_uvec2() * page_texels;
-        let inside = self.map_cells.saturating_sub(origin).min(page_texels);
+        let inside = self.params.map_cells.saturating_sub(origin).min(page_texels);
         if inside == page_texels { return; }
         // Without a mirror the layer holds no cell, on the GPU either.
         let Some(mirror) = self.cpu_mirror[layer as usize].as_mut() else { return; };
@@ -819,7 +819,6 @@ impl TileAtlas {
             written: vec![Vec::new(); max_layers],
             written_revision: 0,
             map: None,
-            map_cells: UVec2::MAX,
             dirty_regions: vec![Vec::new(); max_layers],
             pending_dirty_write_count: 0,
             extract_staging: Vec::new(),

@@ -33,7 +33,7 @@ struct AtlasParams {
   tiles_per_page: vec2<u32>,
   max_layers: u32,
   world_pages_x: u32,
-  _pad: vec2<u32>,
+  map_cells: vec2<u32>,                // The map's size in cells: the land's mesh ends there (main.wesl vertex)
   page_to_layer: array<vec4<u32>, 64>, // Maps 256 logic pages → physical layer (4 per vec4)
 };
 

@@ -5,7 +5,7 @@ use uocf::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
 const CLIENT_BAND: MapZBounds = MapZBounds::CLIENT_FILES;
 
 fn sample(height: f32) -> Option<TerrainSample> { Some(TerrainSample { height, ec_present: false, liquid: false }) }
-fn grid(step: u32) -> Grid { Grid { origin: UVec2::ZERO, span: 4, step } }
+fn grid(step: u32) -> Grid { Grid { origin: UVec2::ZERO, span: 4, step, map_cells: UVec2::MAX } }
 fn down(x: f32, y: f32) -> Ray3d { Ray3d::new(Vec3::new(x, 20.0, y), Dir3::NEG_Y) }
 fn close(actual: Vec3, expected: Vec3) { assert!((actual - expected).abs().max_element() < 0.0001, "{actual:?} != {expected:?}"); }
 
@@ -33,6 +33,16 @@ fn terrain_cursor_uses_assigned_coarse_mesh_and_current_admitted_chunks_only() {
 }
 
 #[test]
+fn terrain_cursor_ends_the_land_at_the_map_edge() {
+    let read = |cell: IVec2| sample(if cell.x == 3 { 4.0 } else { 0.0 });
+    let crossing = [Grid { map_cells: UVec2::new(3, 4), ..grid(2) }];
+    // The quad from x 2 to 4 ends at the edge, at the height there.
+    close(trace_grids(down(2.5, 1.0), Vec2::ZERO, CLIENT_BAND, &crossing, &read).unwrap(), Vec3::new(2.5, 2.0, 1.0));
+    assert!(trace_grids(down(3.5, 1.0), Vec2::ZERO, CLIENT_BAND, &crossing, &read).is_none());
+    close(trace_grids(down(3.5, 1.0), Vec2::ZERO, CLIENT_BAND, &[grid(2)], &read).unwrap(), Vec3::new(3.5, 0.0, 1.0));
+}
+
+#[test]
 fn terrain_cursor_rejects_behind_ray_and_backfaces_but_accepts_horizontal_slopes() {
     let read = |cell: IVec2| sample(cell.x as f32);
     let ray = Ray3d::new(Vec3::new(-1.0, 2.0, 0.5), Dir3::X);
@@ -43,7 +53,7 @@ fn terrain_cursor_rejects_behind_ray_and_backfaces_but_accepts_horizontal_slopes
 
 #[test]
 fn terrain_cursor_retains_signed_z_extremes_and_facet_sized_coordinates() {
-    let grid = Grid { origin: UVec2::new(7000, 4000), span: 4, step: 1 };
+    let grid = Grid { origin: UVec2::new(7000, 4000), ..grid(1) };
     for raw_z in [i8::MIN, -5, 0, 30, i8::MAX] {
         let expected = Vec3::new(7001.25, f32::from(raw_z) * UO_Z_TO_WORLD_SCALE, 4002.75);
         close(trace_grids(down(expected.x, expected.z), Vec2::ZERO, CLIENT_BAND, &[grid], &|_| sample(expected.y)).unwrap(), expected);

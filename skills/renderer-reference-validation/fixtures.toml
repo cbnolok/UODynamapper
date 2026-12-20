@@ -1774,3 +1774,31 @@ y = 3527
 z = -10
 sources = ["cc/cc", "ec/ec"]
 mobiles = [{ x = 652, y = 3527, z = -10, body = 1248, facing = 3 }]
+
+[[fixture]]
+name = "tokuno-south-corner-far-zoom"
+guards = """Tokuno (1448 x 1448) at zoom 36 drawn to its south and east edges: a map whose side is no whole number of \
+the zoom's land chunks lost the chunks across its edge, here the last 424 cells each way, the homeland's towns with \
+them (S1 of the architecture audit, fixed 2026-12-20)."""
+tier = "quick"
+tags = ["terrain", "zoom", "map-edge", "tokuno"]
+tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
+map = 4
+x = 1100
+y = 1000
+z = 0
+zoom = 36.0
+
+[[fixture]]
+name = "tokuno-south-corner-sea"
+guards = """Tokuno's south corner at zoom 2: the sea reaches both edges, its last 8 cells in a land chunk that crosses \
+them, with no black line along the south-west one, where a pixel on the edge read the empty cell past the map and \
+covered the water statics of the last row (2026-12-20)."""
+tier = "full"
+tags = ["terrain", "water", "map-edge", "tokuno"]
+tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
+map = 4
+x = 1436
+y = 1436
+z = 0
+zoom = 2.0

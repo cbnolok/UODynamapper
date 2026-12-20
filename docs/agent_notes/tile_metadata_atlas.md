@@ -10,11 +10,21 @@ its uploads; the EC terrain stack cache fingerprints the cells it bakes from it
 
 ## Past the map's edge
 
-The land writes no cell past the map's edge: it draws only the chunks that lie wholly within the map
-(`footprint.rs chunks_in_tile_rect`) and writes their map blocks. Its shaders still read there, a few cells out: a
-cell's corner heights and normals, the clients' per-vertex grey, the EC transitions' neighbours, the EC stack builder's
-4 x 4 scan (`land/coverage.wesl`, the fragment's and the stack cache's bake), the Classic transitions and the far
-zooms' search for the full-detail surface along a line of sight (`land_full_detail_point`).
+The land writes no cell past the map's edge. It draws every chunk that holds land (`footprint.rs chunk_holds_land`),
+also one that crosses the edge, and writes those of its map blocks that the map has. The mesh of such a chunk ends at
+the edge: the vertex stage takes the vertices past `ATLAS.map_cells` back to it (`land/main.wesl vertex`), and the
+cursor's trace does the same (`terrain_cursor.rs`). A fragment whose pixel's centre lies on the edge itself is taken
+1/256 cell inside (`LAND_MAP_EDGE_INSET_CELLS`): the cell past it is empty and so black, and a row nearer than the edge
+cell's water static, which left a black line over the sea along Tokuno's south-west edge. Ending the mesh that much
+earlier also removes the line, but moves the whole last quad: at zoom 50 Trammel's southern strip then showed other
+cells. Until 2026-12-20 only the chunks wholly within the map were drawn, so a map whose side is no whole number of
+chunks lost the rest: the last 8 cells of Tokuno close up, its last 424 at zoom 36, with strips of Ilshenar, Malas and
+Ter Mur at the far zooms.
+
+The shaders still read past the edge, a few cells out: a cell's corner heights and normals, the clients' per-vertex
+grey, the EC transitions' neighbours, the EC stack builder's 4 x 4 scan (`land/coverage.wesl`, the fragment's and the
+stack cache's bake), the Classic transitions and the far zooms' search for the full-detail surface along a line of
+sight (`land_full_detail_point`).
 
 Every such read gives one value: the zero texel, which `atlas_read_meta` decodes to the same `TileUniform` as a cell
 whose page has no layer, or a negative coordinate: land source 0 (`LAND_SOURCE_CC_SMALL`), payload 0, z 0, not wet,

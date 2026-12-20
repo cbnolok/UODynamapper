@@ -123,6 +123,13 @@ pub(crate) fn camera_ground_footprint(
     }
 }
 
+/// Whether the super-chunk whose first base chunk is (`base_gx`, `base_gy`) holds land of the map. The grid begins at
+/// the map's first cell, so it does when it begins within the map; the land of one that crosses the east or the south
+/// edge ends there (land/main.wesl `vertex`).
+fn chunk_holds_land(base_gx: u32, base_gy: u32, map_width: u32, map_height: u32) -> bool {
+    base_gx * TILE_NUM_PER_CHUNK_DIM < map_width && base_gy * TILE_NUM_PER_CHUNK_DIM < map_height
+}
+
 /// Calculates the visible chunk set from current-frame parameters only.
 ///
 /// Computes the orthographic camera footprint on the Y=0 ground plane
@@ -144,8 +151,6 @@ pub(crate) fn compute_visible_chunks(
 ) -> Vec<(u32, u32)> {
     let base_chunk_size = TILE_NUM_PER_CHUNK_DIM;
     let scaled_tile_span = base_chunk_size * chunk_scale;
-    let map_base_chunks_x = (map_width / base_chunk_size) as i32;
-    let map_base_chunks_y = (map_height / base_chunk_size) as i32;
 
     let cam_pos = player_translation + PlayerCamera::BASE_OFFSET_FROM_PLAYER;
     let center_x = cam_pos.x - cam_pos.y;
@@ -173,12 +178,7 @@ pub(crate) fn compute_visible_chunks(
             // Coordinates in the base logical 32×32 grid, aligned to chunk_scale boundaries.
             let base_gx = (gx as u32) * chunk_scale;
             let base_gy = (gy as u32) * chunk_scale;
-            // Ensure the ENTIRE super-chunk fits within map bounds.
-            // A super-chunk at (base_gx, base_gy) covers base_gx..(base_gx+chunk_scale),
-            // so the last base block is (base_gx + chunk_scale - 1).
-            if (base_gx + chunk_scale) as i32 <= map_base_chunks_x
-                && (base_gy + chunk_scale) as i32 <= map_base_chunks_y
-            {
+            if chunk_holds_land(base_gx, base_gy, map_width, map_height) {
                 chunks.push((base_gx, base_gy));
             }
         }
@@ -189,7 +189,7 @@ pub(crate) fn compute_visible_chunks(
 }
 
 /// The chunks covering `footprint`, in the same form as [`compute_visible_chunks`]: base-grid coordinates
-/// aligned to `chunk_scale`, whole super-chunks inside the map only, sorted.
+/// aligned to `chunk_scale`, those that hold land of the map, sorted.
 pub(crate) fn chunks_in_tile_rect(
     footprint: &ExportChunkFootprint,
     map_width: u32,
@@ -197,12 +197,11 @@ pub(crate) fn chunks_in_tile_rect(
     chunk_scale: u32,
 ) -> Vec<(u32, u32)> {
     let span = TILE_NUM_PER_CHUNK_DIM * chunk_scale;
-    let (map_base_chunks_x, map_base_chunks_y) = (map_width / TILE_NUM_PER_CHUNK_DIM, map_height / TILE_NUM_PER_CHUNK_DIM);
     let mut chunks = Vec::new();
     for gx in footprint.tile_x0 / span..footprint.tile_x1.div_ceil(span) {
         for gy in footprint.tile_y0 / span..footprint.tile_y1.div_ceil(span) {
             let (base_gx, base_gy) = (gx * chunk_scale, gy * chunk_scale);
-            if base_gx + chunk_scale <= map_base_chunks_x && base_gy + chunk_scale <= map_base_chunks_y {
+            if chunk_holds_land(base_gx, base_gy, map_width, map_height) {
                 chunks.push((base_gx, base_gy));
             }
         }
@@ -221,6 +220,34 @@ mod tests {
     const TALLEST_ART_PIXELS: f32 = 591.0;
     const PIXELS_PER_Z: f32 = 4.0;
 
+    /// The chunk scales the zoom takes (`draw_mesh::scale_from_zoom`).
+    const SCALES: [u32; 6] = [1, 2, 4, 8, 16, 32];
+    /// The official maps' sizes in cells: Felucca and Trammel, Ilshenar, Malas, Tokuno, Ter Mur.
+    const MAP_SIZES: [(u32, u32); 5] = [(7168, 4096), (2304, 1600), (2560, 2048), (1448, 1448), (1280, 4096)];
+
+    /// Every cell of every map has a chunk at every scale, also where the map's side is no whole number of chunks, and
+    /// no chunk lies past the map: for a footprint and for the follow view, both reaching past the map.
+    #[test]
+    fn the_chunks_cover_the_map_to_its_edges_at_every_scale() {
+        const WINDOW: (f32, f32) = (1900.0, 1000.0);
+        /// Shows more than the largest map from its centre.
+        const ZOOM_PAST_ANY_MAP: f32 = 500.0;
+        for (width, height) in MAP_SIZES {
+            for scale in SCALES {
+                let span = TILE_NUM_PER_CHUNK_DIM * scale;
+                let expected: Vec<(u32, u32)> = (0..width.div_ceil(span))
+                    .flat_map(|x| (0..height.div_ceil(span)).map(move |y| (x * scale, y * scale))).collect();
+                let past_the_map = ExportChunkFootprint { tile_x0: 0, tile_y0: 0, tile_x1: width + 2 * span,
+                    tile_y1: height + 2 * span };
+                assert_eq!(chunks_in_tile_rect(&past_the_map, width, height, scale), expected,
+                    "{width} x {height}, scale {scale}");
+                let centre = Vec3::new(width as f32 / 2.0, 0.0, height as f32 / 2.0);
+                assert_eq!(compute_visible_chunks(centre, ZOOM_PAST_ANY_MAP, WINDOW.0, WINDOW.1, width, height, scale),
+                    expected, "{width} x {height}, scale {scale}, follow view");
+            }
+        }
+    }
+
     /// The follow view's pad holds every z of the world: its chunks are laid on the ground at z 0
     /// (`compute_visible_chunks`), and a cell at a z above shows where the ground at z 0 does that z's world height,
     /// in tiles, nearer the view's bottom edge along each axis, its art reaching the tallest's height further; a cell
@@ -229,7 +256,7 @@ mod tests {
     fn the_follow_view_pad_holds_the_world_z() {
         let above = scale_uo_z_to_bevy_units(f32::from(WORLD_Z_MAX) + TALLEST_ART_PIXELS / PIXELS_PER_Z);
         let below = -scale_uo_z_to_bevy_units(f32::from(WORLD_Z_MIN));
-        for scale in [1, 2, 4, 8, 16, 32] {
+        for scale in SCALES {
             let pad = chunk_edge_pad_tiles(scale);
             assert!(pad >= above && pad >= below, "scale {scale}: the pad of {pad} tiles under {above} or {below}");
         }

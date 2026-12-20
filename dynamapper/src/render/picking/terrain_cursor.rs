@@ -26,8 +26,10 @@ pub(crate) struct TerrainCursor {
     pub hit: Option<TerrainCursorHit>,
     pub pointer: Option<Vec2>,
 }
+/// The mesh of a land chunk: `span` cells a side from `origin`, a quad every `step`, its corners past the edge of the
+/// map of `map_cells` cells taken back to it (land/main.wesl `vertex`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Grid { origin: UVec2, span: u32, step: u32 }
+struct Grid { origin: UVec2, span: u32, step: u32, map_cells: UVec2 }
 #[derive(PartialEq)]
 struct Signature {
     pointer: Vec2, view: Mat4, clip: Mat4, viewport: UVec4, map: u8, z_band: MapZBounds,
@@ -64,7 +66,8 @@ fn update_terrain_cursor(
         if !viewport.contains((pointer * scale).floor().as_uvec2()) { return None; }
         let mut grids: Vec<_> = chunks.iter().filter(|(chunk, _, visible)| chunk.parent_map_id == u32::from(map) && visible.get())
             .filter_map(|(chunk, mesh, _)| handles.grid(mesh).map(|(span, step)| Grid {
-                origin: UVec2::new(chunk.gx, chunk.gy) * crate::render::terrain::TILE_NUM_PER_CHUNK_DIM, span, step })).collect();
+                origin: UVec2::new(chunk.gx, chunk.gy) * crate::render::terrain::TILE_NUM_PER_CHUNK_DIM, span, step,
+                map_cells: atlas.params.map_cells })).collect();
         grids.sort_unstable_by_key(|g| (g.origin.x, g.origin.y, g.span, g.step));
         let telemetry = uploads.snapshot();
         let submitted = !atlas.has_pending_uploads() && telemetry.pending_ops == 0
@@ -212,9 +215,9 @@ fn trace_grids(ray: Ray3d, back: Vec2, z_band: MapZBounds, grids: &[Grid], read:
         let high = ((start.max(end) - origin + Vec2::splat(0.25)) / grid.step as f32).floor().as_ivec2()
             .min(IVec2::splat((grid.span / grid.step) as i32 - 1));
         for y in low.y..=high.y { for x in low.x..=high.x {
-            let cell = grid.origin.as_ivec2() + IVec2::new(x, y) * grid.step as i32;
-            let corners = [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE].map(|offset| {
-                let key = cell + offset * grid.step as i32;
+            let quad = UVec2::new(x as u32, y as u32);
+            let corners = [UVec2::ZERO, UVec2::X, UVec2::Y, UVec2::ONE].map(|offset| {
+                let key = (grid.origin + (quad + offset) * grid.step).min(grid.map_cells).as_ivec2();
                 *vertices.entry(key).or_insert_with(|| bank_vertex(key, back, read))
             });
             let [Some(nw), Some(ne), Some(sw), Some(se)] = corners else { continue; };
