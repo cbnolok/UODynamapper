@@ -80,7 +80,6 @@ Settings, input and dialogs:
 
 - An open Options window writes its whole draft, so it undoes what World Scene or the control socket changed meanwhile
   (D10, NEW35; waits for the maintainer's choice of the dialog's model).
-- Gump windows of the same title share one egui window, and Enter in any field of Open Gump opens the gump (D6, D7).
 - With Smooth Movement off, walking against a map's edge or a height limit moves the drawn player away from the
   reported position (C2).
 - `graphics.sharpening_strength` is read by nothing, and `docs/keybindings.md` still calls Ctrl+G's teleport planned.

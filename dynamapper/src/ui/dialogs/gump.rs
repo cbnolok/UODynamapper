@@ -44,10 +44,14 @@ pub struct GumpDialogState {
     enhanced_paperdoll_misses_logged: HashSet<u32>,
     /// The paperdoll overrides changed: every open paperdoll is drawn again.
     paperdolls_stale: bool,
+    /// What tells the next gump window apart from the others, of the same title too.
+    next_window_number: u64,
 }
 
 struct OpenGump {
     title: String,
+    /// The egui window's own id: windows of the same title would be one window.
+    window_id: egui::Id,
     /// The image's size in the window, in points.
     size: egui::Vec2,
     image: Handle<Image>,
@@ -124,6 +128,14 @@ impl Default for PaperdollEquipmentRow {
     }
 }
 
+impl GumpDialogState {
+    /// The egui id of the next gump window, another for each.
+    fn next_window_id(&mut self) -> egui::Id {
+        self.next_window_number += 1;
+        egui::Id::new((GUMP_WINDOW_ID_SALT, self.next_window_number))
+    }
+}
+
 impl Default for GumpDialogState {
     fn default() -> Self {
         Self {
@@ -137,6 +149,7 @@ impl Default for GumpDialogState {
             paperdoll_equipment: vec![PaperdollEquipmentRow::default(); 6],
             enhanced_paperdoll_misses_logged: HashSet::new(),
             paperdolls_stale: false,
+            next_window_number: 0,
         }
     }
 }
@@ -176,6 +189,41 @@ mod robe_edges;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gump windows are apart, of the same title too: each has its own egui id.
+    #[test]
+    fn every_gump_window_has_its_own_id() {
+        let mut state = GumpDialogState::default();
+        assert_ne!(state.next_window_id(), state.next_window_id());
+    }
+
+    /// Enter opens the gump from Open Gump's ID field, not from anywhere else in the dialog.
+    #[test]
+    fn enter_opens_the_gump_from_the_id_field_alone() {
+        let ctx = egui::Context::default();
+        let profiles = bundled_profiles();
+        let mut state = GumpDialogState { open: true, paperdoll_open: true, ..default() };
+        let mut frame = |focus_id_field: bool| {
+            if focus_id_field {
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(GUMP_ID_FIELD)));
+            }
+            let enter = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (mut background, mut paperdoll) = (ImageBackground::default(), EnhancedPaperdoll::default());
+            ctx.begin_pass(egui::RawInput { events: vec![enter], ..default() });
+            let request =
+                render_open_gump_dialog(&mut ctx.clone(), &mut state, &profiles, &mut background, &mut paperdoll);
+            let _ = ctx.end_pass();
+            request
+        };
+        assert!(frame(false).is_none(), "Enter with no field focused opened the gump");
+        assert!(matches!(frame(true), Some(GumpOpenRequest::GumpById)));
+    }
 
     /// The server body of each bundled profile.
     const PROFILE_BODIES: [(&str, u32); 6] = [
@@ -954,6 +1002,7 @@ fn sys_render_gump_dialog(
             let mut open = true;
             let mut right_clicked = false;
             egui::Window::new(open_gump.title.as_str())
+                .id(open_gump.window_id)
                 .default_pos([
                     120.0 + (open_gump_count as f32 * 12.0),
                     120.0 + (open_gump_count as f32 * 12.0),
@@ -1298,8 +1347,10 @@ fn open_gump_window(
     let drawn = draw_open_gump_content(&content, drawn_as, sources, &mut state.enhanced_paperdoll_misses_logged)?;
     let image = images.add(drawn.image);
     let texture_id = egui_contexts.add_image(EguiTextureHandle::Strong(image.clone()));
+    let window_id = state.next_window_id();
     state.open_gumps.push(OpenGump {
         title,
+        window_id,
         size: drawn.size,
         image,
         texture_id,
@@ -1319,6 +1370,11 @@ const ENHANCED_PAPERDOLL_GUMPS_HOVER: &str = "With Enhanced gumps and paperdoll 
     old-style one of gumps, from gumps_ec.uddp.";
 const BODY_GUMP_HOVER: &str = "The body gump of the gump paperdoll. The 3D paperdoll draws the profile's body.";
 
+/// The egui id of Open Gump's ID field.
+const GUMP_ID_FIELD: &str = "open gump id";
+/// What the egui id of each gump window is made of, with the window's number.
+const GUMP_WINDOW_ID_SALT: &str = "gump window";
+
 fn render_open_gump_dialog(
     ctx: &mut egui::Context,
     state: &mut GumpDialogState,
@@ -1334,14 +1390,16 @@ fn render_open_gump_dialog(
         .collapsible(false)
         .open(&mut window_open)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("ID:");
-                ui.text_edit_singleline(&mut state.id);
-            });
+            let id_field = ui
+                .horizontal(|ui| {
+                    ui.label("ID:");
+                    ui.add(egui::TextEdit::singleline(&mut state.id).id(egui::Id::new(GUMP_ID_FIELD)))
+                })
+                .inner;
 
-            let submit = ui.button("Open").clicked()
-                || ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if submit {
+            // Enter opens the gump from the ID field alone, not from the paperdoll's fields.
+            let entered = id_field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if ui.button("Open").clicked() || entered {
                 open_request = Some(GumpOpenRequest::GumpById);
             }
 
