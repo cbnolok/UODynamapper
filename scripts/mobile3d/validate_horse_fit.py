@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from deform_horse import bind_surface, deform_surface
 from fit_horse import (CORE_FLOOR, LEG_NAMES, checked_surface, fit_leg, fit_torso, mesh_pose,
                        points_for_leg, seed_leg)
 from preview import Canvas, above_ground, intersection_over_union, rasterize, shadow_step
@@ -16,6 +17,7 @@ from reconstruct import NATIVE_DIRECTIONS, Silhouette, camera, carve
 
 WORLD_LIMITS = ((-36, 36), (-65, 65), (-10, 64))
 CLIP_FRAMES = 5
+REFERENCE_SLOT = 0
 SOURCE_SIZE = (144, 116)
 SOURCE_PIVOT = np.array([72, 91])
 PITCH = 17.0
@@ -27,6 +29,7 @@ LIGHT_AZIMUTHS = (35, 115, 205, 295)
 LIGHT_ELEVATION = 40
 SHADOW_LENGTH = 0.44
 Z_PLANT_EPSILON = 1e-6
+REST_VERTEX_TOLERANCE = 1e-5
 
 
 def truth_core(axes, origin):
@@ -98,10 +101,10 @@ def run(output):
     core = truth_core(axes, origin)
     clip = [synthetic_pose(core, index) for index in range(CLIP_FRAMES)]
     fields = [carve(axes, 1, [views[d] for d in FIT_DIRECTIONS], MARGIN) for _, views, _, _ in clip]
-    reference = fields[0]
+    reference = fields[REFERENCE_SLOT]
     fitted_core = checked_surface(np.maximum(reference, CORE_FLOOR - axes[2]), origin, 1)
-    results = []
-    for index, ((truth, views, marks, true_joints), field) in enumerate(zip(clip, fields, strict=True)):
+    poses = []
+    for (_, views, marks, true_joints), field in zip(clip, fields, strict=True):
         transform = fit_torso(reference, field, axes, origin, 1)
         fitted = {}
         for name, (joints, radii) in true_joints.items():
@@ -109,17 +112,34 @@ def run(output):
             plant = abs(joints[-1, 2] - radii[-1]) < Z_PLANT_EPSILON
             seed = seed_leg(name, views, marks, FIT_DIRECTIONS, transform)
             fitted[name] = fit_leg(seed, length, field, origin, 1, plant), radii
+        poses.append((transform, fitted))
+
+    reference_mesh = checked_surface(reference, origin, 1)
+    vertices, faces = reference_mesh
+    rest_joints = {name: joints for name, (joints, _) in poses[REFERENCE_SLOT][1].items()}
+    binding = bind_surface(vertices, rest_joints)
+    results = []
+    for index, (transform, fitted) in enumerate(poses):
+        truth, _, _, true_joints = clip[index]
         articulated = mesh_pose(fitted_core, transform, fitted.values())
-        independent = checked_surface(field, origin, 1)
+        independent = reference_mesh if index == REFERENCE_SLOT else checked_surface(fields[index], origin, 1)
+        target_joints = {name: joints for name, (joints, _) in fitted.items()}
+        moved = deform_surface(vertices, binding, rest_joints, target_joints, transform)
+        if not np.isfinite(moved).all():
+            raise ValueError(f"slot {index} produced invalid geometry")
+        if index == REFERENCE_SLOT:
+            np.testing.assert_allclose(moved, vertices, atol=REST_VERTEX_TOLERANCE, rtol=0)
         scores = []
         for azimuth in LIGHT_AZIMUTHS:
-            actual, baseline, rig = shadows((truth, independent, articulated), azimuth)
+            actual, baseline, rig, deformed = shadows((truth, independent, articulated, (moved, faces)), azimuth)
             scores.append({"light_azimuth": azimuth, "independent_iou": intersection_over_union(actual, baseline),
-                           "articulated_iou": intersection_over_union(actual, rig)})
+                           "articulated_iou": intersection_over_union(actual, rig),
+                           "deformed_iou": intersection_over_union(actual, deformed)})
         hoof_error = {name: float(np.linalg.norm(joints[-1] - fitted[name][0][-1]))
                       for name, (joints, _) in true_joints.items()}
         results.append({"slot": index, "shadow": scores, "hoof_position_error": hoof_error})
-    report = {"held_out_direction": HELD_DIRECTION, "known_lengths": True, "poses": results}
+    report = {"held_out_direction": HELD_DIRECTION, "reference_slot": REFERENCE_SLOT,
+              "known_lengths": True, "poses": results}
     output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(output)
 
