@@ -17,7 +17,7 @@ use super::builder::{
     BuiltFile, CancelCheck, FileLayout, HashingWriter, PACKAGE_FILE_WRITE_BUFFER_BYTES,
     PACKAGE_HEAD_ASSEMBLY_STEPS, PendingFile, assembly_step_count,
     check_cancelled, compress_owned_files_with_progress, make_pending_file, patch_file_package_hash64,
-    serialize_package_head, validate_keys,
+    serialize_package_head, validate_keys, PartialPackageFile,
 };
 use super::*;
 
@@ -48,6 +48,8 @@ impl UddpStreamingBuilder {
     ///
     /// Payloads are spilled to a temporary file next to the output until
     /// `finish()`; the spill file is removed when the builder is dropped.
+    /// `finish()` writes the package beside the output and moves it over the
+    /// output once complete, so a failure leaves the output as it was.
     pub fn create(lookup_mode: LookupMode, output_path: impl Into<PathBuf>) -> Result<Self, BuildError> {
         let output_path = output_path.into();
         let mut spill_name = output_path.file_name().unwrap_or_default().to_os_string();
@@ -206,7 +208,7 @@ impl UddpStreamingBuilder {
             });
         }
 
-        let output = File::create(&self.output_path).map_err(BuildError::Io)?;
+        let (partial, output) = PartialPackageFile::create(&self.output_path)?;
         let mut writer = HashingWriter::new(BufWriter::with_capacity(
             PACKAGE_FILE_WRITE_BUFFER_BYTES,
             output,
@@ -236,6 +238,7 @@ impl UddpStreamingBuilder {
 
         let (writer, package_hash64) = writer.finish();
         patch_file_package_hash64(writer, package_hash64)?;
+        partial.commit()?;
         std::fs::remove_file(&self.spill_path).map_err(BuildError::Io)
     }
 }

@@ -84,6 +84,7 @@ use udd_conv::conversion_tables::{
 };
 use udd_conv::animation::mobile_prescale::PrescaleOptions;
 use uocf::utils::bundled_files::{self, BundledFile};
+use uocf::utils::output_file::write_through_temp;
 use crate::app::UddConvApp;
 use udd_conv::animation::mobile_strides::{
     clips_without_strides, measure_package_strides, MeasureOptions, StrideJobProgress, StrideProgress,
@@ -1009,13 +1010,17 @@ fn pack_tex_art_ec(settings: &AppSettings, output: &Path, progress: &AssetProgre
         bc7_rdo_lambda: bc7_rdo_lambda(settings, settings.opt_tex_art_ec),
         bc7_rdo_lookback_blocks: bc7_rdo_lookback_blocks(settings),
     };
-    let summary = convert_tex_art_ec_uop_to_tex_art_ec_uddp_from_loaded_sources_with_progress(
-        &ec, output, &art_options,
-        |task_progress| progress.task_progress_with_extract_label(task_progress, extract_label),
-        |build_progress| progress.build_progress(build_progress),
-    )?;
-    progress.set(AssetPackProgressState::Running, KR_SECTION_PROGRESS, KR_SECTION_LABEL);
-    let kr = add_kr_art_and_tilemeta_sections(&kr_work, &ec, Some((output, &art_options)), None)?;
+    // The Enhanced package and its Kingdom Reborn section replace the package together, once both are written.
+    let (summary, kr) = write_through_temp(output, |staged| {
+        let summary = convert_tex_art_ec_uop_to_tex_art_ec_uddp_from_loaded_sources_with_progress(
+            &ec, staged, &art_options,
+            |task_progress| progress.task_progress_with_extract_label(task_progress, extract_label),
+            |build_progress| progress.build_progress(build_progress),
+        )?;
+        progress.set(AssetPackProgressState::Running, KR_SECTION_PROGRESS, KR_SECTION_LABEL);
+        let kr = add_kr_art_and_tilemeta_sections(&kr_work, &ec, Some((staged, &art_options)), None)?;
+        Ok((summary, kr))
+    })?;
     Ok(format!("Wrote {} pages to {}, with the Kingdom Reborn item art ({} slots, {} items left to the \
         Enhanced art)", summary.page_count, output.display(), kr.art.populated_slot_count,
         kr.world_art.equivalents.len()))
@@ -1042,6 +1047,8 @@ fn pack_tex_land_ec(settings: &AppSettings, output: &Path, progress: &AssetProgr
         "Extracting"
     };
 
+    // Before the Enhanced pass, so a missing or foreign Kingdom Reborn source fails the task at once.
+    let kr_work = KrSectionWork::prepare(&kr_source(settings), &sources[0], output)?;
     let land_options = TexLandEcAtlasOptions {
         atlas_width: DEFAULT_ATLAS_PAGE_WIDTH,
         atlas_height: DEFAULT_ATLAS_PAGE_HEIGHT,
@@ -1066,17 +1073,20 @@ fn pack_tex_land_ec(settings: &AppSettings, output: &Path, progress: &AssetProgr
         transcode_kdl_path: Some(transcode_kdl),
         terrain_overrides_kdl_path: Some(terrain_overrides_kdl),
     };
-    let summary = convert_tex_land_ec_uop_to_tex_land_ec_uddp_from_sources_with_progress(
-        &sources, output,
-        &land_options,
-        |task_progress| progress.task_progress_with_extract_label(task_progress, extract_label),
-        |build_progress| progress.build_progress(build_progress),
-    )?;
-    progress.set(AssetPackProgressState::Running, KR_SECTION_PROGRESS, KR_SECTION_LABEL);
-    let kr_work = KrSectionWork::prepare(&kr_source(settings), &sources[0], output)?;
-    let kr = add_kr_land_section(&kr_work, &sources[0], output,
-        &TexLandKrPackOptions { atlas: land_options, report: settings.tex_land_kr_report.clone() },
-        |_| {}, |_| {})?;
+    // The Enhanced package and its Kingdom Reborn section replace the package together, once both are written.
+    let (summary, kr) = write_through_temp(output, |staged| {
+        let summary = convert_tex_land_ec_uop_to_tex_land_ec_uddp_from_sources_with_progress(
+            &sources, staged,
+            &land_options,
+            |task_progress| progress.task_progress_with_extract_label(task_progress, extract_label),
+            |build_progress| progress.build_progress(build_progress),
+        )?;
+        progress.set(AssetPackProgressState::Running, KR_SECTION_PROGRESS, KR_SECTION_LABEL);
+        let kr = add_kr_land_section(&kr_work, &sources[0], staged,
+            &TexLandKrPackOptions { atlas: land_options, report: settings.tex_land_kr_report.clone() },
+            |_| {}, |_| {})?;
+        Ok((summary, kr))
+    })?;
     Ok(format!("Wrote {} pages to {}, with the Kingdom Reborn land ({kr})", summary.page_count,
         output.display()))
 }
@@ -1089,20 +1099,23 @@ fn pack_tilemeta(settings: &AppSettings, output: &Path, progress: &AssetProgress
             let kr_work = KrSectionWork::prepare(&kr_source(settings), ec_dir, output)?;
             let ec = kr_work.load_ec_sources(std::slice::from_ref(ec_dir))?;
             let ec_crop_adjustments = compute_tex_art_ec_crop_adjustments_from_loaded_sources(&ec)?;
-            build_tilemeta_uddp_from_split_sources_with_loaded_ec_sources_with_progress(
-                cc_dir,
-                &ec,
-                &ec_crop_adjustments,
-                output,
-                &TileMetaBuildOptions {
-                    use_ec_radarcol: false,
-                    classic_patches: classic_patch_options(settings),
-                    package_compression: CompressionFlag::ZstdNoDictLevel(settings.zstd_tilemeta),
-                },
-                |build_progress| progress.build_progress(build_progress),
-            )?;
-            progress.set(AssetPackProgressState::Running, KR_SECTION_PROGRESS, KR_SECTION_LABEL);
-            add_kr_art_and_tilemeta_sections(&kr_work, &ec, None, Some((cc_dir.as_path(), output)))?;
+            // The tile data and its Kingdom Reborn section replace the package together, once both are written.
+            write_through_temp(output, |staged| {
+                build_tilemeta_uddp_from_split_sources_with_loaded_ec_sources_with_progress(
+                    cc_dir,
+                    &ec,
+                    &ec_crop_adjustments,
+                    staged,
+                    &TileMetaBuildOptions {
+                        use_ec_radarcol: false,
+                        classic_patches: classic_patch_options(settings),
+                        package_compression: CompressionFlag::ZstdNoDictLevel(settings.zstd_tilemeta),
+                    },
+                    |build_progress| progress.build_progress(build_progress),
+                )?;
+                progress.set(AssetPackProgressState::Running, KR_SECTION_PROGRESS, KR_SECTION_LABEL);
+                add_kr_art_and_tilemeta_sections(&kr_work, &ec, None, Some((cc_dir.as_path(), staged)))
+            })?;
         }
         _ => {
             let sources = gather_source_dirs(settings.cc_dir.as_ref(), settings.ec_dir.as_ref());
@@ -1264,6 +1277,8 @@ fn pack_tex_aux_ec_job(settings: &AppSettings, output: &Path, tilemeta_path: &Pa
     }
     ensure_output_parent(output)?;
     format_log::asset_settings(settings, AssetPackTask::TexAuxEc);
+    // Before the Enhanced pass, so a missing or foreign Kingdom Reborn source fails the task at once.
+    let kr_work = KrSectionWork::prepare(&kr_source(settings), &sources[0], output)?;
     let compression = texture_compression(
         settings.opt_tex_aux_ec,
         settings.zstd_tex_aux_ec,
@@ -1280,10 +1295,13 @@ fn pack_tex_aux_ec_job(settings: &AppSettings, output: &Path, tilemeta_path: &Pa
         upscale: settings.upscale_tex_aux_ec,
         upscale_passes: Vec::new(),
     };
-    let summary = pack_tex_aux_ec(&sources, tilemeta_path, output, &options)?;
-    progress.set(AssetPackProgressState::Running, KR_SECTION_PROGRESS, KR_SECTION_LABEL);
-    let kr_work = KrSectionWork::prepare(&kr_source(settings), &sources[0], output)?;
-    let kr = add_kr_aux_section(&kr_work, &sources[0], &cc_dir, tilemeta_path, output, &options)?;
+    // The Enhanced package and its Kingdom Reborn section replace the package together, once both are written.
+    let (summary, kr) = write_through_temp(output, |staged| {
+        let summary = pack_tex_aux_ec(&sources, tilemeta_path, staged, &options)?;
+        progress.set(AssetPackProgressState::Running, KR_SECTION_PROGRESS, KR_SECTION_LABEL);
+        let kr = add_kr_aux_section(&kr_work, &sources[0], &cc_dir, tilemeta_path, staged, &options)?;
+        Ok((summary, kr))
+    })?;
     Ok(format!(
         "Packed {} auxiliary textures ({} refs considered) to {}, with the Kingdom Reborn material textures ({}, \
         {} left to the Enhanced ones)",
@@ -1696,16 +1714,14 @@ impl UddConvApp {
                     settings.map_preferences[map_id as usize],
                     &classic_patch_options(&settings),
                 )?;
-                uot_texture_codecs::ktx2::write_ktx2_bc7_zstd(
-                    bc7_data,
-                    &output,
-                    settings.radar_zstd,
-                )?;
+                write_through_temp(&output, |staged| {
+                    Ok(uot_texture_codecs::ktx2::write_ktx2_bc7_zstd(bc7_data, staged, settings.radar_zstd)?)
+                })?;
             } else {
-                build_facet_radar_dds(
+                write_through_temp(&output, |staged| build_facet_radar_dds(
                     &sources,
                     &tilemeta_path,
-                    &output,
+                    staged,
                     map_id,
                     &RadarBuildOptions {
                         format: settings.radar_format,
@@ -1713,7 +1729,7 @@ impl UddConvApp {
                         classic_patches: classic_patch_options(&settings),
                         map_source_preference: settings.map_preferences[map_id as usize],
                     },
-                )?;
+                ))?;
             }
             Ok(format!("Wrote radar texture to {}", output.display()))
         });
@@ -2357,6 +2373,51 @@ mod tests {
     }
 
     /// The bar of a reporter's card.
+    /// A Kingdom Reborn folder that is no client stops the four Enhanced jobs with a Kingdom Reborn section before
+    /// they write anything: the packages already there are left as they were, with no file beside them.
+    #[test]
+    #[ignore = "needs UO_CC_CLIENT_DIR, UO_EC_CLIENT_DIR and UDD_CONV_GUI_PACKAGES_OUTPUT_DIR"]
+    fn a_bad_kingdom_reborn_folder_stops_the_enhanced_jobs_before_they_write() {
+        const PREVIOUS_PACKAGE: &[u8] = b"a package of an earlier run";
+        const NOT_A_CLIENT: &str = "not_a_client";
+        // Shows the jobs' errors with --nocapture; another test may have installed it already.
+        let _ = uot_logging::install_paris_logger();
+        let cc_dir = env_dir(CC_CLIENT_DIR_ENV);
+        let ec_dir = env_dir(EC_CLIENT_DIR_ENV);
+        let output_dir = real_output_dir(PACKAGES_OUTPUT_DIR_ENV, &[&cc_dir, &ec_dir]).join("bad_kr_folder");
+        std::fs::create_dir_all(output_dir.join(NOT_A_CLIENT)).unwrap();
+        let mut settings = AppSettings::default();
+        settings.cc_dir = Some(cc_dir);
+        settings.ec_dir = Some(ec_dir);
+        settings.kr_dir = Some(output_dir.join(NOT_A_CLIENT));
+        let [art, land, aux, tilemeta] = ["tex_art_ec.uddp", "tex_land_ec.uddp", "tex_aux_ec.uddp", "tilemeta.uddp"]
+            .map(|name| output_dir.join(name));
+        for package in [&art, &land, &aux, &tilemeta] {
+            std::fs::write(package, PREVIOUS_PACKAGE).unwrap();
+        }
+
+        let started = std::time::Instant::now();
+        let results = [
+            pack_tex_art_ec(&settings, &art, &test_reporter(AssetPackTask::TexArtEc)),
+            pack_tex_land_ec(&settings, &land, &test_reporter(AssetPackTask::TexLandEc)),
+            pack_tex_aux_ec_job(&settings, &aux, &tilemeta, &test_reporter(AssetPackTask::TexAuxEc)),
+            pack_tilemeta(&settings, &tilemeta, &test_reporter(AssetPackTask::TileMeta)),
+        ];
+        log::info!("the four jobs stopped in {:.1} s", started.elapsed().as_secs_f32());
+        for result in results {
+            let error = result.expect_err("a folder that is no Kingdom Reborn client must stop the job");
+            log::info!("{error:#}");
+        }
+        let mut left = std::fs::read_dir(&output_dir).unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(left, [NOT_A_CLIENT, "tex_art_ec.uddp", "tex_aux_ec.uddp", "tex_land_ec.uddp", "tilemeta.uddp"]);
+        for package in [&art, &land, &aux, &tilemeta] {
+            assert_eq!(std::fs::read(package).unwrap(), PREVIOUS_PACKAGE, "{}", package.display());
+        }
+        std::fs::remove_dir_all(&output_dir).unwrap();
+    }
+
     fn card_state(progress: &AssetProgressReporter) -> Option<AssetPackProgress> {
         progress.progress.lock().expect("progress map").get(&progress.task).cloned()
     }

@@ -21,6 +21,7 @@ use color_eyre::eyre;
 use serde::Serialize;
 use uocf::map_edition::MapEdition;
 use uocf::utils::bundled_files;
+use uocf::utils::output_file::{write_all_through_temp, write_through_temp};
 use udd_assets::kr_delta::KR_DELTA_FILE_NAME;
 use udd_conv::conversion_tables::{
     EC_MOBILE_ANIMATIONS_KDL, EC_SURFACE_OVERRIDES_KDL, EC_TERRAIN_OVERRIDES_KDL, MOBILE_FRAME_FILTERS_KDL,
@@ -2211,118 +2212,125 @@ where
                 bc7_rdo_lambda: art_output_format.bc7_rdo_lambda,
                 bc7_rdo_lookback_blocks: art_output_format.bc7_rdo_lookback_blocks,
             };
-            let art_summary = convert_tex_art_ec_uop_to_tex_art_ec_uddp_from_loaded_sources(
-                &shared_sources,
-                &art_out_file,
-                &art_options,
-            )?;
-            info!(
-                "Wrote {} pages ({}) for {} populated art slots out of {} total slots to '{}'.",
-                art_summary.page_count,
-                art_output_format.label,
-                art_summary.populated_slot_count,
-                art_summary.slot_count,
-                art_out_file.display()
-            );
-
-            let land_options = TexLandEcAtlasOptions {
-                atlas_width: land_atlas_width,
-                atlas_height: land_atlas_height,
-                gutter: land_gutter,
-                compression: land_output_format.compression,
-                upscale_64: udd_conv::upscale::UpscaleConfig {
-                    target_size: upscale_64_size,
-                    filter: upscale_64_algo.into(),
-                },
-                upscale_128: udd_conv::upscale::UpscaleConfig {
-                    target_size: upscale_128_size,
-                    filter: upscale_128_algo.into(),
-                },
-                upscale_256: udd_conv::upscale::UpscaleConfig {
-                    target_size: upscale_256_size,
-                    filter: upscale_256_algo.into(),
-                },
-                upscale_512: udd_conv::upscale::UpscaleConfig {
-                    target_size: upscale_512_size,
-                    filter: upscale_512_algo.into(),
-                },
-                upscale_64_passes: convert_upscale_passes(upscale_64_passes),
-                upscale_128_passes: convert_upscale_passes(upscale_128_passes),
-                upscale_256_passes: convert_upscale_passes(upscale_256_passes),
-                upscale_512_passes: convert_upscale_passes(upscale_512_passes),
-                upscale_profile,
-                pixel_format: land_output_format.pixel_format,
-                bc7_rdo_lambda: land_output_format.bc7_rdo_lambda,
-                bc7_rdo_lookback_blocks: land_output_format.bc7_rdo_lookback_blocks,
-                transcode_kdl_path: Some(land_transcode_kdl),
-                terrain_overrides_kdl_path: Some(land_terrain_overrides_kdl),
-            };
-            let land_summary = convert_tex_land_ec_uop_to_tex_land_ec_uddp_from_loaded_sources(
-                &paths,
-                &shared_sources.terrain_definition_path,
-                Some(shared_sources.texture_uop_path.as_path()),
-                shared_sources.terrain_definition(),
-                Some(&shared_sources.world_textures),
-                &land_out_file,
-                &land_options,
-            )?;
-            info!(
-                "TerrainDefinition raw texture packing: {} entries, {} alias refs, {} unique alias slots, {} source textures, {} selected textures, {} unique packed textures.",
-                land_summary.terrain_entry_count,
-                land_summary.terrain_alias_ref_count,
-                land_summary.unique_alias_slot_count,
-                land_summary.unique_source_texture_count,
-                land_summary.unique_texture_selection_count,
-                land_summary.unique_packed_texture_count,
-            );
-            info!(
-                "Embedded {} reviewed terrain override entries from '{}'.",
-                land_summary.terrain_override_entry_count,
-                land_summary.terrain_override_source.display()
-            );
-            info!(
-                "Wrote {} pages ({}) for {} populated land slots out of {} total slots to '{}'.",
-                land_summary.page_count,
-                land_output_format.label,
-                land_summary.populated_slot_count,
-                land_summary.slot_count,
-                land_out_file.display()
-            );
-
-            if let Some(tilemeta_out_file) = tilemeta_out_file.as_ref() {
-                let ccdir = source_dir_args
-                    .ccdir
-                    .as_ref()
-                    .expect("--ccdir validated for tilemeta output");
-                build_tilemeta_uddp_from_split_sources_with_loaded_ec_sources(
-                    ccdir,
+            // The Enhanced packages and their Kingdom Reborn sections replace the packages together, once all are written.
+            let mut outputs = vec![art_out_file.as_path(), land_out_file.as_path()];
+            outputs.extend(tilemeta_out_file.as_deref());
+            write_all_through_temp(&outputs, |staged| {
+                let (art_staged, land_staged, tilemeta_staged) = (&staged[0], &staged[1], staged.get(2));
+                let art_summary = convert_tex_art_ec_uop_to_tex_art_ec_uddp_from_loaded_sources(
                     &shared_sources,
-                    &art_summary.ec_crop_adjustments,
-                    tilemeta_out_file,
-                    &TileMetaBuildOptions {
-                        use_ec_radarcol: tilemeta_use_ec_radarcol,
-                        classic_patches: classic_patches.into(),
-                        package_compression: CompressionFlag::ZstdNoDict,
-                    },
+                    art_staged,
+                    &art_options,
                 )?;
                 info!(
-                    "Wrote tilemeta.uddp from shared EC sources to '{}'.",
-                    tilemeta_out_file.display()
+                    "Wrote {} pages ({}) for {} populated art slots out of {} total slots to '{}'.",
+                    art_summary.page_count,
+                    art_output_format.label,
+                    art_summary.populated_slot_count,
+                    art_summary.slot_count,
+                    art_out_file.display()
                 );
-            }
 
-            let kr_land = add_kr_land_section(&kr_work, &ec_paths[0], &land_out_file,
-                &TexLandKrPackOptions { atlas: land_options, report: kr_land_report }, |_| {}, |_| {})?;
-            let kr_items = add_kr_art_and_tilemeta_sections(&kr_work, &shared_sources,
-                Some((&art_out_file, &art_options)), tilemeta_out_file.as_deref().map(|tilemeta| {
-                    (source_dir_args.ccdir.as_deref().expect("--ccdir validated for tilemeta output"), tilemeta)
-                }))?;
-            info!(
-                "Kingdom Reborn sections: land {} pages, item art {} slots ({} items left to the Enhanced art).",
-                kr_land.package.page_count,
-                kr_items.art.populated_slot_count,
-                kr_items.world_art.equivalents.len()
-            );
+                let land_options = TexLandEcAtlasOptions {
+                    atlas_width: land_atlas_width,
+                    atlas_height: land_atlas_height,
+                    gutter: land_gutter,
+                    compression: land_output_format.compression,
+                    upscale_64: udd_conv::upscale::UpscaleConfig {
+                        target_size: upscale_64_size,
+                        filter: upscale_64_algo.into(),
+                    },
+                    upscale_128: udd_conv::upscale::UpscaleConfig {
+                        target_size: upscale_128_size,
+                        filter: upscale_128_algo.into(),
+                    },
+                    upscale_256: udd_conv::upscale::UpscaleConfig {
+                        target_size: upscale_256_size,
+                        filter: upscale_256_algo.into(),
+                    },
+                    upscale_512: udd_conv::upscale::UpscaleConfig {
+                        target_size: upscale_512_size,
+                        filter: upscale_512_algo.into(),
+                    },
+                    upscale_64_passes: convert_upscale_passes(upscale_64_passes),
+                    upscale_128_passes: convert_upscale_passes(upscale_128_passes),
+                    upscale_256_passes: convert_upscale_passes(upscale_256_passes),
+                    upscale_512_passes: convert_upscale_passes(upscale_512_passes),
+                    upscale_profile,
+                    pixel_format: land_output_format.pixel_format,
+                    bc7_rdo_lambda: land_output_format.bc7_rdo_lambda,
+                    bc7_rdo_lookback_blocks: land_output_format.bc7_rdo_lookback_blocks,
+                    transcode_kdl_path: Some(land_transcode_kdl),
+                    terrain_overrides_kdl_path: Some(land_terrain_overrides_kdl),
+                };
+                let land_summary = convert_tex_land_ec_uop_to_tex_land_ec_uddp_from_loaded_sources(
+                    &paths,
+                    &shared_sources.terrain_definition_path,
+                    Some(shared_sources.texture_uop_path.as_path()),
+                    shared_sources.terrain_definition(),
+                    Some(&shared_sources.world_textures),
+                    land_staged,
+                    &land_options,
+                )?;
+                info!(
+                    "TerrainDefinition raw texture packing: {} entries, {} alias refs, {} unique alias slots, {} source textures, {} selected textures, {} unique packed textures.",
+                    land_summary.terrain_entry_count,
+                    land_summary.terrain_alias_ref_count,
+                    land_summary.unique_alias_slot_count,
+                    land_summary.unique_source_texture_count,
+                    land_summary.unique_texture_selection_count,
+                    land_summary.unique_packed_texture_count,
+                );
+                info!(
+                    "Embedded {} reviewed terrain override entries from '{}'.",
+                    land_summary.terrain_override_entry_count,
+                    land_summary.terrain_override_source.display()
+                );
+                info!(
+                    "Wrote {} pages ({}) for {} populated land slots out of {} total slots to '{}'.",
+                    land_summary.page_count,
+                    land_output_format.label,
+                    land_summary.populated_slot_count,
+                    land_summary.slot_count,
+                    land_out_file.display()
+                );
+
+                if let (Some(tilemeta_out_file), Some(tilemeta_staged)) = (tilemeta_out_file.as_ref(), tilemeta_staged) {
+                    let ccdir = source_dir_args
+                        .ccdir
+                        .as_ref()
+                        .expect("--ccdir validated for tilemeta output");
+                    build_tilemeta_uddp_from_split_sources_with_loaded_ec_sources(
+                        ccdir,
+                        &shared_sources,
+                        &art_summary.ec_crop_adjustments,
+                        tilemeta_staged,
+                        &TileMetaBuildOptions {
+                            use_ec_radarcol: tilemeta_use_ec_radarcol,
+                            classic_patches: classic_patches.into(),
+                            package_compression: CompressionFlag::ZstdNoDict,
+                        },
+                    )?;
+                    info!(
+                        "Wrote tilemeta.uddp from shared EC sources to '{}'.",
+                        tilemeta_out_file.display()
+                    );
+                }
+
+                let kr_land = add_kr_land_section(&kr_work, &ec_paths[0], land_staged,
+                    &TexLandKrPackOptions { atlas: land_options, report: kr_land_report }, |_| {}, |_| {})?;
+                let kr_items = add_kr_art_and_tilemeta_sections(&kr_work, &shared_sources,
+                    Some((art_staged.as_path(), &art_options)), tilemeta_staged.map(|tilemeta| {
+                        (source_dir_args.ccdir.as_deref().expect("--ccdir validated for tilemeta output"), tilemeta.as_path())
+                    }))?;
+                info!(
+                    "Kingdom Reborn sections: land {} pages, item art {} slots ({} items left to the Enhanced art).",
+                    kr_land.package.page_count,
+                    kr_items.art.populated_slot_count,
+                    kr_items.world_art.equivalents.len()
+                );
+                Ok(())
+            })?;
         }
         Commands::MakeKrDelta { krdir, ecdir, output } => {
             validate_source_dir(&krdir, "--krdir")?;
@@ -2510,7 +2518,12 @@ where
                 upscale: UpscaleFilter::None,
                 upscale_passes: convert_upscale_passes(upscale_passes),
             };
-            let summary = pack_tex_aux_ec(&paths, &tilemeta, &out_file, &aux_options)?;
+            // The Enhanced package and its Kingdom Reborn section replace the package together, once both are written.
+            let (summary, kr_aux) = write_through_temp(&out_file, |staged| {
+                let summary = pack_tex_aux_ec(&paths, &tilemeta, staged, &aux_options)?;
+                let kr_aux = add_kr_aux_section(&kr_work, &paths[0], &ccdir, &tilemeta, staged, &aux_options)?;
+                Ok((summary, kr_aux))
+            })?;
             info!(
                 "tex_aux_ec: packed {} auxiliary textures plus the missing-texture fallback and the atmosphere maps ({} refs considered, {} primary excluded, {} unread-family (legacy) excluded, {} no-path excluded, {} source-absent ids aliased to the missing texture, {} decode errors, {} duplicates) to '{}'.",
                 summary.included,
@@ -2523,7 +2536,6 @@ where
                 summary.excluded_duplicate_id,
                 out_file.display()
             );
-            let kr_aux = add_kr_aux_section(&kr_work, &paths[0], &ccdir, &tilemeta, &out_file, &aux_options)?;
             info!(
                 "Kingdom Reborn section: {} material textures ({} left to the Enhanced ones).",
                 kr_aux.kept.len(),
@@ -2576,9 +2588,12 @@ where
                     let kr_work = KrSectionWork::prepare(&kr_source.source()?, ecdir, &out_file)?;
                     let ec_sources = kr_work.load_ec_sources(std::slice::from_ref(ecdir))?;
                     let ec_crop_adjustments = compute_tex_art_ec_crop_adjustments_from_loaded_sources(&ec_sources)?;
-                    build_tilemeta_uddp_from_split_sources_with_loaded_ec_sources(ccdir, &ec_sources,
-                        &ec_crop_adjustments, &out_file, &options)?;
-                    add_kr_art_and_tilemeta_sections(&kr_work, &ec_sources, None, Some((ccdir, &out_file)))?;
+                    // The tile data and its Kingdom Reborn section replace the package together, once both are written.
+                    write_through_temp(&out_file, |staged| {
+                        build_tilemeta_uddp_from_split_sources_with_loaded_ec_sources(ccdir, &ec_sources,
+                            &ec_crop_adjustments, staged, &options)?;
+                        add_kr_art_and_tilemeta_sections(&kr_work, &ec_sources, None, Some((ccdir, staged)))
+                    })?;
                 }
                 _ => {
                     build_tilemeta_uddp_from_sources(&paths, &out_file, &options)?;
@@ -2754,13 +2769,15 @@ where
                     map_source_preference,
                     &facet_patch_options(classic_patches, map_edition),
                 )?;
-                uot_texture_codecs::ktx2::write_ktx2_bc7_zstd(bc7_data, &out_file, zstd_level)?;
+                write_through_temp(&out_file, |staged| {
+                    Ok(uot_texture_codecs::ktx2::write_ktx2_bc7_zstd(bc7_data, staged, zstd_level)?)
+                })?;
                 info!("Successfully created facet0{}.ktx2 (BC7 + Zstd)", map_id);
             } else {
-                udd_conv::cc_radar::build_facet_radar_dds(
+                write_through_temp(&out_file, |staged| udd_conv::cc_radar::build_facet_radar_dds(
                     &paths,
                     &tilemeta_path,
-                    &out_file,
+                    staged,
                     map_id,
                     &udd_conv::cc_radar::RadarBuildOptions {
                         format: radar_format,
@@ -2768,7 +2785,7 @@ where
                         classic_patches: facet_patch_options(classic_patches, map_edition),
                         map_source_preference,
                     },
-                )?;
+                ))?;
             }
         }
         Commands::PackLights {

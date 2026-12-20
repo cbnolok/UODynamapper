@@ -10,7 +10,7 @@ use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 use xxhash_rust::xxh64::Xxh64;
@@ -400,6 +400,8 @@ impl UddpBuilder {
     ///
     /// The written bytes match `into_bytes()`, but the package image is never
     /// held in memory as a whole: each payload is written and dropped in turn.
+    /// The package is written beside `path` and moved over it once complete, so
+    /// a failed or cancelled build leaves the file at `path` as it was.
     pub fn into_file(self, path: impl AsRef<Path>) -> Result<(), BuildError> {
         self.into_file_with_progress(path, |_| {})
     }
@@ -438,7 +440,7 @@ impl UddpBuilder {
         let files = std::mem::take(&mut self.files);
         let plan = plan_build_consuming_with_progress(files, &mut progress, cancel)?;
         check_cancelled(cancel)?;
-        let file = File::create(path).map_err(BuildError::Io)?;
+        let (partial, file) = PartialPackageFile::create(path)?;
         let mut writer = HashingWriter::new(BufWriter::with_capacity(
             PACKAGE_FILE_WRITE_BUFFER_BYTES,
             file,
@@ -446,7 +448,8 @@ impl UddpBuilder {
         let head = self.emit_package_head(&plan, &mut progress)?;
         write_package_body(head, plan, &mut writer, &mut progress)?;
         let (writer, package_hash64) = writer.finish();
-        patch_file_package_hash64(writer, package_hash64)
+        patch_file_package_hash64(writer, package_hash64)?;
+        partial.commit()
     }
 
     /// The package `base` with the files of `added` (path hash, data type, bytes) stored uncompressed after its own.
@@ -494,7 +497,7 @@ impl UddpBuilder {
     /// stored uncompressed in place of `base`'s entries of the same path, or after its own when it has none. The other
     /// files and the dictionaries are copied as stored, in payload order, streamed from `base` to the file: replacing
     /// one small entry of a large package costs a copy of the package, without decoding or re-encoding its payloads.
-    /// `path` must not be the file `base` reads.
+    /// `path` must not be the file `base` reads. As with [`Self::into_file`], a failure leaves the file at `path` as it was.
     pub fn write_with_entries(base: &UddpReader, entries: &[(u64, u8, &[u8])], path: impl AsRef<Path>)
         -> Result<(), BuildError> {
         let built = entries.iter().map(|&(path_hash64, data_type, data)| {
@@ -561,7 +564,7 @@ impl UddpBuilder {
         validate_keys(LookupMode::VirtualPathHash, &layouts)?;
         let head = serialize_package_head(LookupMode::VirtualPathHash, &dictionaries, &layouts)?;
 
-        let file = File::create(path).map_err(BuildError::Io)?;
+        let (partial, file) = PartialPackageFile::create(path.as_ref())?;
         let mut writer = HashingWriter::new(BufWriter::with_capacity(PACKAGE_FILE_WRITE_BUFFER_BYTES, file));
         writer.write_all(&head).map_err(BuildError::Io)?;
         for dict in &dictionaries {
@@ -575,7 +578,8 @@ impl UddpBuilder {
             writer.write_all(bytes).map_err(BuildError::Io)?;
         }
         let (writer, package_hash64) = writer.finish();
-        patch_file_package_hash64(writer, package_hash64)
+        patch_file_package_hash64(writer, package_hash64)?;
+        partial.commit()
     }
 
     fn plan_build(&self) -> Result<BuildPlan, BuildError> {
@@ -857,6 +861,46 @@ where
         });
     }
     Ok(())
+}
+
+/// The suffix of the temporary file a package is written to before it replaces the file at its path.
+const PARTIAL_PACKAGE_SUFFIX: &str = "uddp-partial";
+
+/// A package file written beside its path, hidden, and moved over it by [`PartialPackageFile::commit`] once complete.
+/// Dropped before that (an error, a cancellation, a panic in a progress callback), it is removed and the file at the
+/// path is left as it was: a failed build never leaves a truncated package.
+pub(super) struct PartialPackageFile {
+    temp: PathBuf,
+    path: PathBuf,
+}
+
+impl PartialPackageFile {
+    /// Creates the temporary file for `path`, in the same folder so that the rename stays on one file system.
+    pub(super) fn create(path: &Path) -> Result<(Self, File), BuildError> {
+        let name = path.file_name().ok_or_else(|| {
+            BuildError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))
+        })?;
+        let temp = path.with_file_name(format!(
+            ".{}.{}.{PARTIAL_PACKAGE_SUFFIX}",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        let file = File::create(&temp).map_err(BuildError::Io)?;
+        Ok((Self { temp, path: path.to_path_buf() }, file))
+    }
+
+    /// Moves the complete package over the file at its path; the package's file must be closed.
+    pub(super) fn commit(self) -> Result<(), BuildError> {
+        std::fs::rename(&self.temp, &self.path).map_err(BuildError::Io)?;
+        std::mem::forget(self);
+        Ok(())
+    }
+}
+
+impl Drop for PartialPackageFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.temp);
+    }
 }
 
 /// Flush a package written to disk and patch its header with the package hash.
@@ -1850,6 +1894,68 @@ mod tests {
         let written = std::fs::read(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(written, build().into_bytes().unwrap());
+    }
+
+    /// A build that stops while it writes the package (the GUI stops a job by unwinding from a progress callback)
+    /// leaves the file at its path as it was, and no temporary file beside it.
+    #[test]
+    fn a_build_stopped_during_assembly_leaves_the_file_at_its_path() {
+        const PREVIOUS_OUTPUT: &[u8] = b"existing package";
+        const PAYLOAD: &[u8] = b"replacement package payload";
+        let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("uddp-partial-{}-{timestamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("package.uddp");
+        let request = || AddFileRequest {
+            data_type: DataType::Metadata as u8,
+            compression: CompressionFlag::ZstdNoDict,
+            width: 0,
+            height: 0,
+            virtual_path: None,
+            path_hash64: None,
+            id: Some(0),
+            data: PAYLOAD,
+        };
+        let stop_at_assembly = |progress: BuildProgress| {
+            if progress.phase == BuildProgressPhase::Assembling && progress.completed > 0 {
+                panic!("stopped while writing");
+            }
+        };
+        let files_in_dir = || {
+            let mut names = std::fs::read_dir(&dir).unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        std::fs::write(&path, PREVIOUS_OUTPUT).unwrap();
+
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut builder = UddpBuilder::new(LookupMode::DenseId);
+            builder.add_file(request()).unwrap();
+            builder.into_file_with_progress(&path, stop_at_assembly)
+        }));
+        assert!(stopped.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), PREVIOUS_OUTPUT);
+        assert_eq!(files_in_dir(), ["package.uddp"]);
+
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut builder = UddpStreamingBuilder::create(LookupMode::DenseId, path.as_path()).unwrap();
+            builder.add_file(request()).unwrap();
+            builder.finish_with_progress(stop_at_assembly)
+        }));
+        assert!(stopped.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), PREVIOUS_OUTPUT);
+        assert_eq!(files_in_dir(), ["package.uddp"]);
+
+        // Complete, the package replaces the file.
+        let mut builder = UddpBuilder::new(LookupMode::DenseId);
+        builder.add_file(request()).unwrap();
+        builder.into_file(&path).unwrap();
+        let mut expected = UddpBuilder::new(LookupMode::DenseId);
+        expected.add_file(request()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), expected.into_bytes().unwrap());
+        assert_eq!(files_in_dir(), ["package.uddp"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

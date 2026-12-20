@@ -83,9 +83,6 @@ Settings, input and dialogs:
 
 Tools:
 
-- The per-asset jobs of `udd-conv-gui` and every `udd-cli pack` write over the package in place, without asking: a
-  failure leaves it truncated, and a bad Kingdom Reborn source leaves the land and aux packages without that section.
-  Quick Convert stages and asks.
 - `uocf-editor-gui` drops edited animation sequences without its "Unsaved changes" question (the sequence panel is not in
   `TAB_EDITORS`), and saves them one entry at a time.
 - The current Classic client's compressed Cliloc can be viewed but not exported or edited.
