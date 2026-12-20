@@ -61,9 +61,8 @@ rustflags = [
   # unpacked: each crate's .dwo files are written once under deps/ and shared by every binary; packed
   #  copied them into a .dwp per binary (about 340 MB per test binary). Binaries need deps/ to stay put.
   "-C", "split-debuginfo=unpacked",
-  # linker flags
+  # linker flags (Apple's ld takes no --compress-debug-sections: macOS keeps debug info in the object files)
   "-Clink-arg=-Wl,-dead_strip",
-  "-Clink-arg=-Wl,--compress-debug-sections=zlib",
 ]
 
 
