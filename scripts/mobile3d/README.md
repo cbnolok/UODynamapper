@@ -173,3 +173,6 @@ samples moved 0.32 px. The real-clip run used Mesa llvmpipe. These observations
 cover one manually marked transition. Keep RIFE as a gated correspondence cue
 where multiple views agree. For this trot, use independent shadow meshes as
 the current control and prioritize an articulated shape fit for the forelegs.
+
+The follow-up [horse articulation experiment](ARTICULATION.md) compares a
+shared rig, sparse manual seeds, and CoTracker3 against the independent hulls.
