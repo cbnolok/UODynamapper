@@ -75,6 +75,15 @@ impl InspectorApp {
                 }
             });
         });
+        match &self.extract_outcome {
+            Some(Ok(path)) => {
+                ui.label(format!("Extracted to {}", path.display()));
+            }
+            Some(Err(message)) => {
+                ui.colored_label(ui.visuals().error_fg_color, message);
+            }
+            None => {}
+        }
         ui.add_space(DETAILS_SECTION_SPACING_SMALL);
 
         // Render mode-specific metadata

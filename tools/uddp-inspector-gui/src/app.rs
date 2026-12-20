@@ -117,6 +117,8 @@ pub struct InspectorApp {
     pub texture_zoom: f32,
     pub focus_filter: bool,
     pub scroll_to_selected: bool,
+    /// What the selected entry's last Extract did, shown under its header: the file written, or why none was.
+    pub extract_outcome: Option<Result<PathBuf, String>>,
 }
 
 impl InspectorApp {
@@ -174,6 +176,7 @@ impl InspectorApp {
             texture_zoom: 1.0,
             focus_filter: false,
             scroll_to_selected: false,
+            extract_outcome: None,
         }
     }
 
@@ -182,6 +185,7 @@ impl InspectorApp {
         self.preview_texture = None;
         self.preview_texture_size = None;
         self.preview_rgba = None;
+        self.extract_outcome = None;
         self.atlas_texture = None;
         self.atlas_texture_size = None;
         self.atlas_text = None;
@@ -561,15 +565,7 @@ impl InspectorApp {
     }
 
     pub fn read_entry_payload(&self, reader: &UddpReader, entry: &EntryInfo) -> Option<Vec<u8>> {
-        match entry.key {
-            FileKey::Id(id) => match reader.lookup_mode() {
-                udd_container::LookupMode::DenseId => reader.read_file_by_dense_id(id),
-                udd_container::LookupMode::SparseId => reader.read_file_by_sparse_id(id),
-                _ => return None,
-            }
-            .ok(),
-            FileKey::PathHash(h) => reader.read_file_by_path_hash(h).ok(),
-        }
+        read_entry(reader, entry.key).ok()
     }
 
     pub fn open_package(&mut self, path: PathBuf) {
@@ -1867,29 +1863,40 @@ impl InspectorApp {
         }
     }
 
-    pub fn extract_payload(&self, idx: usize) {
-        if let Some(reader) = &self.package {
-            let entry = &self.entries[idx];
-            let result = match entry.key {
-                FileKey::Id(id) => match reader.lookup_mode() {
-                    udd_container::LookupMode::DenseId => reader.read_file_by_dense_id(id),
-                    udd_container::LookupMode::SparseId => reader.read_file_by_sparse_id(id),
-                    _ => unreachable!(),
-                },
-                FileKey::PathHash(h) => reader.read_file_by_path_hash(h),
-            };
+    pub fn extract_payload(&mut self, idx: usize) {
+        self.extract_payload_to(idx, save_file_dialog);
+    }
 
-            if let Ok(data) = result {
-                let default_name = match self.entries[idx].key {
-                    FileKey::Id(id) => format!("entry_{}.bin", id),
-                    FileKey::PathHash(h) => format!("0x{:016X}.bin", h),
-                };
-
-                if let Some(path) = save_file_dialog(&default_name) {
-                    let _ = std::fs::write(path, data);
-                }
+    /// Writes the entry's unpacked payload to the file `choose_path` names, given a default file name, and keeps in
+    /// [`Self::extract_outcome`] where it went or why it did not.
+    fn extract_payload_to(&mut self, idx: usize, choose_path: impl FnOnce(&str) -> Option<PathBuf>) {
+        let Some(reader) = &self.package else { return };
+        let key = self.entries[idx].key;
+        let data = match read_entry(reader, key) {
+            Ok(data) => data,
+            Err(error) => {
+                let message = format!("Extract failed: the entry cannot be read: {error}");
+                log::error!("{message}");
+                self.extract_outcome = Some(Err(message));
+                return;
             }
-        }
+        };
+        let default_name = match key {
+            FileKey::Id(id) => format!("entry_{id}.bin"),
+            FileKey::PathHash(hash) => format!("0x{hash:016X}.bin"),
+        };
+        let Some(path) = choose_path(&default_name) else { return };
+        self.extract_outcome = Some(match std::fs::write(&path, data) {
+            Ok(()) => {
+                log::info!("Extracted to {}.", path.display());
+                Ok(path)
+            }
+            Err(error) => {
+                let message = format!("Extract to {} failed: {error}", path.display());
+                log::error!("{message}");
+                Err(message)
+            }
+        });
     }
 
     pub fn select_entry(&mut self, ctx: &egui::Context, idx: usize) {
@@ -1954,6 +1961,18 @@ fn standard_image_format_name(data: &[u8]) -> Option<&'static str> {
     })
 }
 
+/// The unpacked payload of the entry `key`, looked up the package's way.
+fn read_entry(reader: &UddpReader, key: FileKey) -> Result<Vec<u8>, udd_container::uddp::FormatError> {
+    match key {
+        FileKey::Id(id) => match reader.lookup_mode() {
+            udd_container::LookupMode::DenseId => reader.read_file_by_dense_id(id),
+            udd_container::LookupMode::SparseId => reader.read_file_by_sparse_id(id),
+            _ => Err(udd_container::uddp::FormatError::WrongLookupMode),
+        },
+        FileKey::PathHash(hash) => reader.read_file_by_path_hash(hash),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2016,6 +2035,7 @@ mod tests {
             texture_zoom: 1.0,
             focus_filter: false,
             scroll_to_selected: false,
+            extract_outcome: None,
         }
     }
 
@@ -2322,6 +2342,52 @@ mod tests {
         .expect("load EC land package")
     }
 
+    /// Extract says where the payload went, or why it did not: an entry that cannot be read, a file that cannot be
+    /// written.
+    #[test]
+    fn extract_tells_where_the_payload_went_or_why_not() {
+        const PAYLOAD: &[u8] = b"payload";
+        const ABSENT_ID: u32 = 7;
+        let mut builder = UddpBuilder::new(LookupMode::DenseId);
+        builder
+            .add_file(AddFileRequest {
+                data_type: DataType::Metadata as u8,
+                compression: CompressionFlag::None,
+                width: 0,
+                height: 0,
+                virtual_path: None,
+                path_hash64: None,
+                id: Some(0),
+                data: PAYLOAD,
+            })
+            .expect("add file");
+        let mut app = empty_test_app(ViewMode::Package);
+        app.package = Some(UddpReader::open(builder.build().expect("build package")).expect("open package"));
+        let entry = |id| EntryInfo { key: FileKey::Id(id), raw_size: 0, stored_size: 0, data_type: 0, codec: udd_container::Codec::None, offset: 0 };
+        app.entries = vec![entry(0), entry(ABSENT_ID)];
+        let dir = std::env::temp_dir().join(format!("uddp-inspector-extract-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let written = dir.join("entry.bin");
+        app.extract_payload_to(0, |name| {
+            assert_eq!(name, "entry_0.bin");
+            Some(written.clone())
+        });
+        assert_eq!(app.extract_outcome, Some(Ok(written.clone())));
+        assert_eq!(std::fs::read(&written).unwrap(), PAYLOAD);
+
+        app.extract_payload_to(0, |_| Some(dir.join("no such folder").join("entry.bin")));
+        assert!(matches!(&app.extract_outcome, Some(Err(message)) if message.starts_with("Extract to ")));
+
+        app.extract_payload_to(1, |_| panic!("no file is asked for when the entry cannot be read"));
+        assert!(matches!(&app.extract_outcome, Some(Err(message)) if message.contains("cannot be read")));
+
+        // Cancelling the file dialog leaves the last outcome.
+        app.extract_payload_to(0, |_| None);
+        assert!(matches!(&app.extract_outcome, Some(Err(_))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn test_clear_preview_state() {
         let mut app = InspectorApp {
@@ -2376,6 +2442,7 @@ mod tests {
             texture_zoom: 2.5,
             focus_filter: false,
             scroll_to_selected: false,
+            extract_outcome: None,
         };
 
         app.clear_preview_state();
@@ -2493,6 +2560,7 @@ mod tests {
             texture_zoom: 1.0,
             focus_filter: false,
             scroll_to_selected: false,
+            extract_outcome: None,
         };
 
         // Empty filter matches all
@@ -2628,6 +2696,7 @@ mod tests {
             texture_zoom: 1.0,
             focus_filter: false,
             scroll_to_selected: false,
+            extract_outcome: None,
         };
 
         // Empty filter matches all
@@ -2898,6 +2967,7 @@ mod tests {
             texture_zoom: 1.0,
             focus_filter: false,
             scroll_to_selected: false,
+            extract_outcome: None,
         };
 
         let virtuals = app.detect_block_virtual_entries();

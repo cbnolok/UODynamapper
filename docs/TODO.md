@@ -93,7 +93,6 @@ Tools:
 - A damaged UOP can hang the tools (a block pointing at itself) or abort them on a huge allocation (an unchecked file
   count; both run on damaged copies).
 - The current Classic client's compressed Cliloc can be viewed but not exported or edited.
-- `uddp-inspector-gui`'s raw Extract says nothing when the entry cannot be decoded or written.
 - The login patch for the 1.23 and 1.25 clients removes only the outgoing cipher
   ([ENCRYPTION.md](../tools/uo-client-patcher-gui/docs/ENCRYPTION.md)).
 
