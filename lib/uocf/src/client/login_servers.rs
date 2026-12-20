@@ -561,13 +561,18 @@ mod tests {
         let report = read_login_servers(&dir, ClientFamily::Classic).unwrap();
         assert_eq!(report.files.len(), 2);
         assert!(report.files.iter().all(|file| file.found && file.read_by_client));
-        assert_eq!(report.files[1].path, dir.join("Login.cfg"), "found ignoring case");
+        // A file system that ignores case (macOS's, Windows') opens a file by any spelling, so the name can come back as
+        // asked rather than as stored.
+        let found_as = |found: &Path, folder: &Path, name: &str| {
+            found.parent() == Some(folder) && found.file_name().unwrap().eq_ignore_ascii_case(name)
+        };
+        assert!(found_as(&report.files[1].path, &dir, "Login.cfg"), "found ignoring case: {}", report.files[1].path.display());
         assert_eq!(report.entries.len(), 3);
 
         std::fs::write(dir.join("Uo.cfg"), "LoginServerFile=cfg\\Shard.cfg\r\n").unwrap();
         std::fs::write(dir.join("cfg").join("shard.cfg"), "LoginServer=shard.example.org,2593\r\n").unwrap();
         let report = read_login_servers(&dir, ClientFamily::Classic).unwrap();
-        assert_eq!(report.files[1].path, dir.join("cfg").join("shard.cfg"));
+        assert!(found_as(&report.files[1].path, &dir.join("cfg"), "shard.cfg"), "{}", report.files[1].path.display());
         assert_eq!(report.entries[0].address.as_ref().unwrap(), &address("shard.example.org:2593"));
 
         // Dormant XML files, including malformed ones, are never inspected.

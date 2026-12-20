@@ -346,7 +346,10 @@ mod tests {
             let plan = ConversionPlan::detect(&source, &output, Direction::Pack, None, None)?;
             assert_eq!(plan.jobs.iter().map(|job| job.label.as_str()).collect::<Vec<_>>(), ["Art", "Gumps", "Sound"]);
             let art = &plan.jobs[0];
-            assert_eq!(art.inputs[1], source.join("ArtIdx.mul"));
+            // A file system that ignores case (macOS's, Windows') opens a file by any spelling, so the name can come back as
+            // asked rather than as stored.
+            assert_eq!(art.inputs[1].parent(), Some(source.as_path()));
+            assert!(art.inputs[1].file_name().unwrap().eq_ignore_ascii_case("ArtIdx.mul"), "{}", art.inputs[1].display());
             let blocked = &plan.jobs[1];
             assert_eq!(blocked.blocked.as_deref(), Some("Missing gumpidx.mul"));
             assert!(blocked.run().is_err());

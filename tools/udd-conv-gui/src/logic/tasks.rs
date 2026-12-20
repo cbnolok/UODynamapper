@@ -2177,7 +2177,11 @@ mod tests {
         settings.ec_dir = Some(enhanced.clone());
         assert_eq!(hues_source(&settings), HuesSource::Missing);
         std::fs::write(enhanced.join(HUES_UOP_CAPITALIZED_NAME), b"").expect("write Hues.uop");
-        assert_eq!(hues_source(&settings), HuesSource::Uop(enhanced.join(HUES_UOP_CAPITALIZED_NAME)));
+        // A file system that ignores case (macOS's, Windows') opens a file by any spelling, so the name can come back as
+        // asked rather than as stored.
+        let HuesSource::Uop(found) = hues_source(&settings) else { panic!("the Enhanced Hues.uop must be found") };
+        assert_eq!(found.parent(), Some(enhanced.as_path()));
+        assert!(found.file_name().unwrap().eq_ignore_ascii_case(HUES_UOP_CAPITALIZED_NAME), "{}", found.display());
         std::fs::write(classic.join(HUES_MUL_NAME), b"").expect("write hues.mul");
         assert_eq!(hues_source(&settings), HuesSource::Mul(classic.join(HUES_MUL_NAME)));
         std::fs::remove_dir_all(&root).ok();

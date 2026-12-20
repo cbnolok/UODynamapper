@@ -5145,10 +5145,11 @@ pub(crate) mod tests {
         let path = dir.join("Hues.uop");
         std::fs::write(&path, []).unwrap();
 
-        assert_eq!(
-            find_client_file_case_insensitive(&dir, "hues.uop").as_deref(),
-            Some(path.as_path())
-        );
+        // A file system that ignores case (macOS's, Windows') opens a file by any spelling, so the name can come back as
+        // asked rather than as stored.
+        let found = find_client_file_case_insensitive(&dir, "hues.uop").expect("Hues.uop must be found");
+        assert_eq!(found.parent(), path.parent());
+        assert!(found.file_name().unwrap().eq_ignore_ascii_case("Hues.uop"), "{}", found.display());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -5167,7 +5168,11 @@ pub(crate) mod tests {
         let path = dir.join("LocalizedStrings.UOP");
         std::fs::write(&path, []).unwrap();
 
-        assert_eq!(find_localized_strings_uop(&dir).as_deref(), Some(path.as_path()));
+        // A file system that ignores case (macOS's, Windows') opens a file by any spelling, so the name can come back as
+        // asked rather than as stored.
+        let found = find_localized_strings_uop(&dir).expect("LocalizedStrings.UOP must be found");
+        assert_eq!(found.parent(), path.parent());
+        assert!(found.file_name().unwrap().eq_ignore_ascii_case("LocalizedStrings.UOP"), "{}", found.display());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

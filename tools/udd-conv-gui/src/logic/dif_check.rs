@@ -293,6 +293,10 @@ mod tests {
 
         let exes = find_folder_exes(&dir).expect("list folder");
         let _ = std::fs::remove_dir_all(&dir);
+        // A file system that ignores case (macOS's, Windows') holds the two spellings as one file: nothing to tell apart.
+        if exes.len() < 3 {
+            return;
+        }
 
         let AutoClientExe::Several(matches) = auto_client_exe(&exes) else {
             panic!("expected several matches");
