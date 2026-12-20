@@ -289,7 +289,6 @@ pub struct SectGraphics {
     /// The VRAM the Enhanced terrain's stack cache grows to, in MiB (render/terrain/coverage/cache/runtime.rs): whole
     /// layers of `STACK_CACHE_LAYER_MIB`, one at least.
     pub ec_terrain_cache_mib: u32,
-    pub sharpening_strength: f32, // 0.0 to 1.0
 }
 
 impl SectGraphics {

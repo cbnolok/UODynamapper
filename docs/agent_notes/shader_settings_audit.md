@@ -427,7 +427,7 @@ to the presets and controls of 2026-11-12; the audit itself measured the 65 keys
 | `effects.enable_blur` | Adv Toggles Blur | land | 0 / 0 / 0 / 1 | Off above zoom 10. |
 | `effects.blur_strength` | Adv Intensities | land | 0.15 / 0.15 / 0.28 / 0.28 | Amount of `enable_blur`. |
 | `effects.blur_radius` | Adv Intensities (0.5..8 screen pixels) | land | 0.5 everywhere | The shader never blurs less than half a pixel; only 0 turns blur off. |
-| `effects.sharpening_amount` | Adv Graphics | land | 0 everywhere | Off in every preset. Not the same as `graphics.toml` `sharpening_strength`. |
+| `effects.sharpening_amount` | Adv Graphics | land | 0 everywhere | Off in every preset. |
 | `effects.enable_water_animation` | Main Water Animation; Adv Effects | land, art, ground water | 1 everywhere | Every preset switch keeps the live value, so the slot value counts only for the startup slot. |
 | `effects.enable_kr_transition_grime` | Main KR Transition Grime; Adv Graphics | land, profile 2 | 0 / 0 / 0 / 1 | |
 | `effects.kr_transition_grime_strength` | Main (slider); Adv Graphics | land, profile 2 | 0 / 0 / 0.65/0.65/0.6/0.58 / same | Amount of the toggle. |

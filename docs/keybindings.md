@@ -22,7 +22,7 @@ This document lists the keyboard shortcuts used in UODynamapper.
 ## Application
 | Key | Action |
 |-----|--------|
-| `Ctrl + G` | Open Teleport Dialog (Planned) |
+| `Ctrl + G` | Open Teleport Dialog |
 | `Esc` | Close Dialogs / Menu |
 | `Scroll Wheel` | Zoom In / Out |
 | `+` / `-` | Zoom In / Out |

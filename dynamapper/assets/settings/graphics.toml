@@ -17,4 +17,3 @@ ec_terrain_transitions = true
 # GPU time. Taken in steps of 16 MiB, 16 at least; it holds no more than the view needs, and shrinks back a few seconds
 # after the view needs less.
 ec_terrain_cache_mib = 256
-sharpening_strength = 0.0

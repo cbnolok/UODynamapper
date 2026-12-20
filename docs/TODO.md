@@ -82,7 +82,6 @@ Settings, input and dialogs:
   (D10, NEW35; waits for the maintainer's choice of the dialog's model).
 - With Smooth Movement off, walking against a map's edge or a height limit moves the drawn player away from the
   reported position (C2).
-- `graphics.sharpening_strength` is read by nothing, and `docs/keybindings.md` still calls Ctrl+G's teleport planned.
 
 Tools:
 
