@@ -175,7 +175,7 @@ mod tests {
             "uocf_michelangelo_uop_test_{}_{}_{}",
             name,
             std::process::id(),
-            std::thread::current().name().unwrap_or("unnamed")
+            std::thread::current().name().unwrap_or("unnamed").replace(':', "_")
         ))
     }
 

@@ -343,7 +343,7 @@ mod tests {
             "uocf_verdata_test_{}_{}_{}",
             name,
             std::process::id(),
-            std::thread::current().name().unwrap_or("unnamed")
+            std::thread::current().name().unwrap_or("unnamed").replace(':', "_")
         ))
     }
 
