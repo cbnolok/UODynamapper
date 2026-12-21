@@ -87,8 +87,6 @@ Builds, releases and platforms:
   lane written at a computed index makes it unroll every loop around). Since f3301d69 every GPU test passes on WARP but
   VeryFast's two and `tiles_stitch_into_the_whole_canvas`, whose wait outlasts its 60 s poll timeout on the software
   device (and the map callback's send then aborts the process). The twelve take about 40 minutes there.
-- `.cargo/config.toml` sends the build output to a folder of the maintainer's; `docs/DEVELOPER_SETUP.md` says so and how
-  to build elsewhere (`CARGO_TARGET_DIR`). Whether the line stays waits for the maintainer.
 - On Windows the app and the GUI tools also open a console window (no `windows_subsystem`). The app logs only to
   standard output, so a log file or an error box should come first (waits for the maintainer).
 
