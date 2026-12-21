@@ -35,7 +35,8 @@
 //   off its blocks. Its modes 6 and 7 keep their p-bits 1, so its alpha decodes 255, as the CPU's mode 6 does,
 //   rather than 254 (252 in mode 7) where a p-bit of 0 fits the colour better.
 //
-// Every other block is the crate's byte for byte (block_encode/tests.rs checks it).
+// Every other block is the crate's byte for byte (block_encode/tests.rs checks it). The crate's writes to one lane of a
+// vector, or to an array inside a struct, at a computed index are written whole here, for FXC (see CHANNEL_LANES).
 //
 // block_encode.rs compiles this kernel without bounds checks (twice as fast), so every index must stay in range by
 // itself (docs/agent_notes/atlas_page_compression.md, "Bounds checks off"). The few whose range depends on the inputs
@@ -91,6 +92,11 @@ const SOLID_WEIGHT_BITS = 31u;
 const BLOCK_TEXELS = 16u;
 // The channels a block holds (RGBA), the most `settings.channels` may name.
 const MAX_CHANNELS = 4u;
+// Each lane's channel, to select the lanes of a vector below a channel count. Vectors are written whole, by lane mask,
+// and never at a computed index: FXC (Direct3D 12 without DXC) cannot address a vector's lanes, so such a write makes
+// it unroll every loop around, refine iterations too, and refuse the shader. The same holds for the arrays inside a
+// struct (`State`, `Mode45Parameters`).
+const CHANNEL_LANES = vec4<u32>(0u, 1u, 2u, 3u);
 // The partitions a mode tries at most, the length of the partition lists.
 const PARTITIONS = 64u;
 // The entries of the partition tables (the 2-subset partitions, then the 3-subset ones), a power of two.
@@ -118,6 +124,16 @@ fn texel_coordinates(x: u32, y: u32) -> vec2<u32> {
 // A channel's value as a byte, 0 to 255 whatever the texture's format gives.
 fn channel_byte(value: f32) -> u32 {
     return u32(clamp(round(value), 0.0, CHANNEL_MAX));
+}
+
+// The channels of texel `k` of `block`.
+fn block_texel(block: ptr<function, array<f32, 64>>, k: u32) -> vec4<f32> {
+    return vec4<f32>((*block)[k], (*block)[k + BLOCK_TEXELS], (*block)[k + 2u * BLOCK_TEXELS], (*block)[k + 3u * BLOCK_TEXELS]);
+}
+
+// Puts weight `q` of texel `k` in `qblock`, 4 bits a texel, 8 texels a word.
+fn put_weight(qblock: ptr<function, vec2<u32>>, k: u32, q: u32) {
+    *qblock |= select(vec2<u32>(0u), vec2<u32>(q << (4u * (k % 8u))), vec2<u32>(k / 8u) == vec2<u32>(0u, 1u));
 }
 
 fn sq(x: f32) -> f32 {
@@ -296,6 +312,7 @@ fn ssymv4(a: ptr<function, vec4<f32>>, covar: ptr<function, array<f32, 10>>, b: 
 
 fn compute_axis(axis: ptr<function, vec4<f32>>, covar: ptr<function, array<f32, 10>>, power_iterations: u32, channels: u32) {
     var a_vec = vec4<f32>(1.0, 1.0, 1.0, 1.0);
+    let lanes = CHANNEL_LANES < vec4<u32>(channels);
 
     for (var i = 0u; i < power_iterations; i++) {
         if (channels == 3u) {
@@ -304,9 +321,7 @@ fn compute_axis(axis: ptr<function, vec4<f32>>, covar: ptr<function, array<f32, 
             ssymv4(axis, covar, &a_vec);
         }
 
-        for (var p = 0u; p < channels; p++) {
-            a_vec[p] = (*axis)[p];
-        }
+        a_vec = select(a_vec, *axis, lanes);
 
         // Renormalize every other iteration
         if (i % 2u == 1u) {
@@ -316,15 +331,11 @@ fn compute_axis(axis: ptr<function, vec4<f32>>, covar: ptr<function, array<f32, 
             }
 
             let rnorm = rsqrt(norm_sq);
-            for (var p = 0u; p < channels; p++) {
-                a_vec[p] *= rnorm;
-            }
+            a_vec = select(a_vec, a_vec * rnorm, lanes);
         }
     }
 
-    for (var p = 0u; p < channels; p++) {
-        (*axis)[p] = a_vec[p];
-    }
+    *axis = select(*axis, a_vec, lanes);
 }
 
 fn compute_stats_masked(stats: ptr<function, array<f32, 15>>, block: ptr<function, array<f32, 64>>, mask: u32, channels: u32) {
@@ -333,10 +344,7 @@ fn compute_stats_masked(stats: ptr<function, array<f32, 15>>, block: ptr<functio
         mask_shifted = mask_shifted >> 1u;
         let flag = f32(mask_shifted & 1u);
 
-        var rgba: vec4<f32>;
-        for (var p = 0u; p < channels; p++) {
-            rgba[p] = (*block)[k + p * 16u] * flag;
-        }
+        let rgba = select(vec4<f32>(0.0), block_texel(block, k) * flag, CHANNEL_LANES < vec4<u32>(channels));
         (*stats)[14] += flag;
 
         (*stats)[10] += rgba[0];
@@ -385,9 +393,8 @@ fn compute_covar_dc_masked(covar: ptr<function, array<f32, 10>>, dc: ptr<functio
     compute_stats_masked(&stats, block, mask, channels);
 
     // Calculate dc values from stats
-    for (var p = 0u; p < channels; p++) {
-        (*dc)[p] = stats[10u + p] / stats[14];
-    }
+    let sums = vec4<f32>(stats[10], stats[11], stats[12], stats[13]);
+    *dc = select(*dc, sums / stats[14], CHANNEL_LANES < vec4<u32>(channels));
 
     covar_from_stats(covar, stats, channels);
 }
@@ -614,7 +621,7 @@ fn block_quant(qblock: ptr<function, vec2<u32>>, block: ptr<function, array<f32,
             best_q = q1_clamped - 1;
         }
 
-        (*qblock)[k / 8u] |= u32(best_q) << (4u * (k % 8u));
+        put_weight(qblock, k, u32(best_q));
         total_err += best_err;
     }
 
@@ -693,11 +700,9 @@ fn opt_channel(qblock: ptr<function, vec2<u32>>, qep: ptr<function, vec2<i32>>, 
 fn channel_quant_dequant(qep: ptr<function, vec2<i32>>, ep: ptr<function, vec2<f32>>, epbits: u32) {
     let elevels = i32(1u << epbits);
 
-    for (var i = 0u; i < 2u; i++) {
-        let v = i32((*ep)[i] / 255.0 * f32(elevels - 1) + 0.5);
-        (*qep)[i] = clamp(v, 0, elevels - 1);
-        (*ep)[i] = f32(unpack_to_byte((*qep)[i], epbits));
-    }
+    let v = vec2<i32>(*ep / 255.0 * f32(elevels - 1) + 0.5);
+    *qep = clamp(v, vec2<i32>(0), vec2<i32>(elevels - 1));
+    *ep = vec2<f32>(f32(unpack_to_byte((*qep)[0], epbits)), f32(unpack_to_byte((*qep)[1], epbits)));
 }
 
 fn channel_opt_quant(qblock: ptr<function, vec2<u32>>, channel_block: ptr<function, array<f32, 16>>, bits: u32, ep: ptr<function, vec2<f32>>) -> f32 {
@@ -727,7 +732,7 @@ fn channel_opt_quant(qblock: ptr<function, vec2<u32>>, channel_block: ptr<functi
         let best_err = select(err1, err0, err0 < err1);
         let best_q = select(q1_clamped, q1_clamped - 1, err0 < err1);
 
-        (*qblock)[k / 8u] |= u32(best_q) << (4u * (k % 8u));
+        put_weight(qblock, k, u32(best_q));
         total_err += best_err;
     }
 
@@ -799,10 +804,13 @@ fn partial_sort_list(list: ptr<function, array<i32, 64>>, length: i32, partial_c
 }
 
 fn put_bits(state: ptr<function, State>, pos: ptr<function, u32>, bits: u32, v: u32) {
-    (*state).data[(*pos) / 32u] |= v << ((*pos) % 32u);
+    // Written in a copy outside the struct (see CHANNEL_LANES).
+    var data = (*state).data;
+    data[(*pos) / 32u] |= v << ((*pos) % 32u);
     if ((*pos) % 32u + bits > 32u) {
-        (*state).data[(*pos) / 32u + 1u] |= v >> (32u - (*pos) % 32u);
+        data[(*pos) / 32u + 1u] |= v >> (32u - (*pos) % 32u);
     }
+    (*state).data = data;
     *pos += bits;
 }
 
@@ -848,17 +856,15 @@ fn opt_endpoints(ep: ptr<function, array<f32, 24>>, offset: u32, block: ptr<func
             sum_qq += q * q;
 
             sum[4] += 1.0;
+            let texel = select(vec4<f32>(0.0), block_texel(block, k), CHANNEL_LANES < vec4<u32>(channels));
             for (var p = 0u; p < channels; p++) {
-                sum[p] += (*block)[k + p * 16u];
-                Atb1[p] += x * (*block)[k + p * 16u];
+                sum[p] += texel[p];
             }
+            Atb1 += x * texel;
         }
     }
 
-    var Atb2: vec4<f32>;
-    for (var p = 0u; p < channels; p++) {
-        Atb2[p] = f32(levels - 1) * sum[p] - Atb1[p];
-    }
+    let Atb2 = f32(levels - 1) * vec4<f32>(sum[0], sum[1], sum[2], sum[3]) - Atb1;
 
     let Cxx = sum[4] * sq(f32(levels - 1)) - 2.0 * f32(levels - 1) * sum_q + sum_qq;
     let Cyy = sum_qq;
@@ -930,9 +936,7 @@ fn bc7_code_apply_swap_mode456(qep: ptr<function, array<i32, 24>>, channels: u32
             (*qep)[channels + p] = temp;
         }
 
-        for (var k = 0u; k < 2u; k++) {
-            (*qblock)[k] = (0x11111111u * (levels - 1u)) - (*qblock)[k];
-        }
+        *qblock = vec2<u32>(0x11111111u * (levels - 1u)) - *qblock;
     }
 }
 
@@ -972,9 +976,7 @@ fn bc7_code_mode01237(state: ptr<function, State>, qep: ptr<function, array<i32,
 
     let flips = bc7_code_apply_swap_mode01237(qep, qblock, mode, part_id);
 
-    for (var k = 0u; k < 5u; k++) {
-        (*state).data[k] = 0u;
-    }
+    (*state).data = array<u32, 5>();
 
     var pos = 0u;
 
@@ -1025,18 +1027,15 @@ fn bc7_code_mode01237(state: ptr<function, State>, qep: ptr<function, array<i32,
 
 fn bc7_code_mode45(state: ptr<function, State>, params: ptr<function, Mode45Parameters>, mode: u32) {
     var qep: array<i32, 24>;
-    var qblock: vec2<u32>;
+    var qblock = (*params).qblock;
     var aqep: array<i32, 24>;
-    var aqblock: vec2<u32>;
+    var aqblock = (*params).aqblock;
 
     for (var i = 0u; i < 8u; i++) {
         qep[i] = (*params).qep[i];
     }
-    for (var i = 0u; i < 2u; i++) {
-        qblock[i] = (*params).qblock[i];
-        aqep[i] = (*params).aqep[i];
-        aqblock[i] = (*params).aqblock[i];
-    }
+    aqep[0] = (*params).aqep[0];
+    aqep[1] = (*params).aqep[1];
     let rotation = (*params).rotation;
     let swap = (*params).swap;
 
@@ -1059,9 +1058,7 @@ fn bc7_code_mode45(state: ptr<function, State>, params: ptr<function, Mode45Para
     }
 
     // Clear state data
-    for (var k = 0u; k < 5u; k++) {
-        (*state).data[k] = 0u;
-    }
+    (*state).data = array<u32, 5>();
     var pos = 0u;
 
     // Mode 4-5
@@ -1092,9 +1089,7 @@ fn bc7_code_mode45(state: ptr<function, State>, params: ptr<function, Mode45Para
 fn bc7_code_mode6(state: ptr<function, State>, qep: ptr<function, array<i32, 24>>, qblock: ptr<function, vec2<u32>>) {
     bc7_code_apply_swap_mode456(qep, 4u, qblock, 4u);
 
-    for (var k = 0u; k < 5u; k++) {
-        (*state).data[k] = 0u;
-    }
+    (*state).data = array<u32, 5>();
     var pos = 0u;
 
     // Mode 6
@@ -1158,9 +1153,7 @@ fn bc7_enc_mode01237(state: ptr<function, State>, block: ptr<function, array<f32
             for (var i = 0u; i < 8u * pairs; i++) {
                 best_qep[i] = qep[i];
             }
-            for (var k = 0u; k < 2u; k++) {
-                best_qblock[k] = qblock[k];
-            }
+            best_qblock = qblock;
 
             best_part_id = part_id;
             best_err = err;
@@ -1187,9 +1180,7 @@ fn bc7_enc_mode01237(state: ptr<function, State>, block: ptr<function, array<f32
             for (var i = 0u; i < 8u * pairs; i++) {
                 best_qep[i] = qep[i];
             }
-            for (var k = 0u; k < 2u; k++) {
-                best_qblock[k] = qblock[k];
-            }
+            best_qblock = qblock;
 
             best_err = err;
         }
@@ -1303,14 +1294,10 @@ fn bc7_enc_mode45_candidate(best_candidate: ptr<function, Mode45Parameters>, bes
     err += opt_channel(&aqblock, &aqep, &channel_data, abits, aepbits);
 
     if (err < *best_err) {
-        for (var i = 0u; i < 8u; i++) {
-            (*best_candidate).qep[i] = qep[i];
-        }
-        for (var i = 0u; i < 2u; i++) {
-            (*best_candidate).qblock[i] = qblock[i];
-            (*best_candidate).aqblock[i] = aqblock[i];
-            (*best_candidate).aqep[i] = aqep[i];
-        }
+        (*best_candidate).qep = array<i32, 8>(qep[0], qep[1], qep[2], qep[3], qep[4], qep[5], qep[6], qep[7]);
+        (*best_candidate).qblock = qblock;
+        (*best_candidate).aqblock = aqblock;
+        (*best_candidate).aqep = aqep;
         (*best_candidate).rotation = rotation;
         (*best_candidate).swap = swap;
         *best_err = err;
@@ -1442,9 +1429,7 @@ fn block_is_uniform(block: ptr<function, array<f32, 64>>) -> bool {
 // channel's endpoints from MODE5_SOLID_ENDPOINTS with every weight 1, the alpha in both alpha endpoints (255 without
 // it).
 fn code_solid_block(state: ptr<function, State>, block: ptr<function, array<f32, 64>>) {
-    for (var k = 0u; k < 5u; k++) {
-        (*state).data[k] = 0u;
-    }
+    (*state).data = array<u32, 5>();
     var pos = 0u;
     // Mode 5, rotation 0.
     put_bits(state, &pos, 6u, 32u);

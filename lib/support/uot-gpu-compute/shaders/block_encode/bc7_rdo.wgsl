@@ -257,7 +257,10 @@ fn partitioned(b: vec4<u32>, mode: u32) -> Partitioned {
         var v: vec4<u32>;
         for (var c = 0u; c < 3u; c++) {
             let raw = field(b, base + (c * endpoints + e) * colour_bits, colour_bits);
-            v[c] = expand((raw << widened) | p, colour_bits + widened);
+            // Selected in, not written at v[c]: FXC (Direct3D 12 without DXC) then unrolls every loop around, the
+            // walk's own too, and refuses the shader.
+            let channel = expand((raw << widened) | p, colour_bits + widened);
+            v = select(v, vec4<u32>(channel), vec4<u32>(c) == vec4<u32>(0u, 1u, 2u, 3u));
         }
         v.w = OPAQUE;
         if (alpha_bits > 0u) {
@@ -376,12 +379,17 @@ fn copy_segment(dst: vec4<u32>, src: vec4<u32>, ofs: u32, len: u32) -> vec4<u32>
 
 @compute @workgroup_size(64)
 fn walk(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
-    if (group.x >= params.chunk_count) { return; }
-    let chunk = chunks[group.x];
+    // A workgroup past the last chunk walks an empty one, and one whose chunk has no block in this pass writes nothing.
+    // Neither returns: WARP, Direct3D 12's software device, crashes translating a compute shader that returns before a
+    // workgroup barrier.
+    var chunk = vec2<u32>(0u);
+    if (group.x < params.chunk_count) {
+        chunk = chunks[group.x];
+    }
     let begin = chunk.x + params.block_begin;
     let end = min(chunk.y, begin + params.block_count);
-    if (begin >= end) { return; }
-    if (lid == 0u) {
+    let walks = begin < end;
+    if (lid == 0u && walks) {
         let state = chunk_states[group.x];
         rep0_delta = state.x;
         continue_block = state.y;
@@ -472,5 +480,5 @@ fn walk(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         storageBarrier();
     }
     workgroupBarrier();
-    if (lid == 0u) { chunk_states[group.x] = vec2<u32>(rep0_delta, continue_block); }
+    if (lid == 0u && walks) { chunk_states[group.x] = vec2<u32>(rep0_delta, continue_block); }
 }

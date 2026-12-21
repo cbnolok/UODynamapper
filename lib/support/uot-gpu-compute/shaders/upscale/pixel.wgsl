@@ -135,6 +135,13 @@ fn alpha_at(sample_x: u32, sample_y: u32) -> f32 {
     return clamp(sum, 0.0, 1.0);
 }
 
+// The colour in the arena's planes from element `first`, each plane `plane_stride` elements past the one before.
+// Read whole, not channel by channel into a vector in a loop: FXC (Direct3D 12 without DXC) then unrolls every loop
+// around and refuses the shader.
+fn color_at(first: u32, plane_stride: u32) -> vec3<f32> {
+    return vec3<f32>(arena[first], arena[first + plane_stride], arena[first + 2u * plane_stride]);
+}
+
 // The brightest straight colour (sRGB-encoded), channel by channel, of the canvas texels with alpha in the 3x3 about
 // (`texel_x`, `texel_y`); 1 where none has alpha, which leaves a sample as it is.
 fn ceiling_at(texel_x: i32, texel_y: i32) -> vec3<f32> {
@@ -152,10 +159,7 @@ fn ceiling_at(texel_x: i32, texel_y: i32) -> vec3<f32> {
             if (alpha <= 0.0) {
                 continue;
             }
-            var over_grey: vec3<f32>;
-            for (var channel = 0u; channel < COLOR_CHANNELS; channel++) {
-                over_grey[channel] = arena[channel * pixel.pixels + at];
-            }
+            let over_grey = color_at(at, pixel.pixels);
             ceiling = max(ceiling, (over_grey - MATTE * (1.0 - alpha)) / alpha);
         }
     }
@@ -189,11 +193,8 @@ fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
             // PixelShuffle(4): channel c of the 4x frame is the network's channels c * 16 + sub-row * 4 + sub-column.
             let sub = (sample_y % NETWORK_SCALE) * NETWORK_SCALE + sample_x % NETWORK_SCALE;
             let at = (sample_y / NETWORK_SCALE) * pixel.width + sample_x / NETWORK_SCALE;
-            var over_grey: vec3<f32>;
-            for (var channel = 0u; channel < COLOR_CHANNELS; channel++) {
-                let plane = channel * NETWORK_SCALE * NETWORK_SCALE + sub;
-                over_grey[channel] = arena[pixel.network_base + plane * pixel.pixels + at];
-            }
+            let over_grey = color_at(pixel.network_base + sub * pixel.pixels + at,
+                NETWORK_SCALE * NETWORK_SCALE * pixel.pixels);
             var color = clamp((over_grey - MATTE * (1.0 - alpha)) / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
             if (alpha < 1.0) {
                 if (!ceiling_read) {

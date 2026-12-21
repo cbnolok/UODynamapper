@@ -122,10 +122,13 @@ fn write_level_texel(job: Job, level: u32, start: u32, at: vec2<u32>, colour: ve
 fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>,
     @builtin(local_invocation_index) lane: u32) {
     let job_index = group.x + group.y * groups.x;
-    if (job_index >= arrayLength(&jobs)) {
-        return;
+    // A workgroup past the last job measures an empty sprite and writes nothing. It does not return: WARP, Direct3D 12's
+    // software device, crashes translating a compute shader that returns before a workgroup barrier.
+    let has_job = job_index < arrayLength(&jobs);
+    var job = Job();
+    if (has_job) {
+        job = jobs[job_index];
     }
-    let job = jobs[job_index];
     if (lane == 0u) {
         atomicStore(&opaque_count, 0u);
         atomicStore(&partial_count, 0u);
@@ -246,7 +249,7 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
         workgroupBarrier();
     }
 
-    if (lane == 0u) {
+    if (lane == 0u && has_job) {
         let opaque = atomicLoad(&opaque_count);
         var stats = vec4<u32>(0u);
         var placement = vec4<u32>(0u);
