@@ -141,7 +141,8 @@ pub fn scratch_blocks_offset(y: u32) -> u64 {
 /// thread compiles on and its encoder is dropped.
 struct EncoderCompile {
     quality: MobileBc7Quality,
-    thread: JoinHandle<MobileBlockEncoder>,
+    /// The encoder; `None` when its pipeline was refused.
+    thread: JoinHandle<Option<MobileBlockEncoder>>,
 }
 
 impl EncoderCompile {
@@ -150,13 +151,24 @@ impl EncoderCompile {
         let device = device.clone();
         let spawned = std::thread::Builder::new().name(ENCODER_THREAD_NAME.to_string()).spawn(move || {
             let started = Instant::now();
+            // A refused pipeline is an error of this thread's scopes, not the device's: Bevy quits the app on any
+            // error it catches, and FXC (Direct3D 12 without DXC) refuses VeryFast, which needs more temporary
+            // registers than it allows. The platform's compiler refusing a translation is an internal error.
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let encoder = {
                 let _compile = begin_shader_compile(format!("Mobile frames: {}", quality.format().compile_name()));
                 compile_encoder(&device, quality, &mut CompileReport::silent(1))
             };
+            let validation = bevy::tasks::block_on(validation.pop());
+            let internal = bevy::tasks::block_on(internal.pop());
+            if let Some(error) = validation.or(internal) {
+                warn!("The BC7 block encoder ({}) was refused: {error}", quality.label());
+                return None;
+            }
             info!("The BC7 block encoder ({}) is compiled, in {:.1} s.", quality.label(),
                 started.elapsed().as_secs_f32());
-            encoder
+            Some(encoder)
         });
         match spawned {
             Ok(thread) => Some(Self { quality, thread }),
@@ -171,9 +183,9 @@ impl EncoderCompile {
         self.thread.is_finished()
     }
 
-    /// The encoder, once `finished`; `None` when the thread panicked.
+    /// The encoder, once `finished`; `None` when its pipeline was refused or the thread panicked.
     fn join(self) -> Option<MobileBlockEncoder> {
-        self.thread.join().ok()
+        self.thread.join().ok().flatten()
     }
 }
 
