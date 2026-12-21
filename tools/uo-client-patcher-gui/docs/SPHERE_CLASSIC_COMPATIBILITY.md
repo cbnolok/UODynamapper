@@ -14,8 +14,9 @@ packet writers, receive handlers and structures. The latter matters because the
 supplied `1.23` sends a **two-byte** game continuation, whereas the supplied
 original `1.25` sends a 65-byte continuation despite sharing its cipher keys.
 Both bare clients also have an active server-to-client left-rotation cipher and
-an uncompressed receive path. Sphere's current early-client output and the
-current client send-only encryption patch do not address those requirements.
+an uncompressed receive path. Sphere's current early-client output does not
+address those requirements; the client encryption patch removes that incoming
+cipher too (since 2026-12-21), but leaves the uncompressed receive path.
 Successful outgoing-cipher tests do not establish a complete Sphere login for
 either bare build.
 
@@ -178,7 +179,7 @@ verified code families:
 
 | Supplied clients | Native server-to-client receive path | Current Sphere compatibility |
 | --- | --- | --- |
-| Bare `1.23` and original `1.25` | An independent left-rotation XOR, followed by direct packet framing without Huffman decompression | Not implemented by Sphere's `ENC_LOGIN` outbound path; the current client send-only patch also leaves this incoming cipher active |
+| Bare `1.23` and original `1.25` | An independent left-rotation XOR, followed by direct packet framing without Huffman decompression | Not implemented by Sphere's `ENC_LOGIN` outbound path; the client encryption patch removes this incoming cipher (since 2026-12-21), so a patched client takes plaintext but still expects no Huffman |
 | `1.25.34`, `1.25.35/g/h/i`, `1.25.36` | No active incoming XOR on the traced path; the later game receive path supports Huffman | Consistent with Sphere's output model at this layer, subject to native framing, phase selection and packet-order verification |
 
 For the bare clients, separate receive masks at connection offsets

@@ -310,17 +310,21 @@ pub fn recorded_values_match(recorded: &ExeValues, current: &ExeValues) -> bool 
         && (recorded.encryption.is_none() || recorded.encryption == current.encryption)
 }
 
-/// Older KR plaintext patches removed both ciphers but left the game handshake stock. Their manifests call
-/// that state `Removed`; accept it only when the newly added handshake is the sole site still stock.
+/// Older plaintext patches left a site stock that was added later: KR's game handshake, the bare early Classic
+/// clients' receive cipher. Their manifests call that state `Removed`; accept it only when the newly added site is
+/// the sole site still stock.
 fn recorded_inspection_values_match(recorded: &ExeValues, inspection: &ClientExeInspection) -> bool {
     let mut current = inspection.values();
-    if inspection.family == ClientFamily::KingdomReborn
-        && recorded.encryption == Some(EncryptionState::Removed)
+    let added = match inspection.family {
+        ClientFamily::KingdomReborn => Some(CipherSiteKind::GameLoginHandshake),
+        ClientFamily::Classic => Some(CipherSiteKind::SharedLoginGameReceiveCipher),
+        ClientFamily::Enhanced => None,
+    };
+    if recorded.encryption == Some(EncryptionState::Removed)
         && current.encryption == Some(EncryptionState::Partial)
-        && inspection.encryption.as_ref().is_some_and(|sites| {
+        && inspection.encryption.as_ref().zip(added).is_some_and(|(sites, added)| {
             sites.is_complete()
-                && sites.sites.iter().filter(|site| !site.removed).map(|site| site.kind)
-                    .eq([CipherSiteKind::GameLoginHandshake])
+                && sites.sites.iter().filter(|site| !site.removed).map(|site| site.kind).eq([added])
         })
     {
         current.encryption = Some(EncryptionState::Removed);
@@ -342,7 +346,8 @@ fn checked_encryption_sites(before: &ClientExeInspection, part: Option<Encryptio
     };
     eyre::ensure!(
         part.is_none() || !sites.sites.iter().any(|site| site.kind == CipherSiteKind::SharedLoginGameCipher),
-        "this early Classic client shares one cipher for login and game traffic; use --no-encryption to remove both"
+        "this early Classic client shares its ciphers between login and game traffic; use --no-encryption to remove \
+         both"
     );
     let sites = match part {
         Some(part) => sites.for_part(part),
@@ -1693,7 +1698,7 @@ mod tests {
         assert_eq!(patched.manifest.original_values.as_ref().unwrap().facets, Vec::new());
         for edit in [ExeEdit::NoLoginEncryption, ExeEdit::NoGameEncryption] {
             let error = plan_patch(&image, &ExePatch { edits: vec![edit] }, None).unwrap_err().to_string();
-            assert!(error.contains("shares one cipher"), "{error}");
+            assert!(error.contains("shares its ciphers"), "{error}");
         }
         let error = plan_patch(&image, &ExePatch { edits: vec![size(0, NEW_WIDTH, NEW_HEIGHT)] }, None).unwrap_err();
         assert!(error.to_string().contains("no supported facet table"));
@@ -1701,6 +1706,51 @@ mod tests {
         assert!(error.to_string().contains("no supported facet table"));
         let error = crate::client::facet_data::check_classic_facet_data(&inspection, Path::new(".")).unwrap_err();
         assert!(error.to_string().contains("no supported facet table"));
+    }
+
+    #[test]
+    fn bare_early_classic_clients_lose_both_ciphers_and_older_patches_upgrade() {
+        use crate::client::classic_login::fixture;
+        let patch = ExePatch { edits: vec![ExeEdit::NoEncryption] };
+        for receive in [fixture::Receive::Unoptimized, fixture::Receive::Optimized] {
+            let image = fixture::bare_image(receive, false);
+            let before = ClientExeInspection::inspect(&image).unwrap();
+            let sites = before.encryption.clone().unwrap().sites;
+            let kinds: Vec<_> = sites.iter().map(|site| site.kind).collect();
+            assert_eq!(kinds, CipherSiteKind::of_family(ClientFamily::Classic));
+            let patched = patch_client_exe(&image, &patch, None).unwrap();
+            assert_eq!(patched.after.values().encryption, Some(EncryptionState::Removed));
+            let writes: Vec<_> = patched.changes.iter().filter(|change| change.cause == ChangeCause::Edit(0))
+                .map(|change| (change.offset, change.new.clone())).collect();
+            let expected: Vec<_> = sites.iter().map(|site| (site.offset, site.patched().to_vec())).collect();
+            assert_eq!(writes, expected);
+            assert!(writes.iter().all(|(_, new)| new.iter().all(|&byte| byte == 0x90)));
+
+            // An older patch NOPed only the outgoing XOR and recorded `Removed`: its manifest still matches, and the
+            // same edit removes the receive XOR alone.
+            let receive_site = &sites[1];
+            let mut older = patched.bytes.clone();
+            older[receive_site.offset..][..receive_site.stock().len()].copy_from_slice(receive_site.stock());
+            let checksum_offset = patched.after.pe.checksum_offset;
+            let checksum = pe_checksum(&older, checksum_offset);
+            older[checksum_offset..][..PATCH_FIELD_SIZE].copy_from_slice(&checksum.to_le_bytes());
+            let mut manifest = patched.manifest.clone();
+            manifest.patched_sha256 = sha256_hex(&older);
+            manifest.steps.last_mut().unwrap().patched_sha256 = manifest.patched_sha256.clone();
+            manifest.checksum = checksum;
+            let encryption = ClientExeInspection::inspect(&older).unwrap().values().encryption;
+            assert_eq!(encryption, Some(EncryptionState::Partial));
+            let upgraded = patch_client_exe(&older, &patch, Some(&manifest)).unwrap();
+            assert_eq!(upgraded.bytes, patched.bytes);
+            let writes: Vec<_> = upgraded.changes.iter().filter(|change| change.cause == ChangeCause::Edit(0))
+                .map(|change| change.offset).collect();
+            assert_eq!(writes, [receive_site.offset]);
+            // Only the receive cipher may be the stock one.
+            let mut outgoing_on = patched.bytes.clone();
+            outgoing_on[sites[0].offset..][..sites[0].stock().len()].copy_from_slice(sites[0].stock());
+            let inspection = ClientExeInspection::inspect(&outgoing_on).unwrap();
+            assert!(!recorded_inspection_values_match(&manifest.values, &inspection));
+        }
     }
 
     #[test]

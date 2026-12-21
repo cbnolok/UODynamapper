@@ -78,7 +78,8 @@ pub enum ExeCmd {
         #[arg(long = "login-port", value_name = "[N=]PORT", value_parser = parse_login_port)]
         login_ports: Vec<(Option<usize>, u16)>,
         /// Remove login and game ciphers and, for Kingdom Reborn, bypass 0xE3/0xE4. Shortcut for all three
-        /// controls below. Early Classic: remove its shared login/game rotation cipher. The server must take unencrypted 0x80 and 0x91 and send unencrypted,
+        /// controls below. Early Classic: remove its shared login/game rotation ciphers (both directions in the
+        /// original 1.23 and 1.25). The server must take unencrypted 0x80 and 0x91 and send unencrypted,
         /// Huffman-compressed game packets.
         #[arg(long, conflicts_with_all = ["no_login_encryption", "no_game_encryption", "bypass_kr_handshake"])]
         no_encryption: bool,
@@ -497,7 +498,7 @@ fn print_encryption(inspection: &ClientExeInspection) {
     }
     if ciphers.values() == Some(EncryptionState::Encrypted) {
         if inspection.family == ClientFamily::Classic {
-            println!("  --no-encryption removes the shared login/game rotation cipher; individual phase flags are unsupported");
+            println!("  --no-encryption removes the shared login/game rotation ciphers; individual phase flags are unsupported");
             return;
         }
         println!("  --no-login-encryption and --no-game-encryption select cipher groups");

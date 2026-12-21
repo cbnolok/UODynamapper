@@ -118,7 +118,7 @@ fn ui_encryption(ui: &mut egui::Ui, session: &mut Session) {
             EncryptionPart::Login => ("Remove login encryption", "Send account login unencrypted; game settings are independent"),
             EncryptionPart::Game => ("Remove game encryption", "Disable game ciphers in both directions; KR still waits for its 0xE3/0xE4 handshake"),
             EncryptionPart::KrHandshake => ("Bypass KR handshake (direct plaintext game login)", "Send the relay auth-key seed and 0x91 immediately with Huffman enabled; no game cipher is installed, even if its bytes remain stock"),
-            EncryptionPart::SharedLoginGame => ("Remove login and game encryption", "Disable the shared rotation cipher for both connections"),
+            EncryptionPart::SharedLoginGame => ("Remove login and game encryption", "Disable the rotation ciphers both connections share, in both directions where the client has two"),
         };
         ui.add_enabled(can_remove, egui::Checkbox::new(encryption.selection_mut(part), label))
             .on_hover_text(help)

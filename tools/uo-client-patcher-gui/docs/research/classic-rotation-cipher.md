@@ -6,13 +6,13 @@ These clients share one client-to-server cipher implementation across their logi
 and game connections. Disabling its byte XOR removes both uses together. They do
 not have KR's 0xE3/0xE4 exchange.
 
-**Scope correction from the subsequent protocol audit:** the completed patch
-removes the shared **outgoing** cipher. The supplied bare `1.23` and `1.25`
-clients also have a separate incoming rotation cipher, which this patch does
-not remove and Sphere's present `ENC_LOGIN` output does not reproduce. Their
-full connections therefore cannot yet be described as bidirectionally plaintext
-or fully compatible with Sphere. The later supplied `1.25.34`–`1.25.36` clients
-have a different receive path. Details and evidence are below.
+**Scope correction from the subsequent protocol audit:** the supplied bare
+`1.23` and `1.25` clients also have a separate incoming rotation cipher, which
+Sphere's present `ENC_LOGIN` output does not reproduce. Since 2026-12-21 the
+shared control removes it as well (see [Dynamic patch acceptance](#dynamic-patch-acceptance)),
+so a patched copy of either client takes plaintext in both directions. The later
+supplied `1.25.34`–`1.25.36` clients have a different receive path. Details and
+evidence are below.
 
 The implemented patcher phase is commit `6a741e57` (`Support early Classic
 encryption patching`); its separate Source-X counterpart is `94534efe`, detailed
@@ -30,7 +30,7 @@ claiming a complete login and playable session.
 | Connection seed | A four-byte value sent openly before ciphered traffic | Initializes a new connection's state; a game reconnect takes its seed from the relay auth ID. |
 | Master high / master low | Immediate constants in the executable's cipher instructions | Identify the byte transform used by that build; remain fixed while the connection is running. |
 | Current outgoing high / low masks | Calculated initially from the seed, then updated after every outgoing byte | Form the changing C2S stream state; must stay synchronized between client output and server input. |
-| Separate incoming high / low masks in bare `1.23`/`1.25` | Initialized by connection setup, then stepped by their receive loop | Form an independent S2C stream; they are not the outgoing masks and remain active after the completed send-only patch. |
+| Separate incoming high / low masks in bare `1.23`/`1.25` | Initialized by connection setup, then stepped by their receive loop | Form an independent S2C stream; they are not the outgoing masks, and keep stepping after the patch removes their XOR. |
 | Current byte position | Implicit in how many bytes have already passed through the state updates | Continues across packets and socket read boundaries on the same connection. |
 
 The early clients do not send the master keys in the seed. Knowing the seed
@@ -110,9 +110,9 @@ instructions are retained.
 ### Why early Classic has one control
 
 The supplied Classic clients have one outgoing cipher function used by both
-connection phases. A two-byte edit there necessarily affects outgoing login and
-game traffic. "Shared" describes the phases, not both network directions; the
-bare clients' separate incoming cipher is still outside this control.
+connection phases, and the bare clients one incoming loop, also used by both. An
+edit there necessarily affects login and game traffic together. "Shared"
+describes the phases; where a build has both directions, the control removes both.
 The shared control describes that actual effect. Separate phase controls would
 require additional phase-dependent dispatch or connection-setup changes; this
 implementation does not pretend that the same XOR belongs to two independent
@@ -282,8 +282,8 @@ Both right-hand sides use the old receive state. These equations are supported
 by the native initialization and receive disassembly; they have not been added
 to Sphere or covered by the completed outgoing-cipher execution tests. The same
 `0x20020` enable flag tested by the outgoing code gates this receive loop, and
-connection setup enables it. NOPing only the outgoing XOR leaves that flag and
-the incoming XOR active.
+connection setup enables it. NOPing only the outgoing XOR would leave that flag
+and the incoming XOR active, so the shared control NOPs both XORs.
 
 For the bare `1.23` binary, the original initialization is visible as split
 nibble expressions at the stores `0x498772` and `0x49879e`:
@@ -399,9 +399,8 @@ used as a transparent encryption-only control. In bare `1.23`, the check of
 `0x006b1fa0` at `0x4986be` branches directly to `0x4987d1`, skipping both mask
 initialization **and the raw four-byte seed send**, then sets `0x20020` to zero.
 Using that route would change the wire framing as well as both cipher directions.
-The verified XOR-only patch deliberately preserves seed transmission and queue
-behavior; the separate active incoming cipher is its explicitly documented
-remaining limitation.
+The XOR-only patch deliberately preserves seed transmission, queue behavior and
+both directions' state updates.
 
 ## Dynamic patch acceptance
 
@@ -423,10 +422,23 @@ The shared control replaces only the two-byte outgoing XOR with `90 90`:
 | Optimized | `0x44` | `32 d1` (`XOR DL,CL`) | `90 90` |
 | Multikey | `0x48` | `32 ca` (`XOR CL,DL`) | `90 90` |
 
-The byte store, queue length, mask updates and socket setup still execute.
-Server-to-client handling is independent: the bare clients' incoming rotation
-cipher remains active, and any compression expected by a native protocol group
-is left unchanged.
+In the bare clients the same control also replaces the incoming XOR with NOPs.
+The resolver recognizes each receive loop whole, from the `0x20020` enable test
+to the jump back; the two step constants are decoded, everything else must match:
+
+| Shape | Loop | Loop-relative patch | Original | Replacement |
+| --- | --- | --- | --- | --- |
+| Unoptimized (`1.23`) | 235 bytes | `0x43` | `32 91 18 00 02 00` (`XOR DL,[ECX+0x20018]`) | six `90` |
+| Optimized (`1.25`) | 127 bytes | `0x2b` | `32 da` (`XOR BL,DL`) | `90 90` |
+
+A build that reads the receive mask (`[reg+0x20018]`) outside a recognized loop
+has its incoming site refused as unlocated, so an unknown receive layout is
+never reported as plaintext. A build that reads none, as the later `1.25` group,
+has no incoming site.
+
+The byte stores, queue length, mask updates and socket setup still execute, in
+both directions. Any compression expected by a native protocol group is left
+unchanged.
 
 ## Implementation map
 
@@ -435,11 +447,11 @@ patch planning and user-facing output separate:
 
 | Source | Responsibility and contract |
 | --- | --- |
-| [`classic_login.rs`](../../../../lib/uocf/src/client/classic_login.rs) | Internal `locate(bytes, pe)` returns validated candidates with XOR offset, original instruction bytes, removal state, extracted keys and algorithm. It searches the three instruction layouts and validates the seed/writer edges. |
-| [`encryption.rs`](../../../../lib/uocf/src/client/encryption.rs) | `CipherSiteKind::SharedLoginGameCipher` belongs to `EncryptionPart::SharedLoginGame`. A uniquely supported Classic graph exposes one shared outgoing site; unknown Classic layouts gain no claimed encryption capability. |
+| [`classic_login.rs`](../../../../lib/uocf/src/client/classic_login.rs) | Internal `locate(bytes, pe)` returns validated candidates with XOR offset, original instruction bytes, removal state, extracted keys and algorithm. It searches the three instruction layouts and validates the seed/writer edges. `locate_receive(bytes, pe)` returns the bare clients' receive loops in either form, none when a mask read lies outside them, or `None` when the code reads no receive mask. |
+| [`encryption.rs`](../../../../lib/uocf/src/client/encryption.rs) | `CipherSiteKind::SharedLoginGameCipher` and `SharedLoginGameReceiveCipher` belong to `EncryptionPart::SharedLoginGame`. A uniquely supported Classic graph exposes one shared outgoing site, and in the bare clients one incoming site; unknown Classic layouts gain no claimed encryption capability. |
 | [`crypt_keys.rs`](../../../../lib/uocf/src/client/crypt_keys.rs) | Public `inspect_login_crypt` returns `LoginCryptInfo`, `LoginMasterKeys` and `LoginCipherAlgorithm`. Early variants report `ClassicRotation` or `ClassicMultiKey12536`; `protocol_version` is `None`, with zero 0xEF writer matches. |
 | [`facet_dimensions.rs`](../../../../lib/uocf/src/client/facet_dimensions.rs) | `ClientExeInspection` accepts the recognized early cipher graph without fabricating a supported facet table. Cipher support does not imply facet patch/data-validation support. |
-| [`patch.rs`](../../../../lib/uocf/src/client/patch.rs) | `ExeEdit::NoEncryption` plans the shared edit and existing PE checksum/manifest handling. Independent phase edits are refused on these Classic shared sites. |
+| [`patch.rs`](../../../../lib/uocf/src/client/patch.rs) | `ExeEdit::NoEncryption` plans the shared edit and existing PE checksum/manifest handling. Independent phase edits are refused on these Classic shared sites. Manifests of copies patched before the incoming site was added still match while it is the only stock site. |
 | [`tools/uocf-cli/src/exe.rs`](../../../../tools/uocf-cli/src/exe.rs) and the GUI's Login server logic | Expose the actual shared behavior and key extraction, while preserving the source-copy output policy. |
 
 For early clients, the public `keys.key_1` field means master high, `keys.key_2`
@@ -484,6 +496,12 @@ and checked for unchanged source bytes. Only each two-byte XOR and the PE checks
 functions from those actual output files, without any further modifications in the harness, passed the same
 80 plaintext cases. Library tests cover moved code, different keys, unknown/ambiguous code, malformed helpers,
 key extraction after patching and absent facet capabilities; the CLI/GUI tests cover patch/write/reopen.
+
+Since the incoming site was added (2026-12-21), the eight-file regression below also requires the incoming XOR
+of `1.23` (file offset `0x97f3a`, six bytes) and `1.25` (`0x698ee`, two bytes) to become NOPs, no other byte
+but the outgoing XOR and the checksum to change, and the six later builds to have no incoming site. The
+incoming transform was read in the disassembly, not executed: with its XOR gone, the loop stores each loaded
+byte back unchanged and still steps both masks.
 
 ```sh
 cargo test -p uocf --lib client::

@@ -1,6 +1,9 @@
-//! Early Classic clients use one rotation cipher for both login and game output.
+//! Early Classic clients use one rotation cipher for both login and game output. The bare 1.23 and 1.25 clients
+//! decrypt the server's output with a second one; the later 1.25 builds decode it with Huffman instead.
 //! Resolve complete instruction layouts, seed initialization and a direct packet-writer edge.
 //! Version strings and addresses are evidence only; they never select a patch.
+
+use std::ops::Range;
 
 use super::crypt_keys::{LoginCipherAlgorithm, LoginMasterKeys};
 use super::encryption::{CipherPattern, PATTERN_WILDCARD};
@@ -33,6 +36,56 @@ const PACKET_WRITER_UNOPTIMIZED: &[u16] = &[
 ];
 const OPTIMIZED_WRITER_CALL: usize = 4;
 const UNOPTIMIZED_WRITER_CALL: usize = 11;
+
+/// The bare clients' server-to-client loop, from the test of the enable flag (0x20020, the one the outgoing loop
+/// tests) to the jump back: each received byte (at 0x20008 in the buffer) is XORed with the low byte of the receive
+/// mask (0x20018), then the masks (0x20018, 0x2001c) rotate left and take two XOR constants, wildcards here. Bare
+/// 1.23 is unoptimized, bare 1.25 (client_1.25.0) optimized; the later 1.25 builds decode with Huffman instead.
+const RECEIVE_UNOPTIMIZED: &[u16] = &[
+    0x8b, 0x8d, 0xe0, 0xfc, 0xff, 0xff, 0x83, 0xb9, 0x20, 0x00, 0x02, 0x00, 0x00, 0x0f, 0x84, 0xda,
+    0x00, 0x00, 0x00, 0x8b, 0x55, 0xfc, 0x8b, 0x45, 0xfc, 0x83, 0xe8, 0x01, 0x89, 0x45, 0xfc, 0x85,
+    0xd2, 0x0f, 0x84, 0xc4, 0x00, 0x00, 0x00, 0x8b, 0x8d, 0xe0, 0xfc, 0xff, 0xff, 0x8b, 0x91, 0x08,
+    0x00, 0x02, 0x00, 0x8b, 0x85, 0xe0, 0xfc, 0xff, 0xff, 0x8b, 0x8d, 0xe0, 0xfc, 0xff, 0xff, 0x8a,
+    0x54, 0x10, 0x08, 0x32, 0x91, 0x18, 0x00, 0x02, 0x00, 0x8b, 0x85, 0xe0, 0xfc, 0xff, 0xff, 0x8b,
+    0x88, 0x08, 0x00, 0x02, 0x00, 0x8b, 0x85, 0xe0, 0xfc, 0xff, 0xff, 0x88, 0x54, 0x08, 0x08, 0x8b,
+    0x8d, 0xe0, 0xfc, 0xff, 0xff, 0x8b, 0x91, 0x08, 0x00, 0x02, 0x00, 0x83, 0xc2, 0x01, 0x8b, 0x85,
+    0xe0, 0xfc, 0xff, 0xff, 0x89, 0x90, 0x08, 0x00, 0x02, 0x00, 0x8b, 0x8d, 0xe0, 0xfc, 0xff, 0xff,
+    0x8b, 0x91, 0x1c, 0x00, 0x02, 0x00, 0xc1, 0xea, 0x1f, 0x89, 0x95, 0xe4, 0xfc, 0xff, 0xff, 0x8b,
+    0x85, 0xe0, 0xfc, 0xff, 0xff, 0x8b, 0x88, 0x1c, 0x00, 0x02, 0x00, 0xd1, 0xe1, 0x8b, 0x95, 0xe0,
+    0xfc, 0xff, 0xff, 0x8b, 0x82, 0x18, 0x00, 0x02, 0x00, 0xc1, 0xe8, 0x1f, 0x0b, 0xc8, 0x81, 0xf1,
+    ANY, ANY, ANY, ANY, 0x8b, 0x95, 0xe0, 0xfc, 0xff, 0xff, 0x89, 0x8a, 0x1c, 0x00, 0x02, 0x00,
+    0x8b, 0x85, 0xe0, 0xfc, 0xff, 0xff, 0x8b, 0x88, 0x18, 0x00, 0x02, 0x00, 0xd1, 0xe1, 0x0b, 0x8d,
+    0xe4, 0xfc, 0xff, 0xff, 0x81, 0xf1, ANY, ANY, ANY, ANY, 0x8b, 0x95, 0xe0, 0xfc, 0xff, 0xff,
+    0x89, 0x8a, 0x18, 0x00, 0x02, 0x00, 0xe9, 0x28, 0xff, 0xff, 0xff,
+];
+const RECEIVE_OPTIMIZED: &[u16] = &[
+    0x8b, 0x86, 0x20, 0x00, 0x02, 0x00, 0x85, 0xc0, 0x74, 0x7a, 0x8b, 0xd1, 0x49, 0x85, 0xd2, 0x89,
+    0x4d, 0xfc, 0x74, 0x7a, 0x8d, 0x41, 0x01, 0x8b, 0x8e, 0x08, 0x00, 0x02, 0x00, 0x8a, 0x96, 0x18,
+    0x00, 0x02, 0x00, 0x8a, 0x5c, 0x0e, 0x08, 0x8d, 0x4c, 0x0e, 0x08, 0x32, 0xda, 0x88, 0x19, 0x8b,
+    0x9e, 0x08, 0x00, 0x02, 0x00, 0x8b, 0xbe, 0x18, 0x00, 0x02, 0x00, 0x8b, 0x96, 0x1c, 0x00, 0x02,
+    0x00, 0x43, 0x8b, 0xca, 0x89, 0x9e, 0x08, 0x00, 0x02, 0x00, 0x8b, 0xdf, 0x03, 0xd2, 0xc1, 0xeb,
+    0x1f, 0x0b, 0xd3, 0x81, 0xf2, ANY, ANY, ANY, ANY, 0x89, 0x96, 0x1c, 0x00, 0x02, 0x00, 0x8d,
+    0x14, 0x3f, 0xc1, 0xe9, 0x1f, 0x0b, 0xd1, 0x8b, 0x4d, 0xfc, 0x81, 0xf2, ANY, ANY, ANY, ANY,
+    0x48, 0x49, 0x89, 0x96, 0x18, 0x00, 0x02, 0x00, 0x85, 0xc0, 0x89, 0x4d, 0xfc, 0x77, 0x98,
+];
+/// `XOR DL,[ECX+0x20018]` and `XOR BL,DL`, the XORs of each received byte.
+const RECEIVE_UNOPTIMIZED_XOR: [u8; 6] = [0x32, 0x91, 0x18, 0x00, 0x02, 0x00];
+const RECEIVE_OPTIMIZED_XOR: [u8; 2] = [0x32, 0xda];
+const RECEIVE_UNOPTIMIZED_PATCH: usize = 0x43;
+const RECEIVE_OPTIMIZED_PATCH: usize = 0x2b;
+const NOP: u8 = NOPS[0];
+/// The receive mask's object field, as the disp32 of the instructions that read it.
+const RECEIVE_MASK_FIELD: u32 = 0x0002_0018;
+/// Opcodes that load their ModRM memory operand into a register: MOV r8, MOV r32, XOR r8, XOR r32; and after the
+/// two-byte escape, MOVZX and MOVSX.
+const MEMORY_LOADS: [u8; 4] = [0x8a, 0x8b, 0x32, 0x33];
+const TWO_BYTE_ESCAPE: u8 = 0x0f;
+const EXTENDING_LOADS: [u8; 4] = [0xb6, 0xb7, 0xbe, 0xbf];
+/// ModRM: mod 10 is a register plus a disp32, and r/m 100 puts a SIB byte between them.
+const MODRM_MOD: u8 = 0xc0;
+const MODRM_MOD_DISP32: u8 = 0x80;
+const MODRM_RM: u8 = 0x07;
+const MODRM_RM_SIB: u8 = 0x04;
 
 const OPTIMIZED: &[u16] = &[
     0x55, 0x8b, 0xec, 0x8b, 0x55, 0x0c, 0x53, 0x8b, 0xc1, 0x56, 0x57, 0x8b, 0xb8, 0x0c, 0x00, 0x02,
@@ -113,6 +166,12 @@ pub(super) const PATTERN: CipherPattern = CipherPattern {
     required_va: None, previous: None,
 };
 
+/// The bare 1.25 receive loop, as a canonical fixture. Runtime detection also takes the bare 1.23 loop.
+pub(super) const RECEIVE_PATTERN: CipherPattern = CipherPattern {
+    bytes: RECEIVE_OPTIMIZED, patch_at: RECEIVE_OPTIMIZED_PATCH, stock: &RECEIVE_OPTIMIZED_XOR, patched: &NOPS,
+    required_va: None, previous: None,
+};
+
 pub(super) struct ResolvedClassicCipher {
     pub offset: usize,
     pub stock: [u8; 2],
@@ -121,9 +180,16 @@ pub(super) struct ResolvedClassicCipher {
     pub algorithm: LoginCipherAlgorithm,
 }
 
-fn matches(bytes: &[u8], template: &[u16], patch: Option<usize>) -> bool {
+/// A bare client's receive loop: the file offset of its XOR and the stock XOR.
+pub(super) struct ResolvedClassicReceive {
+    pub offset: usize,
+    pub stock: &'static [u8],
+    pub removed: bool,
+}
+
+fn matches(bytes: &[u8], template: &[u16], patch: Option<Range<usize>>) -> bool {
     bytes.len() == template.len() && bytes.iter().zip(template).enumerate().all(|(at, (byte, expected))| {
-        patch.is_some_and(|start| (start..start + NOPS.len()).contains(&at))
+        patch.as_ref().is_some_and(|span| span.contains(&at))
             || *expected == ANY || u16::from(*byte) == *expected
     })
 }
@@ -172,7 +238,7 @@ pub(super) fn locate(bytes: &[u8], pe: &PeImage) -> Vec<ResolvedClassicCipher> {
         let unoptimized = template == UNOPTIMIZED;
         if code.len() < template.len() || !seed_initialization(&image, code, unoptimized) { continue; }
         for (at, window) in code.windows(template.len()).enumerate() {
-            if !matches(window, template, Some(patch)) { continue; }
+            if !matches(window, template, Some(patch..patch + NOPS.len())) { continue; }
             let stock = [template[patch] as u8, template[patch + 1] as u8];
             let written = &window[patch..patch + stock.len()];
             if written != stock && written != NOPS { continue; }
@@ -195,6 +261,52 @@ pub(super) fn locate(bytes: &[u8], pe: &PeImage) -> Vec<ResolvedClassicCipher> {
         }
     }
     resolved
+}
+
+/// The offsets of the instructions in `code` that load the receive mask field, as `[reg+disp32]` or `[SIB+disp32]`.
+fn receive_mask_reads(code: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let field = RECEIVE_MASK_FIELD.to_le_bytes();
+    let found = code.windows(field.len()).enumerate().filter(move |(_, window)| *window == field).map(|(at, _)| at);
+    found.filter(move |&at| {
+        let byte = |back: usize| at.checked_sub(back).map(|index| code[index]);
+        // The ModRM byte right before the displacement, or before its SIB byte.
+        let loads = |modrm_back: usize| {
+            let addressed = byte(modrm_back).is_some_and(|modrm| {
+                (modrm & MODRM_MOD) == MODRM_MOD_DISP32 && ((modrm & MODRM_RM) == MODRM_RM_SIB) == (modrm_back == 2)
+            });
+            let opcode = byte(modrm_back + 1);
+            let extending = opcode.is_some_and(|opcode| EXTENDING_LOADS.contains(&opcode))
+                && byte(modrm_back + 2) == Some(TWO_BYTE_ESCAPE);
+            addressed && (opcode.is_some_and(|opcode| MEMORY_LOADS.contains(&opcode)) || extending)
+        };
+        loads(1) || loads(2)
+    })
+}
+
+/// Locate the bare clients' receive loops in either XOR or NOP form. `None` when the code reads no receive mask, as
+/// in the later 1.25 builds; a read outside the recognized loops leaves no site, so an unknown receive layout is
+/// refused rather than left encrypting.
+pub(super) fn locate_receive(bytes: &[u8], pe: &PeImage) -> Option<Vec<ResolvedClassicReceive>> {
+    let (code, base) = code_section(bytes, pe).ok()?;
+    let mut resolved = Vec::new();
+    let mut loops = Vec::new();
+    for (template, patch, stock) in [
+        (RECEIVE_UNOPTIMIZED, RECEIVE_UNOPTIMIZED_PATCH, &RECEIVE_UNOPTIMIZED_XOR[..]),
+        (RECEIVE_OPTIMIZED, RECEIVE_OPTIMIZED_PATCH, &RECEIVE_OPTIMIZED_XOR[..]),
+    ] {
+        if code.len() < template.len() { continue; }
+        let span = patch..patch + stock.len();
+        for (at, window) in code.windows(template.len()).enumerate() {
+            if !matches(window, template, Some(span.clone())) { continue; }
+            let written = &window[span.clone()];
+            let removed = written.iter().all(|&byte| byte == NOP);
+            if written != stock && !removed { continue; }
+            loops.push(at..at + template.len());
+            resolved.push(ResolvedClassicReceive { offset: base + at + patch, stock, removed });
+        }
+    }
+    let stray = receive_mask_reads(code).any(|at| !loops.iter().any(|span| span.contains(&at)));
+    if stray { Some(Vec::new()) } else if resolved.is_empty() { None } else { Some(resolved) }
 }
 
 #[cfg(test)]
@@ -239,6 +351,40 @@ mod tests {
         for length in [0, fixture::TEXT_RAW, bytes.len() / 2] {
             assert!(locate(&bytes[..length], &PeImage::parse(&bytes).unwrap()).is_empty());
         }
+    }
+
+    #[test]
+    fn the_bare_clients_receive_loops_are_located_in_either_form() {
+        for receive in [fixture::Receive::Unoptimized, fixture::Receive::Optimized] {
+            for removed in [false, true] {
+                let mut bytes = fixture::image();
+                let offset = fixture::add_receive(&mut bytes, receive, removed, fixture::MOVED_RECEIVE_OFFSET);
+                let sites = locate_receive(&bytes, &PeImage::parse(&bytes).unwrap()).unwrap();
+                assert_eq!(sites.len(), 1);
+                assert_eq!((sites[0].offset, sites[0].removed), (offset, removed));
+            }
+        }
+    }
+
+    #[test]
+    fn receive_mask_reads_outside_a_recognized_loop_leave_no_receive_site() {
+        let receive = |bytes: &[u8]| locate_receive(bytes, &PeImage::parse(bytes).unwrap()).map(|sites| sites.len());
+        // No receive mask read at all: the later 1.25 builds, which have no receive cipher.
+        assert_eq!(receive(&fixture::image()), None);
+        // A stray read, a changed loop instruction, an XOR in neither form.
+        let mut stray = fixture::bare_image(fixture::Receive::Optimized, false);
+        fixture::add_stray_receive_read(&mut stray);
+        let mut changed = fixture::bare_image(fixture::Receive::Unoptimized, false);
+        changed[fixture::TEXT_RAW + fixture::RECEIVE_OFFSET + 1] ^= 1;
+        let mut corrupt = fixture::image();
+        let xor = fixture::add_receive(&mut corrupt, fixture::Receive::Optimized, false, fixture::RECEIVE_OFFSET);
+        corrupt[xor + 1] ^= 1;
+        for bytes in [stray, changed, corrupt] {
+            assert_eq!(receive(&bytes), Some(0));
+        }
+        let mut twice = fixture::bare_image(fixture::Receive::Optimized, false);
+        fixture::add_receive(&mut twice, fixture::Receive::Optimized, false, fixture::MOVED_RECEIVE_OFFSET);
+        assert_eq!(receive(&twice), Some(2));
     }
 
     #[test]

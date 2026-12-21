@@ -81,11 +81,6 @@ Settings, input and dialogs:
 - An open Options window writes its whole draft, so it undoes what World Scene or the control socket changed meanwhile
   (D10, NEW35; waits for the maintainer's choice of the dialog's model).
 
-Tools:
-
-- The login patch for the 1.23 and 1.25 clients removes only the outgoing cipher
-  ([ENCRYPTION.md](../tools/uo-client-patcher-gui/docs/ENCRYPTION.md)).
-
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 
 - Animated statics (first: dynamic items need the same): `animdata.mul` and `AnimationDefinition.uop` reach neither the

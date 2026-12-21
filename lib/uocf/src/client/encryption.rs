@@ -8,6 +8,8 @@
 //! - [`CipherSiteKind::SharedLoginGameCipher`]: early Classic clients' one client-to-server rotation cipher,
 //!   used by both login and game connections. The two-byte XOR becomes NOPs while mask stepping stays active.
 //!   See `tools/uo-client-patcher-gui/docs/research/classic-rotation-cipher.md` for the verified layouts.
+//! - [`CipherSiteKind::SharedLoginGameReceiveCipher`]: the bare 1.23 and 1.25 clients' server-to-client rotation
+//!   cipher, on both connections too. Its XOR becomes NOPs the same way. The later 1.25 builds have none.
 //! - [`CipherSiteKind::LoginCipher`]: the login connection's client-to-server cipher (`UOLoginCipher`, the seed's
 //!   LFSR keys), installed right after the login seed. Its transform XORs each byte with the low key byte, then steps
 //!   the keys; the patch replaces the `XOR [EAX],CL` with two NOPs, so the keys still step and the bytes stay as
@@ -73,6 +75,8 @@ pub enum EncryptionPart {
 pub enum CipherSiteKind {
     /// Early Classic clients' shared client-to-server rotation cipher.
     SharedLoginGameCipher,
+    /// The bare early Classic clients' shared server-to-client rotation cipher.
+    SharedLoginGameReceiveCipher,
     /// The login connection's client-to-server cipher (both families).
     LoginCipher,
     /// The Enhanced Client's game connection client-to-server cipher.
@@ -85,7 +89,8 @@ pub enum CipherSiteKind {
     GameLoginHandshake,
 }
 
-/// The sites each family has, in order. Only the recognized early Classic layouts expose a shared cipher.
+/// The sites each family has, in order. Only the recognized early Classic layouts expose a shared cipher, and only
+/// the bare clients a receive one.
 const ENHANCED_SITES: [CipherSiteKind; 4] = [
     CipherSiteKind::LoginCipher,
     CipherSiteKind::GameCipherSend,
@@ -97,7 +102,8 @@ const KINGDOM_REBORN_SITES: [CipherSiteKind; 3] = [
     CipherSiteKind::KeyExchangeCipher,
     CipherSiteKind::GameLoginHandshake,
 ];
-const EARLY_CLASSIC_SITES: [CipherSiteKind; 1] = [CipherSiteKind::SharedLoginGameCipher];
+const EARLY_CLASSIC_SITES: [CipherSiteKind; 2] =
+    [CipherSiteKind::SharedLoginGameCipher, CipherSiteKind::SharedLoginGameReceiveCipher];
 
 /// Where a cipher's bytes are and what the patch writes there.
 #[derive(Debug, PartialEq, Eq)]
@@ -184,7 +190,7 @@ const KEY_EXCHANGE_CIPHER: CipherPattern = CipherPattern {
 impl CipherSiteKind {
     pub fn part(self) -> EncryptionPart {
         match self {
-            Self::SharedLoginGameCipher => EncryptionPart::SharedLoginGame,
+            Self::SharedLoginGameCipher | Self::SharedLoginGameReceiveCipher => EncryptionPart::SharedLoginGame,
             Self::LoginCipher => EncryptionPart::Login,
             Self::GameCipherSend | Self::GameCipherReceive | Self::KeyExchangeCipher => EncryptionPart::Game,
             Self::GameLoginHandshake => EncryptionPart::KrHandshake,
@@ -194,6 +200,7 @@ impl CipherSiteKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::SharedLoginGameCipher => "shared login/game cipher",
+            Self::SharedLoginGameReceiveCipher => "shared login/game receive cipher",
             Self::LoginCipher => "login cipher",
             Self::GameCipherSend => "game cipher (send)",
             Self::GameCipherReceive => "game cipher (receive)",
@@ -206,6 +213,7 @@ impl CipherSiteKind {
     pub fn patch_label(self) -> &'static str {
         match self {
             Self::SharedLoginGameCipher => "shared login/game cipher XOR (NOPs)",
+            Self::SharedLoginGameReceiveCipher => "shared login/game receive cipher XOR (NOPs)",
             Self::LoginCipher => "login cipher XOR (NOPs)",
             Self::GameCipherSend => "game send cipher XOR (NOPs)",
             Self::GameCipherReceive => "game receive cipher XOR (NOPs)",
@@ -219,6 +227,7 @@ impl CipherSiteKind {
     pub fn pattern(self) -> &'static CipherPattern {
         match self {
             Self::SharedLoginGameCipher => &super::classic_login::PATTERN,
+            Self::SharedLoginGameReceiveCipher => &super::classic_login::RECEIVE_PATTERN,
             Self::LoginCipher => &LOGIN_CIPHER,
             Self::GameCipherSend => &GAME_CIPHER_SEND,
             Self::GameCipherReceive => &GAME_CIPHER_RECEIVE,
@@ -227,7 +236,7 @@ impl CipherSiteKind {
         }
     }
 
-    /// The sites `family` has; Classic's shared site is conditional on recognizing an early cipher layout.
+    /// The sites `family` has; Classic's shared sites are conditional on recognizing an early cipher layout.
     pub fn of_family(family: ClientFamily) -> &'static [Self] {
         match family {
             ClientFamily::Enhanced => &ENHANCED_SITES,
@@ -402,6 +411,18 @@ pub fn locate_encryption_sites(
                 absolute_operands: Vec::new(), relocation_repair: false,
             });
         } else { located.unlocated.push(UnlocatedCipherSite { kind, matches: matches.len() }); }
+        if let Some(mut receive) = super::classic_login::locate_receive(bytes, pe) {
+            let kind = CipherSiteKind::SharedLoginGameReceiveCipher;
+            if receive.len() == 1 {
+                let site = receive.pop().expect("one validated Classic receive cipher");
+                located.sites.push(CipherSite {
+                    kind, offset: site.offset, removed: site.removed,
+                    stock_bytes: Cow::Borrowed(site.stock),
+                    patched_bytes: Cow::Owned(vec![OPCODE_NOP; site.stock.len()]),
+                    absolute_operands: Vec::new(), relocation_repair: false,
+                });
+            } else { located.unlocated.push(UnlocatedCipherSite { kind, matches: receive.len() }); }
+        }
         return Ok(Some(located));
     }
     let kinds = CipherSiteKind::of_family(family);

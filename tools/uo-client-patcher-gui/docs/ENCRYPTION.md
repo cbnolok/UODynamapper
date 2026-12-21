@@ -15,21 +15,23 @@ All controls default off and only the selected sites must be located. Traced in
 which also lists every site of every build.
 
 Recognized early Classic clients (the supplied 1.23 through 1.25.36 executables) share one outgoing rotation
-cipher between login and game traffic. They expose one **Remove login + game encryption** control, using
-`--no-encryption`. Individual `--no-login-encryption` and `--no-game-encryption` requests are refused with a
-shared-cipher explanation. There is no KR handshake in these clients. The patch replaces only the two-byte XOR;
+cipher between login and game traffic; the original 1.23 and 1.25 also decrypt the server's output, on both
+connections, with a separate incoming rotation cipher. They expose one **Remove login + game encryption** control,
+using `--no-encryption`, which removes every cipher the build has. Individual `--no-login-encryption` and
+`--no-game-encryption` requests are refused with a shared-cipher explanation. There is no KR handshake in these
+clients. The patch replaces only each XOR with NOPs (outgoing two bytes; incoming six in 1.23, two in 1.25);
 queueing and cipher-state updates remain intact. `exe show --crypt-keys` extracts the actual constants and
 identifies the old rotation or special 1.25.36 algorithm. These clients send a raw four-byte seed, without 0xEF;
 their filenames and absent PE version resources are not used to guess keys. See
 [the detailed rotation-cipher reference](research/classic-rotation-cipher.md).
 
-**Coverage correction for original 1.23 and 1.25:** both also have a separate incoming rotation cipher. The
-completed shared patch disables their outgoing XOR only; it leaves incoming decryption active. The reported
-`removed` state describes the outgoing site currently located by the patcher, and must not be interpreted as
-complete plaintext support for those two executables. Their audited receive paths frame decrypted packets
-directly, without the later Huffman stage. The supplied 1.25.34–1.25.36 group instead uses Huffman on the game
-receive route without that incoming rotation cipher. The algorithms, initialization, exact evidence and remaining
-patch requirements are recorded in the cipher reference.
+The incoming loop is recognized in the two supplied shapes. A build that reads the incoming mask outside them has
+its incoming site refused, rather than reported as plaintext. The audited receive paths of 1.23 and 1.25 frame
+packets directly, without the later Huffman stage. The supplied 1.25.34–1.25.36 group has no incoming rotation: it
+uses Huffman on the game receive route, which the patch leaves alone. Copies patched before the incoming site was
+added inspect as partly removed. Reapplying `--no-encryption` removes the incoming XOR, and their hash-matching
+manifests stay usable while it is the only stock site. The algorithms, initialization and exact evidence are
+recorded in the cipher reference.
 
 The native login messages also differ: original 1.23 builds a two-byte `91 00` continuation; original 1.25 and the
 later supplied builds construct the 65-byte game login. The earlier 65-byte Sphere vectors were constructed
