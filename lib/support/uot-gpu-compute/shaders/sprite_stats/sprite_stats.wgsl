@@ -98,8 +98,9 @@ fn level_start(size: vec2<u32>, level: u32) -> u32 {
 }
 
 // Writes texel `at` of level `level` of the sprite of `job`, the block whose opaque texels sum to `colour` and number
-// `count`; a block wholly past the sprite's edge has none.
-fn write_level_texel(job: Job, level: u32, at: vec2<u32>, colour: vec4<f32>, count: u32) {
+// `count`; a block wholly past the sprite's edge has none. `start` is where the level starts among the sprite's levels
+// (`level_start`).
+fn write_level_texel(job: Job, level: u32, start: u32, at: vec2<u32>, colour: vec4<f32>, count: u32) {
     let size = vec2<u32>(job.width, job.height);
     let level_texels = level_size(size, level);
     if (any(at >= level_texels)) {
@@ -114,7 +115,7 @@ fn write_level_texel(job: Job, level: u32, at: vec2<u32>, colour: vec4<f32>, cou
         texel = (pack4x8unorm(vec4<f32>(encode_srgb(colour.rgb / colour.a), 0.0)) & COLOUR_BYTES_MASK)
             | (coverage << COVERAGE_SHIFT);
     }
-    levels[job.levels + level_start(size, level) + at.y * level_texels.x + at.x] = texel;
+    levels[job.levels + start + at.y * level_texels.x + at.x] = texel;
 }
 
 @compute @workgroup_size(WORKGROUP_SIZE)
@@ -139,6 +140,7 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     let tiles = (size + TILE_SIDE - 1u) / TILE_SIDE;
     let tile_count = tiles.x * tiles.y;
     let writes_levels = (job.flags & JOB_WRITES_LEVELS) != 0u;
+    let first_level_start = level_start(size, FIRST_LEVEL);
     // The lane's tile of a pass and its block of the first level there.
     let tile_slot = lane / TILE_BLOCKS;
     let block = lane % TILE_BLOCKS;
@@ -173,7 +175,8 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
                 }
             }
             if (writes_levels) {
-                write_level_texel(job, FIRST_LEVEL, tile_at * TILE_BLOCK_SIDE + block_at, block_colour, block_count);
+                write_level_texel(job, FIRST_LEVEL, first_level_start, tile_at * TILE_BLOCK_SIDE + block_at,
+                    block_colour, block_count);
             }
         }
         sum += block_colour;
@@ -192,6 +195,10 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
             let parent = lane % tile_parents;
             let parent_at = vec2<u32>(parent % parent_side, parent / parent_side);
             let is_parent = lane < PASS_TILES * tile_parents;
+            // Worked out where every lane runs: when level_start's loop over the level runs in a branch only some
+            // lanes take, FXC (Direct3D 12 without DXC) takes the level for a lane's own value and refuses the
+            // barriers of this loop.
+            let start = level_start(size, level);
             var parent_colour = vec4<f32>(0.0);
             var parent_count = 0u;
             if (is_parent) {
@@ -211,7 +218,7 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
                 let parent_tile = first_tile + parent_slot;
                 if (writes_levels && parent_tile < tile_count) {
                     let parent_tile_at = vec2<u32>(parent_tile % tiles.x, parent_tile / tiles.x);
-                    write_level_texel(job, level, parent_tile_at * parent_side + parent_at, parent_colour,
+                    write_level_texel(job, level, start, parent_tile_at * parent_side + parent_at, parent_colour,
                         parent_count);
                 }
             }

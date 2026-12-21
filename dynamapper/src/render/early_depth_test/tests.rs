@@ -164,9 +164,12 @@ fn the_platforms_compiler_takes_every_entry_shader() {
         for art in ART_DEFS {
             let variant = [pass, art, device_defs].concat();
             for (path, wgsl, module) in shaders.modules(&variant) {
-                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                // The platform's compiler refusing a translation is an internal error, not a validation one.
+                let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
                 pipelines += create_entry_pipelines(device, &path, &wgsl, &module);
-                if let Some(error) = block_on(scope.pop()) {
+                let validation = block_on(validation.pop());
+                for error in validation.into_iter().chain(block_on(internal.pop())) {
                     refused.push(format!("{path} {variant:?}: {error}"));
                 }
             }

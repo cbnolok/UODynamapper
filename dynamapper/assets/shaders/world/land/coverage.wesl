@@ -12,11 +12,12 @@ import package::shaders::world::land::transitions::{terrain_never_blends, ec_tra
 
 const NO_MATERIAL: u32 = 0xffffffffu;
 
-// A corner's stack (`ec_terrain_corner_stack`): its layers as the cache's layer texels, their alphas still bytes.
-struct EcTerrainStack {
-    layers: array<vec4<u32>, 17>,
-    count: u32,
-}
+// The most layers a corner's stack has: the chunk's base and one for each of the 4 x 4 cells around the corner.
+const EC_STACK_MAX_LAYERS: u32 = 17u;
+// A corner's stack's layers (`ec_terrain_corner_stack`), as the cache's layer texels, their alphas still bytes. An
+// array of its own, which the stack's builder fills: FXC (Direct3D 12 without DXC) cannot write an array that is a
+// struct's member at a computed index.
+alias EcTerrainLayers = array<vec4<u32>, EC_STACK_MAX_LAYERS>;
 
 fn ec_coverage_params(payload: u32) -> vec4<u32> {
     let index = 6u * LAND_PAGE_LOOKUP_TILE_CAPACITY + payload;
@@ -86,23 +87,23 @@ const EC_GRIME_NEIGHBORS = array<vec2<i32>, 8>(vec2<i32>(-1, 0), vec2<i32>(1, 0)
     vec2<i32>(-1, -1), vec2<i32>(1, -1), vec2<i32>(-1, 1), vec2<i32>(1, 1));
 const EC_GRIME_MASK_BITS: u32 = 8u;
 
-// The stack of the corner `corner` of `chunk`, whose bases hold `limits` (its base's payload and its last pass's): the
-// chunk's base and each distinct material the 4 x 4 cells around the corner own, sorted by pass key, as the cache's
-// layer texels (cache.rs): [material, the sort key, payload | its alpha bytes at the first two cells of the bilinear
-// 2 x 2 (`ec_corner_cell`), its alpha bytes at the last two | flags] (`ec_cache_with_alphas`). With `grime` the sort key
-// gives way to the grime masks of those four cells, a byte each (`EC_GRIME_NEIGHBORS`). The uncached fragment and the
-// cache's bake (coverage_bake.wesl) both build their stacks here; the fragment's `grime` is a literal false, which
-// drops the cells' reads for it.
-fn ec_terrain_corner_stack(stack: ptr<function, EcTerrainStack>, chunk: vec2<i32>, corner: vec2<i32>, limits: vec2<u32>,
-        grime: bool) {
-    *stack = EcTerrainStack();
+// The stack of the corner `corner` of `chunk`, whose bases hold `limits` (its base's payload and its last pass's), into
+// `layers`, and its count: the chunk's base and each distinct material the 4 x 4 cells around the corner own, sorted by
+// pass key, as the cache's layer texels (cache.rs): [material, the sort key, payload | its alpha bytes at the first two
+// cells of the bilinear 2 x 2 (`ec_corner_cell`), its alpha bytes at the last two | flags] (`ec_cache_with_alphas`).
+// With `grime` the sort key gives way to the grime masks of those four cells, a byte each (`EC_GRIME_NEIGHBORS`). The
+// uncached fragment and the cache's bake (coverage_bake.wesl) both build their stacks here; the fragment's `grime` is a
+// literal false, which drops the cells' reads for it.
+fn ec_terrain_corner_stack(layers: ptr<function, EcTerrainLayers>, chunk: vec2<i32>, corner: vec2<i32>,
+        limits: vec2<u32>, grime: bool) -> u32 {
+    *layers = EcTerrainLayers();
     let payload = limits.x;
-    if (payload == 65535u) { return; }
+    if (payload == 65535u) { return 0u; }
     let params = ec_coverage_params(payload);
-    if (params.w == 0u) { return; }
+    if (params.w == 0u) { return 0u; }
     let last_key = i32(ec_coverage_params(limits.y).y);
-    (*stack).layers[0] = ec_pack_layer(payload, params);
-    (*stack).count = 1u;
+    (*layers)[0] = ec_pack_layer(payload, params);
+    var count = 1u;
     let origin = chunk * 32;
     var owners: array<u32, 16>;
     // The grime keys of the 4 x 4 cells, for the grime masks: the 2 x 2's and their neighbours, beyond the chunk's edges
@@ -134,26 +135,26 @@ fn ec_terrain_corner_stack(stack: ptr<function, EcTerrainStack>, chunk: vec2<i32
         if (!owned) { continue; }
         owners[index] = record.x;
         var found = false;
-        for (var layer = 0u; layer < (*stack).count; layer++) {
-            found = found || (*stack).layers[layer].x == record.x;
+        for (var layer = 0u; layer < count; layer++) {
+            found = found || (*layers)[layer].x == record.x;
         }
         if (!found) {
-            (*stack).layers[(*stack).count] = ec_pack_layer(tile.texture_payload, record);
-            (*stack).count++;
+            (*layers)[count] = ec_pack_layer(tile.texture_payload, record);
+            count++;
         }
     }
     // Source keys sort water after solids; aliases of one material are one pass.
-    for (var index = 1u; index < (*stack).count; index++) {
-        let value = (*stack).layers[index];
+    for (var index = 1u; index < count; index++) {
+        let value = (*layers)[index];
         var previous = index;
-        while (previous > 0u && i32((*stack).layers[previous - 1u].y) > i32(value.y)) {
-            (*stack).layers[previous] = (*stack).layers[previous - 1u];
+        while (previous > 0u && i32((*layers)[previous - 1u].y) > i32(value.y)) {
+            (*layers)[previous] = (*layers)[previous - 1u];
             previous--;
         }
-        (*stack).layers[previous] = value;
+        (*layers)[previous] = value;
     }
-    for (var index = 0u; index < (*stack).count; index++) {
-        let layer = (*stack).layers[index];
+    for (var index = 0u; index < count; index++) {
+        let layer = (*layers)[index];
         // The first layer is owned throughout.
         var alphas = EC_CACHE_ALPHA_ALL_OWNED;
         if (index > 0u) {
@@ -180,8 +181,9 @@ fn ec_terrain_corner_stack(stack: ptr<function, EcTerrainStack>, chunk: vec2<i32
                 }
             }
         }
-        (*stack).layers[index] = ec_cache_with_alphas(vec4<u32>(layer.x, key_or_grime, layer.zw), alphas);
+        (*layers)[index] = ec_cache_with_alphas(vec4<u32>(layer.x, key_or_grime, layer.zw), alphas);
     }
+    return count;
 }
 
 // Where a world position reads its chunk's stacks: the chunk, the corner of the bilinear 2 x 2 of cells around it
@@ -206,15 +208,15 @@ fn ec_stack_sample(world: vec2<f32>) -> EcStackSample {
 
 // The fragment's stack where the cache has none, rebuilt (`ec_terrain_corner_stack`), and where the fragment reads it:
 // its count, its owning cell's corner and its fraction, as a cache hit's (`ec_stack_layer` decodes the alphas).
-fn ec_terrain_stack_uncached(stack: ptr<function, EcTerrainStack>, world: vec2<f32>) -> EcTerrainCache {
+fn ec_terrain_stack_uncached(layers: ptr<function, EcTerrainLayers>, world: vec2<f32>) -> EcTerrainCache {
     let sample = ec_stack_sample(world);
     let base_dims = vec2<i32>(textureDimensions(ec_terrain_bases));
     var limits = vec2<u32>(65535u);
     if (all(sample.chunk >= vec2<i32>(0)) && all(sample.chunk < base_dims)) {
         limits = textureLoad(ec_terrain_bases, sample.chunk, 0).xy;
     }
-    ec_terrain_corner_stack(stack, sample.chunk, sample.corner, limits, false);
-    return EcTerrainCache((*stack).count, sample.owner << EC_CACHE_CORNER_SHIFT, sample.fraction);
+    let count = ec_terrain_corner_stack(layers, sample.chunk, sample.corner, limits, false);
+    return EcTerrainCache(count, sample.owner << EC_CACHE_CORNER_SHIFT, sample.fraction);
 }
 
 // A stack of one layer, the material of `payload` owned throughout: a fragment's own beyond EC_STACK_MAX_ZOOM. Its

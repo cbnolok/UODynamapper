@@ -512,6 +512,8 @@ fn mobile_card_alpha(alpha: f32, tap: u32, uv: vec2<f32>, uv_min: vec2<f32>, uv_
 // The cross around `uv` (north, west, east, south), in the window's order.
 const MOBILE_CROSS_TAPS = array<u32, 4>(MOBILE_SHARPEN_NORTH_TAP, MOBILE_SHARPEN_WEST_TAP, MOBILE_SHARPEN_EAST_TAP,
     MOBILE_SHARPEN_SOUTH_TAP);
+// Each side of the cross's component in its alphas.
+const MOBILE_CROSS_SIDES = vec4<u32>(0u, 1u, 2u, 3u);
 
 // The alphas of the cross around `uv` out of `window`, by mobile_card_alpha: the contour's.
 fn mobile_cross_alpha(window: array<vec4<f32>, MOBILE_SHARPEN_WINDOW_TAPS>, uv: vec2<f32>, uv_min: vec2<f32>,
@@ -533,12 +535,15 @@ fn mobile_cross_alpha_taps(page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, uv_m
     var alpha = vec4<f32>(0.0);
     for (var side = 0u; side < 4u; side++) {
         let tap = MOBILE_CROSS_TAPS[side];
-        alpha[side] = mobile_card_alpha(mobile_window_tap(tap, page, uv, uv_min, uv_max, uv_dx, uv_dy, atlas_size,
+        var side_alpha = mobile_card_alpha(mobile_window_tap(tap, page, uv, uv_min, uv_max, uv_dx, uv_dy, atlas_size,
             instance_index).a, tap, uv, uv_min, uv_max, atlas_size);
         if (wide) {
-            alpha[side] = max(alpha[side], mobile_far_cross_alpha(tap, page, uv, uv_min, uv_max, uv_dx, uv_dy,
+            side_alpha = max(side_alpha, mobile_far_cross_alpha(tap, page, uv, uv_min, uv_max, uv_dx, uv_dy,
                 atlas_size, instance_index));
         }
+        // Selected rather than written at a computed index: FXC (Direct3D 12 without DXC) unrolls a loop that writes
+        // a vector's component at a computed index, and cannot unroll this one.
+        alpha = select(alpha, vec4<f32>(side_alpha), vec4<u32>(side) == MOBILE_CROSS_SIDES);
     }
     return alpha;
 }

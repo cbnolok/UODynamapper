@@ -128,7 +128,8 @@ fn shared_atlas_page(atlas: &TexLandEcPackage, secondary: &TexLandEcPackage, pag
 
 /// The bytes of a MiB, for the logs.
 const BYTES_PER_MIB: f64 = (1u64 << 20) as f64;
-/// A power of two: the land shaders divide by it with shifts (land_bindings.wesl land_page_lookup_texel).
+/// A power of two: the land shaders divide by it with shifts (land_bindings.wesl land_page_lookup_texel), and hold it
+/// as a constant of their own (`the_land_shaders_hold_the_page_lookups_width`).
 const LAND_PAGE_LOOKUP_WIDTH: u32 = 256;
 const _: () = assert!(LAND_PAGE_LOOKUP_WIDTH.is_power_of_two(), "the land shaders shift by the page lookup's width");
 /// Lookup rows per role: a row per land id, then an area row per land id (`routing::LandRowMap`). Mirrored as
@@ -2289,6 +2290,13 @@ mod tests {
         assert!(lookup_slot_has_extent([0, 0, 0, 64 | (64 << u16::BITS)]));
         assert!(!lookup_slot_has_extent([0, 0, 0, 64]));
         assert!(!lookup_slot_has_extent([0, 0, 0, 64 << u16::BITS]));
+    }
+
+    /// The land shaders find a lookup record's texel by the lookup's width, which they hold as a constant.
+    #[test]
+    fn the_land_shaders_hold_the_page_lookups_width() {
+        let width = format!("const LAND_PAGE_LOOKUP_WIDTH: u32 = {LAND_PAGE_LOOKUP_WIDTH}u;");
+        assert!(include_str!("../../../assets/shaders/world/land/land_bindings.wesl").contains(&width), "{width}");
     }
 
     /// The shader reads as many blurred copies as the pass makes.

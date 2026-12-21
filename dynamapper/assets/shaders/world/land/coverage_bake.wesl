@@ -1,7 +1,7 @@
 // The EC terrain stack cache's bake (coverage/cache/bake.rs): a workgroup bakes a chunk's stacks into the pages the
 // cache gave it, in the layout the land fragment reads (cache.rs; coverage.wesl `ec_terrain_cache`), from the land
 // metadata it reads, with the builder of the stacks it rebuilds where the cache has none (`ec_terrain_corner_stack`).
-import package::shaders::world::land::coverage::{EcTerrainStack, ec_terrain_corner_stack, ec_corner_cell,
+import package::shaders::world::land::coverage::{EcTerrainLayers, ec_terrain_corner_stack, ec_corner_cell,
     ec_cache_texel_at, EC_CACHE_GUARD_AT, EC_CACHE_PAGE_SIDE, EC_CACHE_FIRST_BITS};
 import package::shaders::world::land::atlas::atlas_read_meta;
 
@@ -61,9 +61,8 @@ fn bake(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let limits = vec2<u32>(extractBits(packed_limits, 0u, EC_BAKE_LIMIT_BITS), packed_limits >> EC_BAKE_LIMIT_BITS);
     for (var round = 0u; round < EC_BAKE_CORNERS_PER_THREAD; round++) {
         let index = thread + round * EC_BAKE_WORKGROUP_SIZE;
-        var stack: EcTerrainStack;
-        ec_terrain_corner_stack(&stack, chunk, ec_bake_corner(index), limits, false);
-        ec_bake_counts[index] = stack.count;
+        var layers: EcTerrainLayers;
+        ec_bake_counts[index] = ec_terrain_corner_stack(&layers, chunk, ec_bake_corner(index), limits, false);
     }
     workgroupBarrier();
     // The corners' layers follow the guard in the first page, in corner order, each corner's in one page: those of a
@@ -98,12 +97,12 @@ fn bake(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         let count = ec_bake_counts[index];
         let location = ec_bake_locations[index];
         if (count > 0u) {
-            var stack: EcTerrainStack;
-            ec_terrain_corner_stack(&stack, chunk, corner, limits, true);
+            var layers: EcTerrainLayers;
+            _ = ec_terrain_corner_stack(&layers, chunk, corner, limits, true);
             let page = location >> EC_CACHE_FIRST_BITS;
             let first = extractBits(location, 0u, EC_CACHE_FIRST_BITS);
             for (var layer = 0u; layer < count; layer++) {
-                ec_bake_store(page, first + layer, stack.layers[layer]);
+                ec_bake_store(page, first + layer, layers[layer]);
             }
         }
         ec_bake_store(header_page, index,

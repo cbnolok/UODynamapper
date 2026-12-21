@@ -121,12 +121,16 @@ const LAND_BLUR_LEVELS: u32 = 4u;
 // land id (LAND_PAGE_LOOKUP_TILE_CAPACITY in render/assets/land.rs).
 const LAND_PAGE_LOOKUP_TILE_CAPACITY: u32 = 32768u;
 
-// The texel of land_page_lookup's entry `index`, in rows of the texture's width. The width is a power of two
-// (LAND_PAGE_LOOKUP_WIDTH in render/assets/land.rs), so the division and remainder by it are a shift and a mask, as
-// the atlas page walk's by the page size (atlas.wesl atlas_tile_texel).
+// The width of land_page_lookup (LAND_PAGE_LOOKUP_WIDTH in render/assets/land.rs), a power of two, so the division and
+// remainder by it are a shift and a mask, as the atlas page walk's by the page size (atlas.wesl atlas_tile_texel). A
+// constant rather than the texture's own width: FXC (Direct3D 12 without DXC) unrolls a loop that asks for a texture's
+// size, and refuses the land fragment, whose passes it cannot unroll.
+const LAND_PAGE_LOOKUP_WIDTH: u32 = 256u;
+
+// The texel of land_page_lookup's entry `index`, in rows of LAND_PAGE_LOOKUP_WIDTH.
 fn land_page_lookup_texel(index: u32) -> vec2<i32> {
-  let width = textureDimensions(land_page_lookup).x;
-  return vec2<i32>(i32(index & (width - 1u)), i32(index >> countTrailingZeros(width)));
+  return vec2<i32>(i32(index & (LAND_PAGE_LOOKUP_WIDTH - 1u)),
+    i32(index >> countTrailingZeros(LAND_PAGE_LOOKUP_WIDTH)));
 }
 
 // The role whose row holds a Classic texmap's edge colours (LAND_PAGE_LOOKUP_ROLE_CC_EDGE_COLORS in land.rs); on the EC

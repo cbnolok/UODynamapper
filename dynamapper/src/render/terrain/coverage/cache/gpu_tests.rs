@@ -180,7 +180,7 @@ fn atlas_read_meta(x: i32, y: i32) -> TileUniform {
             include_str!("../../../../../assets/shaders/world/land/coverage_bake.wesl").replace("@group(3)", "@group(0)"),
             "shaders/world/land/coverage_bake.wesl"));
         shaders.set_shader(id(0), Shader::from_wesl(r#"
-import package::shaders::world::land::coverage::{EcTerrainStack, ec_terrain_cache, ec_cache_layer, ec_cache_alpha, ec_cache_with_alphas, ec_cache_grime_mask, ec_cache_texel, ec_cache_page, ec_cache_first, ec_layer_tile, ec_terrain_stack_uncached, ec_stack_layer};
+import package::shaders::world::land::coverage::{EcTerrainLayers, ec_terrain_cache, ec_cache_layer, ec_cache_alpha, ec_cache_with_alphas, ec_cache_grime_mask, ec_cache_texel, ec_cache_page, ec_cache_first, ec_layer_tile, ec_terrain_stack_uncached, ec_stack_layer};
 import package::shaders::world::land::transitions::{ec_transition_boundary_weight, ec_transition_boundary_weight_from_mask};
 @group(0) @binding(4) var<storage, read_write> result: array<vec4<u32>>;
 @group(0) @binding(5) var<uniform> test_mode: vec4<u32>;
@@ -194,13 +194,13 @@ struct Layers {
     count: u32,
 }
 fn original_stack(world: vec2<f32>) -> Layers {
-    var stack: EcTerrainStack;
+    var stack: EcTerrainLayers;
     let cache = ec_terrain_stack_uncached(&stack, world);
     var layers: Layers;
     layers.count = cache.count;
     for (var index = 0u; index < cache.count; index++) {
-        let layer = ec_stack_layer(stack.layers[index], cache);
-        layers.texels[index] = stack.layers[index];
+        let layer = ec_stack_layer(stack[index], cache);
+        layers.texels[index] = stack[index];
         layers.decoded[index] = layer.material;
         layers.alpha[index] = layer.alpha;
     }
