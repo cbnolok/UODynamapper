@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use uocf::enhanced::localized_strings::{
-    language_of_hash, localized_strings_entry_hash, write_tables, LocalizedStringTable, TablesWrite,
+    language_of_hash, localized_strings_entry_hash, read_classic_cliloc, write_classic_cliloc, write_tables,
+    LocalizedStringTable, TablesWrite,
 };
 use uocf::enhanced::string_dictionary::UoStringDictionary;
 use uocf::uop_container::package::UopPackage;
@@ -21,6 +22,9 @@ const LOCALIZED_STRINGS_FILE_NAME: &str = "LocalizedStrings.uop";
 const STRING_DICTIONARY_FILE_NAME: &str = "string_dictionary.uop";
 /// File-name prefix of the Classic tables (`Cliloc.enu`, ...), matched ignoring ASCII case.
 const CLASSIC_CLILOC_PREFIX: &str = "cliloc.";
+/// Byte 3 of a compressed Classic cliloc, the high byte of its length word.
+const COMPRESSED_CLILOC_MARKER_OFFSET: usize = 3;
+const COMPRESSED_CLILOC_MARKER: u8 = 0x8E;
 /// Tables of the reference clients: eight Enhanced Client languages, three Kingdom Reborn ones.
 const EC_TABLES: usize = 8;
 const KR_TABLES: usize = 3;
@@ -137,10 +141,27 @@ fn classic_cliloc_files_write_back_through_the_table_format() {
     let dir = std::env::var_os(common::CLIENT_DIR_ENVS[1]).unwrap_or_else(|| panic!("set {}", common::CLIENT_DIR_ENVS[1]));
     let files = classic_clilocs(Path::new(&dir));
     assert!(!files.is_empty(), "no Cliloc.* files in {}", Path::new(&dir).display());
+    let out = common::temp_dir("classic_clilocs");
     for path in files {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        assert_table_round_trips(&name, &std::fs::read(&path).unwrap());
+        let bytes = std::fs::read(&path).unwrap();
+        // Compressed files (the later clients') or plain ones, written back in their form through KDL.
+        let table = read_classic_cliloc(&path).unwrap_or_else(|error| panic!("{name}: {error:#}"));
+        let back = LocalizedStringTable::from_kdl_str(&name, &table.to_kdl_string()).unwrap();
+        let written = out.join(&name);
+        assert!(!write_classic_cliloc(&path, &written, &back).unwrap(), "{name}: an unchanged table is a copy");
+        assert!(std::fs::read(&written).unwrap() == bytes, "{name}: written back byte for byte through KDL");
+
+        let mut edited = table.clone();
+        edited.set(EDITED_STRING_ID, "edited");
+        assert!(write_classic_cliloc(&path, &written, &edited).unwrap(), "{name}");
+        let edited_bytes = std::fs::read(&written).unwrap();
+        let compressed = |bytes: &[u8]| bytes[COMPRESSED_CLILOC_MARKER_OFFSET] == COMPRESSED_CLILOC_MARKER;
+        assert_eq!(compressed(&edited_bytes), compressed(&bytes), "{name}: the form is kept");
+        assert_eq!(read_classic_cliloc(&written).unwrap(), edited, "{name}: the edit reads back");
+        println!("{name}: {} strings, {} bytes, written back byte for byte through KDL and edited", table.len(), bytes.len());
     }
+    std::fs::remove_dir_all(&out).unwrap();
 }
 
 #[test]

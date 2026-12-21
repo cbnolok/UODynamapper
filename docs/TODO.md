@@ -83,7 +83,6 @@ Settings, input and dialogs:
 
 Tools:
 
-- The current Classic client's compressed Cliloc can be viewed but not exported or edited.
 - The login patch for the 1.23 and 1.25 clients removes only the outgoing cipher
   ([ENCRYPTION.md](../tools/uo-client-patcher-gui/docs/ENCRYPTION.md)).
 

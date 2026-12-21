@@ -32,7 +32,7 @@ pub enum StringsCmd {
     },
     /// Read KDL tables back. Into a LocalizedStrings.uop: each `<language>.kdl` (or `<hash>.kdl`) replaces or adds
     /// its table, and a copy of the package is written with the other entries untouched. Into a Classic cliloc
-    /// file: one KDL file, written as an uncompressed cliloc.
+    /// file: one KDL file, written in the source's form (compressed when the source is, as later clients read it).
     Import {
         /// Source LocalizedStrings.uop or Classic Cliloc.<lang> file.
         input: PathBuf,

@@ -32,6 +32,7 @@ use crate::enhanced::uop_entries::{self, EntryPut};
 use crate::uop_container::file::CompressionFlag;
 use crate::uop_container::hash::hash_file_name_single;
 use crate::uop_container::package::UopPackage;
+use crate::uop_container::compression::mythic_decompress;
 
 pub const LOCALIZED_STRINGS_UOP_NAME: &str = "localizedstrings.uop";
 
@@ -47,6 +48,11 @@ const DEFAULT_ENTRY_COMPRESSION: CompressionFlag = CompressionFlag::Zlib;
 /// Byte 3 of a compressed Classic cliloc (the high byte of its length XOR key), as `classic::cliloc` detects it.
 const COMPRESSED_CLILOC_MARKER_OFFSET: usize = 3;
 const COMPRESSED_CLILOC_MARKER: u8 = 0x8E;
+/// Longest table whose length word keeps the marker byte.
+const MAX_COMPRESSED_CLILOC_TABLE: usize = 0x00FF_FFFF;
+/// Length of a compressed cliloc beyond its table: the length word, the transformed table and the zero padding that
+/// ends every shipped file.
+const COMPRESSED_CLILOC_OVERHEAD: usize = 16_396;
 /// First bytes of a UOP package.
 const UOP_MAGIC: &[u8; 4] = b"MYP\0";
 
@@ -191,19 +197,21 @@ pub fn write_tables(
     Ok(write)
 }
 
-/// Reads a Classic `Cliloc.<lang>` file as a table. Fails on the compressed files of later Classic clients
-/// (`classic::cliloc` reads those), which this writer does not produce.
+/// Reads a Classic `Cliloc.<lang>` file as a table, compressed (the later clients') or not.
 pub fn read_classic_cliloc(path: impl AsRef<Path>) -> eyre::Result<LocalizedStringTable> {
     let path = path.as_ref();
     let bytes = std::fs::read(path).wrap_err_with(|| format!("failed to read {}", path.display()))?;
-    if bytes.get(COMPRESSED_CLILOC_MARKER_OFFSET) == Some(&COMPRESSED_CLILOC_MARKER) {
-        eyre::bail!("{} is a compressed Classic cliloc: only uncompressed ones are edited", path.display());
-    }
-    LocalizedStringTable::from_payload_bytes(&bytes).wrap_err_with(|| format!("failed to parse {}", path.display()))
+    let payload = if is_compressed_cliloc(&bytes) {
+        decompress_classic_cliloc(&bytes).wrap_err_with(|| format!("failed to read {}", path.display()))?
+    } else {
+        bytes
+    };
+    LocalizedStringTable::from_payload_bytes(&payload).wrap_err_with(|| format!("failed to parse {}", path.display()))
 }
 
-/// Writes `table` as an uncompressed Classic cliloc file to `output`, which must not be `source`; returns whether
-/// the bytes differ from `source`'s.
+/// Writes `table` as a Classic cliloc file to `output`, which must not be `source`, in `source`'s form: compressed
+/// when `source` is (the 7.0.115.0 client reads no other), else plain. Returns whether the bytes differ from
+/// `source`'s.
 pub fn write_classic_cliloc(
     source: impl AsRef<Path>,
     output: impl AsRef<Path>,
@@ -211,10 +219,35 @@ pub fn write_classic_cliloc(
 ) -> eyre::Result<bool> {
     let (source, output) = (source.as_ref(), output.as_ref());
     uop_entries::refuse_to_overwrite(source, output)?;
-    let bytes = table.to_payload_bytes()?;
-    let changed = std::fs::read(source).wrap_err_with(|| format!("failed to read {}", source.display()))? != bytes;
+    let source_bytes = std::fs::read(source).wrap_err_with(|| format!("failed to read {}", source.display()))?;
+    let payload = table.to_payload_bytes()?;
+    let bytes = if is_compressed_cliloc(&source_bytes) { compress_classic_cliloc(&payload)? } else { payload };
     std::fs::write(output, &bytes).wrap_err_with(|| format!("failed to write {}", output.display()))?;
-    Ok(changed)
+    Ok(source_bytes != bytes)
+}
+
+fn is_compressed_cliloc(bytes: &[u8]) -> bool {
+    bytes.get(COMPRESSED_CLILOC_MARKER_OFFSET) == Some(&COMPRESSED_CLILOC_MARKER)
+}
+
+/// The table a compressed Classic cliloc holds. The file is a Mythic payload: its length word, then the table
+/// through the BWT and move-to-front stages; the Classic client 7.0.115.0 reads it so (`client.exe` 0x58f8d0,
+/// docs/client_research/classic-compressed-cliloc).
+fn decompress_classic_cliloc(bytes: &[u8]) -> eyre::Result<Vec<u8>> {
+    mythic_decompress::decompress_with_header(bytes).wrap_err("failed to decompress the cliloc")
+}
+
+/// `table` in the compressed form, padded with zeros as the shipped files are.
+fn compress_classic_cliloc(table: &[u8]) -> eyre::Result<Vec<u8>> {
+    eyre::ensure!(
+        table.len() <= MAX_COMPRESSED_CLILOC_TABLE,
+        "a table of {} bytes is too long for a compressed cliloc (at most {MAX_COMPRESSED_CLILOC_TABLE})",
+        table.len()
+    );
+    let mut bytes = mythic_decompress::compress_with_header(table)?;
+    debug_assert!(bytes.len() <= table.len() + COMPRESSED_CLILOC_OVERHEAD, "the padding only grows the file");
+    bytes.resize(table.len() + COMPRESSED_CLILOC_OVERHEAD, 0);
+    Ok(bytes)
 }
 
 /// Whether `bytes` start like a UOP package (rather than a Classic cliloc file).
@@ -467,6 +500,46 @@ mod tests {
             bytes.extend_from_slice(text);
         }
         bytes
+    }
+
+    #[test]
+    fn a_compressed_cliloc_holds_its_length_and_reads_back() {
+        let table = payload(&[(500_000, 0, b"Hello"), (500_001, 1, "Déjà vu".as_bytes())]);
+        let bytes = compress_classic_cliloc(&table).unwrap();
+        assert!(is_compressed_cliloc(&bytes));
+        assert_eq!(bytes.len(), table.len() + COMPRESSED_CLILOC_OVERHEAD);
+        assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()) ^ mythic_decompress::LENGTH_KEY, table.len() as u32);
+        assert_eq!(decompress_classic_cliloc(&bytes).unwrap(), table);
+
+        let mut wrong_length = bytes.clone();
+        wrong_length[0] ^= 1;
+        assert!(decompress_classic_cliloc(&wrong_length).is_err());
+        assert!(compress_classic_cliloc(&vec![0; MAX_COMPRESSED_CLILOC_TABLE + 1]).is_err());
+    }
+
+    #[test]
+    fn a_classic_cliloc_is_written_in_its_source_form() {
+        let dir = std::env::temp_dir().join(format!("uocf_classic_cliloc_form_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = payload(&[(500_000, 0, b"Hello")]);
+        let compressed = compress_classic_cliloc(&plain).unwrap();
+        for (name, source_bytes) in [("plain.enu", &plain), ("compressed.enu", &compressed)] {
+            let source = dir.join(name);
+            std::fs::write(&source, source_bytes).unwrap();
+            let mut table = read_classic_cliloc(&source).unwrap();
+            assert_eq!(table.get(500_000), Some("Hello"), "{name}");
+            let copy = dir.join(format!("copy-{name}"));
+            assert!(!write_classic_cliloc(&source, &copy, &table).unwrap(), "{name}: an unchanged table is a copy");
+            assert!(std::fs::read(&copy).unwrap() == *source_bytes, "{name}");
+
+            table.set(500_000, "Hi");
+            let edited = dir.join(format!("edited-{name}"));
+            assert!(write_classic_cliloc(&source, &edited, &table).unwrap(), "{name}");
+            let edited_bytes = std::fs::read(&edited).unwrap();
+            assert_eq!(is_compressed_cliloc(&edited_bytes), is_compressed_cliloc(source_bytes), "{name}: the form is kept");
+            assert_eq!(read_classic_cliloc(&edited).unwrap().get(500_000), Some("Hi"), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

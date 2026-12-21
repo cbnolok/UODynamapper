@@ -142,6 +142,8 @@ and the client versions that still apply them.
 The Classic custom-house tables, `suppinfo.txt`, `prof.txt`, `keynames.txt`, `palette.mul`, `animinfo.mul` and
 `sjis2uni.mul` readers, and the files the client never opens (`Arttable.cfg`, `Tile256/1024.txt`, `gamegen.txt`),
 are traced in [`ghidra-classic-text-tables`](ghidra-classic-text-tables/README.md).
+How the 7.0.115.0 Classic client reads its compressed `Cliloc.*` files (the length word, the Mythic stream, no
+path for plain files) is traced in [`classic-compressed-cliloc`](classic-compressed-cliloc/README.md).
 
 ### Variable names, prototypes and structures (ApplyVariableSpecs.java)
 

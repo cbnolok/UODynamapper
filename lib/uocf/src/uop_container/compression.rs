@@ -58,10 +58,28 @@ pub mod move_to_front_coding {
     }
 }
 
+/// Bytes of the symbol counts that start the BWT stage: 256 little-endian i32.
+const SYMBOL_COUNTS_BYTES: usize = 1024;
+
+/// Whether the symbol counts that start `input` fit it: none negative, and no more symbols than the bytes after
+/// them. The decoders index `input` by these counts, so a damaged stream is refused before.
+fn symbol_counts_fit(input: &[u8]) -> bool {
+    let Some(counts) = input.get(..SYMBOL_COUNTS_BYTES) else { return false };
+    let total = counts.chunks_exact(4).try_fold(0usize, |total, bytes| {
+        let count = i32::from_le_bytes(bytes.try_into().expect("chunks of 4 bytes"));
+        usize::try_from(count).ok().and_then(|count| total.checked_add(count))
+    });
+    total.is_some_and(|total| total <= input.len() - SYMBOL_COUNTS_BYTES && i32::try_from(total).is_ok())
+}
+
 pub mod mythic_decompress {
     use crate::utils::math::i32_downcast_ceil_usize;
 
-    use super::move_to_front_coding;
+    use super::{move_to_front_coding, symbol_counts_fit};
+
+    /// The length word that starts a Mythic payload is its decompressed length XOR this key. The compressed Classic
+    /// `Cliloc.*` files start with the same word (`enhanced::localized_strings`).
+    pub const LENGTH_KEY: u32 = 0x8E2C_9A3D;
     use std::io::{self, Cursor, Read, Write};
     use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 
@@ -187,6 +205,9 @@ pub mod mythic_decompress {
     }
 
     pub fn internal_decompress(input: &[u8]) -> Vec<u8> {
+        if !symbol_counts_fit(input) {
+            return Vec::new();
+        }
         let mut symbol_table = [0u8; 256];
         let mut frequency_table = [0u8; 256];
         let mut partial_input = [0i32; 256 * 3];
@@ -274,7 +295,7 @@ pub mod mythic_decompress {
 
         let transformed = transform(buffer);
         let mut encoded = Vec::with_capacity(transformed.len() + 4);
-        encoded.write_u32::<LittleEndian>(raw_len ^ 0x8E2C9A3D)?;
+        encoded.write_u32::<LittleEndian>(raw_len ^ LENGTH_KEY)?;
         encoded.write_all(&transformed)?;
         Ok(encoded)
     }
@@ -287,7 +308,7 @@ pub mod mythic_decompress {
     pub fn decompress_with_header(buffer: &[u8]) -> io::Result<Vec<u8>> {
         let mut cursor = Cursor::new(buffer);
         let header = cursor.read_u32::<LittleEndian>()?;
-        let data_length = header ^ 0x8E2C9A3D;
+        let data_length = header ^ LENGTH_KEY;
 
         let mut list = Vec::new();
         cursor.read_to_end(&mut list)?;
@@ -314,7 +335,7 @@ pub mod mythic_decompress {
 }
 
 pub mod zlib_bwt_codec {
-    use super::{move_to_front_coding, mythic_decompress};
+    use super::{move_to_front_coding, mythic_decompress, symbol_counts_fit};
     use flate2::read::ZlibDecoder;
     use std::io::{self, Cursor};
     use byteorder::{LittleEndian, ReadBytesExt};
@@ -369,6 +390,9 @@ pub mod zlib_bwt_codec {
 
     // InternalDecompress (from BwtDecompress)
     fn internal_decompress(input: &[u8], len: u32) -> Vec<u8> {
+        if !symbol_counts_fit(input) {
+            return Vec::new();
+        }
         let mut symbol_table = [0u8; 256]; // Changed from char to u8
         let mut frequency_table = [0u8; 256]; // Changed from char to u8
         let mut partial_input = [0i32; 256 * 3];
@@ -509,5 +533,51 @@ pub mod zlib_bwt_codec {
         staged.push(0);
 
         crate::uop_container::codec::encode_payload(&staged, crate::uop_container::codec::UopCompression::Zlib)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream whose symbol counts are `counts`, with `body` bytes after them.
+    fn stream(counts: &[(u8, i32)], body: usize) -> Vec<u8> {
+        let mut table = [0i32; 256];
+        for &(symbol, count) in counts {
+            table[usize::from(symbol)] = count;
+        }
+        let mut bytes: Vec<u8> = table.iter().flat_map(|count| count.to_le_bytes()).collect();
+        bytes.resize(SYMBOL_COUNTS_BYTES + body, 0);
+        bytes
+    }
+
+    #[test]
+    fn symbol_counts_that_do_not_fit_their_stream_are_refused() {
+        assert!(symbol_counts_fit(&stream(&[(b'a', 3), (b'b', 2)], 5)));
+        assert!(!symbol_counts_fit(&stream(&[(b'a', 3), (b'b', 2)], 4)), "more symbols than bytes");
+        assert!(!symbol_counts_fit(&stream(&[(b'a', -1)], 5)), "a negative count");
+        assert!(!symbol_counts_fit(&stream(&[(b'a', i32::MAX), (b'b', i32::MAX)], 5)), "counts past i32");
+        assert!(!symbol_counts_fit(&[0; SYMBOL_COUNTS_BYTES - 1]), "no room for the counts");
+    }
+
+    #[test]
+    fn damaged_bwt_streams_fail_instead_of_panicking() {
+        let payload = b"a table of strings, ".repeat(200);
+        let mythic = mythic_decompress::compress_with_header(&payload).unwrap();
+        assert_eq!(mythic_decompress::decompress_with_header(&mythic).unwrap(), payload);
+        assert!(mythic_decompress::decompress_with_header(&mythic[..mythic.len() / 2]).is_err(), "a cut stream");
+
+        // Counts that promise more symbols than the stream holds, and a negative one.
+        for counts in [&[(b'a', 1_000_000)][..], &[(b'a', -5), (b'b', 10)][..]] {
+            let encoded = move_to_front_coding::encode(&stream(counts, 10));
+            let mut mythic = (10u32 ^ mythic_decompress::LENGTH_KEY).to_le_bytes().to_vec();
+            mythic.extend_from_slice(&encoded);
+            assert!(mythic_decompress::decompress_with_header(&mythic).is_err(), "{counts:?}");
+            // The unwrapped form of the zlib + BWT codec: a header word, the stream and the byte that ends it.
+            let mut transformed = 0u32.to_le_bytes().to_vec();
+            transformed.extend_from_slice(&encoded);
+            transformed.push(0);
+            assert!(zlib_bwt_codec::decompress(&transformed).unwrap_or_default().is_empty(), "{counts:?}");
+        }
     }
 }
