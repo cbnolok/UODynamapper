@@ -184,6 +184,9 @@ fn the_platforms_compiler_takes_every_entry_shader() {
 /// in HLSL, written to the folder `FXC_HLSL_DIR` names as `<shader>__<defs>__<entry>.hlsl` with a `.args` file beside it
 /// ("<HLSL entry> <target>"). Bevy makes its modules without runtime checks; `FXC_RUNTIME_CHECKS=checked` writes them
 /// with the checks wgpu adds to a module made the checked way, as the test above makes them.
+///
+/// naga's HLSL writer comes with wgpu's DirectX 12 backend, which wgpu builds on these systems only (not on a Mac).
+#[cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))]
 #[test]
 #[ignore = "writes HLSL to FXC_HLSL_DIR for the directx12-shader-check skill"]
 fn write_the_hlsl_fxc_compiles() {

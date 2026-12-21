@@ -31,7 +31,8 @@ The script:
    (`dynamapper/src/render/early_depth_test/tests.rs`): the shaders and defs CI's test composes, translated with the
    options wgpu's DX12 backend gives naga for FXC (shader model 5.1). It builds the dynamapper tests first, at low
    priority (`skills/shared-machine-runs`), which takes a few minutes when nothing is built;
-3. compiles each entry point with FXC under Wine, `FXC_JOBS` at a time (8 by default, at niceness 10).
+3. compiles each entry point with FXC under Wine (`scripts/fxc_one.sh`, one compile), `FXC_JOBS` at a time (8 by
+   default, at niceness 10).
 
 The second argument picks the HLSL: `unchecked` is what the app gives FXC (Bevy makes its modules without runtime
 checks), `checked` is what CI's test gives it (bounds checks and loop bounding added), `both` (the default) runs both.

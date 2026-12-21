@@ -1,8 +1,8 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # fxc_check.sh <work dir> [unchecked|checked|both]
 # Compiles every entry point of Dynamapper's entry shaders with FXC under Wine, as DirectX 12 does on Windows, and
 # prints each one FXC refuses. Exit 0: all compiled; 1: some refused; 2: the tools are missing.
-set -euo pipefail
+set -eu
 
 if [ $# -lt 1 ]; then
     echo "usage: $0 <work dir> [unchecked|checked|both]" >&2
@@ -47,7 +47,7 @@ fi
 run="$work/run"
 mkdir -p "$run"
 cp "$dll" "$run/fxcnative.dll"
-if [ ! -f "$run/fxcrun.exe" ] || [ "$here/fxcrun.c" -nt "$run/fxcrun.exe" ]; then
+if [ ! -f "$run/fxcrun.exe" ] || [ -n "$(find "$here/fxcrun.c" -newer "$run/fxcrun.exe")" ]; then
     clang --target=x86_64-pc-windows-msvc -O1 -fno-stack-protector -mno-stack-arg-probe \
         -c "$here/fxcrun.c" -o "$run/fxcrun.o"
     lld-link /entry:mainCRTStartup /subsystem:console /nodefaultlib "$run/fxcrun.o" "$kernel32" /out:"$run/fxcrun.exe" \
@@ -74,19 +74,13 @@ for checks in $modes; do
         ln -f "$run/fxcrun.exe" "$run/fxcnative.dll" "$job/"
         cp "$source" "$job/in.hlsl"
         cp "${source%.hlsl}.args" "$job/args.txt"
-        while [ "$(jobs -rp | wc -l)" -ge "$parallel" ]; do
-            wait -n || true
-        done
-        (
-            start=$SECONDS
-            status=0
-            cd "$job" && WINEDEBUG=-all timeout "$compile_limit" nice -n "$niceness" wine fxcrun.exe > messages.txt 2>&1 \
-                || status=$?
-            echo "$status $((SECONDS - start))" > result.txt
-        ) &
     done
 done
-wait
+for checks in $modes; do
+    for job in "$work/jobs-$checks"/*/; do
+        printf '%s\n' "$job"
+    done
+done | tr '\n' '\0' | xargs -0 -n 1 -P "$parallel" sh "$here/fxc_one.sh" "$compile_limit" "$niceness"
 for checks in $modes; do
     for job in "$work/jobs-$checks"/*/; do
         name=$(basename "$job")
