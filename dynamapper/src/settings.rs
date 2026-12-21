@@ -468,11 +468,12 @@ const WORLD_RENDERING_CONFIG_FILE: &str = "settings/world_rendering.toml";
 /// Process exit code when a settings file or a bundled spec file cannot be read.
 pub const STARTUP_CONFIG_ERROR_EXIT_CODE: u8 = 2;
 
-/// Shows a configuration error that stops the app: logged, and printed to stderr.
+/// Shows a configuration error that stops the app: logged, printed to stderr, and in a box where nothing shows those.
 pub fn report_startup_config_error(error: &eyre::Report) {
     let message = format!("{error:#}");
     console_logger::one(LogSev::Error, LogAbout::Startup, &message);
     eprintln!("dynamapper: {message}");
+    uot_error_box::show_error(crate::app::APP_TITLE, &message);
 }
 
 /// Reports a configuration error and exits, for loaders that run inside the Bevy app (plugin build, startup

@@ -13,14 +13,27 @@ use libloading::Library;
 const STARTUP_FAILURE: c_int = 1;
 
 pub fn launch(tool: &str, runtime: &str, symbol: &CStr) -> ! {
-    let status = match run(runtime, symbol) {
+    process::exit(run_reporting(tool, runtime, symbol, false));
+}
+
+/// `launch` for a GUI tool, which on Windows has no console of its own: what it prints shows in the terminal that
+/// started it, and a runtime that can't start in a box when nothing else would show it (`uot_error_box`).
+pub fn launch_gui(tool: &str, runtime: &str, symbol: &CStr) -> ! {
+    uot_error_box::attach_parent_console();
+    process::exit(run_reporting(tool, runtime, symbol, true));
+}
+
+fn run_reporting(tool: &str, runtime: &str, symbol: &CStr, error_box: bool) -> c_int {
+    match run(runtime, symbol) {
         Ok(status) => status,
         Err(error) => {
             eprintln!("{tool}: {error}");
+            if error_box {
+                uot_error_box::show_error(tool, &format!("{tool} cannot start: {error}"));
+            }
             STARTUP_FAILURE
         }
-    };
-    process::exit(status);
+    }
 }
 
 /// Loads a runtime by file stem from the executable's directory.

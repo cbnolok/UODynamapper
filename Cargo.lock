@@ -2892,6 +2892,7 @@ dependencies = [
  "udd-assets",
  "udd-container",
  "uocf",
+ "uot-error-box",
  "uot-gpu-compute",
  "uot-kdl",
  "wgpu",
@@ -7538,6 +7539,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "uot-error-box"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+ "workspace-hack",
+]
+
+[[package]]
 name = "uot-gpu-compute"
 version = "0.1.0"
 dependencies = [
@@ -7562,6 +7571,7 @@ dependencies = [
  "egui_extras",
  "rfd",
  "serde",
+ "uot-error-box",
  "workspace-hack",
 ]
 
@@ -7636,6 +7646,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
+ "uot-error-box",
  "workspace-hack",
 ]
 

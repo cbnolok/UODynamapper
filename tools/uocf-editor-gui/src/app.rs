@@ -1995,8 +1995,6 @@ pub struct UocfEditorApp {
 
 impl UocfEditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        color_eyre::install().ok();
-
         let settings: AppSettings = cc
             .storage
             .and_then(|s| eframe::get_value(s, SETTINGS_KEY))

@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 libloading = "0.8.9"
 log.workspace = true
+uot-error-box = { path = "../../lib/support/uot-error-box" }
 workspace-hack.workspace = true
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]

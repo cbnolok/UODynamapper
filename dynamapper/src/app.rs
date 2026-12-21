@@ -21,12 +21,32 @@ use crate::{
 use bevy::{
     pbr::wireframe::{WireframeConfig, WireframePlugin},
     prelude::*,
+    render::error_handler::{RenderError, RenderErrorHandler, RenderErrorPolicy},
     render::settings::{RenderCreation, WgpuFeatures, WgpuSettings},
     window::{PresentMode, WindowResolution},
     winit::{UpdateMode, WinitSettings},
 };
-use std::{path::Path, process::ExitCode, time::Duration};
+use std::{path::Path, process::ExitCode, sync::OnceLock, time::Duration};
 use system_sets::*;
+
+/// The window's title, and the title of the box that shows an error which stops the app.
+pub const APP_TITLE: &str = "UODynamapper";
+
+/// The first GPU error that stopped the renderer, shown once the window has closed.
+static FATAL_RENDER_ERROR: OnceLock<String> = OnceLock::new();
+
+/// Bevy's default answer to a GPU error, which quits, keeping the error to show it after the window has closed
+/// (`uot_error_box`). Bevy calls it again each frame until the app has quit.
+fn quit_on_render_error(error: &RenderError, main_world: &mut World, _render_world: &mut World) -> RenderErrorPolicy {
+    error!("Quitting the application due to {:?} RenderError", error.ty);
+    FATAL_RENDER_ERROR.get_or_init(|| match error.description.as_str() {
+        // Bevy gives an out-of-memory error no description.
+        "" => format!("The GPU reported an error ({:?}), so the app quit.", error.ty),
+        description => format!("The GPU reported an error ({:?}), so the app quit:\n\n{description}", error.ty),
+    });
+    main_world.write_message(AppExit::error());
+    RenderErrorPolicy::StopRendering
+}
 
 fn custom_winit_settings(reduce_unfocused_fps: bool) -> WinitSettings {
     // Use Continuous mode: render every frame unconditionally.
@@ -92,7 +112,7 @@ fn custom_window_plugin_settings(size: (f32, f32), vsync: bool, visible: bool) -
             visible,
             composite_alpha_mode: bevy::window::CompositeAlphaMode::Opaque,
             desired_maximum_frame_latency: Some(std::num::NonZeroU32::new(1).unwrap()),
-            title: "UODynamapper".to_string(),
+            title: APP_TITLE.to_string(),
             resizable: true,
             // Force 1:1 aspect for virtual rendering (game world)
             // UO requires 'virtual' 44×44 diamonds, so...
@@ -450,7 +470,11 @@ pub fn run_bevy_app() -> ExitCode {
     add_diagnostics_plugins(&mut app, &settings_data.world_rendering.diagnostics);
 
     app.add_plugins(serial_schedules::SerialSchedulesPlugin);
+    app.insert_resource(RenderErrorHandler(quit_on_render_error));
     let result = app.run();
+    if let Some(message) = FATAL_RENDER_ERROR.get() {
+        uot_error_box::show_error(APP_TITLE, message);
+    }
 
     match result {
         AppExit::Success => ExitCode::SUCCESS,

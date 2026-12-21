@@ -58,8 +58,11 @@ where
     F: FnOnce(&eframe::CreationContext<'_>) -> AppCreatorResult + 'static,
 {
     normalize_linux_portal_env_before_threads();
+    // A tool has no console on Windows: a panic, or a window that can't open, is shown in a box when nothing else
+    // would show it. After the tool's color_eyre hook, which replaces the hook instead of chaining.
+    uot_error_box::install_panic_hook(window.title);
 
-    eframe::run_native(
+    let result = eframe::run_native(
         app_id,
         native_options(window),
         Box::new(|cc| {
@@ -70,7 +73,11 @@ where
             }
             app_creator(cc)
         }),
-    )
+    );
+    if let Err(error) = &result {
+        uot_error_box::show_error(window.title, &format!("{} cannot start: {error}", window.title));
+    }
+    result
 }
 
 /// The wheel and touchpad input of every GUI tool. Shift+wheel, Ctrl+wheel (Cmd+wheel on macOS) and a pinch zoom,

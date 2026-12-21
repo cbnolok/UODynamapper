@@ -13,6 +13,8 @@ const APP_MIN_VIEWPORT_HEIGHT: f32 = 300.0;
 
 pub fn run() -> eframe::Result {
     let _ = uot_logging::install_paris_logger();
+    // Before the window opens, which installs the error box's hook after this one.
+    color_eyre::install().ok();
 
     run_native_with_setup(
         "UOCF Editor",

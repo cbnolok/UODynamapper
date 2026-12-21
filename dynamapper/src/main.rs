@@ -1,3 +1,7 @@
+// No console window on Windows: what the app prints shows in the terminal that started it, and an error that stops it
+// in a box when nothing else would show it (`uot_error_box`).
+#![windows_subsystem = "windows"]
+
 use std::process::ExitCode;
 
 pub mod settings;
@@ -24,8 +28,10 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 //static GLOBAL_ALLOCATOR: jemallocator::Jemalloc = jemallocator::Jemalloc;
 
 fn main() -> ExitCode {
+    uot_error_box::attach_parent_console();
     color_eyre::install() // colored panic and backtrace
         .expect("Can't install color_eyre?");
+    uot_error_box::install_panic_hook(app::APP_TITLE);
 
     // Before any package decodes: udd's parallel decodes share the background pool's threads.
     app::background::install_udd_executor();

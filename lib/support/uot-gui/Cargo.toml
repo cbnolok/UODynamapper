@@ -17,6 +17,7 @@ eframe.workspace = true
 egui_extras.workspace = true
 rfd.workspace = true
 serde.workspace = true
+uot-error-box = { path = "../uot-error-box" }
 workspace-hack.workspace = true
 
 #[lib]

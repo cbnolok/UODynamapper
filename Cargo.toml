@@ -15,6 +15,7 @@ members = [
     "lib/support/uot-gui",
     "lib/support/uot-image-postprocess",
     "lib/support/uot-gpu-compute",
+    "lib/support/uot-error-box",
     "lib/workspace-hack",
     "tools/udd-conv-cli",
     "tools/uocf-cli",
