@@ -7,7 +7,8 @@ description: Check on this Linux machine that Direct3D 12 on Windows can compile
 
 On Windows, Bevy draws with Vulkan where the GPU has a Vulkan driver and with Direct3D 12 elsewhere (no Vulkan driver,
 virtual machines, WARP). There, wgpu translates each shader to HLSL with naga and compiles it with **FXC**
-(`d3dcompiler_47.dll`), unless a `dxcompiler.dll` lies beside the app; the release packages ship none. FXC refuses
+(`d3dcompiler_47.dll`), unless Bevy finds `dxcompiler.dll` in the working directory, is built with its
+`statically-linked-dxc` feature, or `WGPU_DX12_COMPILER` names another compiler; the release packages do none of these. FXC refuses
 some HLSL that Vulkan and Metal take, and a refused shader is a pipeline that never exists: what it draws is missing,
 and wgpu reports an internal error, not a validation error.
 
@@ -83,10 +84,12 @@ The machine has all of it. Elsewhere, `fxc_check.sh` stops with exit 2 and names
 
 ## What it does not cover
 
-- The shaders outside `dynamapper/assets` (`lib/support/uot-gpu-compute`), and land effect combinations other than the
-  default (as CI's test).
+- The shaders outside `dynamapper/assets` (`lib/support/uot-gpu-compute`, mostly templates its Rust fills in), and land
+  effect combinations other than the default (as CI's test). Those shaders' GPU tests check them on Windows with WARP
+  (`cargo test --release -p uot-gpu-compute -- --include-ignored`); CI runs only sprite_stats', the others are ignored
+  without a GPU.
 - DXC, shader model 6, and what a GPU driver, or WARP, does with FXC's output: on 2026-12-21 WARP crashed translating
-  a compute shader FXC had taken (`docs/TODO.md`).
+  compute shaders FXC had taken, which returned before a workgroup barrier (`docs/TODO.md`).
 - The register numbers wgpu's pipeline layout assigns: naga's `fake_missing_bindings` puts each bind group in a register
   space of its own, which FXC takes the same way.
 

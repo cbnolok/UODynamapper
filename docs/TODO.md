@@ -62,19 +62,35 @@ renderer stand in the [architecture audit](reviews/2026-11-08-dynamapper-archite
 
 Builds, releases and platforms:
 
-- No run on a Mac, or on Windows with DX12, is recorded since the early depth test came (2026-12-04), which wgpu takes
-  on Vulkan and GLES only. Since 2026-12-20 the shaders leave it out elsewhere (`render/early_depth_test.rs`, guarded by
-  its tests), and the quick fixtures draw the same on a Vulkan device cut down to the features and limits wgpu gives on
-  Metal and DX12. naga writes every shader they compose in MSL and HLSL; whether Apple's compiler, FXC and DXC take them
-  is not known.
-- CI runs no tests. It builds and packages every target again since 2026-12-20: 298a8ba4, pushed to `prereleases` and
-  `main`, is the first published release (the prerelease `main-latest`, "Main Snapshot"). Of its packages only the Linux
-  x86_64 ones were run.
-- udd-conv's integration tests do not compile on Windows and macOS: `posix_fadvise` without a cfg gate in
-  `lib/udd-conv/tests/integration/map_statics_retrieval.rs`.
-- `.cargo/config.toml` sends the build output to the maintainer's home folder, so a source build elsewhere on Linux or
-  macOS fails until the line is edited; `docs/DEVELOPER_SETUP.md` calls it a checkout-local folder.
-- On Windows the app and the GUI tools also open a console window (no `windows_subsystem`).
+- Since 84f72f1b (2026-12-21) CI runs the workspace's tests on Linux, Windows and macOS, then has each system's own
+  device create the pipelines of every entry shader: lavapipe, WARP (DirectX 12 through FXC) and Metal take them all.
+  The [`directx12-shader-check`](../skills/directx12-shader-check/SKILL.md) skill compiles them with FXC under Wine. Not
+  seen yet: the app run on a Mac or on Windows with DX12, DXC, a GPU driver other than RADV, and any package but the
+  Linux x86_64 ones of the first published release (298a8ba4, the prerelease `main-latest`).
+- Direct3D 12 compiles with FXC unless Bevy finds `dxcompiler.dll` in the working directory, is built with its
+  `statically-linked-dxc` feature, or `WGPU_DX12_COMPILER` names another compiler; the release packages do none of
+  these. FXC inlines every function at each of its calls, and some shaders take minutes (under Wine, 2026-12-21):
+  art/main's fragment with MOBILE_FRAMES about 9, with STATIC_PICK too about 4, land/main's fragment 1.5 to 2, all 273
+  entry points about 18 on 8 threads. The cost is `sprite_page_client_filtered` (art/main.wesl), inlined at every tap.
+  In uot-gpu-compute (CI's WARP, 2026-12-21) the warm-up takes about 5 minutes (RIFE's 20 convolutions 9 to 12 s each,
+  the upscaler's 8 from 6 to 16 s) and the BC7 encoder at UltraFast, the default, 48 s more. FXC refuses VeryFast and
+  the slower qualities after about 8 minutes (X4505: more temporary registers than it allows; modes 1, 3 and 7 call the
+  partition encoder three times, and each inlined call brings its arrays of its own). Chosen in the app, the encoder
+  ready goes on encoding since be69fa1a, where Bevy quit the app before; udd-conv's page encoder offers VeryFast and
+  Fast too (`bc_encode_device.rs`, which falls back to the CPU when the GPU fails; unchecked for a refusal). Waits for
+  the maintainer: ship DXC (the DLL in the working directory, or the static feature), or restructure the client filter's
+  taps and the BC7 mode calls.
+- uot-gpu-compute's shaders are outside the pipeline test and the skill: most are templates its Rust fills in. In CI
+  only sprite_stats' GPU test runs (the others are ignored without a GPU). All of them ran on WARP in a temporary job
+  (2026-12-21), which found, fixed since: sprite_stats and the BC7 RDO walk returned before a workgroup barrier, which
+  crashes WARP's shader translation; FXC refused the BC7 RDO walk, the BC7 encoder and the upscale pixel steps (a vector
+  lane written at a computed index makes it unroll every loop around). Since f3301d69 every GPU test passes on WARP but
+  VeryFast's two and `tiles_stitch_into_the_whole_canvas`, whose wait outlasts its 60 s poll timeout on the software
+  device (and the map callback's send then aborts the process). The twelve take about 40 minutes there.
+- `.cargo/config.toml` sends the build output to a folder of the maintainer's; `docs/DEVELOPER_SETUP.md` says so and how
+  to build elsewhere (`CARGO_TARGET_DIR`). Whether the line stays waits for the maintainer.
+- On Windows the app and the GUI tools also open a console window (no `windows_subsystem`). The app logs only to
+  standard output, so a log file or an error box should come first (waits for the maintainer).
 
 Settings, input and dialogs:
 

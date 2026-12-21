@@ -4,7 +4,7 @@ Start with [the user quick start](../README.md#quick-start) if you already have 
 
 ## Build from source
 
-Open a shell at the repository root with Rust and Cargo installed. Install `just` for the release, profiling, and conversion recipes. The repository's [Cargo configuration](../.cargo/config.toml) contains a checkout-local `target-dir` and Linux linker settings. Adjust the local target path and use the configured compiler and linker on your machine. The [release workflow](../.github/workflows/release.yml) lists the build dependencies used on each platform.
+Open a shell at the repository root with Rust and Cargo installed. Install `just` for the release, profiling, and conversion recipes. The repository's [Cargo configuration](../.cargo/config.toml) sets `target-dir` to a folder of the maintainer's, outside the checkout, and holds the Linux linker settings. Elsewhere, set `CARGO_TARGET_DIR` (for example to `target`, as the release workflow builds) or edit that line, and use the configured compiler and linker on your machine. The [release workflow](../.github/workflows/release.yml) lists the build dependencies used on each platform.
 
 ```sh
 cargo build --locked -p dynamapper -p udd-conv-gui
