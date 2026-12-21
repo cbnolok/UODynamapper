@@ -180,6 +180,75 @@ fn the_platforms_compiler_takes_every_entry_shader() {
     println!("{} ({:?}): {pipelines} pipelines", adapter_info.name, adapter_info.backend);
 }
 
+/// What the DirectX 12 backend hands FXC, for the `directx12-shader-check` skill: each entry point of every entry shader
+/// in HLSL, written to the folder `FXC_HLSL_DIR` names as `<shader>__<defs>__<entry>.hlsl` with a `.args` file beside it
+/// ("<HLSL entry> <target>"). Bevy makes its modules without runtime checks; `FXC_RUNTIME_CHECKS=checked` writes them
+/// with the checks wgpu adds to a module made the checked way, as the test above makes them.
+#[test]
+#[ignore = "writes HLSL to FXC_HLSL_DIR for the directx12-shader-check skill"]
+fn write_the_hlsl_fxc_compiles() {
+    use std::collections::HashSet;
+    use naga::back::{hlsl, pipeline_constants::process_overrides};
+    /// The highest model FXC compiles, which wgpu then asks for.
+    const FXC_SHADER_MODEL: hlsl::ShaderModel = hlsl::ShaderModel::V5_1;
+    /// A register space past the bind groups', for the constants wgpu adds (the first vertex and instance).
+    const SPECIAL_CONSTANTS_SPACE: u8 = 9;
+
+    let dir = std::path::PathBuf::from(std::env::var_os("FXC_HLSL_DIR").expect("FXC_HLSL_DIR names the output folder"));
+    let checked = std::env::var("FXC_RUNTIME_CHECKS").is_ok_and(|mode| mode == "checked");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut options = hlsl::Options::default();
+    options.shader_model = FXC_SHADER_MODEL;
+    // Each bind group's bindings in a register space of their own, as wgpu's layouts place them.
+    options.fake_missing_bindings = true;
+    options.special_constants_binding = Some(hlsl::BindTarget { space: SPECIAL_CONSTANTS_SPACE, ..Default::default() });
+    options.zero_initialize_workgroup_memory = true;
+    options.restrict_indexing = checked;
+    options.force_loop_bounding = checked;
+
+    let capabilities = Capabilities::default() | Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+    let mut shaders = EntryShaders::load();
+    let mut seen = HashSet::new();
+    let mut written = 0;
+    for pass in PASS_DEFS {
+        for art in ART_DEFS {
+            let variant = [pass, art].concat();
+            for (path, wgsl, module) in shaders.modules(&variant) {
+                // Most defs leave a shader as it is.
+                if !seen.insert(wgsl.clone()) {
+                    continue;
+                }
+                let info = Validator::new(ValidationFlags::all(), capabilities).validate(&module)
+                    .unwrap_or_else(|error| panic!("{path} {variant:?}: {}", error.emit_to_string(&wgsl)));
+                for entry in &module.entry_points {
+                    let stage = match entry.stage {
+                        naga::ShaderStage::Vertex => "vs",
+                        naga::ShaderStage::Fragment => "ps",
+                        naga::ShaderStage::Compute => "cs",
+                        other => panic!("{path} {}: no FXC target for {other:?}", entry.name),
+                    };
+                    let (module, info) =
+                        process_overrides(&module, &info, Some((entry.stage, entry.name.as_str())), &Default::default())
+                            .unwrap_or_else(|error| panic!("{path} {}: {error}", entry.name));
+                    let pipeline = hlsl::PipelineOptions { entry_point: Some((entry.stage, entry.name.clone())) };
+                    let mut source = String::new();
+                    let mut reflection = hlsl::Writer::new(&mut source, &options, &pipeline).write(&module, &info, None)
+                        .unwrap_or_else(|error| panic!("{path} {variant:?} {}: {error}", entry.name));
+                    let hlsl_entry = reflection.entry_point_names.pop().expect("the entry point's name")
+                        .unwrap_or_else(|error| panic!("{path} {}: {error}", entry.name));
+                    let name = format!("{}__{}__{}", path.replace('/', "_"), variant.join("+"), entry.name);
+                    std::fs::write(dir.join(format!("{name}.hlsl")), &source).unwrap();
+                    std::fs::write(dir.join(format!("{name}.args")), format!("{hlsl_entry} {stage}_{}", FXC_SHADER_MODEL.to_str()))
+                        .unwrap();
+                    written += 1;
+                }
+            }
+        }
+    }
+    assert!(written > 0);
+    println!("{written} entry points written to {}", dir.display());
+}
+
 /// A pipeline of each fragment and compute entry point of `module`; the number made. A fragment entry is drawn after
 /// the module's own vertex entry or, where it has none, after a vertex stage that hands it what it reads.
 fn create_entry_pipelines(device: &wgpu::Device, path: &str, wgsl: &str, module: &naga::Module) -> usize {

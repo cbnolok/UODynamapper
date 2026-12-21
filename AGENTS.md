@@ -34,6 +34,7 @@ Project skills live in [`skills/`](skills/). Read the relevant `SKILL.md` before
 - [`renderer-state-stress`](skills/renderer-state-stress/SKILL.md): after changes to streaming, caches, eviction or per-map resources: tour the maps, overtake the loading with a second teleport, or stand idle, and compare memory, the longest frame and the pictures with a fresh launch.
 - [`world-data-probe`](skills/world-data-probe/SKILL.md): ask the client files what a place of the map holds (land, statics, z, heights, tile flags), how often a graphic is placed, and where a place is that shows a given case, with `uocf-cli facet` instead of a new parser.
 - [`shader-fault-isolation`](skills/shader-fault-isolation/SKILL.md): find which surface, map cell, shader branch or value draws a wrong pixel, with marker colours in a copy of the shaders and a one-change tree as proof, before editing a shader.
+- [`directx12-shader-check`](skills/directx12-shader-check/SKILL.md): compile every entry point of every entry shader with FXC under Wine, as Direct3D 12 does on Windows without DXC, and list the ones it refuses or takes minutes over, before pushing a shader change.
 
 ## Context Preservation
 
