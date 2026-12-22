@@ -59,6 +59,9 @@ struct Conv {
 @group(0) @binding(2) var<storage, read_write> arena: array<f32>;
 
 // The staged patches as [row][pixel] and weights as [row][channel], read four at a time.
+// Compiled without zeroing them (upscale.rs), over which FXC (Direct3D 12 without DXC) takes most of its time. So every
+// element must be written before it is read: each step but the first, which reads none, stages both tiles whole, with
+// zeros past the canvas and past the last channel.
 var<workgroup> a_tile: array<vec4<f32>, TILE_K * TILE_M / VECTOR>;
 var<workgroup> b_tile: array<vec4<f32>, TILE_K * TILE_N / VECTOR>;
 

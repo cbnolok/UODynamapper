@@ -4,6 +4,7 @@
 //! `{case}_output.f32` (the 4x RGB, unclamped), CHW f32 little-endian, computed with the same fp16 weights.
 
 use super::*;
+use crate::test_poison::poisoned;
 use crate::test_readback::{read_back, wait};
 use std::time::Instant;
 
@@ -476,6 +477,39 @@ fn benchmark() {
                     dispatch.multiply_adds() as f64 / 1e6);
             }
         }
+    }
+}
+
+/// The poison test's canvases and the tile each takes; neither fills its last one.
+const POISON_CANVASES: [((u32, u32), Tile); 2] = [((13, 11), NARROW_TILE), ((83, 75), WIDE_TILE)];
+
+#[test]
+#[ignore = "requires a GPU adapter; run explicitly for upscaler changes"]
+fn workgroup_memory_is_written_before_it_is_read() {
+    let Some(gpu) = gpu() else {
+        println!("skipped: no GPU adapter");
+        return;
+    };
+    let (_texture, source) = atlas_texture(&gpu, (1, 1, 1), &[0; UPSCALE_OUTPUT_TEXEL_BYTES as usize]);
+    let model = || UpscaleModel::new(&gpu.device, ConvUnits::ShaderCores).unwrap();
+    let models = [model(), poisoned(model)];
+    for ((width, height), tile) in POISON_CANVASES {
+        let input: Vec<f32> = (0..INPUT_PLANES * width * height)
+            .map(|index| (index as f32 * BENCHMARK_INPUT_STEP).fract()).collect();
+        let [expected, actual] = models.each_ref().map(|model| {
+            let workspace = UpscaleWorkspace::new(model, &gpu.device, &source, width, height).unwrap();
+            assert_eq!(workspace.network()[0].workgroups()[0], (width * height).div_ceil(tile.m));
+            gpu.queue.write_buffer(&workspace.arena, 0, bytemuck::cast_slice(&input));
+            let readback = readback_buffer(&gpu, workspace.arena.size());
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            record(&mut encoder, &mut workspace.network().iter());
+            encoder.copy_buffer_to_buffer(&workspace.arena, 0, &readback, 0, readback.size());
+            gpu.queue.submit([encoder.finish()]);
+            read_back::<f32>(&gpu.device, &readback)
+        });
+        assert!(expected.iter().all(|value| value.is_finite()), "on {width}x{height}");
+        let differing = expected.iter().zip(&actual).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+        assert_eq!(differing, 0, "of {} floats, on {width}x{height}", expected.len());
     }
 }
 

@@ -115,6 +115,8 @@ pub(crate) const MATRIX_EXTENSIONS: &str = "enable f16;\nenable wgpu_cooperative
 /// Every loop in `source` must end: each runs to a compile-time constant or to a uniform's value, counting up by a
 /// positive step.
 pub unsafe fn network_shader_module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderModule {
+    #[cfg(test)]
+    let source = test_poison::apply(source);
     let descriptor = wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) };
     let checks = wgpu::ShaderRuntimeChecks { force_loop_bounding: false, ..wgpu::ShaderRuntimeChecks::checked() };
     // SAFETY: the caller guarantees every loop ends, which is all the loop bounding protects against.
@@ -153,5 +155,62 @@ mod test_readback {
         let values = bytemuck::cast_slice(&slice.get_mapped_range().expect("read the readback")).to_vec();
         buffer.unmap();
         values
+    }
+}
+
+/// Poisoned workgroup memory, for the GPU tests that the shaders compiled without zeroing it write every element
+/// before they read it: a shader that does gives the same output with the poison as without.
+#[cfg(test)]
+mod test_poison {
+    use std::cell::Cell;
+
+    /// The bits of a NaN.
+    const POISON: u32 = u32::MAX;
+    /// What precedes the name of a thread's index among an entry point's arguments.
+    const THREAD_ARGUMENT: &str = "@builtin(local_invocation_index) ";
+
+    thread_local! {
+        static POISONED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Runs `make`, whose shaders ([`crate::network_shader_module`]) start by filling their workgroup memory with
+    /// NaNs.
+    pub(crate) fn poisoned<T>(make: impl FnOnce() -> T) -> T {
+        POISONED.set(true);
+        let made = make();
+        POISONED.set(false);
+        made
+    }
+
+    /// `source` as it is or, inside [`poisoned`], with its workgroup variables filled at the start of the entry point
+    /// that uses them: the one that takes the thread's index.
+    pub(super) fn apply(source: String) -> String {
+        if !POISONED.get() {
+            return source;
+        }
+        let fills: String = source.lines().filter_map(|line| line.strip_prefix("var<workgroup> ")).map(fill).collect();
+        if fills.is_empty() {
+            return source;
+        }
+        let (before, entry) = source.split_once(THREAD_ARGUMENT).expect("an entry point with the thread's index");
+        let (arguments, body) = entry.split_once("{\n").expect("the entry point's body");
+        assert!(!body.contains(THREAD_ARGUMENT), "one entry point uses the workgroup memory");
+        let (thread, _) = arguments.split_once(':').expect("the thread's index");
+        // The bits go through a variable: WGSL refuses a constant NaN.
+        format!("{before}{THREAD_ARGUMENT}{arguments}{{\nvar poison = {POISON}u;\nif ({thread} == 0u) {{\n{fills}}}\n\
+            workgroupBarrier();\n{body}")
+    }
+
+    /// The statement that fills the workgroup variable of `declaration`, "name: type;".
+    fn fill(declaration: &str) -> String {
+        let (name, kind) = declaration.trim_end_matches(';').split_once(": ").expect("a workgroup variable's type");
+        let (element, count) = kind.strip_prefix("array<").and_then(|array| array.strip_suffix('>'))
+            .and_then(|array| array.rsplit_once(", ")).expect("an array's element type and count");
+        let value = match element {
+            "f32" => "bitcast<f32>(poison)",
+            "vec4<f32>" => "vec4<f32>(bitcast<f32>(poison))",
+            _ => panic!("no poison for {name}: {kind}"),
+        };
+        format!("for (var at = 0u; at < {count}; at++) {{ {name}[at] = {value}; }}\n")
     }
 }

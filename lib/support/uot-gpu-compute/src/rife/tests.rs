@@ -5,6 +5,7 @@
 //! does.
 
 use super::*;
+use crate::test_poison::poisoned;
 use crate::test_readback::{read_back, wait};
 use std::time::Instant;
 
@@ -439,5 +440,119 @@ fn frame_steps_carry_frames_between_a_texture_and_a_workspace() {
                 near(unit(stored[at + channel]), expected, "stored colour");
             }
         }
+    }
+}
+
+/// The poison test's layers: a tile, and a grid and output channels that take it. The grids leave the last workgroup
+/// partly empty, and so do the channels of the tiles that a layer takes several of; the others are full, for an output
+/// past the last channel is computed and not written.
+const POISON_LAYERS: [(Tile, (u32, u32), u32); 4] =
+    [(WIDE_TILE, (13, 11), 34), (NARROW_TILE, (13, 11), 16), (DEEP_TILE, (7, 5), 66), (TINY_TILE, (13, 11), 4)];
+/// Their input channels: too few to split the sum, and enough. Neither fills the last step.
+const POISON_IN_CHANNELS: [u32; 2] = [3, 34];
+/// The corner sums' block, which leaves the last workgroup partly empty, and its scale.
+const POISON_BLOCK: (u32, u32) = (13, 11);
+const POISON_BLOCK_SCALE: u32 = 2;
+
+/// What a dispatch leaves in `outputs`, the storage buffers bound after `inputs`.
+fn run_alone(gpu: &Gpu, dispatch: &PendingDispatch, inputs: &[&[u8]], outputs: &[Vec<f32>]) -> Vec<f32> {
+    let buffer = |contents: &[u8], usage| gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, contents, usage,
+    });
+    let storage = wgpu::BufferUsages::STORAGE;
+    let outputs: Vec<wgpu::Buffer> = outputs.iter()
+        .map(|contents| buffer(bytemuck::cast_slice(contents), storage | wgpu::BufferUsages::COPY_SRC)).collect();
+    let mut bound = vec![buffer(&dispatch.uniform, wgpu::BufferUsages::UNIFORM)];
+    bound.extend(inputs.iter().map(|contents| buffer(contents, storage)));
+    bound.extend(outputs.iter().cloned());
+    let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None, layout: &dispatch.pipeline.get_bind_group_layout(0),
+        entries: &bound.iter().enumerate().map(|(binding, buffer)| wgpu::BindGroupEntry {
+            binding: binding as u32, resource: buffer.as_entire_binding(),
+        }).collect::<Vec<_>>(),
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&dispatch.pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(dispatch.workgroups[0], dispatch.workgroups[1], dispatch.workgroups[2]);
+    }
+    let readbacks: Vec<wgpu::Buffer> = outputs.iter().map(|output| {
+        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: output.size(), mapped_at_creation: false,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        });
+        encoder.copy_buffer_to_buffer(output, 0, &readback, 0, output.size());
+        readback
+    }).collect();
+    gpu.queue.submit([encoder.finish()]);
+    readbacks.iter().flat_map(|readback| read_back::<f32>(&gpu.device, readback)).collect()
+}
+
+#[test]
+#[ignore = "requires a GPU adapter; run explicitly for RIFE changes"]
+fn workgroup_memory_is_written_before_it_is_read() {
+    let Some(gpu) = gpu() else {
+        println!("skipped: no GPU adapter");
+        return;
+    };
+    let model = || RifeModel::new(&gpu.device, ConvUnits::ShaderCores).unwrap();
+    let models = [model(), poisoned(model)];
+    let values = |count: u32| -> Vec<f32> {
+        (0..count).map(|index| (index as f32 * BENCHMARK_INPUT_STEP).fract()).collect()
+    };
+    // Compares the first dispatch `plan` makes with each model's pipelines.
+    let check = |what: String, inputs: &[&[u8]], outputs: &[Vec<f32>], plan: &dyn Fn(&mut Planner)| {
+        let [expected, actual] = models.each_ref().map(|model| {
+            let mut planner = Planner { model, pending: Vec::new(), partial_floats: 0 };
+            plan(&mut planner);
+            run_alone(&gpu, &planner.pending[0], inputs, outputs)
+        });
+        assert!(expected.iter().all(|value| value.is_finite()), "{what}");
+        assert!(expected.iter().any(|&value| value != 0.0), "{what}");
+        let differing = expected.iter().zip(&actual).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+        assert_eq!(differing, 0, "{what}: of {} floats", expected.len());
+    };
+
+    let weights: &[u8] = bytemuck::cast_slice(&models[0].packed.halves);
+    for (kind, epilogue) in CONV_VARIANTS {
+        for (tile, grid, out_channels) in POISON_LAYERS {
+            assert_eq!(models[0].tile(kind, epilogue, out_channels, grid.0 * grid.1, true),
+                ConvTile::ShaderCores(tile));
+            let in_scale = if kind == ConvKind::Stride2 { STRIDE_2 } else { 1 };
+            let in_size = (grid.0 * in_scale, grid.1 * in_scale);
+            for in_channels in POISON_IN_CHANNELS {
+                // The residual reads an input channel for each output one.
+                let input = values(in_size.0 * in_size.1 * in_channels.max(out_channels));
+                // Enough for the shuffled output, 16 pixels for each of the grid, and for a split sum's ranges.
+                let output = vec![0.0; (grid.0 * grid.1 * out_channels * 16) as usize];
+                let layer = || ConvLayer {
+                    name: "block0.conv0.0.0".into(), beta: Some("block0.convblock.0.beta".into()), f32: true, kind,
+                    epilogue, input: (Buf::Block, 0), in_size, in_channels, output: (Buf::ScratchA, 0), out_channels,
+                };
+                check(format!("{kind:?}/{epilogue:?} {tile:?}, {in_channels} channels"),
+                    &[weights, bytemuck::cast_slice(&input)], &[output.clone(), output],
+                    &|planner| planner.conv(&mut Vec::new(), layer()).unwrap());
+            }
+        }
+    }
+
+    let (block_width, block_height) = POISON_BLOCK;
+    let (width, height) = (block_width * POISON_BLOCK_SCALE, block_height * POISON_BLOCK_SCALE);
+    let images = values(2 * RIFE_IMAGE_CHANNELS * width * height);
+    for first_block in [0, 1] {
+        let uniform = PixelUniform {
+            width, height, block_width, block_height, scale: POISON_BLOCK_SCALE as f32, timestep: TIMESTEPS[0],
+            first_block, _pad: 0,
+        };
+        // The images' channels are more than the features' and the state's, and the block's are fewer than four times
+        // theirs.
+        let images_bytes = bytemuck::cast_slice(&images);
+        check(format!("corner sums, first block {first_block}"), &[images_bytes, images_bytes],
+            &[images.clone(), images.clone(), images.clone()], &|planner| {
+                planner.pixel(PixelStep::BlockInputCorners, uniform, RESIZE_CORNERS * block_width * block_height,
+                    String::new());
+            });
     }
 }

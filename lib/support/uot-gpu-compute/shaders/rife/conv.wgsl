@@ -27,6 +27,9 @@ const THREADS_M: u32 = TILE_M / MICRO_M;
 const VECTOR: u32 = 4u;
 
 // The staged patches as [row][pixel] and weights as [row][channel], read four at a time.
+// Compiled without zeroing them (rife.rs), over which FXC (Direct3D 12 without DXC) takes most of its time. So every
+// element must be written before it is read: each step but the first, which reads none, stages both tiles whole, with
+// zeros past the grid and past the last channel.
 var<workgroup> a_tile: array<vec4<f32>, TILE_K * TILE_M / VECTOR>;
 var<workgroup> b_tile: array<vec4<f32>, TILE_K * TILE_N / VECTOR>;
 

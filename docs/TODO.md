@@ -101,10 +101,12 @@ Builds, releases and platforms:
   Untried on WARP since. The strides, in-betweens and frame upscales still wait 60 s (an error there, no abort).
   Since 2026-12-22 sprite_stats is compiled without zeroing its workgroup memory (FXC under Wine: 40.6 s with it,
   0.63 s without): the app compiles it on the render thread as the first art page arrives, so with FXC every launch
-  froze there (Not Responding); about 0.6 s remain. Open: the SPAN and RIFE convolutions and RIFE's pixel corner sums
-  pay the same zeroing in their FXC warm-up (one SPAN convolution 27.1 s with it, 0.43 s without, under Wine), and the
-  BC7 RDO walk declares small workgroup arrays (unmeasured); turn it off in each after the same proof, that every
-  element is written before it is read.
+  froze there (Not Responding); about 0.6 s remain. The same day the zeroing was turned off in the SPAN and RIFE
+  convolutions and RIFE's pixel corner sums, which write every element before they read it, as a GPU test of each checks
+  (under Wine, one SPAN convolution 27.6 s with it, 0.48 s without; one of RIFE's 22.4 and 0.46 s; the corner sums 22.0
+  and 0.23 s). The warm-up's 5 minutes on WARP (above) were with the zeroing; unmeasured since. The BC7 RDO walk keeps
+  it, its arrays being small (about 4 s either way), and so do the cooperative-matrix convolutions, which Direct3D 12
+  never compiles.
 
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 

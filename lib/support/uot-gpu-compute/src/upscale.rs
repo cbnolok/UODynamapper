@@ -289,7 +289,12 @@ impl UpscalePipelines {
                     let module = shader_module(device, &name, constants + CONV_SHADER);
                     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                         label: Some(&name), layout: Some(&conv_pipeline_layout), module: &module,
-                        entry_point: Some("main"), compilation_options: Default::default(), cache: None,
+                        entry_point: Some("main"),
+                        // The shader writes every workgroup element first.
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            zero_initialize_workgroup_memory: false, ..Default::default()
+                        },
+                        cache: None,
                     })
                 });
                 conv_pipelines.push(((side, epilogue, tile), pipeline));

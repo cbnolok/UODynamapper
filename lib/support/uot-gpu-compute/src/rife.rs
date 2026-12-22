@@ -322,12 +322,18 @@ impl RifePipelines {
         });
         let conv_pipeline_layout = pipeline_layout(&conv_layout);
         let mut conv_pipelines = Vec::new();
-        let compile = |report: &mut CompileReport, name: &str, source: String, entry_points: &[&str]| {
+        // `zeroed`: whether the workgroup memory is zeroed first. conv.wgsl writes every element before it reads it;
+        // conv_matrix.wgsl, which FXC never compiles, leaves padding and a spare strip unwritten (nothing reads them).
+        let compile = |report: &mut CompileReport, name: &str, source: String, entry_points: &[&str], zeroed: bool| {
             report.compile(name, || {
                 let module = shader_module(device, name, source);
                 entry_points.iter().map(|&entry_point| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(name), layout: Some(&conv_pipeline_layout), module: &module,
-                    entry_point: Some(entry_point), compilation_options: Default::default(), cache: None,
+                    entry_point: Some(entry_point),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        zero_initialize_workgroup_memory: zeroed, ..Default::default()
+                    },
+                    cache: None,
                 })).collect::<Vec<_>>()
             })
         };
@@ -338,7 +344,7 @@ impl RifePipelines {
                 tile.m, tile.n, tile.k, tile.micro_m, tile.micro_n, layer_constants(kind, epilogue));
             let name = format!("RIFE conv {kind:?}/{epilogue:?} tile {}x{}", tile.m, tile.n);
             let [main, reduce] = compile(report, &name, constants + CONV_LAYER_SHADER + CONV_SHADER,
-                &["main", "reduce"]).try_into().expect("two entry points");
+                &["main", "reduce"], false).try_into().expect("two entry points");
             conv_pipelines.push(((kind, epilogue, ConvTile::ShaderCores(tile)), [main, reduce]));
         }
         // A workgroup on the matrix units has a strip of pixels for each subgroup it has with the largest subgroups.
@@ -350,7 +356,7 @@ impl RifePipelines {
                  const TILE_K: u32 = {MATRIX_TILE_K}u;\nconst N_MATRICES: u32 = {n_matrices}u;\n{}",
                 layer_constants(kind, epilogue));
             let name = format!("RIFE matrix conv {kind:?}/{epilogue:?} x{}", n_matrices * MATRIX_SIDE);
-            let [main] = compile(report, &name, constants + CONV_LAYER_SHADER + MATRIX_CONV_SHADER, &["main"])
+            let [main] = compile(report, &name, constants + CONV_LAYER_SHADER + MATRIX_CONV_SHADER, &["main"], true)
                 .try_into().expect("one entry point");
             // A split sum is added up by conv.wgsl's reduction of the variant, whatever its tile.
             let reduce = conv_pipelines.iter().find(|((k, e, _), _)| (*k, *e) == (kind, epilogue))
@@ -364,7 +370,10 @@ impl RifePipelines {
             (step, report.compile(&name, || device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(&name), layout: Some(&pixel_pipeline_layout), module: &pixel_module,
                 entry_point: Some(step.entry_point()),
-                compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+                // Only the corner sums use workgroup memory, and write every element first.
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants, zero_initialize_workgroup_memory: false,
+                },
                 cache: None,
             })))
         }).collect();
