@@ -17,7 +17,7 @@ import numpy as np
 from calibrate import observations
 from preview import Canvas, rasterize
 from reconstruct import (
-    DEFAULT_ALPHA, DEFAULT_MARGIN_PX, NATIVE_DIRECTIONS, carve, read_clip,
+    DEFAULT_ALPHA, NATIVE_DIRECTIONS, carve, read_clip,
     surface_nets, write_mesh,
 )
 
@@ -25,7 +25,6 @@ from reconstruct import (
 HELD_OUT = 5
 DAEMON_BODY = 9
 WALK_ACTION = 22
-RETAINED = tuple(direction for direction in NATIVE_DIRECTIONS if direction != HELD_OUT)
 SIDES = ("left", "right")
 WING_MARKS = {f"{side} wing {point}" for side in SIDES for point in ("thumb", "tip")}
 CORE_CUTOFF_HEIGHT = 49.0
@@ -79,10 +78,10 @@ def line_fit(landmark, views, camera):
     return point, error, rank == 3 and error <= MARK_ERROR_LIMIT
 
 
-def seeds(slots, manifest_views, camera, marks, hull_dir):
+def seeds(slots, manifest_views, camera, marks, hull_dir, retained):
     accepted, rejected, points = [], [], {}
     for mark in marks:
-        if not set(map(int, mark["pixels"])) <= set(RETAINED):
+        if not set(map(int, mark["pixels"])) <= set(retained):
             raise ValueError(f"{mark['name']}: unexpected landmark direction")
         if mark["name"] not in WING_MARKS:
             continue
@@ -160,12 +159,12 @@ def merge(meshes):
     return np.vstack(vertices), np.vstack(faces)
 
 
-def extract_core(pose, axes, origin, step):
-    field = carve(axes, step, [pose[direction] for direction in RETAINED], DEFAULT_MARGIN_PX)
+def core_field(pose, axes, step, margin):
+    field = carve(axes, step, pose.values(), margin)
     x, z = np.abs(axes[0][:, None, None]), axes[2][None, None, :]
     limit = np.maximum(CORE_HEAD_HALFWIDTH, CORE_FULL_HALFWIDTH - CORE_TAPER * np.maximum(0., z - CORE_TAPER_START))
     np.maximum(field, np.minimum(z - CORE_CUTOFF_HEIGHT, x - limit), out=field)
-    return surface_nets(field, origin, step)
+    return field
 
 
 def prepare_views(pose, body):
@@ -180,8 +179,8 @@ def prepare_views(pose, body):
     return result
 
 
-def view_loss(points, shape, views):
-    vertices, faces = merge(wing(joints, shape, THICKNESS) for joints in points)
+def mesh_loss(mesh, views):
+    vertices, faces = mesh
     loss = []
     for view in views:
         masked = view.core | rasterize(vertices @ view.projection.T + view.pivot, faces, view.canvas)
@@ -189,6 +188,10 @@ def view_loss(points, shape, views):
         extra = np.count_nonzero(masked & ~view.mask)
         loss.append((missing + FALSE_POSITIVE_WEIGHT * extra) / view.mask.sum())
     return float(np.mean(loss))
+
+
+def view_loss(points, shape, views):
+    return mesh_loss(merge(wing(joints, shape, THICKNESS) for joints in points), views)
 
 
 def descend(initial, lower, upper, steps, cost):
@@ -230,30 +233,42 @@ def fit(points, data):
     return adjusted, shape
 
 
-def run(args):
+def read_fold(args):
     manifest = json.loads(args.manifest.read_text())
     manifest_views = {view["direction"]: view for view in manifest["views"]}
-    if any(item["status"] == "present" for item in manifest_views[HELD_OUT]["slots"]):
-        raise ValueError("use a fitting manifest with direction 5 removed before opening any sprites")
+    retained = tuple(direction for direction in NATIVE_DIRECTIONS if direction != args.holdout)
+    if any(item["status"] == "present" for item in manifest_views[args.holdout]["slots"]):
+        raise ValueError(f"remove direction {args.holdout} from the fit input before opening any sprites")
     if manifest["family"] != "ec" or (manifest["body"], manifest["action"]) != (DAEMON_BODY, WALK_ACTION):
         raise ValueError("expected the Enhanced body 9 action 22 pilot")
     calibration = json.loads(args.camera.read_text())
+    if any(str(args.holdout) in mark["errors_px"] for mark in calibration["fit"]["landmarks"]):
+        raise ValueError(f"calibration must also exclude direction {args.holdout}")
     camera = SimpleNamespace(azimuth_offset=0., azimuth_sign=1, pitch=calibration["pitch_degrees"],
                              vertical_scale=calibration["vertical_scale"], alpha=DEFAULT_ALPHA)
     poses, _ = read_clip(args.manifest, camera)
     slots = sorted(poses)
-    if slots != list(range(len(slots))) or any(tuple(sorted(pose)) != RETAINED for pose in poses.values()):
+    if slots != list(range(len(slots))) or any(tuple(sorted(pose)) != retained for pose in poses.values()):
         raise ValueError("every contiguous pose must have all the retained native views")
     hull_report = json.loads((args.hulls / "report.json").read_text())
-    if hull_report["fit_directions"] != list(RETAINED):
+    if hull_report["fit_directions"] != list(retained):
         raise ValueError("the supplied hulls must use the four retained directions")
+    if (hull_report["pitch_deg"], hull_report["vertical_scale"], hull_report["alpha_cutoff"]) != (
+            camera.pitch, camera.vertical_scale, camera.alpha):
+        raise ValueError("the fitted camera and alpha cutoff must agree with the baseline hull")
     grid_info = hull_report["grid"]
     origin, step = np.array(grid_info["origin"]), grid_info["step"]
     axes = tuple((start + np.arange(count) * step).astype(np.float32)
                  for start, count in zip(origin, grid_info["shape"], strict=True))
+    return manifest_views, calibration, camera, poses, retained, axes, origin, step, hull_report["margin_px"]
+
+
+def run(args):
+    manifest_views, calibration, camera, poses, retained, axes, origin, step, margin = read_fold(args)
+    slots = sorted(poses)
     marks = json.loads(args.landmarks.read_text())
-    points, accepted, rejected = seeds(slots, manifest_views, calibration, marks, args.hulls)
-    bodies = [extract_core(poses[slot], axes, origin, step) for slot in slots]
+    points, accepted, rejected = seeds(slots, manifest_views, calibration, marks, args.hulls, retained)
+    bodies = [surface_nets(core_field(poses[slot], axes, step, margin), origin, step) for slot in slots]
     views = [prepare_views(poses[slot], body) for slot, body in zip(slots, bodies, strict=True)]
     adjusted, shape = fit(points, views)
     args.out.mkdir(parents=True, exist_ok=False)
@@ -264,14 +279,14 @@ def run(args):
         replacements = [wing(joints, shape, THICKNESS) for joints in adjusted[index]]
         proxy = merge([body, *replacements])
         for name, mesh in (("core", body), ("proxy", proxy)):
-            write_mesh(args.out / name / f"pose-{slot:03}", *mesh, poses[slot], RETAINED, camera)
+            write_mesh(args.out / name / f"pose-{slot:03}", *mesh, poses[slot], retained, camera)
         results.append({
             "slot": slot, "initial_joints": points[index].tolist(), "fitted_joints": adjusted[index].tolist(),
             "retained_view_loss": view_loss(adjusted[index], shape, views[index]),
             "core_triangles": len(body[1]), "proxy_triangles": len(proxy[1]),
         })
     (args.out / "fit.json").write_text(json.dumps({
-        "fit_directions": RETAINED, "excluded_direction": HELD_OUT, "body": "clipped per-pose hull",
+        "fit_directions": retained, "excluded_direction": args.holdout, "body": "clipped per-pose hull",
         "camera_input": str(args.camera), "hull_input": str(args.hulls),
         "thickness_model_px": THICKNESS, "shared_shape": shape.tolist(),
         "screen_landmarks_used": accepted, "screen_landmarks_rejected": rejected, "poses": results,
@@ -280,6 +295,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--holdout", type=int, choices=NATIVE_DIRECTIONS, default=HELD_OUT)
     for name in ("manifest", "camera", "hulls", "landmarks", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     run(parser.parse_args())

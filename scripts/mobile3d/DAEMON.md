@@ -65,3 +65,92 @@ The two fit runs produced identical arrays for all ten core and wing
 proxy exports. The topology check confirmed consistent indices, paired
 oriented edges, finite vertices, and nondegenerate triangles on both
 wing shells across the clip.
+
+## Shared torso depth and separate wing roots
+
+The second pass fits a clip-wide elliptical depth envelope through the
+trunk, with a gradual transition into the existing hips and head. It
+keeps the distal wing meshes from the wing-only fit. A separate variant
+shortens the proximal membrane and seats two tapered wing-root segments
+in the fitted shoulder. Both variants fit their dimensions using only the
+four retained source directions, including the poses between landmark
+samples. In each fold the original hull, wing-only, torso, and root models
+use the same calibration and source pivots. There are ten poses per fold.
+
+Direction 5 informed the torso experiment and is reported as development.
+An all-hit trace of its 723 original aperture pixels found central-core
+geometry on 707 rays and several disjoint occupied intervals on 421.
+The wing shells alone occupied 103. Keeping both the original wings and
+the entire original lower core at or below model height 46 would leave
+at least 520 pixels blocked. The new envelope starts above height 20.
+All 150 candidate ground sections remained exactly equal to their
+respective hulls across the five folds.
+
+### Four additional withheld directions
+
+The table pools 40 pose-direction pairs. For gaps, the scoring rule selects
+enclosed upper-silhouette background components from the source alpha
+before looking at the predictions. It scores 3,842 aperture pixels in 19
+pose-direction pairs. Direction 4 contributes 3,048 of those pixels.
+The per-pose mean is also included so the largest apertures do not
+dominate the comparison. Foreground recall is measured within four native
+pixels of each opening.
+
+| Metric | Per-pose hull | Thin wings | Torso and thin wings | Separate wing roots |
+|---|---:|---:|---:|---:|
+| Whole silhouette IoU | 68.61% | 67.24% | 68.80% | 68.66% |
+| Mean excess coverage, px | 3,957 | 3,294 | 2,845 | 2,805 |
+| Mean missing coverage, px | 50 | 677 | 789 | 840 |
+| Pooled aperture filled | 90.55% | 81.39% | 72.12% | 72.07% |
+| Mean per-pose aperture filled | 96.67% | 91.35% | 85.70% | 85.68% |
+| Foreground recall around apertures | 99.97% | 97.62% | 93.24% | 92.88% |
+| Mean ground shadow area, px | 12,596 | 11,247 | 10,248 | 10,177 |
+| Adjacent ground-shadow IoU | 77.41% | 76.02% | 75.78% | 75.35% |
+
+The torso improved held-out whole silhouette relative to the thin wings
+in all four directions. It beat the per-pose hull in directions 4 and 7
+and trailed it in 3 and 6. The smaller volume opens more space and also
+loses foreground near the openings. The separate roots added little gap
+recovery and cut coverage further. Use the torso with the existing wings
+as the completion candidate and keep the hull as the shadow control.
+The fixed-lit ground masks show smaller casts and slightly lower adjacent
+overlap. There is no independent shadow truth for this clip.
+
+### Development direction 5
+
+The torso variant raised whole silhouette IoU from 65.38% with thin wings to
+70.85%. It recovered 25 of the original 723 manually selected aperture
+pixels. The separate-root variant had the same aperture coverage and
+70.43% whole IoU. The hull and thin-wing geometry reproduced the earlier
+experiment exactly. The retained body alone covered all 698 pixels
+still blocked by the torso variant. The wings overlapped 103 of those
+pixels.
+
+### Reproduce the folds
+
+Run from the repository root with the exported stand and walk clips from
+the same package and a Python environment containing NumPy, Pillow and
+SciPy.
+
+```sh
+export OPENBLAS_NUM_THREADS=1
+input=/tmp/uodynamapper-mobile3d/exports
+run=target/my-daemon-folds
+python3 -B scripts/mobile3d/prepare_daemon_folds.py \
+    --stand "$input/ec-daemon-stand/manifest.json" \
+    --walk "$input/ec-daemon-walk/manifest.json" --out "$run"
+for direction in 3 4 5 6 7; do
+    fold="$run/fold-$direction"
+    python3 -B scripts/mobile3d/wing_proxy.py --holdout "$direction" \
+        --manifest "$fold/walk-fit-input.json" --camera "$fold/camera.json" \
+        --hulls "$fold/hulls" --landmarks "$fold/wing-marks.json" --out "$fold/wing-fit"
+    python3 -B scripts/mobile3d/torso_proxy.py --holdout "$direction" \
+        --manifest "$fold/walk-fit-input.json" --camera "$fold/camera.json" \
+        --hulls "$fold/hulls" --wing-fit "$fold/wing-fit/fit.json" --out "$fold/compare"
+    ln -s ../wing-fit/proxy "$fold/compare/wing"
+done
+```
+
+The measured run is `target/enhanced-daemon-torso.I4Hgwf03`. It includes
+the scoring and ray-trace scripts, the frozen measurement protocol, the
+per-fold masks and a complete shadow loop for direction 5.
