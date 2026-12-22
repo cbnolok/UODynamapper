@@ -673,10 +673,30 @@ jobs:
             : > release-notes.md
           fi
 
+      # The release action creates a missing tag at target_commitish but leaves an existing one where it was: a
+      # snapshot's tag (main-latest, or a dispatch's prerelease tag) is moved to the commit its packages were built
+      # from, so that the page's source archives match them. A version tag is the pushed ref itself.
+      - name: Move the snapshot's tag to this commit
+        if: github.event_name == 'workflow_dispatch' || github.ref_type != 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag_info.outputs.tag }}
+        run: |
+          if ! current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2> tag-error.txt)"; then
+            grep -q "HTTP 404" tag-error.txt || { cat tag-error.txt; exit 1; }
+            echo "No tag $TAG yet: the release creates it at $GITHUB_SHA"
+          elif [ "$current" != "$GITHUB_SHA" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
+              -f sha="$GITHUB_SHA" -F force=true --silent
+            echo "Tag $TAG moved from $current to $GITHUB_SHA"
+          fi
+
       - name: Create or update Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag_info.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: ${{ steps.tag_info.outputs.name }}
           prerelease: ${{ steps.tag_info.outputs.is_prerelease == 'true' }}
           files: |
