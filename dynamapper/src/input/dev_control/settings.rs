@@ -50,6 +50,7 @@ pub(super) enum ControlSetting {
     MobileStop(MobileStop),
     MobileWalkPace(MobileWalkPace),
     EnableStatics(bool),
+    AnimateStaticItems(bool),
     EnableStaticLights(bool),
     ShowHiddenMultiParts(bool),
     /// Preferences, texture: graphics.toml.
@@ -148,7 +149,7 @@ impl ControlSettings<'_> {
         match setting {
             S::HidePlayer(_) | S::PlayerBody(_) | S::PlayerMountBody(_)
             | S::ShowOnlyPlayerFloor(_) | S::PlayerFloorBuildingOnly(_) | S::Caves(_) | S::CaveSurroundings(_) | S::EnableStatics(_)
-            | S::MobileInBetweenFrames(_) | S::MobileUpscale(_) | S::MobileOutlineWidth(_) | S::MobileBc7Quality(_) | S::MobileStop(_) | S::MobileWalkPace(_) | S::EnableStaticLights(_) | S::ShowHiddenMultiParts(_) | S::CcTerrainTransitions(_)
+            | S::AnimateStaticItems(_) | S::MobileInBetweenFrames(_) | S::MobileUpscale(_) | S::MobileOutlineWidth(_) | S::MobileBc7Quality(_) | S::MobileStop(_) | S::MobileWalkPace(_) | S::EnableStaticLights(_) | S::ShowHiddenMultiParts(_) | S::CcTerrainTransitions(_)
             | S::EcTerrainTransitions(_) => {
                 let settings = self.settings.as_mut().ok_or("the settings are not loaded yet")?;
                 // Compared through a shared borrow first: a mutable one marks Settings changed even when equal.
@@ -173,6 +174,7 @@ impl ControlSettings<'_> {
                     S::MobileStop(value) => world.mobile_stop = value,
                     S::MobileWalkPace(value) => world.mobile_walk_pace = value,
                     S::EnableStatics(value) => world.enable_statics = value,
+                    S::AnimateStaticItems(value) => world.animate_static_items = value,
                     S::EnableStaticLights(value) => world.enable_static_lights = value,
                     S::ShowHiddenMultiParts(value) => world.show_hidden_multi_parts = value,
                     S::CcTerrainTransitions(value) => graphics.cc_terrain_transitions = value,
@@ -247,6 +249,7 @@ impl ControlSettings<'_> {
             ControlSetting::MobileStop(value) => world.mobile_stop != value,
             ControlSetting::MobileWalkPace(value) => world.mobile_walk_pace != value,
             ControlSetting::EnableStatics(value) => world.enable_statics != value,
+            ControlSetting::AnimateStaticItems(value) => world.animate_static_items != value,
             ControlSetting::EnableStaticLights(value) => world.enable_static_lights != value,
             ControlSetting::ShowHiddenMultiParts(value) => world.show_hidden_multi_parts != value,
             ControlSetting::CcTerrainTransitions(value) => graphics.cc_terrain_transitions != value,
@@ -268,6 +271,7 @@ impl ControlSettings<'_> {
                 "show_only_player_floor": world.show_only_player_floor,
                 "player_floor_building_only": world.player_floor_building_only, "caves": world.caves,
                 "cave_surroundings": world.cave_surroundings, "enable_statics": world.enable_statics,
+                "animate_static_items": world.animate_static_items,
                 "mobile_in_between_frames": world.mobile_in_between_frames, "mobile_upscale": world.mobile_upscale,
                 "mobile_outline_width": world.mobile_outline_width, "mobile_bc7_quality": world.mobile_bc7_quality,
                 "mobile_stop": world.mobile_stop,
@@ -301,6 +305,8 @@ mod tests {
             ControlSetting::ShowOnlyPlayerFloor(true));
         assert_eq!(ControlSetting::parse("player_floor_building_only", json!(true)).unwrap(),
             ControlSetting::PlayerFloorBuildingOnly(true));
+        assert_eq!(ControlSetting::parse("animate_static_items", json!(false)).unwrap(),
+            ControlSetting::AnimateStaticItems(false));
         assert_eq!(ControlSetting::parse("caves", json!("drawn_over_map")).unwrap(),
             ControlSetting::Caves(CaveView::DrawnOverMap));
         assert_eq!(ControlSetting::parse("cave_surroundings", json!("black")).unwrap(),

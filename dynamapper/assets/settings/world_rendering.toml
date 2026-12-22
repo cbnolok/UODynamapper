@@ -1,4 +1,5 @@
 enable_statics = true
+animate_static_items = true
 enable_static_lights = true
 enable_static_art_local_lights = false
 show_hidden_multi_parts = false

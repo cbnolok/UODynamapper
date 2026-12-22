@@ -2036,7 +2036,8 @@ outside: the card is one depth, the roof tiles lie on cells behind the mobile's 
     offsets, from the packages' records (`body_frame_reach`, cached per source and body), 2 cells past that, never
     under the 16 x 16 nor past 10 cells behind and 21 in front (32 x 32). The codes went out of the instance: the
     instance carries a 32-byte header (the first cell, base z, flags, the side, and where its cell and standing codes
-    start), the codes go in a words buffer beside the instances (binding 116, one word in the statics' materials):
+    start), the codes go in a words buffer beside the instances (binding 116, which in the statics' materials holds
+    their animated items' frames, render/statics/item_frames.rs):
     96 words for 16 x 16, 236 for the dragon's 25 x 25, at most 384. The instance went from 528 to 288 bytes, and the fragment
     no longer copies 272 bytes of ground to read a cell.
   One rule for both sources and every facing; the 8 px Enhanced cut over the anchor is gone, and with it the strip

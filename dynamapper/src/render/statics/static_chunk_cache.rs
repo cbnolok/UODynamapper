@@ -9,6 +9,8 @@ use crate::world::z_view::ZViewCut;
 use crate::render::assets::art::{ArtPageGeometry, ArtPageKey, GroundArtPageAtlas, SpriteArtPageAtlas};
 use bevy::prelude::*;
 use std::collections::HashMap;
+use std::sync::Arc;
+use super::item_frames::{AnimatedItem, AnimatedItemsInView};
 use super::static_source::StaticLandStyle;
 use super::static_batch_bounds::StaticBandBounds;
 use super::static_batches::{
@@ -127,6 +129,8 @@ pub(super) struct CachedStaticChunk {
     /// The pages of the sprites' and the ground instances' page slots (`StaticChunkBuildState::sprite_pages`).
     pub(super) sprite_pages: Vec<ArtPageKey>,
     pub(super) ground_pages: Vec<ArtPageKey>,
+    /// The animated items its sprites' `layer`s name (`item_frames::item_record_bits`), ascending by record.
+    pub(super) animated_items: Vec<Arc<AnimatedItem>>,
     pub(super) stats: CachedStaticChunkStats,
     pub(super) last_visible_tick: u64,
     /// The cells of the tile atlas the chunk read (`StaticChunkBuildState::land_cells`).
@@ -155,6 +159,8 @@ pub struct StaticChunkRenderCache {
     /// (`aggregate_cached_visible_static_stats`); forgotten with the assembly.
     pub(super) assembled_page_count: Option<usize>,
     pub(super) last_assembly: Option<StaticAssembly>,
+    /// The animated items of the chunks in the outputs, whose frames `sys_write_item_frames` keeps current.
+    pub(super) animated_items: AnimatedItemsInView,
     /// The chunk instances in the outputs, by chunk, of the sprites and the ground, where the last assembly left some
     /// out: their order in the batch's output range.
     pub(super) assembled_picks: [HashMap<StaticChunkBatchKey, Vec<u32>>; 2],

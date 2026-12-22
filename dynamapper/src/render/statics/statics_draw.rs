@@ -9,10 +9,11 @@ use crate::render::statics::static_batches::{
     StaticBatchBand, StaticChunkBatchKey,
 };
 use crate::render::statics::static_batch_bounds::{BatchBox, StaticBatchBounds, static_batch_transform};
+use crate::render::statics::item_frames::{ITEM_FRAMES_BUFFER, ItemFrameTable};
 use crate::render::statics::static_source::{KrStaticPackages, KrStaticSources, StaticLandStyle};
 use crate::app::system_sets::StartupSystems;
 use crate::render::assets::art::{
-    ART_ALPHA_CUTOFF, ART_ATLAS_SLOTS, ART_STATS_BUFFER, ART_STATS_NONE, ArtPageAtlas, ArtPageAtlasSet,
+    ART_ALPHA_CUTOFF, ART_ATLAS_SLOTS, ART_LAYER_BITS, ART_STATS_BUFFER, ART_STATS_NONE, ArtPageAtlas, ArtPageAtlasSet,
     CLASSIC_ATLAS_SLOT, ENHANCED_ATLAS_SLOT, GroundArtPageAtlas, GroundArtPageAtlasHandles, SpriteArtPageAtlas,
     SpriteArtPageAtlasHandles, art_stats_buffer, ART_LEVELS_BUFFER, art_levels_buffer, ArtSpriteLevels,
 };
@@ -144,10 +145,11 @@ pub struct ArtSpriteMaterialExtension {
     #[texture(114, visibility(fragment))]
     #[sampler(115, visibility(fragment))]
     pub client_grunge_texture: Handle<Image>,
-    /// The codes of the cells of the mobiles' grounds (render/mobiles/ground.rs, art/mobile_ground.wesl), read with
-    /// `MOBILE_FRAMES_SHADER_DEF`: a word in the statics' materials.
-    #[storage(116, read_only, visibility(fragment))]
-    pub mobile_ground_words: Handle<ShaderBuffer>,
+    /// In the statics' materials the frames their animated items show (`item_frames::ITEM_FRAMES_BUFFER`,
+    /// art/item_frames.wesl); in the mobiles', read with `MOBILE_FRAMES_SHADER_DEF`, the codes of the cells of their
+    /// grounds (render/mobiles/ground.rs, art/mobile_ground.wesl).
+    #[storage(116, read_only, visibility(vertex, fragment))]
+    pub item_frames_or_ground_words: Handle<ShaderBuffer>,
     /// The art sprites' statistics (`art::ART_STATS_BUFFER`, art/art_stats.wesl).
     #[storage(117, read_only, visibility(vertex, fragment))]
     pub art_stats: Handle<ShaderBuffer>,
@@ -677,6 +679,7 @@ impl AtlasSetSpec {
     fn allocations(self) -> [AtlasAllocationSpec; ART_ATLAS_SLOTS] {
         std::array::from_fn(|slot| self.slots[slot].map_or_else(blank_atlas_spec, |spec| AtlasAllocationSpec {
             initial_layers: ART_ATLAS_INITIAL_LAYERS[slot].min(spec.max_layers),
+            max_layers: spec.max_layers.min(1 << ART_LAYER_BITS),
             pixel_format: self.formats[slot].unwrap_or(PagePixelFormat::Rgba8888),
             ..spec
         }))
@@ -1085,7 +1088,9 @@ pub fn sys_setup_art_page_atlas(
     let buffer_handle = storage_buffers.add(initial_buffer);
     storage_buffers.insert(&ART_STATS_BUFFER, art_stats_buffer()).expect("a uuid asset id is always valid");
     storage_buffers.insert(&ART_LEVELS_BUFFER, art_levels_buffer()).expect("a uuid asset id is always valid");
-    let ground_words_handle = storage_buffers.add(ShaderBuffer::from(vec![0u32]));
+    let item_frames = ItemFrameTable::still(tilemeta_res.as_ref().map(|package| package.0.as_ref()));
+    storage_buffers.insert(&ITEM_FRAMES_BUFFER, item_frames.buffer()).expect("a uuid asset id is always valid");
+    commands.insert_resource(item_frames);
     let opaque_sprite_atlas_handle = sprite_atlas_handle.clone();
     let transparent_sprite_atlas_handle = sprite_atlas_handle.clone();
     let visual_grunge_texture = images.add(crate::util_lib::image::visual_grunge_image(128));
@@ -1123,7 +1128,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_atlas: item_surface_images.atlas.clone(),
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
-            mobile_ground_words: ground_words_handle.clone(),
+            item_frames_or_ground_words: ITEM_FRAMES_BUFFER,
             art_stats: ART_STATS_BUFFER,
             art_levels: ART_LEVELS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
@@ -1160,7 +1165,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_atlas: item_surface_images.atlas.clone(),
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
-            mobile_ground_words: ground_words_handle.clone(),
+            item_frames_or_ground_words: ITEM_FRAMES_BUFFER,
             art_stats: ART_STATS_BUFFER,
             art_levels: ART_LEVELS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,
@@ -1192,7 +1197,7 @@ pub fn sys_setup_art_page_atlas(
             item_surface_atlas: item_surface_images.atlas.clone(),
             item_surface_lookup: item_surface_images.lookup.clone(),
             client_grunge_texture: client_grunge_texture.clone(),
-            mobile_ground_words: ground_words_handle.clone(),
+            item_frames_or_ground_words: ITEM_FRAMES_BUFFER,
             art_stats: ART_STATS_BUFFER,
             art_levels: ART_LEVELS_BUFFER,
             scene_frame: terrain::mesh_material::SCENE_FRAME_BUFFER,

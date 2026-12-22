@@ -573,7 +573,7 @@ class Run:
                 assert source.count(clamp) == 1, (path, clamp)
                 shader.write_text(source.replace(clamp, lifted))
         world = settings / 'world_rendering.toml'
-        text = world.read_text()
+        text = _sub_toml_value(world.read_text(), 'animate_static_items', 'false')
         for key, value in launch.get('world_rendering', {}).items():
             text = _sub_toml_value(text, key, value)
         world.write_text(text)

@@ -179,6 +179,27 @@ the style.
   Code: `kingdom_reborn_static_visual_kind`, `KrStaticPackages::sources` (filtered on `StaticLandStyle::KingdomReborn`).
   Tests: `kingdom_reborn_kinds_read_the_kingdom_reborn_records`, `canonical_statics_that_continue_the_kingdom_reborn_land_take_its_items`.
   Fixtures: `deceit-kr-rotated-surfaces`, `minoc-mine-mouth-kr-land-night`.
+- **Animated items play the frames of the client whose art they are drawn from**, in every style and at one moment for
+  all the statics of an item. CC art: an item with the Animation flag and an `animdata.mul` record, by the Classic
+  Client's ticks of 100 ms (interval, start index, phase). EC art: an item whose tileart holds a tile animation
+  (`ec_animated`) and an `AnimationDefinition.uop` definition, by the definition's seconds. Kingdom Reborn's items and
+  statics drawn from land textures stay still, and so does one with a frame that has no art, or that is drawn another
+  way than the item (sprite, surface or land texture). A frame changes the picture and its place around the anchor;
+  hue, draw order, flags and lights stay the placed item's. An EC frame of the item's size lies where the item's own art
+  does, as the client draws all frames in one quad on the item's place; one of another size lies by its own offset, by
+  which the pictures line up. Our clock is one for all; the Enhanced Client's starts with each object.
+  `world_rendering.animate_static_items` turns it off.
+  An item the Enhanced Client shows by an effect alone has a blank picture in EC art (`00005703_blank.tga`): the
+  waterfall 0x3517 is still and blank there, and plays in CC art. An item whose own picture is blank stays so, even if
+  its frames have pictures: most of these, such as the lava fall 0x1A47, have the Animation flag in tileart's `flags2`
+  alone, by which the client plays Classic-style art, not the art we draw. The torch 0x0A07 has it there alone too, and
+  plays, as its EC art has a picture in each frame. An item most of whose frames are blank also stays still (the magic
+  fields, such as 0x398C). Source:
+  [client study](../../client_research/ghidra-item-animation/README.md). Code: `art/item_frames.rs`,
+  `resolve_animated_item` (`art/statics_collect.rs`), `sh/art/item_frames.wesl`. Tests:
+  `classic_frames_follow_the_clients_ticks`, `the_client_of_the_art_decides_which_statics_animate`,
+  `a_frame_lies_where_a_static_of_its_item_would`, `canonical_enhanced_items_play_in_their_place`. The harness holds
+  them still.
 
 ## 2. Geometry
 

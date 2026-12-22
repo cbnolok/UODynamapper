@@ -37,7 +37,8 @@ A plan (read strictly: an unknown key is an error):
 
 Every step that changes the view waits until the scene is ready. The launch follows the preview rules: Desktop 4
 through the exact-PID helper, or with --virtual a private KWin; private settings and cache; the shared preview lock;
-water, lava and fog drift frozen; the first picture after each change discarded.
+water, lava, fog drift and the animated items frozen ([settings.world_rendering] animate_static_items = true plays the
+items); the first picture after each change discarded.
 
 Exit status: 0 done, 1 done with problems (listed, and in run.json), 2 failed.
 """

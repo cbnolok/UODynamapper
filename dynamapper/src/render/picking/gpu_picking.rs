@@ -4,7 +4,7 @@ use crate::render::statics::{static_batches::{StaticPickTile, StaticChunkBatchKe
 use crate::render::lighting::client_night;
 use crate::render::shader_compiles::begin_shader_compile;
 use bevy::prelude::*;
-use bevy::core_pipeline::{Core3d, Core3dSystems, core_3d::Transparent3d};
+use bevy::core_pipeline::{Core3d, core_3d::{main_opaque_pass_3d, main_transparent_pass_3d, Transparent3d}};
 use bevy::render::{RenderApp, Render, RenderSystems, extract_resource::{ExtractResource, ExtractResourcePlugin},
     render_phase::{AddRenderCommand, DrawFunctions, SetItemPipeline, ViewSortedRenderPhases}, render_resource::*,
     renderer::{RenderContext, RenderDevice, ViewQuery},
@@ -21,6 +21,8 @@ pub(crate) struct PickSignature {
     pub revisions: [u64; 5],
     pub alpha_controls: UVec4,
     pub animation: u32,
+    /// The frames the animated items show (`ItemFrameTable::revision`).
+    pub item_frames: u64,
     pub map: u32,
 }
 impl PickSignature {
@@ -138,7 +140,9 @@ pub(crate) fn install(app: &mut App) {
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.init_resource::<QueryState>()
             .add_render_command::<Transparent3d, DrawPixelQuery>()
-            .add_systems(Core3d, render_query.after(Core3dSystems::MainPass).before(Core3dSystems::PostProcess))
+            // On the opaque pass's depth: the gizmos write theirs in the transparent pass, and a line of the hovered
+            // static's outline (hovered_static.rs) under the pointer would hide the static.
+            .add_systems(Core3d, render_query.after(main_opaque_pass_3d).before(main_transparent_pass_3d))
             .add_systems(Render, map_query_buffers.in_set(RenderSystems::Cleanup));
     }
 }

@@ -367,6 +367,12 @@ pub const ENHANCED_ATLAS_SLOT: usize = 1;
 /// `ART_LAYER_ENHANCED_ATLAS_BIT` (art/atlas_pages.wesl).
 pub const ART_LAYER_ENHANCED_ATLAS_BIT: u32 = 1 << 31;
 
+/// The low bits of a `bind_page` layer that number it in its atlas, which no atlas outgrows
+/// (`statics_draw::AtlasSetSpec::allocations`): a static's instance carries its animation above them
+/// (`statics::item_frames`).
+pub const ART_LAYER_BITS: u32 = 12;
+pub const ART_LAYER_MASK: u32 = (1 << ART_LAYER_BITS) - 1;
+
 /// The atlas of a set that holds `page`. The missing texture's small page joins the Classic pages.
 pub fn art_atlas_slot(page: ArtPageKey) -> usize {
     match page {

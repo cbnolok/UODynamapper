@@ -236,7 +236,7 @@ Stores dense land/item metadata tables used by the runtime to merge Classic Clie
 
 The Classic gump paperdoll reads it as the Classic client does (`DrawPaperdollGumpLayers`, [cc_tileart study](../client_research/ghidra-cc-tileart/results/cc_tileart.md#31-paperdoll-and-equipment-gumps)): the item's anim from tiledata, or from tileart's appearance for the UOP-frame bodies of `mobtypes.txt` and for an item whose "animation by body" filter matches the body; then the gump from `Equipconv.def`, + 10000 for a woman when that gump exists, and `gump.def` for a gump that does not. The tileart filters are in `metadata/item_definitions.bin`, the Classic folder's three tables in `metadata/classic_paperdoll.bin` ([UDDP_FORMATS.md](UDDP_FORMATS.md) section 2). The Classic and Enhanced `tileart.uop` records are the same (37,756 entries, 2026-11-27), so the Enhanced folder's tileart serves the Classic rule.
 
-The items that animate have their frame lists and intervals in `metadata/item_animations.bin`, those of the Classic `animdata.mul` and of the Enhanced `AnimationDefinition.uop` apart, as each file gives them ([UDDP_FORMATS.md](UDDP_FORMATS.md) section 2); the renderer does not read them yet.
+The items that animate have their frame lists and intervals in `metadata/item_animations.bin`, those of the Classic `animdata.mul` and of the Enhanced `AnimationDefinition.uop` apart, as each file gives them ([UDDP_FORMATS.md](UDDP_FORMATS.md) section 2); the renderer plays them on the statics ([STYLE_RULES.md](rendering/STYLE_RULES.md) section 1).
 
 Each EC texture ref carries the shader input it feeds (`stable_role`), taken from the block's shader name and the item position, as the client binds them; file names are not read.
 

@@ -10,6 +10,7 @@ struct SpriteInstance {
     world_x: f32,
     world_z: f32,
     world_y: f32,
+    // The page's layer in its atlas (art/atlas_pages.wesl), with the static's animation (art/item_frames.wesl).
     layer: u32,
     // Six small fields (static_batches.rs `SpriteInstanceBits`), read through the sprite_* functions below.
     packed: u32,
@@ -39,6 +40,19 @@ struct SpriteInstance {
     // unpack4x8unorm; the vertex shader picks its corner's and the rasterizer interpolates them.
     local_light_corners: array<u32, 4>,
     color_rgba: vec4<f32>,
+}
+
+// The frame an animated item shows (item_frames.rs `ItemFrame`; keep in sync): what it replaces of its statics'
+// instances (art/item_frames.wesl).
+struct ItemFrame {
+    layer: u32,
+    art_stats: u32,
+    material_item_id: u32,
+    texture_stretch: f32,
+    uv_min: vec2<f32>,
+    uv_max: vec2<f32>,
+    local_min: vec2<f32>,
+    local_max: vec2<f32>,
 }
 
 // SpriteInstance.packed: each field at its shift, in its width of bits, one after another from bit 0
@@ -192,9 +206,12 @@ struct SpriteParams {
 @group(3) @binding(114) var client_grunge_texture: texture_2d<f32>;
 @group(3) @binding(115) var client_grunge_sampler: sampler;
 // The codes of the cells of the mobiles' grounds, each mobile's from where its `MobileGroundHeader` says
-// (render/mobiles/draw.rs `sys_draw_mobiles`); the statics' materials bind a word.
+// (render/mobiles/draw.rs `sys_draw_mobiles`).
 @if(MOBILE_FRAMES)
 @group(3) @binding(116) var<storage, read> mobile_ground_words: array<u32>;
+// The frames the statics' animated items show, a record each (item_frames.rs ITEM_FRAMES_BUFFER).
+@if(!MOBILE_FRAMES)
+@group(3) @binding(116) var<storage, read> item_frames: array<ItemFrame>;
 // The art sprites' statistics, a record each (art/art_stats.wesl, art.rs ART_STATS_BUFFER).
 @group(3) @binding(117) var<storage, read> art_stats_records: array<vec4<u32>>;
 // The art sprites' levels, where their records say (art/art_stats.wesl, art.rs ART_LEVELS_BUFFER).

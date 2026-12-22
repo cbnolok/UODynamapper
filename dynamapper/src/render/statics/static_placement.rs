@@ -224,7 +224,7 @@ pub(super) const SPRITE_FIRST_TIE_LEVEL: u32 = 1;
 pub(super) const FLAT_QUAD_BILLBOARD: u32 = 0;
 /// `SpriteInstance::flat_quad` of the quads that lie flat over their cell (main.wesl): the CC flat art and the EC item
 /// surfaces. Their depth follows the fragment's row at tie level 0 (art/depth.wesl).
-pub(super) const FLAT_QUAD_CC_FLAT: u32 = 1;
+pub(crate) const FLAT_QUAD_CC_FLAT: u32 = 1;
 pub(super) const FLAT_QUAD_EC_SURFACE: u32 = 2;
 /// `SpriteInstance::flat_quad` of an authored EC camera quad (main.wesl): a card at the EC art's anchor, constant depth.
 pub(super) const FLAT_QUAD_EC_CAMERA: u32 = 3;

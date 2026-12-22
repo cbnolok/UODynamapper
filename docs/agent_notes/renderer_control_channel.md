@@ -169,7 +169,7 @@ files, so one preview can visit several styles, times and sources
 - `{"command":"set","key":K,"value":V}` for an allowlist with typed values:
   `hide_player`, `player_body`, `player_mount_body` (core, the player's drawn
   body and mount; 0 for none); `show_only_player_floor`, `caves`, `cave_surroundings`, `enable_statics`,
-  `enable_static_lights`, `show_hidden_multi_parts`, `mobile_in_between_frames` (`off`/`crossfade`/`rife_x2`/`rife_x4`), `mobile_upscale` (`off`/`balanced`/`always`, `span_x2` read as `balanced`; switching remakes the mobiles' frame atlases), `mobile_outline_width` (`one_texel`/`follows_upscale`: an outlined body's line on its 2x frames), `mobile_bc7_quality` (`ultra_fast`/`very_fast`: the GPU encode of the BC7 atlas's in-betweens and upscales; the new profile compiles on a thread of its own, frames already made keep theirs), `mobile_stop` (`half_step_later`/`at_once`), `mobile_walk_pace` (`client_timing`/`match_the_ground`)
+  `animate_static_items`, `enable_static_lights`, `show_hidden_multi_parts`, `mobile_in_between_frames` (`off`/`crossfade`/`rife_x2`/`rife_x4`), `mobile_upscale` (`off`/`balanced`/`always`, `span_x2` read as `balanced`; switching remakes the mobiles' frame atlases), `mobile_outline_width` (`one_texel`/`follows_upscale`: an outlined body's line on its 2x frames), `mobile_bc7_quality` (`ultra_fast`/`very_fast`: the GPU encode of the BC7 atlas's in-betweens and upscales; the new profile compiles on a thread of its own, frames already made keep theirs), `mobile_stop` (`half_step_later`/`at_once`), `mobile_walk_pace` (`client_timing`/`match_the_ground`)
   (world_rendering);
   `cc_terrain_transitions`, `ec_terrain_transitions` (graphics);
   `light_cover`, `player_floor_rule`, `land_texture_variation`,
@@ -193,7 +193,8 @@ files, so one preview can visit several styles, times and sources
 Each reply has `changed` (false when the value was already in force; no switch
 is counted then; always true for `reload_land`), `applied` and `switch_serial`. Freezes in the startup land.toml
 (water animation, fog drift) stay in force: every preset slot is loaded frozen
-and a preset switch keeps the current water-animation flag.
+and a preset switch keeps the current water-animation flag. The animated items
+are frozen by a setting of no style, `animate_static_items`.
 
 Persistence is the UI's. Preset switches stay in memory (the Shading window
 writes land.toml only when it closes, and World Scene when it closes after

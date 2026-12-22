@@ -13,6 +13,7 @@ pub mod static_source;
 pub mod static_batches;
 pub mod static_batch_bounds;
 pub mod static_chunk_cache;
+pub(crate) mod item_frames;
 mod static_chunk_builder;
 pub mod statics_draw;
 pub mod client_grunge;
@@ -41,6 +42,7 @@ impl Plugin for DrawStaticSpritesPlugin {
         app.init_resource::<static_batches::RenderStaticLandInstances>();
         app.init_resource::<static_batches::RenderStaticChunkBatches>();
         app.init_resource::<static_chunk_cache::StaticChunkRenderCache>();
+        app.init_resource::<item_frames::ItemFrameTable>();
         app.init_resource::<crate::render::terrain::mesh_material::LandCoverMask>();
         app.insert_resource(static_chunk_builder::StaticChunkBuilder::spawn());
         app.init_resource::<static_source::StaticSurfaceLikeResolutionCache>();
@@ -90,6 +92,7 @@ impl Plugin for DrawStaticSpritesPlugin {
                statics_collect::sys_collect_visible_statics
                    .in_set(SceneRenderArtSystems::CollectVisibleStatics)
                    .after(static_lights::sys_collect_visible_static_lights),
+               item_frames::sys_write_item_frames,
                statics_draw::sys_sync_static_sprite_entities
                    .after(SceneRenderArtSystems::CollectVisibleStatics),
                statics_draw::sys_sync_static_sprite_shadow_entities

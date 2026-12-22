@@ -28,7 +28,7 @@ import package::shaders::world::ec_liquid::{ec_liquid_texture_uv, ec_liquid_worl
 
 import package::shaders::world::art::art_bindings::{
     SpriteInstance, SpriteParams, SceneUniform, LandEffectsUniform, GlobalLightingUniforms,
-    art_atlas_sampler, art_atlas, art_atlas_enhanced, instances, mobile_instances, sprite_params, scene, scene_frame,
+    art_atlas_sampler, art_atlas, art_atlas_enhanced, mobile_instances, sprite_params, scene, scene_frame,
     effects, global_light,
     hue_sampler, hue_texture, visual_grunge_texture, client_grunge_texture, client_grunge_sampler,
     grunge_field_texture, grunge_field_sampler,
@@ -39,6 +39,7 @@ import package::shaders::world::art::art_bindings::{
     DEPTH_CLASS_FOLIAGE, DEPTH_CLASS_ROOF, PASS_MODE_OPAQUE,
     PASS_MODE_TRANSPARENT, PASS_MODE_SHADOW, PASS_MODE_CLIENT_SHADOW
 };
+import package::shaders::world::art::item_frames::{static_instance, STATIC_FLAG_PLAYS_FRAMES};
 import package::shaders::world::art::client_shadow::{client_shadow_casts, client_shadow_world_offset,
     client_shadow_logical_offset, CLIENT_SHADOW_TIE_LEVEL_OFFSET};
 import package::shaders::world::art::projected_shadow::{projected_shadow_casts, projected_shadow_step,
@@ -194,7 +195,7 @@ fn vertex(vertex: Vertex, @builtin(vertex_index) vertex_index: u32) -> ArtVertex
     let batch_vertex = art_batch_vertex(vertex.instance_index, vertex_index);
     let instance_index = batch_vertex.instance_index;
     @if(!MOBILE_FRAMES)
-    let inst = instances[instance_index];
+    let inst = static_instance(instance_index);
     @if(MOBILE_FRAMES)
     let inst = mobile_instances[instance_index].sprite;
 
@@ -624,7 +625,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     out.depth = in.depth;
 
     @if(!MOBILE_FRAMES)
-    let inst = instances[in.instance_index];
+    let inst = static_instance(in.instance_index);
     @if(MOBILE_FRAMES)
     let inst = mobile_instances[in.instance_index].sprite;
     let page = art_page(art_page_varying(inst.layer));
@@ -823,7 +824,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     let use_ec_item_water = ec_item_is_water(surface_header);
     let wide_flat_water = sprite_params.render_mode == 1u && sprite_flat_quad(inst) == 1u && is_wet;
     let filter_wide_water = wide_flat_water && (inst.is_wet_flags & STATIC_FLAG_CC_WATER_FILL) == 0u;
-    if (effects.enable_water_animation == 1u && is_wet && !use_ec_item_water && !wide_flat_water) {
+    let plays_frames = (inst.is_wet_flags & STATIC_FLAG_PLAYS_FRAMES) != 0u;
+    if (effects.enable_water_animation == 1u && is_wet && !plays_frames && !use_ec_item_water && !wide_flat_water) {
         let uv_in_tile = (uv - inst.uv_min) / atlas_extent;
         uv = inst.uv_min + apply_water_animation(uv_in_tile, vec2<f32>(0.5, 0.5)) * atlas_extent;
     }

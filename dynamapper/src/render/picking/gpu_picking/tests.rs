@@ -3,7 +3,8 @@ use crate::render::statics::static_batches::StaticRenderTile;
 
 fn signature() -> PickSignature {
     PickSignature { pixel: UVec2::new(640, 400), viewport: UVec4::new(0, 0, 1280, 800),
-        clip_from_world: Mat4::IDENTITY, revisions: [1, 2, 3, 4, 5], alpha_controls: UVec4::ZERO, animation: 0, map: 0 }
+        clip_from_world: Mat4::IDENTITY, revisions: [1, 2, 3, 4, 5], alpha_controls: UVec4::ZERO, animation: 0,
+        item_frames: 0, map: 0 }
 }
 fn tile(graphic: u16) -> StaticPickTile {
     StaticPickTile { tile: StaticRenderTile { graphic, world_x: 500.0, world_z: 769.0, z: -5, hue: 33 }, is_wet: false }
@@ -39,7 +40,7 @@ fn stale_pointer_replies_are_rejected_but_animation_can_use_a_recent_matching_fr
     assert!(app.world().resource::<VisibleStaticPick>().hit.is_none());
     assert!(!app.world().resource::<VisibleStaticPick>().ready);
     let previous_frame = request.0.as_ref().unwrap().clone();
-    let mut animated = moved; animated.animation = 10;
+    let mut animated = moved; animated.animation = 10; animated.item_frames = 1;
     app.world_mut().resource_mut::<VisibleStaticPick>().query(&mut request, animated, targets, Vec::new());
     previous_frame.reply.send(Reply { serial: previous_frame.serial, signature: previous_frame.signature,
         hit: Ok(Some(tile(18910))) }).unwrap();

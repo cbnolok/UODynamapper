@@ -137,6 +137,9 @@ pub struct SectWorld {
 #[serde(deny_unknown_fields)]
 pub struct SectWorldRendering {
     pub enable_statics: bool,
+    /// The torches, fountains and other animated items among the statics play their frames, as in the clients
+    /// (render/statics/item_frames.rs); off, each shows its own picture.
+    pub animate_static_items: bool,
     pub enable_static_lights: bool,
     pub enable_static_art_local_lights: bool,
     /// Also draws the multi parts the client never draws (classic parts without the visible
@@ -1415,7 +1418,7 @@ mod tests {
     fn bundled_settings_reject_missing_keys() {
         let error = parse_strict::<SectWorldRendering>(
             WORLD_RENDERING_CONFIG_FILE,
-            "enable_statics = true\nenable_static_lights = true\n",
+            "enable_statics = true\nanimate_static_items = true\nenable_static_lights = true\n",
         )
         .err().expect("missing keys")
         .to_string();
@@ -1573,6 +1576,7 @@ mod tests {
             parse_strict(WORLD_RENDERING_CONFIG_FILE, BUNDLED_WORLD_RENDERING).expect("parse world rendering settings");
 
         assert!(settings.enable_statics);
+        assert!(settings.animate_static_items);
         assert!(settings.enable_static_lights);
         assert!(!settings.enable_static_art_local_lights);
         assert!(!settings.show_hidden_multi_parts);
@@ -1604,6 +1608,27 @@ mod tests {
         let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &written, &bundled).expect("lenient load");
         assert!(load.warnings.is_empty(), "{:?}", load.warnings);
         assert!(load.value.show_only_player_floor);
+    }
+
+    /// A cache copy written before the items animated loads with them animating, and holding them still round-trips.
+    #[test]
+    fn world_rendering_cache_without_item_animation_loads_it_on() {
+        let bundled: SectWorldRendering =
+            parse_strict(WORLD_RENDERING_CONFIG_FILE, BUNDLED_WORLD_RENDERING).expect("bundled");
+        let older = BUNDLED_WORLD_RENDERING
+            .lines()
+            .filter(|line| !line.starts_with("animate_static_items"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &older, &bundled).expect("lenient load");
+        assert!(load.value.animate_static_items);
+
+        let mut picked = bundled.clone();
+        picked.animate_static_items = false;
+        let written = toml::to_string_pretty(&picked).expect("serialize");
+        let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &written, &bundled).expect("lenient load");
+        assert!(load.warnings.is_empty(), "{:?}", load.warnings);
+        assert!(!load.value.animate_static_items);
     }
 
     /// A cache copy written before the cave view existed loads with the caves hidden, and drawing them round-trips.

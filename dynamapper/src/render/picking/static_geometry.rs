@@ -4,6 +4,7 @@ use crate::render::statics::{static_batches, static_placement, static_source, RA
 use crate::render::statics::static_source::{
     KrStaticPackages, StaticArtSourceState, StaticLandStyle, StaticSurfaceLikeResolutionCache, StaticVisualKind,
 };
+use crate::render::statics::item_frames::{ItemFrameTable, static_animation};
 use crate::render::statics::static_chunk_cache::StaticChunkRenderCache;
 use crate::render::statics::static_batches::{StaticPickTile, RenderStaticInstances, RenderStaticLandInstances};
 use crate::render::assets::ec_item_surface::KR_ITEM_RECORD_BASE;
@@ -33,6 +34,7 @@ pub(crate) struct StaticPickingResources<'w> {
     sprites: Res<'w, RenderStaticInstances>,
     ground: Res<'w, RenderStaticLandInstances>,
     batches: Res<'w, static_batches::RenderStaticChunkBatches>,
+    item_frames: Res<'w, ItemFrameTable>,
     gpu_pick: ResMut<'w, super::gpu_picking::VisibleStaticPick>,
     gpu_request: ResMut<'w, super::gpu_picking::PickRequest>,
     uniforms: Res<'w, crate::render::uniform_state::UniformState>,
@@ -75,6 +77,7 @@ impl<'w> StaticPickingResources<'w> {
             alpha_controls: UVec4::new(self.uniforms.effects.post_process_profile, self.uniforms.effects.terrain_transition_flags,
                 self.uniforms.effects.enable_linear_filtering, self.uniforms.effects.enable_water_animation),
             animation: if self.uniforms.effects.enable_water_animation != 0 { self.time.elapsed_secs_wrapped().to_bits() } else { 0 },
+            item_frames: self.item_frames.revision(),
             map,
         };
         let keys = self.batches.sprite.iter().chain(&self.batches.ground)
@@ -93,6 +96,7 @@ impl<'w> StaticPickingResources<'w> {
             || self.land.as_ref().is_some_and(|value| value.is_changed())
             || self.kr.is_changed()
             || self.sprites.is_changed() || self.ground.is_changed() || self.uniforms.is_changed()
+            || self.item_frames.is_changed()
             || self.gpu_pick.is_changed()
             || self.uniforms.effects.enable_water_animation != 0
     }
@@ -117,7 +121,7 @@ impl<'w> StaticPickingResources<'w> {
             kr: self.kr.sources().filter(|_| self.source.land_style == StaticLandStyle::KingdomReborn),
         };
         resolve_static_art_geometry(packages, source, self.source.land_style, &self.atlas, &mut self.cache,
-            graphic, x, y, z)
+            &self.item_frames, graphic, x, y, z)
     }
 }
 
@@ -137,10 +141,11 @@ struct StaticPickPackages<'a> {
 
 /// The highlight geometry of a static of `graphic` at `x`, `y`, `z`, drawn with art `source` over land `land_style`,
 /// as statics collection draws it (`emit_static_render_tile`): from the art and by the tile data it is drawn from,
-/// Kingdom Reborn's for the statics that continue the Kingdom Reborn land (`static_source::drawn_tile_data`).
+/// Kingdom Reborn's for the statics that continue the Kingdom Reborn land (`static_source::drawn_tile_data`), with the
+/// quad of the frame it shows of its animation (`item_frames`).
 fn resolve_static_art_geometry(packages: StaticPickPackages<'_>, source: ClientTextureSource,
-    land_style: StaticLandStyle, atlas: &TileAtlas, cache: &mut StaticSurfaceLikeResolutionCache, graphic: u16, x: f32,
-    y: f32, z: i16) -> Option<StaticArtGeometry> {
+    land_style: StaticLandStyle, atlas: &TileAtlas, cache: &mut StaticSurfaceLikeResolutionCache,
+    item_frames: &ItemFrameTable, graphic: u16, x: f32, y: f32, z: i16) -> Option<StaticArtGeometry> {
     let StaticPickPackages { cc, ec, aux, land, meta: enhanced_package, cc_art_meta, kr } = packages;
     let enhanced_meta = enhanced_package.and_then(|package| package.item_tile(u32::from(graphic)));
     let kind = static_source::resolve_static_visual_kind_cached(source, land_style, graphic, enhanced_package,
@@ -208,6 +213,12 @@ fn resolve_static_art_geometry(packages: StaticPickPackages<'_>, source: ClientT
         geometry.local_min = Vec2::new(bounds.local_min_x, bounds.local_min_y);
         geometry.local_max = Vec2::new(bounds.local_max_x, bounds.local_max_y);
         geometry.flat_quad = 0;
+    }
+    let animation = static_animation(kind, graphic, geometry.flat_quad == static_placement::FLAT_QUAD_CC_FLAT, meta,
+        enhanced_package);
+    if let Some(shown) = animation.and_then(|animation| item_frames.shown(animation.record)) {
+        geometry.local_min = shown.local_min.into();
+        geometry.local_max = shown.local_max.into();
     }
     Some(geometry)
 }
@@ -304,8 +315,8 @@ mod tests {
         let packages = StaticPickPackages { cc: None, ec: Some(&ec), aux: None, land: Some(&land), meta: Some(&meta),
             cc_art_meta: Some(&meta), kr: None };
         let resolve = |packages: StaticPickPackages<'_>, land_style, graphic| resolve_static_art_geometry(packages,
-            ClientTextureSource::Ec, land_style, &atlas, &mut StaticSurfaceLikeResolutionCache::default(), graphic,
-            0.0, 0.0, 0).expect("drawn");
+            ClientTextureSource::Ec, land_style, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
+            &ItemFrameTable::still(Some(&meta)), graphic, 0.0, 0.0, 0).expect("drawn");
         let kingdom_reborn = |graphic| resolve(StaticPickPackages { kr: Some(kr), ..packages },
             StaticLandStyle::KingdomReborn, graphic);
         assert_eq!(kingdom_reborn(KR_ONLY_ROTATED_SURFACE).flat_quad, 3);
@@ -320,6 +331,33 @@ mod tests {
         assert_eq!((water.flat_quad, water.local_min, water.local_max), (0,
             Vec2::new(bounds.local_min_x, bounds.local_min_y), Vec2::new(bounds.local_max_x, bounds.local_max_y)));
         assert!(matches!(resolve(packages, StaticLandStyle::Enhanced, KR_SPRITE_WATER).route, StaticArtRoute::EcLand(_)));
+    }
+
+    /// The hover outlines the frame an animated static shows, at the static's place.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_animated_statics_are_outlined_as_the_frame_they_show() {
+        const FIRE: u16 = 0x0DE3;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let cc = udd_assets::tex_art_cc::TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap();
+        let meta = udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
+        let atlas = TileAtlas::new(Default::default(), 0);
+        let packages = StaticPickPackages { cc: Some(&cc), ec: None, aux: None, land: None, meta: Some(&meta),
+            cc_art_meta: Some(&meta), kr: None };
+        let resolve = |table: &ItemFrameTable| resolve_static_art_geometry(packages, ClientTextureSource::Cc,
+            StaticLandStyle::Classic, &atlas, &mut StaticSurfaceLikeResolutionCache::default(), table, FIRE, 3.0, 4.0,
+            5)
+            .expect("drawn");
+        let own = resolve(&ItemFrameTable::still(Some(&meta)));
+        let tile = meta.item_tile(FIRE.into());
+        let record = static_animation(static_source::classic_static_visual_kind(FIRE, tile), FIRE, false, tile,
+            Some(&meta)).expect("the fire animates").record;
+        let (local_min, local_max) = (Vec2::new(-0.25, 0.5), Vec2::new(0.75, 2.0));
+        let shown = resolve(&ItemFrameTable::showing_for_tests(&meta, record, local_min, local_max));
+        assert_ne!((own.local_min, own.local_max), (local_min, local_max));
+        assert_eq!((shown.local_min, shown.local_max), (local_min, local_max));
+        assert_eq!((shown.origin, shown.flat_quad), (own.origin, own.flat_quad));
     }
 
     #[test]

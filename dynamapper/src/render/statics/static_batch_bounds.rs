@@ -25,7 +25,9 @@ use bevy::camera::primitives::Aabb;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 use std::ops::Range;
+use std::sync::Arc;
 
+use super::item_frames::{AnimatedItem, played_frames};
 use super::static_batches::{CLIENT_SHADOW_FLAG_CASTS, CLIENT_SHADOW_FLAG_WALL, GroundTileInstance, SpriteInstance};
 use super::statics_draw::ART_BATCH_MESH_CENTRE;
 use super::static_placement::{
@@ -184,10 +186,14 @@ pub struct StaticBatchBounds {
 }
 
 impl StaticBatchBounds {
-    /// The bands of a chunk's sorted `instances` (`band_ranges`).
-    pub fn sprite_bands(instances: &[SpriteInstance]) -> Vec<StaticBandBounds> {
+    /// The bands of a chunk's sorted `instances` (`band_ranges`), of which the animated play the frames of the chunk's
+    /// `items` (`item_frames::played_frames`).
+    pub(super) fn sprite_bands(instances: &[SpriteInstance], items: &[Arc<AnimatedItem>]) -> Vec<StaticBandBounds> {
         band_ranges(instances, |instance| instance.tile_x + instance.tile_y).into_iter()
-            .map(|range| StaticBandBounds { end: range.end as u32, bounds: Self::of_sprites(&instances[range]) })
+            .map(|range| StaticBandBounds {
+                end: range.end as u32,
+                bounds: Self::of_sprites(&instances[range], items),
+            })
             .collect()
     }
 
@@ -197,11 +203,17 @@ impl StaticBatchBounds {
             .collect()
     }
 
-    pub fn of_sprites(instances: &[SpriteInstance]) -> Self {
+    /// The boxes hold every frame of an animated static, and the static as it is, which it is drawn as until its
+    /// frames' pages have arrived.
+    fn of_sprites(instances: &[SpriteInstance], items: &[Arc<AnimatedItem>]) -> Self {
         let frame = batch_frame();
         let mut bounds = Self::default();
         for instance in instances {
             bounds.add_sprite(instance, &frame);
+            for played in played_frames(instance.layer, items) {
+                let (local_min, local_max) = (played.shown.local_min, played.shown.local_max);
+                bounds.add_sprite(&SpriteInstance { local_min, local_max, ..*instance }, &frame);
+            }
         }
         bounds
     }
@@ -658,9 +670,9 @@ mod tests {
         let instances = instances(&mut cases);
         let views = views(&mut cases);
         for batch in instances.chunks(INSTANCES / BATCHES) {
-            let batch_bounds = StaticBatchBounds::of_sprites(batch);
+            let batch_bounds = StaticBatchBounds::of_sprites(batch, &[]);
             for instance in batch {
-                let own_bounds = StaticBatchBounds::of_sprites(std::slice::from_ref(instance));
+                let own_bounds = StaticBatchBounds::of_sprites(std::slice::from_ref(instance), &[]);
                 for bounds in [batch_bounds, own_bounds] {
                     for view in &views {
                         assert_inside(shader_vertices(instance, Pass::Quads, view).unwrap(), bounds.quads, "quad");
@@ -681,6 +693,47 @@ mod tests {
         }
     }
 
+    /// The boxes of a batch hold every frame an animated static of it plays, in every pass, and the static as it is;
+    /// the frames another item plays do not widen it.
+    #[test]
+    fn a_batch_box_holds_every_frame_of_its_animated_statics() {
+        use super::super::item_frames::{AnimatedItemFrame, FrameClock, ItemFrame, item_record_bits};
+        use crate::render::assets::art::ArtPageKey;
+        const RECORDS: [u32; 2] = [3, 8];
+        let mut cases = Cases(SEED);
+        let views = views(&mut cases);
+        let instances = instances(&mut cases);
+        // Each instance plays the cards of the two after it.
+        for played in instances.windows(3).step_by(INSTANCES / BATCHES) {
+            let shown = |card: &SpriteInstance| AnimatedItemFrame { page: ArtPageKey::Classic(0),
+                shown: ItemFrame { local_min: card.local_min, local_max: card.local_max,
+                    ..bytemuck::Zeroable::zeroed() } };
+            let item = |record, frames| Arc::new(AnimatedItem { record, frames,
+                clock: FrameClock::Enhanced { interval: 1.0 } });
+            let far = SpriteInstance { local_max: [CARD_HALF_WIDTH * 10.0; 2], ..played[0] };
+            let frames = played[1..].iter().map(shown).collect();
+            let items = [item(RECORDS[0], frames), item(RECORDS[1], vec![shown(&far)])];
+            let instance = SpriteInstance { layer: 1 | item_record_bits(RECORDS[0]), ..played[0] };
+            let bounds = StaticBatchBounds::of_sprites(&[instance], &items);
+            let mut union = StaticBatchBounds::default();
+            for card in played {
+                let frame = SpriteInstance { local_min: card.local_min, local_max: card.local_max, ..instance };
+                union = union.union(&StaticBatchBounds::of_sprites(&[frame], &[]));
+                for view in &views {
+                    assert_inside(shader_vertices(&frame, Pass::Quads, view).unwrap(), bounds.quads, "quad");
+                    if let Some(vertices) = shader_vertices(&frame, Pass::ClientShadow, view) {
+                        assert_inside(vertices, bounds.client_shadows, "client shadow");
+                    }
+                }
+                let (sun, length) = (SUNS[0], SHADOW_LENGTHS[1]);
+                if let Some(vertices) = shader_vertices(&frame, Pass::ProjectedShadow { sun, length }, &views[0]) {
+                    assert_inside(vertices, bounds.projected_shadows(length), "projected shadow");
+                }
+            }
+            assert_eq!(bounds, union);
+        }
+    }
+
     /// A batch of no caster has no shadow box, and so no shadow entity; nor has the overview's radar dots.
     #[test]
     fn a_batch_without_casters_has_no_shadow_box() {
@@ -688,11 +741,11 @@ mod tests {
             depth_class: StaticDepthClass::Regular.encoded(), ..default() };
         let dot = SpriteInstance { local_max: [1.0, 1.0], packed: bits.pack(), ..bytemuck::Zeroable::zeroed() };
         let surface = SpriteInstanceBits { flat_quad: FLAT_QUAD_EC_SURFACE, ..bits };
-        let bounds = StaticBatchBounds::of_sprites(&[dot, SpriteInstance { packed: surface.pack(), ..dot }]);
+        let bounds = StaticBatchBounds::of_sprites(&[dot, SpriteInstance { packed: surface.pack(), ..dot }], &[]);
         assert!(!bounds.quads.is_empty());
         assert!(bounds.projected_shadows(SHADOW_LENGTHS[1]).aabb().is_none());
         assert!(bounds.client_shadows.aabb().is_none());
-        assert!(StaticBatchBounds::of_sprites(&[]).quads.aabb().is_none());
+        assert!(StaticBatchBounds::of_sprites(&[], &[]).quads.aabb().is_none());
     }
 
     /// The ground quads lie flat over their cell at their height: in the batch frame, the cell's diamond.

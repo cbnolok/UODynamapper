@@ -138,7 +138,7 @@ pub fn sys_setup_mobile_draw(
         material.extension.atlas = first.clone();
         material.extension.atlas_enhanced = second.clone();
         material.extension.instances = instances.clone();
-        material.extension.mobile_ground_words = ground_words.clone();
+        material.extension.item_frames_or_ground_words = ground_words.clone();
         material.extension.mobile_frames = true;
         materials.add(material)
     };
@@ -177,7 +177,7 @@ pub fn sys_sync_mobile_materials(
         synced.extension.atlas = current.extension.atlas.clone();
         synced.extension.atlas_enhanced = current.extension.atlas_enhanced.clone();
         synced.extension.instances = current.extension.instances.clone();
-        synced.extension.mobile_ground_words = current.extension.mobile_ground_words.clone();
+        synced.extension.item_frames_or_ground_words = current.extension.item_frames_or_ground_words.clone();
         synced.extension.mobile_frames = current.extension.mobile_frames;
         if let Some(mut target) = materials.get_mut(target) {
             *target = synced;

@@ -57,6 +57,9 @@ Choices that matter:
   looks like the game's, show it: `player = { body = 9 }` (the daemon) walks 2.5 cells a second. Hold `ShiftLeft`
   too to run.
 - **Keys.** `KeyW` north (y - 1), `KeyS` south, `KeyA` west (x - 1), `KeyD` east; two at once for a diagonal.
+- **Water, fog and animated items** stand still, so two builds can be compared. To record torches, fountains and Classic
+  waterfalls playing their frames, add `[settings.world_rendering]` with `animate_static_items = true` at the end of the
+  plan.
 - **All four styles.** A visual change must be looked at in each. Use one plan with `style` steps for stills, and one
   plan a style for recordings.
 

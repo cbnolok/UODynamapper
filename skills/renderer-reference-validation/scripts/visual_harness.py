@@ -29,7 +29,8 @@ Every GUI run follows the repository's preview rules itself: KDE "Desktop 4" thr
 a private working directory with copies of the tree's assets/ and a fresh cache/, never the user's settings; the
 shared preview lock held around each launch only; the control socket for positioning and capture; the first capture
 of a launch and after every runtime switch discarded; water and lava animation and the fog's drift frozen in
-every preset; each capture repeated until two consecutive frames agree (else marked unstable).
+every preset, and the animated items' in the world settings unless a fixture sets animate_static_items; each capture
+repeated until two consecutive frames agree (else marked unstable).
 
 By default one launch per map runs fixture after fixture, switching the style, time of day, art and land sources,
 zoom and the whitelisted settings through the control socket as the UI does, for at most --chunk-seconds before it
@@ -118,8 +119,8 @@ LIVE_CHUNK_SECONDS = 60
 # overrides are all here shares the switching launches; any other override needs launches of its own.
 LIVE_SETTINGS = {
     'world_rendering': ('show_only_player_floor', 'player_floor_building_only', 'caves', 'cave_surroundings',
-                        'enable_statics', 'enable_static_lights', 'show_hidden_multi_parts',
-                        'mobile_in_between_frames', 'mobile_upscale'),
+                        'enable_statics', 'animate_static_items', 'enable_static_lights',
+                        'show_hidden_multi_parts', 'mobile_in_between_frames', 'mobile_upscale'),
     'graphics': ('cc_terrain_transitions', 'ec_terrain_transitions'),
     'style': ('light_cover', 'player_floor_rule', 'land_texture_variation'),
 }
@@ -646,6 +647,12 @@ def freeze_presets(text):
     return text
 
 
+def freeze_items(text):
+    """Hold the animated items (torches, fountains) of the world settings `text` still; a tree from before they
+    animated has no such key."""
+    return toml_set(text, '', 'animate_static_items', False, required=False)[0]
+
+
 def check_frozen(text):
     data = tomllib.loads(text)
     for style in STYLES:
@@ -671,6 +678,7 @@ class SettingsFiles:
             if not path.is_file():
                 raise HarnessError(f'{path}: missing; --tree must be a Dynamapper checkout')
         self.data = {name: tomllib.loads(path.read_text()) for name, path in self.paths.items()}
+        self.data['world_rendering'] = tomllib.loads(freeze_items(self.paths['world_rendering'].read_text()))
 
     @staticmethod
     def lookup(table, dotted):
@@ -718,7 +726,9 @@ class SettingsFiles:
 def live_state(files, capture):
     """Everything a switching launch sets for a capture, the tree's values where the fixture overrides nothing."""
     f = capture.fixture
-    world = {key: files.data['world_rendering'][key] for key in LIVE_SETTINGS['world_rendering']}
+    shipped = files.data['world_rendering']
+    # A tree from before a setting lacks its key, and its binary the switch.
+    world = {key: shipped[key] for key in LIVE_SETTINGS['world_rendering'] if key in shipped}
     graphics = {key: files.data['graphics']['graphics'][key] for key in LIVE_SETTINGS['graphics']}
     own = files.data['land'].get(capture.style, {})
     # A style without the key (player_floor_rule outside KR-like and UOD-Painterly) skips it, as a fresh launch does.
@@ -769,7 +779,7 @@ def write_run_settings(files, run_dir, capture, window, packages):
     text = toml_set(text, 'window', 'free_camera', fixture.pose is not None)[0]
     prefs.write_text(text)
     world = settings / 'world_rendering.toml'
-    text = world.read_text()
+    text = freeze_items(world.read_text())
     for key, value in fixture.settings.get('world_rendering', {}).items():
         section, _, name = key.rpartition('.')
         text = toml_set(text, section, name, value)[0]
@@ -1291,7 +1301,8 @@ def record(args, label, captures, fixtures_path, launch_type=Launch):
         'chunk_seconds': ctx.chunk_seconds if live else None, 'reload_land_check': ctx.reload_land_check,
         'selection': {'tier': args.tier, 'only': args.only, 'style': args.style, 'source': args.source,
                       'time': args.time},
-        'frozen': ['enable_water_animation = 0 in every preset slot', 'fog_clouds.w (drift) = 0 in every preset slot'],
+        'frozen': ['enable_water_animation = 0 in every preset slot', 'fog_clouds.w (drift) = 0 in every preset slot',
+                   'animate_static_items = false unless the fixture sets it'],
         'launches': [], 'captures': {}, 'errors': [],
     }
     ctx.dir.mkdir(parents=True)
@@ -2499,6 +2510,7 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
         self.assertFalse(graphics['reduce_unfocused_fps'])
         world = tomllib.loads((run / 'assets/settings/world_rendering.toml').read_text())
         self.assertTrue(world['show_only_player_floor'])
+        self.assertFalse(world['animate_static_items'])
         land = tomllib.loads((run / 'cache/settings/shaders/land.toml').read_text())
         self.assertEqual(land['default_preset'], 'kr.night')
         session = tomllib.loads((run / 'cache/settings/session_state.toml').read_text())
@@ -2508,6 +2520,20 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
         self.assertFalse(prefs['performance']['show_overlay'])
         runtime = tomllib.loads((run / 'assets/settings/runtime_assets.toml').read_text())
         self.assertEqual(runtime['udd_path'], str(DEFAULT_PACKAGES) + '/')
+
+    def test_items_animate_only_where_a_fixture_says_so(self):
+        still, animated = (load_fixtures(self.write(SAMPLE.replace('show_only_player_floor', key)), self.files)[0]
+                           for key in ('show_only_player_floor', 'animate_static_items'))
+        for fixture, animates in ((still, False), (animated, True)):
+            capture = Capture(fixture, 'kr', 'night', 'ec', 'kr')
+            self.assertEqual(live_state(self.files, capture)['settings']['animate_static_items'], animates)
+            run = Path(tempfile.mkdtemp(dir=self.scratch))
+            write_run_settings(self.files, run, capture, DEFAULT_WINDOW, DEFAULT_PACKAGES)
+            world = tomllib.loads((run / 'assets/settings/world_rendering.toml').read_text())
+            self.assertEqual(world['animate_static_items'], animates)
+        # A tree from before the items animated.
+        older = 'enable_statics = true\n'
+        self.assertEqual(freeze_items(older), older)
 
     def test_diff_math(self):
         import numpy as np

@@ -14,7 +14,7 @@ use crate::render::scene::SceneStateData;
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 use super::static_chunk_builder::{ChunkMultis, StaticBuildShared, StaticChunkBuilder, StaticChunkJob};
 use crate::render::assets::art::{
-    ART_STATS_NONE, ArtPageAtlasSet, GroundArtPageAtlas, ResolvedArtSprite, SpriteArtPageAtlas,
+    ART_LAYER_MASK, ART_STATS_NONE, ArtPageAtlasSet, GroundArtPageAtlas, ResolvedArtSprite, SpriteArtPageAtlas,
 };
 use crate::render::assets::art::{ArtPageGeometry, ArtPageKey, ArtPageSources};
 use crate::render::assets::ec_item_surface::KR_ITEM_RECORD_BASE;
@@ -23,11 +23,16 @@ use crate::content::{
 };
 use crate::prelude::*;
 use super::client_grunge::{client_grunge_fades, STATIC_FLAG_CLIENT_GRUNGE, STATIC_FLAG_CLIENT_GRUNGE_FADES};
+use super::item_frames::{
+    AnimatedItem, AnimatedItemFrame, ITEM_RECORD_MASK, ItemFrame, StaticAnimation, enhanced_frame_shift,
+    ENHANCED_BLANK_TEXTURE, item_record_bits, shown_by_effect_alone, static_animation,
+};
 use super::static_batches::STATIC_FLAG_CC_WATER_FILL;
 use super::static_batch_bounds::{StaticBandBounds, StaticBatchBounds};
 use bevy::prelude::*;
 use bevy::platform::collections::HashSet;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use super::static_placement::{
     ART_QUAD_CORNERS, CC_FLAT_QUAD_FORWARD_XZ, FLAT_QUAD_BILLBOARD, FLAT_QUAD_CC_FLAT, FLAT_QUAD_EC_CAMERA,
     FLAT_QUAD_EC_SURFACE,
@@ -40,8 +45,8 @@ use super::static_placement::{
 };
 use super::static_source::{
     KrStaticPackages, KrStaticSources, StaticArtSourceState, StaticLandStyle, StaticSurfaceLikeResolutionCache,
-    StaticVisualKind, drawn_tile_data, kingdom_reborn_static_visual_kind, land_grade_flag, resolve_effective_art_source,
-    resolve_static_visual_kind_cached, static_tile_renders_wet, static_visual_renders_wet,
+    StaticVisualKind, classic_static_visual_kind, drawn_tile_data, kingdom_reborn_static_visual_kind, land_grade_flag,
+    resolve_effective_art_source, resolve_static_visual_kind_cached, static_tile_renders_wet, static_visual_renders_wet,
     surface_like_ground_material_payload, valid_texture_repetition,
 };
 use super::static_batches::{
@@ -496,6 +501,8 @@ struct StaticChunkBuildState {
     /// (`art_page_slot`) until the chunk is assembled into the outputs, which binds the pages to atlas layers.
     sprite_pages: Vec<ArtPageKey>,
     ground_pages: Vec<ArtPageKey>,
+    /// The animated items met so far, by record; `None` for one whose statics stay still (`resolve_animated_item`).
+    animated_items: BTreeMap<u32, Option<Arc<AnimatedItem>>>,
     stats: CachedStaticChunkStats,
     render_tiles: Vec<StaticRenderTile>,
     /// The land the roofs under KR's cut are counted from (`ZViewCut::roof_layer`), and the client shadow's ground: the
@@ -515,6 +522,7 @@ const NO_ART_PAGE_SLOT: u32 = 0;
 fn art_page_slot(pages: &mut Vec<ArtPageKey>, page: ArtPageKey) -> u32 {
     let index = pages.iter().position(|&known| known == page).unwrap_or_else(|| {
         pages.push(page);
+        assert!(pages.len() <= ART_LAYER_MASK as usize, "a chunk's page slots fit the bits of an atlas layer");
         pages.len() - 1
     });
     index as u32 + 1
@@ -755,6 +763,7 @@ fn collect_visible_static_chunks_slow(
         ..default()
     };
     cache.assembled_picks.iter_mut().for_each(HashMap::clear);
+    let mut animated_items = HashMap::new();
 
     for chunk_key in visible_chunk_keys.iter().copied() {
         if !reuse_cached_static_chunk(cache, chunk_key, visible_tick) {
@@ -765,6 +774,7 @@ fn collect_visible_static_chunks_slow(
         };
 
         slow_stats.absorb_cached_chunk(chunk);
+        animated_items.extend(chunk.animated_items.iter().map(|item| (item.record, item.clone())));
         covered_land_cells(&chunk.covers.land, &chunk.cuts, &frame.z_view, land_cells);
         append_cached_static_chunk_outputs(
             chunk_key,
@@ -778,6 +788,7 @@ fn collect_visible_static_chunks_slow(
             &mut slow_stats,
         );
     }
+    cache.animated_items.set(animated_items);
 
     // Assign after assembling every visible chunk: restarting at each chunk
     // leaves opaque coplanar sprites dependent on GPU batch submission order.
@@ -980,6 +991,24 @@ fn covering_land_z(land_z: Option<i32>, land: &dyn LandCells, x: i32, y: i32) ->
     land_z.filter(|_| !nodraw())
 }
 
+/// What a static of `graphic` is drawn as from the art of `source` over the land of `land_style`: Kingdom Reborn's
+/// where it continues that land.
+fn static_visual_kind(
+    source: ClientTextureSource,
+    land_style: StaticLandStyle,
+    graphic: u16,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> StaticVisualKind {
+    let package = resources.tilemeta_package();
+    let tilemeta = package.and_then(|meta| meta.item_tile(u32::from(graphic)));
+    let (tex_art_ec, tex_land_ec) = (resources.tex_art_ec_package(), resources.tex_land_ec_package());
+    let kind = resolve_static_visual_kind_cached(source, land_style, graphic, package, tilemeta,
+        resources.tex_art_cc_package(), tex_art_ec, tex_land_ec, surface_resolution_cache);
+    resources.kingdom_reborn.and_then(|kr| kingdom_reborn_static_visual_kind(graphic, package, tilemeta, tex_art_ec,
+        tex_land_ec, kr, surface_resolution_cache)).unwrap_or(kind)
+}
+
 fn emit_static_render_tile(
     render_tile: StaticRenderTile,
     ground_z: i32,
@@ -994,15 +1023,8 @@ fn emit_static_render_tile(
     let enhanced_package = resources.tilemeta_package();
     let graphic = u32::from(render_tile.graphic);
     let enhanced_tilemeta = enhanced_package.and_then(|meta| meta.item_tile(graphic));
-    let visual_kind = frame.art_source.map(|source| {
-        let kind = resolve_static_visual_kind_cached(source, frame.land_style, render_tile.graphic, enhanced_package,
-            enhanced_tilemeta, resources.tex_art_cc_package(), resources.tex_art_ec_package(),
-            resources.tex_land_ec_package(), surface_resolution_cache);
-        resources.kingdom_reborn.and_then(|kr| kingdom_reborn_static_visual_kind(render_tile.graphic, enhanced_package,
-            enhanced_tilemeta, resources.tex_art_ec_package(), resources.tex_land_ec_package(), kr,
-            surface_resolution_cache))
-            .unwrap_or(kind)
-    });
+    let visual_kind = frame.art_source.map(|source| static_visual_kind(source, frame.land_style, render_tile.graphic,
+        resources, surface_resolution_cache));
     // In dot mode a liquid keeps its art and material, as at street level; another static is a radar dot, or is not
     // drawn when it has none (`radar_dot_color`).
     let liquid = |kind: &StaticVisualKind| (enhanced_tilemeta.is_some_and(|meta| meta.is_wet())
@@ -1115,6 +1137,7 @@ fn emit_static_render_tile(
             radar_dot,
             sprite_atlas,
             ground_atlas,
+            surface_resolution_cache,
             build,
         );
     }
@@ -1357,6 +1380,7 @@ fn emit_art_static_tile(
     radar_dot: Option<[f32; 4]>,
     sprite_atlas: &ArtPageGeometry,
     ground_atlas: &ArtPageGeometry,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
     build: &mut StaticChunkBuildState,
 ) {
     let bias = if matches!(visual_kind, StaticVisualKind::TexLandEc { .. }) {
@@ -1464,7 +1488,88 @@ fn emit_art_static_tile(
                 build,
             );
         }
+        // The sprite just emitted names the animation it plays.
+        if let Some(animation) = static_animation(visual_kind, info.tile.graphic, cc_surface_like_flat, info.tilemeta,
+            resources.tilemeta_package()) {
+            let item = build.animated_items.entry(animation.record).or_insert_with(|| {
+                resolve_animated_item(animation, visual_kind, resolved, cc_surface_like_flat, frame, resources,
+                    sprite_atlas, ground_atlas, surface_resolution_cache).map(Arc::new)
+            });
+            if let (Some(item), Some(instance)) = (item, build.sprite_instances.last_mut()) {
+                instance.layer |= item_record_bits(item.record);
+            }
+        }
     }
+}
+
+/// The `animation` of an item whose statics are drawn as `visual_kind` from the art `base`, laid `flat` or not: each
+/// frame drawn as a static of the frame's item is (`emit_art_static_tile`), on the anchor of the item's own; an
+/// Enhanced one in the item's place when it has its size (`enhanced_frame_shift`). `None` for one whose statics stay
+/// still, as a frame has no art or is drawn in another way than the item, or an effect alone shows it.
+fn resolve_animated_item(
+    animation: StaticAnimation<'_>,
+    visual_kind: StaticVisualKind,
+    base: ResolvedArtSprite,
+    flat: bool,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    sprite_atlas: &ArtPageGeometry,
+    ground_atlas: &ArtPageGeometry,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> Option<AnimatedItem> {
+    let classic = matches!(visual_kind, StaticVisualKind::CcRegular { .. });
+    let enhanced_art = resources.tex_art_ec_package().filter(|_| !classic);
+    let geometry = |item: u32| enhanced_art.and_then(|art| art.sprite_geometry(item));
+    let window = |item: u32| geometry(item).map(|geometry| geometry.descriptor.world_window);
+    let blank = |item: u32| geometry(item).is_some_and(|geometry| geometry.texture_id == ENHANCED_BLANK_TEXTURE);
+    if shown_by_effect_alone(animation.item, animation.frames, blank) {
+        return None;
+    }
+    let frames = animation.frames.iter().map(|&item| {
+        let graphic = u16::try_from(item).ok()?;
+        let kind = if classic {
+            let package = resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc));
+            classic_static_visual_kind(graphic, package.and_then(|package| package.item_tile(item)))
+        } else {
+            static_visual_kind(frame.art_source?, frame.land_style, graphic, resources, surface_resolution_cache)
+        };
+        if std::mem::discriminant(&kind) != std::mem::discriminant(&visual_kind) || kind.is_kingdom_reborn() {
+            return None;
+        }
+        let (_, resolved, texture_stretch) = resolve_art_static_sprite(kind, resources, sprite_atlas, ground_atlas)?;
+        let mut resolved = resolved?;
+        if let (Some(own), Some(frame)) = (window(animation.item), window(item)) {
+            let [x, y] = enhanced_frame_shift(own, frame);
+            resolved.offset_x += x;
+            resolved.offset_y += y;
+        }
+        let (local_min, local_max) = if flat {
+            // The instance keeps the item's centre: the frame's lies this far from it along the quad's own axis.
+            let centre = |height: f32| Vec2::from(cc_surface_like_flat_quad_center_offsets(height))
+                .dot(CC_FLAT_QUAD_FORWARD_XZ);
+            let shift = centre(resolved.logical_height) - centre(base.logical_height);
+            let bounds = resolve_cc_surface_like_flat_quad_bounds(resolved.logical_width, resolved.logical_height);
+            ([bounds.local_min_x, bounds.local_min_z + shift], [bounds.local_max_x, bounds.local_max_z + shift])
+        } else {
+            let bounds = billboard_bounds(&resolved, matches!(kind, StaticVisualKind::EcSurface { .. }));
+            ([bounds.local_min_x, bounds.local_min_y], [bounds.local_max_x, bounds.local_max_y])
+        };
+        Some(AnimatedItemFrame {
+            page: resolved.page,
+            shown: ItemFrame {
+                layer: 0,
+                art_stats: resolved.stats,
+                // A flat sprite reads no item material (`emit_cc_surface_like_flat_static_instance`).
+                material_item_id: if flat { 0 } else { kind.material_item_id(graphic) },
+                texture_stretch,
+                uv_min: resolved.uv_min.to_array(),
+                uv_max: resolved.uv_max.to_array(),
+                local_min,
+                local_max,
+            },
+        })
+    }).collect::<Option<Vec<_>>>()?;
+    Some(AnimatedItem { record: animation.record, clock: animation.clock, frames })
 }
 
 fn resolve_art_static_sprite(
@@ -1595,6 +1700,26 @@ fn emit_ground_static_instance(
     });
 }
 
+/// The quad of an upright sprite from its anchor, or of an Enhanced `ec_surface`, its cell.
+fn billboard_bounds(resolved: &ResolvedArtSprite, ec_surface: bool) -> StaticBillboardBounds {
+    if ec_surface {
+        StaticBillboardBounds {
+            local_min_x: 0.0,
+            local_min_y: 0.0,
+            local_max_x: 1.0,
+            local_max_y: 1.0,
+        }
+    } else {
+        resolve_static_billboard_bounds(
+            resolved.source_pixel_ratio,
+            resolved.offset_x,
+            resolved.offset_y,
+            resolved.logical_width,
+            resolved.logical_height,
+        )
+    }
+}
+
 fn emit_billboard_static_instance(
     info: StaticTileRenderInfo<'_>,
     frame: StaticCollectFrameConfig,
@@ -1613,22 +1738,7 @@ fn emit_billboard_static_instance(
     hue_flags: u32,
     build: &mut StaticChunkBuildState,
 ) {
-    let bounds = if ec_surface {
-        StaticBillboardBounds {
-            local_min_x: 0.0,
-            local_min_y: 0.0,
-            local_max_x: 1.0,
-            local_max_y: 1.0,
-        }
-    } else {
-        resolve_static_billboard_bounds(
-            resolved.source_pixel_ratio,
-            resolved.offset_x,
-            resolved.offset_y,
-            resolved.logical_width,
-            resolved.logical_height,
-        )
-    };
+    let bounds = billboard_bounds(&resolved, ec_surface);
     let flat_art = !ec_surface
         && billboard_source == ClientTextureSource::Cc
         && cc_ground_diamond(info.tilemeta, resolved.logical_width, resolved.logical_height);
@@ -1800,8 +1910,10 @@ fn finish_rebuilt_static_chunk(
         indices.into_iter().map(|(_, index)| index).collect()
     };
 
+    let animated_items: Vec<_> = build.animated_items.into_values().flatten().collect();
+
     CachedStaticChunk {
-        sprite_bands: StaticBatchBounds::sprite_bands(&build.sprite_instances),
+        sprite_bands: StaticBatchBounds::sprite_bands(&build.sprite_instances, &animated_items),
         ground_bands: StaticBatchBounds::ground_bands(&build.ground_instances),
         sprite_instances: build.sprite_instances,
         ground_instances: build.ground_instances,
@@ -1812,6 +1924,7 @@ fn finish_rebuilt_static_chunk(
         ground_pick_indices: sorted_indices(build.ground_pick_indices),
         sprite_pages: build.sprite_pages,
         ground_pages: build.ground_pages,
+        animated_items,
         stats: build.stats,
         last_visible_tick: visible_tick,
         land_cells: build.land_cells,
@@ -1853,9 +1966,9 @@ fn bind_chunk_pages(pages: &[ArtPageKey], atlas: &mut ArtPageAtlasSet, sources: 
 }
 
 /// Appends the `instances` `drawn` (by index) to `output`, their page slots replaced by the layers `layers` binds them
-/// to, and `STATIC_FLAG_COVERED` added to the `flags` of those `covered` (by index). Returns the indices of the
-/// instances appended when some were left out, by `drawn` or for want of their pages (`None` when none were), and how
-/// many lacked their pages.
+/// to, the animations named beside the slots kept (`item_frames::item_record_bits`), and `STATIC_FLAG_COVERED` added to
+/// the `flags` of those `covered` (by index). Returns the indices of the instances appended when some were left out, by
+/// `drawn` or for want of their pages (`None` when none were), and how many lacked their pages.
 fn append_drawn_instances<T: Copy>(
     instances: &[T],
     layers: &[Option<u32>],
@@ -1869,10 +1982,10 @@ fn append_drawn_instances<T: Copy>(
     for (index, instance) in instances.iter().enumerate() {
         let mut instance = *instance;
         let slot = layer(&mut instance);
-        let bound = layers[*slot as usize];
+        let bound = layers[(*slot & ART_LAYER_MASK) as usize];
         match bound.filter(|_| drawn(index)) {
             Some(bound) => {
-                *slot = bound;
+                *slot = bound | (*slot & ITEM_RECORD_MASK);
                 if covered(index) {
                     *flags(&mut instance) |= STATIC_FLAG_COVERED;
                 }
@@ -2079,6 +2192,7 @@ pub fn sys_collect_visible_statics(
         cache.last_visible_chunk_keys.clear();
         cache.assembled_page_count = None;
         cache.last_assembly = None;
+        cache.animated_items.set(HashMap::new());
         debug_state.last = None;
         return;
     }
@@ -2172,6 +2286,7 @@ pub fn sys_collect_visible_statics(
 
     clear_static_collect_outputs(sprite_output, ground_output, batches);
     if statics_store.is_none() {
+        cache.animated_items.set(HashMap::new());
         land_cover.set_if_neq(LandCoverMask::default());
         return;
     }
@@ -2232,13 +2347,20 @@ mod tests {
     /// A tilemeta package of `items`, with no light, and the tilemeta overrides `record` when given.
     fn tilemeta_package(items: &[udd_assets::tilemeta::TileMetaItemTile],
         record: Option<&udd_assets::tilemeta::TileMetaOverridesRecord>) -> udd_assets::tilemeta::TileMetaPackage {
+        animated_tilemeta_package(items, record, &Default::default())
+    }
+
+    /// `tilemeta_package`, with the `animations` of its items.
+    fn animated_tilemeta_package(items: &[udd_assets::tilemeta::TileMetaItemTile],
+        record: Option<&udd_assets::tilemeta::TileMetaOverridesRecord>,
+        animations: &udd_assets::tilemeta::TileMetaItemAnimations) -> udd_assets::tilemeta::TileMetaPackage {
         use udd_assets::tilemeta::*;
         let refs = encode_item_texture_refs(&[]);
         let lights = encode_item_lights(&[]);
         let definitions = TileMetaItemDefinitions::default().to_bytes().unwrap();
         let tileart = TileMetaTileArtRecords::default().to_bytes();
         let classic_paperdoll = TileMetaClassicPaperdoll::default().to_bytes();
-        let animations = TileMetaItemAnimations::default().to_bytes();
+        let animations = animations.to_bytes();
         let record = record.map(TileMetaOverridesRecord::to_bytes);
         let mut builder = udd_container::UddpBuilder::new(udd_container::LookupMode::VirtualPathHash);
         for (path, data) in [
@@ -2288,6 +2410,314 @@ mod tests {
         // A package built without the overrides has one set of tables.
         let plain = TileMetaPackageRes::new(std::sync::Arc::new(tilemeta_package(&items, None))).unwrap();
         assert!(std::sync::Arc::ptr_eq(plain.for_art(Some(ClientTextureSource::Cc)), &plain.0));
+    }
+
+    /// The timing of the tests' animations.
+    const FRAME_TICKS: u8 = 3;
+    const FRAME_SECONDS: f32 = 0.25;
+
+    /// The animations of the items `classic` and `enhanced`, each with the item ids it draws in turn; one of a single
+    /// frame is given an interval too, and one listed in `still` an interval of 0.
+    fn item_animations(classic: &[(u16, &[u16])], enhanced: &[(u16, &[u16])], still: &[u16])
+        -> udd_assets::tilemeta::TileMetaItemAnimations {
+        use uocf::classic::animdata::{ANIMDATA_FRAME_COUNT, AnimDataEntry};
+        use uocf::enhanced::animation_definition::{AnimationDefinition, DefinitionFrame, FrameSet};
+        let classic = classic.iter().map(|&(id, items)| {
+            let mut frames = [0; ANIMDATA_FRAME_COUNT];
+            for (offset, &item) in frames.iter_mut().zip(items) {
+                *offset = i8::try_from(i32::from(item) - i32::from(id)).unwrap();
+            }
+            AnimDataEntry { id: id.into(), chunk_header: 0, frames, unknown: 0, frame_count: items.len() as u8,
+                frame_interval: if still.contains(&id) { 0 } else { FRAME_TICKS }, frame_start: 0 }
+        }).collect::<Vec<_>>();
+        let enhanced = enhanced.iter().map(|&(id, items)| {
+            let frames = items.iter()
+                .map(|&item| DefinitionFrame { tile_id: item.into(), effects: Vec::new() })
+                .collect();
+            let frame_interval = if still.contains(&id) { 0.0 } else { FRAME_SECONDS };
+            (u32::from(id), AnimationDefinition { stored_id: id.into(), start_set: 0, second_set: 0, value: 0.0,
+                sets: [(0, FrameSet { next: None, frame_interval, frames })].into() })
+        }).collect::<Vec<_>>();
+        udd_assets::tilemeta::TileMetaItemAnimations::from_client_records(&classic,
+            enhanced.iter().map(|(id, definition)| (*id, definition))).unwrap()
+    }
+
+    /// The client whose art draws a static decides whether it animates: the Classic one by the item's Animation flag,
+    /// the Enhanced one by its tileart, whatever that flag says. Each has records of its own in the table.
+    #[test]
+    fn the_client_of_the_art_decides_which_statics_animate() {
+        /// Flagged as animated, for the Enhanced Client a blank picture under an effect.
+        const WATERFALL: u16 = 0x3517;
+        const FIRE: u16 = 0x0DE3;
+        const TORCH: u16 = 0x0A12;
+        const STOPPED: u16 = 0x0A20;
+        const ONE_FRAME: u16 = 0x0A30;
+        let mut items = (0..=u32::from(WATERFALL))
+            .map(|tile_id| udd_assets::tilemeta::TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
+            .collect::<Vec<_>>();
+        for item in [WATERFALL, FIRE, STOPPED, ONE_FRAME] {
+            items[usize::from(item)].flags = TILE_FLAG_ANIMATION;
+        }
+        for item in [FIRE, TORCH, STOPPED, ONE_FRAME] {
+            items[usize::from(item)].ec_art_flags = udd_assets::tilemeta::TILEMETA_ITEM_EC_ART_FLAG_ANIMATED;
+        }
+        let frames = |item: u16| [item, item + 1, item + 2];
+        let (waterfall, fire, torch, stopped) = (frames(WATERFALL), frames(FIRE), frames(TORCH), frames(STOPPED));
+        let animations = item_animations(
+            &[(TORCH, &torch), (STOPPED, &stopped), (ONE_FRAME, &[ONE_FRAME]), (FIRE, &fire), (WATERFALL, &waterfall)],
+            &[(TORCH, &torch), (STOPPED, &stopped), (ONE_FRAME, &[ONE_FRAME]), (FIRE, &fire), (WATERFALL, &waterfall)],
+            &[STOPPED]);
+        let package = animated_tilemeta_package(&items, None, &animations);
+        let record = |kind, graphic, flat| static_animation(kind, graphic, flat, package.item_tile(graphic.into()),
+            Some(&package)).map(|animation| {
+                assert_eq!(animation.frames, frames(graphic).map(u32::from), "{graphic:#x}");
+                animation.record
+            });
+        let classic = |graphic, flat| record(classic_static_visual_kind(graphic, None), graphic, flat);
+        let enhanced = |graphic: u16| record(StaticVisualKind::EcRegular { art_id: graphic.into() }, graphic, false);
+
+        // Two records of each of the five Classic animations, upright and flat; then the Enhanced ones.
+        assert_eq!([classic(FIRE, false), classic(FIRE, true)], [Some(6), Some(7)]);
+        assert_eq!([classic(WATERFALL, false), classic(WATERFALL, true)], [Some(8), Some(9)]);
+        assert_eq!([enhanced(TORCH), enhanced(FIRE)], [Some(10), Some(13)]);
+        assert_eq!(record(StaticVisualKind::EcSurface { art_id: FIRE.into() }, FIRE, false), Some(13));
+
+        assert_eq!(enhanced(WATERFALL), None);
+        assert_eq!(classic(TORCH, false), None, "not flagged as animated");
+        for still in [STOPPED, ONE_FRAME] {
+            assert_eq!((classic(still, false), enhanced(still)), (None, None), "{still:#x}");
+        }
+        for kind in [StaticVisualKind::EcRegular { art_id: KR_ITEM_RECORD_BASE + u32::from(FIRE) },
+            StaticVisualKind::TexLandEc { resolution: test_surface_like_resolution() }, StaticVisualKind::Missing] {
+            assert_eq!(record(kind, FIRE, false), None, "{kind:?}");
+        }
+        assert!(static_animation(classic_static_visual_kind(FIRE, None), FIRE, false, None, Some(&package)).is_none());
+        assert!(static_animation(classic_static_visual_kind(FIRE, None), FIRE, false, package.item_tile(FIRE.into()),
+            None).is_none());
+    }
+
+    /// A Classic art package of `sprites` (graphic, width and height), each on a page of its own.
+    fn classic_art_package(sprites: &[(u16, [u16; 2])]) -> TexArtCcPackageRes {
+        use udd_assets::tex_art_cc::*;
+        const NO_GUTTER: u32 = 0;
+        let mut slots = vec![TexArtCcSlotRecord::absent(0); (CLASSIC_STATIC_ART_ID_OFFSET + 1) as usize
+            + sprites.iter().map(|&(graphic, _)| usize::from(graphic)).max().unwrap()];
+        for (page_index, &(graphic, [width, height])) in (0..).zip(sprites) {
+            let art_id = CLASSIC_STATIC_ART_ID_OFFSET + u32::from(graphic);
+            slots[art_id as usize] = TexArtCcSlotRecord { page_index, page_tile_index: 0,
+                flags: SLOT_FLAG_PRESENT | SLOT_FLAG_STATIC, width, height, ..TexArtCcSlotRecord::absent(art_id) };
+        }
+        let head = |magic: [u8; 4]| {
+            let words = [TEX_ART_CC_METADATA_VERSION, TEST_PAGE_SIZE, TEST_PAGE_SIZE, NO_GUTTER];
+            [magic.as_slice(), bytemuck::cast_slice(&words)].concat()
+        };
+        let packing = AtlasPackingMode::MaximumPacking as u8;
+        let mut pages = head(PAGE_MANIFEST_MAGIC);
+        pages.extend([PagePixelFormat::Rgba8888 as u8, packing]);
+        pages.extend((sprites.len() as u32).to_le_bytes());
+        for (page_index, &(_, [width, height])) in (0u32..).zip(sprites) {
+            pages.extend(bytemuck::bytes_of(&[page_index, 1, width.into(), height.into()]));
+        }
+        let mut manifest = head(SLOT_MANIFEST_MAGIC);
+        manifest.push(packing);
+        manifest.extend((slots.len() as u32).to_le_bytes());
+        for slot in &slots {
+            manifest.extend(bytemuck::bytes_of(&[slot.art_id, slot.page_index]));
+            manifest.extend(bytemuck::bytes_of(&[slot.page_tile_index, slot.flags, slot.x, slot.y, slot.width,
+                slot.height, slot.upscale_factor, slot.upscale_algorithm]));
+            manifest.extend(bytemuck::bytes_of(&[slot.draw_offset_x, slot.draw_offset_y]));
+        }
+        let mut builder = udd_container::UddpBuilder::new(udd_container::LookupMode::VirtualPathHash);
+        for (path, data) in [(PAGE_MANIFEST_ENTRY_PATH, &pages), (SLOT_MANIFEST_ENTRY_PATH, &manifest)] {
+            builder.add_file(udd_container::AddFileRequest {
+                data_type: udd_container::DataType::Metadata as u8,
+                compression: udd_container::CompressionFlag::ZstdNoDict,
+                width: 0, height: 0, virtual_path: Some(path), path_hash64: None, id: None, data,
+            }).unwrap();
+        }
+        let package = udd_container::UddpReader::open(builder.build().unwrap()).unwrap();
+        TexArtCcPackageRes(TexArtCcPackage::from_uddp_package(package).unwrap().into())
+    }
+
+    const TEST_PAGE_SIZE: u32 = 256;
+
+    /// The frame of a view of map 0 drawn with the art and the land of `source`.
+    fn frame_config(source: ClientTextureSource) -> StaticCollectFrameConfig {
+        let land_style = match source {
+            ClientTextureSource::Cc => StaticLandStyle::Classic,
+            ClientTextureSource::Ec => StaticLandStyle::Enhanced,
+        };
+        StaticCollectFrameConfig { map_id: 0, art_source: Some(source), land_style, is_dot_mode: false,
+            static_art_local_lights: false, show_hidden_multi_parts: false,
+            height_scale: crate::world::coords::UO_Z_TO_WORLD_SCALE, item_routes_revision: 0, z_view: ZViewCut::NONE,
+            caves_revision: 0, terrain_sources_revision: 0 }
+    }
+
+    /// The chunk of a static of each of the `graphics`, on one cell, drawn with the Classic art `art`.
+    fn classic_chunk(graphics: &[u16], art: &TexArtCcPackageRes, tilemeta: &TileMetaPackageRes) -> CachedStaticChunk {
+        let land = TileAtlas::new(Default::default(), 0);
+        let resources = StaticCollectResources { tex_art_cc: Some(art), tex_art_ec: None, tex_land_ec: None,
+            tilemeta: Some(tilemeta), tex_aux_ec: None, static_lights: &Default::default(), land: &land, terrain: None,
+            caves: None, player_cave: None, kingdom_reborn: None };
+        chunk_of(graphics, ClientTextureSource::Cc, resources, TEST_PAGE_SIZE)
+    }
+
+    /// The chunk of a static of each of the `graphics`, on one cell, drawn from `source`, with atlas pages of
+    /// `page_size`.
+    fn chunk_of(graphics: &[u16], source: ClientTextureSource, resources: StaticCollectResources<'_>, page_size: u32)
+        -> CachedStaticChunk {
+        let frame = frame_config(source);
+        let pages = ArtPageGeometry { page_sizes: [UVec2::splat(page_size); 2] };
+        let mut build = StaticChunkBuildState::default();
+        for &graphic in graphics {
+            emit_static_render_tile(StaticRenderTile { graphic, world_x: 21.0, world_z: 34.0, z: 5, hue: 33 }, 0,
+                |_| false, frame, resources, &pages, &pages, &mut Default::default(), &mut build);
+        }
+        finish_rebuilt_static_chunk(build, 0, 0)
+    }
+
+    /// An animated static names its animation, and the chunk keeps its frames: each lies, corner by corner, where a
+    /// static of the frame's own item would lie on its cell, standing up or laid flat, and shows its art. A static
+    /// whose animation has a frame without art stays still.
+    #[test]
+    fn a_frame_lies_where_a_static_of_its_item_would() {
+        const FIRE: u16 = 10;
+        const BROKEN: u16 = 20;
+        // Of other sizes, odd ones too, whose halves the clients round down.
+        const SPRITES: [(u16, [u16; 2]); 5] =
+            [(FIRE, [44, 44]), (FIRE + 1, [51, 87]), (FIRE + 2, [30, 21]), (BROKEN, [44, 60]), (BROKEN + 2, [44, 61])];
+        const FRAMES: [u16; 3] = [FIRE + 1, FIRE, FIRE + 2];
+        let art = classic_art_package(&SPRITES);
+        let animations = item_animations(&[(FIRE, &FRAMES), (BROKEN, &[BROKEN, BROKEN + 1, BROKEN + 2])], &[], &[]);
+        for (placed, flat_quad, record) in [(0, FLAT_QUAD_BILLBOARD, 0), (TILE_FLAG_WET, FLAT_QUAD_CC_FLAT, 1)] {
+            let mut items = (0..=u32::from(BROKEN) + 2)
+                .map(|tile_id| udd_assets::tilemeta::TileMetaItemTile { tile_id, flags: placed, ..Zeroable::zeroed() })
+                .collect::<Vec<_>>();
+            for item in [FIRE, BROKEN] {
+                items[usize::from(item)].flags |= TILE_FLAG_ANIMATION;
+            }
+            let tables = |package| TileMetaPackageRes::new(std::sync::Arc::new(package)).unwrap();
+            let tilemeta = tables(animated_tilemeta_package(&items, None, &animations));
+            // The same items, none of which animates.
+            let still = tables(tilemeta_package(&items, None));
+            let chunk = classic_chunk(&[FIRE], &art, &tilemeta);
+            let [instance] = chunk.sprite_instances[..] else { panic!("one static, one instance") };
+            assert_eq!(instance.flat_quad(), flat_quad);
+            assert_eq!(instance.layer, item_record_bits(record) | 1);
+            assert_eq!(chunk.sprite_pages, [ArtPageKey::Classic(0)], "the frames bind their pages apart");
+            let [item] = &chunk.animated_items[..] else { panic!("one animated item") };
+            assert_eq!((item.record, item.frames.len()), (record, FRAMES.len()));
+            let bands = |items| StaticBatchBounds::sprite_bands(&chunk.sprite_instances, items);
+            assert_eq!(chunk.sprite_bands, bands(&chunk.animated_items));
+            assert_ne!(chunk.sprite_bands, bands(&[]), "the boxes hold the frames, larger than the item's own art");
+
+            for (frame, graphic) in item.frames.iter().zip(FRAMES) {
+                let own = classic_chunk(&[graphic], &art, &still);
+                let own_instance = own.sprite_instances[0];
+                assert_eq!(own_instance.layer & !ART_LAYER_MASK, 0, "a still static names no animation");
+                assert_eq!([frame.page], own.sprite_pages[..]);
+                let shown = SpriteInstance { local_min: frame.shown.local_min, local_max: frame.shown.local_max,
+                    ..instance };
+                let corners = |instance: &SpriteInstance| ART_QUAD_CORNERS.map(|(x, z)| {
+                    Vec3::new(instance.world_x, instance.world_y, instance.world_z) + static_quad_corner_offset(
+                        instance.flat_quad(), instance.local_min.into(), instance.local_max.into(), Vec2::new(x, z))
+                });
+                for (corner, own_corner) in corners(&shown).into_iter().zip(corners(&own_instance)) {
+                    assert!(corner.abs_diff_eq(own_corner, 1.0e-5), "{graphic}: {corner} not at {own_corner}");
+                }
+                assert_eq!((frame.shown.uv_min, frame.shown.uv_max, frame.shown.art_stats),
+                    (own_instance.uv_min, own_instance.uv_max, own_instance.art_stats));
+                assert_eq!((frame.shown.material_item_id, frame.shown.texture_stretch),
+                    (own_instance.material_item_id, own_instance.texture_stretch));
+            }
+
+            let broken = classic_chunk(&[BROKEN], &art, &tilemeta);
+            assert_eq!(broken.sprite_instances[0].layer & !ART_LAYER_MASK, 0);
+            assert!(broken.animated_items.is_empty());
+        }
+    }
+
+    /// An assembly has in view the animated items of the chunks it draws, those of a chunk left behind no more.
+    #[test]
+    fn an_assembly_has_the_animated_items_of_its_chunks_in_view() {
+        use super::super::item_frames::FrameClock;
+        let key = |gx| StaticChunkBatchKey { map_id: 0, gx, gy: 0, scale: 1 };
+        let mut cache = StaticChunkRenderCache::default();
+        for record in [1, 2] {
+            let item = AnimatedItem { record, clock: FrameClock::Enhanced { interval: 1.0 }, frames: Vec::new() };
+            cache.chunks.insert(key(record), CachedStaticChunk { animated_items: vec![Arc::new(item)],
+                ..Default::default() });
+        }
+        for (visible, records) in [(vec![key(1)], vec![1]), (vec![key(2)], vec![2]), (vec![], vec![])] {
+            collect_visible_static_chunks_slow(&visible, 0, frame_config(ClientTextureSource::Cc),
+                ArtPageSources::default(), &mut SpriteArtPageAtlas(ArtPageAtlasSet::blank_for_tests()),
+                &mut GroundArtPageAtlas(ArtPageAtlasSet::blank_for_tests()), &mut RenderStaticInstances::default(),
+                &mut RenderStaticLandInstances::default(), &mut RenderStaticChunkBatches::default(), &mut cache,
+                &mut Vec::new());
+            assert_eq!(cache.animated_items.records(), records);
+        }
+    }
+
+    /// The Enhanced items of the clients: the frames of one size share the item's place, those of others keep their
+    /// own, a blank frame among pictures is played, and an item an effect alone shows stays still.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_enhanced_items_play_in_their_place() {
+        const SKULL_CANDLE: u16 = 0x1854;
+        const TORCH: u16 = 0x0A0C;
+        const LAVA_FALL: u16 = 0x1A47;
+        /// It dissolves into a blank picture, and back.
+        const HEAD: u16 = 0x1EE1;
+        const HEAD_FRAMES: usize = 17;
+        const FIELD_OF_FIRE: u16 = 0x398C;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let classic_art = TexArtCcPackageRes(Arc::new(
+            udd_assets::tex_art_cc::TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap()));
+        let art = TexArtEcPackageRes(Arc::new(
+            udd_assets::tex_art_ec::TexArtEcPackage::load(root.join("tex_art_ec.uddp")).unwrap()));
+        let land_art = TexLandEcPackageRes(Arc::new(
+            udd_assets::tex_land_ec::TexLandEcPackage::load(root.join("tex_land_ec.uddp")).unwrap()));
+        let tilemeta = TileMetaPackageRes::new(Arc::new(
+            udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap())).unwrap();
+        let land = TileAtlas::new(Default::default(), 0);
+        let resources = StaticCollectResources { tex_art_cc: Some(&classic_art), tex_art_ec: Some(&art),
+            tex_land_ec: Some(&land_art), tilemeta: Some(&tilemeta), tex_aux_ec: None,
+            static_lights: &Default::default(), land: &land, terrain: None, caves: None, player_cave: None,
+            kingdom_reborn: None };
+        let page_size = art.0.atlas_width().max(land_art.0.atlas_width()).max(classic_art.0.atlas_width());
+        let chunk = |graphic| chunk_of(&[graphic], ClientTextureSource::Ec, resources, page_size);
+        let played = |graphic| {
+            let chunk = chunk(graphic);
+            let [item] = &chunk.animated_items[..] else { panic!("{graphic:#x} does not animate") };
+            assert_eq!(chunk.sprite_instances[0].layer & !ART_LAYER_MASK, item_record_bits(item.record));
+            (chunk.sprite_instances[0], item.frames.clone())
+        };
+
+        // Its frames' art is trimmed alike, so they are drawn on the very place of the item's own.
+        let (candle, frames) = played(SKULL_CANDLE);
+        for frame in frames {
+            assert_eq!((frame.shown.local_min, frame.shown.local_max), (candle.local_min, candle.local_max));
+        }
+        for frame in played(TORCH).1 {
+            let own = chunk(u16::try_from(frame.shown.material_item_id).unwrap()).sprite_instances[0];
+            assert_eq!((frame.shown.local_min, frame.shown.local_max), (own.local_min, own.local_max));
+        }
+        assert_eq!(played(HEAD).1.len(), HEAD_FRAMES);
+        for still in [LAVA_FALL, FIELD_OF_FIRE] {
+            let chunk = chunk(still);
+            assert!(chunk.animated_items.is_empty(), "{still:#x}");
+            assert_eq!(chunk.sprite_instances[0].layer & !ART_LAYER_MASK, 0, "{still:#x}");
+        }
+
+        // In Classic art the field plays its Classic frames, whatever the Enhanced ones hold.
+        let classic = chunk_of(&[FIELD_OF_FIRE], ClientTextureSource::Cc, resources, page_size);
+        assert_eq!(classic.animated_items.len(), 1);
+        // Each static finds its own frames among its chunk's.
+        let mixed = chunk_of(&[SKULL_CANDLE, TORCH], ClientTextureSource::Ec, resources, page_size);
+        for instance in &mixed.sprite_instances {
+            assert!(!super::super::item_frames::played_frames(instance.layer, &mixed.animated_items).is_empty());
+        }
     }
 
     /// A NoDraw or HoverOver item, or one with a black radar colour, has no radar dot (0x21BB "nodraw" lacks the flag).
@@ -3739,17 +4169,20 @@ mod tests {
     }
 
     /// Assembling replaces the page slots with the pages' layers, leaves out the instances of pages not resident and
-    /// those cut, marks those under a cover, and says which instances it kept, which picking follows.
+    /// those cut, marks those under a cover, and says which instances it kept, which picking follows. An instance keeps
+    /// the animation it names.
     #[test]
     fn assembly_binds_page_slots_and_leaves_out_unresident_pages_and_cut_statics() {
         let instance = |layer, tile_x| SpriteInstance { layer, tile_x, ..SpriteInstance::zeroed() };
-        let instances = [instance(NO_ART_PAGE_SLOT, 0.0), instance(1, 1.0), instance(2, 2.0), instance(1, 3.0)];
+        let animated = item_record_bits(6);
+        let instances = [instance(NO_ART_PAGE_SLOT, 0.0), instance(1, 1.0), instance(2 | animated, 2.0),
+            instance(1, 3.0)];
         fn layer(instance: &mut SpriteInstance) -> &mut u32 { &mut instance.layer }
         fn flags(instance: &mut SpriteInstance) -> &mut u32 { &mut instance.is_wet_flags }
         let mut output = vec![instance(9, -1.0)];
         assert_eq!(append_drawn_instances(&instances, &[Some(0), Some(7), Some(5)], (layer, flags), |_| true,
             |index| index == 2, &mut output), (None, 0));
-        assert_eq!(output.iter().map(|i| i.layer).collect::<Vec<_>>(), [9, 0, 7, 5, 7]);
+        assert_eq!(output.iter().map(|i| i.layer).collect::<Vec<_>>(), [9, 0, 7, 5 | animated, 7]);
         assert_eq!(output.iter().map(|i| i.is_wet_flags).collect::<Vec<_>>(), [0, 0, 0, STATIC_FLAG_COVERED, 0]);
 
         let mut output = Vec::new();

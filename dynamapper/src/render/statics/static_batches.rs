@@ -90,7 +90,9 @@ pub struct SpriteInstance {
     pub world_x: f32,        // tile_x + x_offset
     pub world_z: f32,        // tile_y + y_offset
     pub world_y: f32,        // z * height_scale (isometric altitude)
-    pub layer: u32,          // atlas page layer
+    /// The art page's atlas layer, with the record of the animation the static plays (item_frames.rs): the shaders
+    /// (art/item_frames.wesl) draw it with the frame that record holds.
+    pub layer: u32,
     /// The six small fields of `SpriteInstanceBits` (`SpriteInstanceBits::pack`), read through the accessors below and
     /// art/art_bindings.wesl's `sprite_*` functions. Takes the former `depth_class` slot.
     pub packed: u32,
@@ -114,6 +116,7 @@ pub struct SpriteInstance {
     /// Bit 27: `STATIC_FLAG_CLIENT_GRUNGE_FADES`, the grunged static is architecture, whose grunge fades out past the
     /// client's view even with the plants' full grunge (CLIENT_GRUNGE_PLANTS_KEEP_FULL, art/client_grunge.wesl).
     /// Bit 28: `STATIC_FLAG_COVERED`, a drawn floor or roof covers the static (art/shading.wesl).
+    /// Bit 29: the shaders' own `STATIC_FLAG_PLAYS_FRAMES` (art/item_frames.wesl), always 0 here.
     pub is_wet_flags: u32,
     pub texture_stretch: f32,
     pub material_item_id: u32,

@@ -53,6 +53,8 @@ pub(super) const TILE_FLAG_NO_SHOOT: u64 = 0x2000;
 /// IsWet flag — tile has tidal/water properties (matches tiledata.mul bit 0x80). An object property;
 /// whether the art shader applies the animated sin/cos UV distortion is `static_tile_renders_wet`.
 pub(super) const TILE_FLAG_WET: u64 = 0x80;
+/// Animation: the item plays its `animdata.mul` frames (`item_frames::static_animation`).
+pub(super) const TILE_FLAG_ANIMATION: u64 = 0x100_0000;
 /// MultiMovable (ClassicUO TileFlag 0x10000000000): one more priority z, as ClassicUO's `AddGameObject` gives it.
 pub(super) const TILE_FLAG_MULTI_MOVABLE: u64 = 0x100_0000_0000;
 /// Surface-like: authored SurfaceLike, the Surface flag, or a static that renders wet.

@@ -54,7 +54,10 @@ The fix was:
 - when the opt-in is disabled, do not scan `RenderStaticLightInstances` per static tile
 - include the static-light signature in chunk cache config only when CPU-baked static-art lighting is enabled
 
-New static-art features should separate stable geometry/art data from dynamic per-frame visual effects.
+New static-art features should separate stable geometry/art data from dynamic per-frame visual effects. The animated
+items do: an instance names its animation and stays as built, and `sys_write_item_frames`
+(`dynamapper/src/render/statics/item_frames.rs`) writes the frame each animation shows to one small buffer the art
+shaders read. A change of frame builds, assembles and prepares nothing again; a frame without one costs a comparison.
 
 ### Resolving EC Surface-Like Land Slots Per Tile Per Frame
 

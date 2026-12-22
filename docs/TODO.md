@@ -46,7 +46,7 @@ Current execution decisions:
 
 - [ ] Close remaining EC material parity and runtime cleanup gaps.
 - [x] Finish the production static-art pipeline and explicit UO-style static depth follow-up (in by 2026-11-20; the draw order accepted 2026-11-16).
-- [ ] Draw what is placed on the map: animated statics, multis and dynamic items.
+- [ ] Draw what is placed on the map: multis and dynamic items (animated statics are in).
 - [ ] Harden UDDP packaging, streaming, and validation.
 - [ ] Move from transitional terrain scaling toward clipmap-based terrain.
 - [ ] Expand mobiles, paperdoll, and export tooling.
@@ -110,28 +110,32 @@ Builds, releases and platforms:
 
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 
-- Animated statics (first: dynamic items need the same): the frame lists of `animdata.mul` and
-  `AnimationDefinition.uop` are in `tilemeta.uddp` (`metadata/item_animations.bin`), but the renderer does not read
-  them, so torches, fires, braziers, candles and waterfalls show one frame in every style. The
-  Classic maps hold 34,087 statics with tiledata's Animation flag, 29,938 of them not Wet (`uocf-cli facet count-statics
-  --flag Animation`; only the Wet ones move today). How the clients choose the frame is
-  [traced](client_research/ghidra-item-animation/README.md). Needed: the art pages of all frames kept resident, and a
-  frame chosen by time in the art shaders, for drawing and picking alike, without rebuilding chunks. Unchecked:
-  `uocf`'s `verdata.mul` patches of `animdata.mul` replace one record each, where the client may patch whole chunks of
-  eight (no client here has a `verdata.mul`).
+- Animated statics play their frames (`render/statics/item_frames.rs`). Left in Enhanced art:
+  - The items their client shows by an effect alone, such as most waterfalls, lava falls and fires, show nothing until
+    the particle effects are drawn ("Effects, Sound"; `shown_by_effect_alone`).
+  - Some items hop by one to three pixels, as their frames differ in size: the skull candle 0x1858 and 0x34B0, 0x34B1
+    and 0x34B4 (54 statics), the rocks 0x3486-0x3489 and 0x34AC-0x34AF (48), the floor spikes and saw 0x119B, 0x11A1
+    and 0x11AD (5). Unread: where the client's quad holds a smaller picture.
+
+  Unchecked: `uocf`'s `verdata.mul` patches of `animdata.mul` replace one record each, where the client may patch whole
+  chunks of eight (no client here has a `verdata.mul`).
 - Classic art ignores PartialHue and picks the hue's shade by brightness instead of the red channel
   (art/hue.wesl `apply_static_hue`, static_batches.rs `static_hue_payload`; the gumps follow the client's rule): hued
   flowers and tent walls come out coloured whole. Small on today's maps, common on items.
-- Multis: every reader is there (statics, z-view, light cover), but nothing outside the tests fills
-  `PlacedMultisRes`. Missing: a source (a file or a socket command before any network); the invalidation of what
-  depends on a placed multi, by changed 8x8 blocks as the caves do (`CavesRes::changed_after`): static chunks, z-view,
-  light scans, mobiles' ground; the light of a multi's own lamps (both collectors read map statics only); a pick that
-  names the multi; a definitions package (`load_multi_definitions` reads the raw `multi.mul` or `MultiCollection.uop`
-  from the package folder, where no converter puts them); walking (under "Mobiles, Animation, Hues, And Paperdoll").
+- Multis: every reader is there (statics, z-view, light cover; their parts are emitted as statics, so they play their
+  frames from the same table), but nothing outside the tests fills `PlacedMultisRes`. Missing: a source (a file or a
+  socket command before any network); the invalidation of what depends on a placed multi, by changed 8x8 blocks as the
+  caves do (`CavesRes::changed_after`): static chunks, z-view, light scans, mobiles' ground; the light of a multi's own
+  lamps (both collectors read map statics only); a pick that names the multi; a definitions package
+  (`load_multi_definitions` reads the raw `multi.mul` or `MultiCollection.uop` from the package folder, where no
+  converter puts them); walking (under "Mobiles, Animation, Hues, And Paperdoll").
 - Dynamic items: nothing exists yet. They need an instance list of their own, as the mobiles have: a change in the static
   chunks assembles every visible chunk again and uploads the whole list. Also their lights, stacked and corpse
   art, picking, the z-view's cut, and a rule for the draw order: a cell has 4 tie ranks per priority z, the statics past
   the fourth share the last, the mobiles take the two levels above, and more levels do not fit the depth's precision.
+  Their frames can come from the animated statics' table (`ItemFrameTable`), whose records are per item: an instance
+  names its record in `layer`. The 26 animated graphics flagged to play once (0x9F42-0xB075, none on the maps) loop
+  there.
 
 ### Current Renderer Focus: Visual Fidelity
 
@@ -624,7 +628,7 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 ## Suggested Execution Order
 
 1. Run the packages of the first release (2026-12-20) on a Mac and on Windows with DX12.
-2. Animated statics, then multis, then dynamic items, which build on each other.
+2. Multis, then dynamic items, which build on each other.
 3. The startup panics and the settings and tool defects of the audit, in small validated slices alongside.
 4. Visual fidelity checks and the EC material cleanup above; regression coverage and export acceptance.
 5. Deferred and longer-term work as priorities and dependencies allow.
