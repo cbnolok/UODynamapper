@@ -1110,6 +1110,7 @@ fn pack_tilemeta(settings: &AppSettings, output: &Path, progress: &AssetProgress
                         use_ec_radarcol: false,
                         classic_patches: classic_patch_options(settings),
                         package_compression: CompressionFlag::ZstdNoDictLevel(settings.zstd_tilemeta),
+                        ..TileMetaBuildOptions::default()
                     },
                     |build_progress| progress.build_progress(build_progress),
                 )?;
@@ -1127,6 +1128,7 @@ fn pack_tilemeta(settings: &AppSettings, output: &Path, progress: &AssetProgress
                     use_ec_radarcol: false,
                     classic_patches: classic_patch_options(settings),
                     package_compression: CompressionFlag::ZstdNoDictLevel(settings.zstd_tilemeta),
+                    ..TileMetaBuildOptions::default()
                 },
                 |build_progress| progress.build_progress(build_progress),
             )?;

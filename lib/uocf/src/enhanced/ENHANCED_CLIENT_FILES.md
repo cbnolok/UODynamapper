@@ -1353,7 +1353,8 @@ Runtime:
   filters but animation ones (layout in `docs/dev_wiki/UDDP_FORMATS.md`).
 - Item records store EC and CC texture ids, crop starts, offsets, radar color,
   flags, height, visual kind, names, and `ec_art_flags` (bit 0: tileart
-  `flags2` `UseNewArt`; informational, the renderer ignores it).
+  `flags2` `UseNewArt`; informational, the renderer ignores it. Bit 1: the
+  client draws the item as a tile animation).
 - Texture refs store texture id, logical family, physical package, stable role,
   a reserved byte (format 1's file-name speculative role), block/item index,
   primary/auxiliary flags, stretch,

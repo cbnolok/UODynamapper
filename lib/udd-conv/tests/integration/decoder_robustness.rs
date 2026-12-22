@@ -290,6 +290,13 @@ fn read_tilemeta(package: Vec<u8>) {
         let _ = tilemeta.main_ec_texture_id_role_aware(tile_id);
         let _ = tilemeta.item_material(tile_id, 0);
     }
+    let animations = tilemeta.item_animations();
+    for record in animations.classic_animations() {
+        let _ = animations.classic_frames(record);
+    }
+    for record in animations.enhanced_animations() {
+        let _ = animations.enhanced_frames(record);
+    }
 }
 
 /// Each entry of a tilemeta package, damaged in turn.

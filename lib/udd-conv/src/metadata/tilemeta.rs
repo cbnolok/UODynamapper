@@ -19,11 +19,14 @@
 //!   (`TileMetaItemDefinitions`), above 10,000,000 included.
 //! - `metadata/item_lights.bin`: magic `TMIL`, `u32` `TILEMETA_FORMAT_VERSION`, `u32` count, then one
 //!   `TileMetaItemLight` per item whose tileart block 3 names a light texture.
+//! - `metadata/item_animations.bin`: magic `TMIA`, the frame lists of animated items of `animdata.mul` and
+//!   `AnimationDefinition.uop` (`TileMetaItemAnimations`).
 //!
 //! Texture ref roles come from the block shader and the item position
 //! (`EcMaterialStableRole::for_texture_position`); no rule reads the file name.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use color_eyre::eyre::{self, WrapErr};
 use crate::progress::{ProgressBar, ProgressStyle};
@@ -40,13 +43,16 @@ use udd_assets::mobile_anim_cc::MOB_TYPE_FLAG_USES_UOP_FRAMES;
 use udd_assets::tilemeta::classic_paperdoll::TileMetaEquipConvRow;
 use udd_assets::tilemeta::item_definitions::{PropertyList, STORED_PROPERTIES};
 use udd_assets::tilemeta::{TileMetaClassicPaperdoll, TILEMETA_CLASSIC_PAPERDOLL_ENTRY_PATH};
+use udd_assets::tilemeta::item_animations::classic_item_frames;
+use udd_assets::tilemeta::{TileMetaItemAnimations, TILEMETA_ITEM_ANIMATION_ENTRY_PATH};
+use uocf::classic::animdata::{AnimData, AnimDataEntry};
 use uocf::classic::tables::def_files::{EquipConvDefFile, TargetsDefFile};
 use udd_assets::tilemeta::{
     encode_item_lights, encode_item_texture_refs, EcMaterialLogicalFamily, TileMetaItemLight, TILEMETA_ITEM_LIGHT_ENTRY_PATH, EcMaterialPhysicalPackage,
     TileMetaTileArtRecords, TILEMETA_TILEART_RECORD_ENTRY_PATH,
     EcMaterialStableRole, TileMetaItemDefinitions, TileMetaItemTextureRef, TileMetaItemTextureRefSpan, TileMetaItemTile,
     TileMetaItemVisualKind, TileMetaLandTile, TILEMETA_ITEM_DEFINITION_ENTRY_PATH, TILEMETA_ITEM_ENTRY_PATH,
-    TILEMETA_ITEM_EC_ART_FLAG_USE_NEW_ART, TILEMETA_ITEM_TEXTURE_FLAG_AUXILIARY,
+    TILEMETA_ITEM_EC_ART_FLAG_ANIMATED, TILEMETA_ITEM_EC_ART_FLAG_USE_NEW_ART, TILEMETA_ITEM_TEXTURE_FLAG_AUXILIARY,
     TILEMETA_ITEM_TEXTURE_FLAG_PRIMARY_SELECTED, TILEMETA_ITEM_TEXTURE_REF_ENTRY_PATH, TILEMETA_ITEM_TEXTURE_REF_INDEX_ENTRY_PATH,
     TILEMETA_LAND_ENTRY_PATH, TILEMETA_ITEM_MATERIAL_ENTRY_PATH,
 };
@@ -57,6 +63,10 @@ use udd_container::{
 use uocf::classic::tiledata::{
     TileData, TILE_FLAG_ALPHA_BLEND, TILE_FLAG_MULTI_MOVABLE, TILE_FLAG_NO_DRAW, TILE_FLAG_NO_HOUSE,
     TILE_FLAG_NO_SHADOW, TILE_FLAG_PIXEL_BLEED, TILE_FLAG_PLAY_ANIM_ONCE, TILE_FLAG_ROTATED,
+};
+use uocf::classic::verdata::Verdata;
+use uocf::enhanced::animation_definition::{
+    AnimationDefinitionCollection, ANIMATION_DEFINITION_UOP_NAME, MOBILE_ANIMATION_DEFINITION_BASE,
 };
 use uocf::enhanced::mobile_body::MOBILE_DEFINITION_BASE;
 use uocf::enhanced::paperdoll::NamedTileArt;
@@ -73,6 +83,9 @@ pub struct TileMetaBuildOptions {
     pub use_ec_radarcol: bool,
     pub classic_patches: ClassicPatchOptions,
     pub package_compression: CompressionFlag,
+    /// Whether the Enhanced files have an `AnimationDefinition.uop` to read the item animations from. The Kingdom
+    /// Reborn files rebuilt from `kr_delta.uddp` do not: their Enhanced table is left empty without a warning.
+    pub enhanced_item_animations: bool,
 }
 
 impl Default for TileMetaBuildOptions {
@@ -81,6 +94,7 @@ impl Default for TileMetaBuildOptions {
             use_ec_radarcol: false,
             classic_patches: ClassicPatchOptions::default(),
             package_compression: CompressionFlag::ZstdNoDict,
+            enhanced_item_animations: true,
         }
     }
 }
@@ -96,6 +110,7 @@ struct BuiltTileMetaTables {
     /// Every `tileart.uop` record, byte for byte.
     tileart_records: TileMetaTileArtRecords,
     classic_paperdoll: TileMetaClassicPaperdoll,
+    item_animations: TileMetaItemAnimations,
     package_compression: CompressionFlag,
 }
 
@@ -157,6 +172,66 @@ fn build_classic_paperdoll(cc_source_dirs: &[PathBuf]) -> eyre::Result<TileMetaC
         tables.uop_frame_bodies().len(),
         tables.equip_conv_rows().len(),
         tables.gump_def_rows().len(),
+    );
+    Ok(tables)
+}
+
+/// The Classic client's file of item animations.
+const ANIMDATA_FILE_NAME: &str = "animdata.mul";
+
+/// The frame lists of animated items: the active records of the first `animdata.mul` in `cc_source_dirs`, patched by
+/// `verdata`, and the item entries of the `AnimationDefinition.uop` in `ec_source_dir`, `None` for sources that have
+/// none ([`TileMetaBuildOptions::enhanced_item_animations`]). A missing file gives an empty table, with a warning: the
+/// items of that client then stand still. An `animdata.mul` record the package cannot hold is left out, with one too.
+fn build_item_animations(
+    cc_source_dirs: &[PathBuf],
+    verdata: Option<Arc<Verdata>>,
+    ec_source_dir: Option<&Path>,
+) -> eyre::Result<TileMetaItemAnimations> {
+    let animdata = match find_first_existing_file(cc_source_dirs, &[ANIMDATA_FILE_NAME]) {
+        Some(path) => Some(
+            match verdata {
+                Some(verdata) => AnimData::load_with_verdata(&path, verdata),
+                None => AnimData::load(&path),
+            }
+            .wrap_err_with(|| format!("{}", path.display()))?,
+        ),
+        None => {
+            log::warn!("tilemeta: no {ANIMDATA_FILE_NAME} in the Classic folder; no item animates in the Classic view");
+            None
+        }
+    };
+    let (classic, unfit): (Vec<&AnimDataEntry>, Vec<_>) =
+        animdata.iter().flat_map(AnimData::active_entries).partition(|entry| classic_item_frames(entry).is_some());
+    for entry in unfit {
+        log::warn!("tilemeta: {ANIMDATA_FILE_NAME} record {:#06X} left out: its {} frames are not a list of item ids",
+            entry.id, entry.frame_count);
+    }
+
+    let mut definitions = AnimationDefinitionCollection::default();
+    if let Some(ec_source_dir) = ec_source_dir {
+        match find_first_existing_file(&[ec_source_dir.to_path_buf()], &[ANIMATION_DEFINITION_UOP_NAME]) {
+            Some(path) => definitions = AnimationDefinitionCollection::load(&path)?,
+            None => log::warn!(
+                "tilemeta: no {ANIMATION_DEFINITION_UOP_NAME} in the Enhanced folder; no item animates in the Enhanced view"),
+        }
+    }
+    let mobiles = definitions.entries.split_off(&MOBILE_ANIMATION_DEFINITION_BASE);
+    if !mobiles.is_empty() {
+        info!("tilemeta: {ANIMATION_DEFINITION_UOP_NAME} entries {:?} left out: they are no items", mobiles.keys());
+    }
+    if !definitions.unnamed_hashes.is_empty() {
+        log::warn!("tilemeta: {} {ANIMATION_DEFINITION_UOP_NAME} entries left out: no item id gives their name",
+            definitions.unnamed_hashes.len());
+    }
+
+    let enhanced = definitions.entries.iter().map(|(&tile_id, definition)| (tile_id, definition));
+    let tables = TileMetaItemAnimations::from_client_records(classic, enhanced)?;
+    info!(
+        "tilemeta: item animations: {} of {ANIMDATA_FILE_NAME}, {} of {ANIMATION_DEFINITION_UOP_NAME}, {} frame ids",
+        tables.classic_animations().len(),
+        tables.enhanced_animations().len(),
+        tables.frame_ids().len(),
     );
     Ok(tables)
 }
@@ -315,7 +390,10 @@ fn read_path_entry(package: &UddpReader, path: &str) -> eyre::Result<Vec<u8>> {
 /// `TILEMETA_ITEM_EC_ART_FLAG_*` bits of a tileart record. `UseNewArt` is read from `flags2`, the
 /// set the client tests; the same bit in `flags1` (merged into `TileMetaItemTile::flags`) is not it.
 fn ec_art_flags(art: &ArtData) -> u16 {
-    if art.flags2.contains(TaeFlag::UseNewArt) { TILEMETA_ITEM_EC_ART_FLAG_USE_NEW_ART } else { 0 }
+    let new_art = art.flags2.contains(TaeFlag::UseNewArt);
+    let animated = art.flags.contains(TaeFlag::Animation) || art.flags2.contains(TaeFlag::Animation) && !new_art;
+    (if new_art { TILEMETA_ITEM_EC_ART_FLAG_USE_NEW_ART } else { 0 })
+        | if animated { TILEMETA_ITEM_EC_ART_FLAG_ANIMATED } else { 0 }
 }
 
 #[cfg(test)]
@@ -332,6 +410,17 @@ mod tests {
         let item = TileMetaItemTile { ec_art_flags: ec_art_flags(&kr), ..bytemuck::Zeroable::zeroed() };
         assert!(item.uses_new_art());
         assert!(!<TileMetaItemTile as bytemuck::Zeroable>::zeroed().uses_new_art());
+    }
+
+    /// The Enhanced Client animates an item flagged in `flags1`, or in `flags2` unless it draws the new art.
+    #[test]
+    fn the_animated_flag_follows_the_enhanced_client() {
+        let art = |flags, flags2| ArtData { flags, flags2, ..ArtData::default() };
+        let animated = |art: &ArtData| ec_art_flags(art) & TILEMETA_ITEM_EC_ART_FLAG_ANIMATED != 0;
+        let (none, animation, new_art) = (TaeFlag::empty(), TaeFlag::Animation, TaeFlag::UseNewArt);
+        assert!(animated(&art(animation, none)) && animated(&art(none, animation)));
+        assert!(animated(&art(animation, animation | new_art)));
+        assert!(!animated(&art(none, none)) && !animated(&art(none, animation | new_art)));
     }
 
     /// An item light comes from the block-3 map-0 texture of the Textures family, with the record's light fields.
@@ -383,6 +472,56 @@ mod tests {
         assert_eq!(build_classic_paperdoll(&[dir]).expect("no files"), TileMetaClassicPaperdoll::default());
     }
 
+    /// The item animations come from `animdata.mul` of the Classic folder and `AnimationDefinition.uop` of the Enhanced
+    /// one, the latter by entry name. A record that is no frame list and the entry of a mobile are left out, and
+    /// folders without the files, or sources said to have none, give empty tables.
+    #[test]
+    fn item_animations_come_from_the_client_folders() {
+        use uocf::classic::animdata::{ANIMDATA_CHUNK_SIZE, ANIMDATA_FRAME_COUNT};
+        use uocf::enhanced::animation_definition::{AnimationDefinition, DefinitionFrame, FrameSet};
+        use uocf::uop_container::file::CompressionFlag as UopCompression;
+        const TORCH: u32 = 2;
+        const GARBAGE: u32 = 5;
+        const STORED_ID: u32 = 1;
+        const INTERVAL: u8 = 3;
+        const SECONDS: f32 = 0.1875;
+        let dir = std::env::temp_dir().join(format!("tilemeta_item_animations_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("test folder");
+        let mut animdata = AnimData::from_bytes(&[0; ANIMDATA_CHUNK_SIZE]).expect("one chunk");
+        let torch = &mut animdata.entries[TORCH as usize];
+        torch.frames[1] = -1;
+        (torch.frame_count, torch.frame_interval) = (2, INTERVAL);
+        animdata.entries[GARBAGE as usize].frame_count = ANIMDATA_FRAME_COUNT as u8 + 1;
+        animdata.save(dir.join("Animdata.mul")).expect("animdata.mul");
+        let frames = [TORCH, TORCH - 1].map(|tile_id| DefinitionFrame { tile_id, effects: Vec::new() }).to_vec();
+        let set = FrameSet { next: None, frame_interval: SECONDS, frames };
+        let definition = AnimationDefinition { stored_id: STORED_ID, start_set: 0, second_set: 0, value: 0.0,
+            sets: [(0, set)].into() };
+        let mut definitions = AnimationDefinitionCollection::default();
+        definitions.set(TORCH, definition.clone());
+        definitions.set(MOBILE_ANIMATION_DEFINITION_BASE, definition);
+        let mut package = UopPackage::new_default();
+        for (&id, definition) in &definitions.entries {
+            package.add_file_from_memory(&definition.to_bytes().expect("entry"), &AnimationDefinition::entry_path(id),
+                UopCompression::Zlib).expect("add entry");
+        }
+        package.finalize_and_save(&dir.join(ANIMATION_DEFINITION_UOP_NAME)).expect("AnimationDefinition.uop");
+
+        let folders = [dir.clone()];
+        let tables = build_item_animations(&folders, None, Some(&dir)).expect("tables");
+        assert_eq!((tables.classic_animations().len(), tables.enhanced_animations().len()), (1, 1));
+        let classic = tables.classic_animation(TORCH).expect("Classic record");
+        let enhanced = tables.enhanced_animation(TORCH).expect("Enhanced record");
+        assert_eq!((classic.frame_interval, enhanced.frame_interval), (INTERVAL, SECONDS));
+        assert_eq!(tables.classic_frames(classic), [TORCH, TORCH - 1]);
+        assert_eq!(tables.enhanced_frames(enhanced), [TORCH, TORCH - 1]);
+        let classic_only = build_item_animations(&folders, None, None).expect("no Enhanced file to look for");
+        assert_eq!(classic_only.classic_animations(), tables.classic_animations());
+        assert!(classic_only.enhanced_animations().is_empty());
+        std::fs::remove_dir_all(&dir).expect("remove test folder");
+        assert_eq!(build_item_animations(&folders, None, Some(&dir)).expect("no files"), TileMetaItemAnimations::default());
+    }
+
     #[test]
     fn source_item_materials_survive_converter_package_roundtrip() {
         let path = std::env::temp_dir().join(format!("tilemeta_materials_{}.uddp", std::process::id()));
@@ -397,6 +536,7 @@ mod tests {
             item_definitions: TileMetaItemDefinitions::default(), item_lights: Vec::new(),
             tileart_records: TileMetaTileArtRecords::default(),
             classic_paperdoll: TileMetaClassicPaperdoll::default(),
+            item_animations: TileMetaItemAnimations::default(),
             package_compression: CompressionFlag::ZstdNoDict,
         }).expect("write source material metadata");
         let package = udd_assets::tilemeta::TileMetaPackage::load(&path).expect("read source material metadata");
@@ -437,6 +577,7 @@ mod tests {
             item_lights: Vec::new(),
             tileart_records: TileMetaTileArtRecords::default(),
             classic_paperdoll: TileMetaClassicPaperdoll::default(),
+            item_animations: TileMetaItemAnimations::default(),
             package_compression: CompressionFlag::ZstdNoDict,
         }).expect("write item definitions");
         let package = udd_assets::tilemeta::TileMetaPackage::load(&path).expect("read item definitions");
@@ -648,6 +789,7 @@ fn write_tilemeta_uddp_with_progress(
     let item_light_bytes = encode_item_lights(&built.item_lights);
     let tileart_record_bytes = built.tileart_records.to_bytes();
     let classic_paperdoll_bytes = built.classic_paperdoll.to_bytes();
+    let item_animation_bytes = built.item_animations.to_bytes();
 
     let mut package = UddpBuilder::new(LookupMode::VirtualPathHash);
     package.add_file(AddFileRequest {
@@ -740,6 +882,16 @@ fn write_tilemeta_uddp_with_progress(
         id: None,
         data: &classic_paperdoll_bytes,
     })?;
+    package.add_file(AddFileRequest {
+        data_type: DataType::Metadata as u8,
+        compression: built.package_compression,
+        width: 0,
+        height: 0,
+        virtual_path: Some(TILEMETA_ITEM_ANIMATION_ENTRY_PATH),
+        path_hash64: None,
+        id: None,
+        data: &item_animation_bytes,
+    })?;
     build_and_write_package_with_progress(package, out_file, &mut package_progress)?;
 
     Ok(())
@@ -795,10 +947,8 @@ fn build_tilemeta_tables_with_ec_sources(
 
     info!("Converting Tile Metadata tables from MUL/UOP sources");
 
-    let cc_tiledata = TileData::load_with_verdata(
-        tiledata_path.clone(),
-        load_verdata_if_enabled(cc_source_dirs, &options.classic_patches)?,
-    )?;
+    let verdata = load_verdata_if_enabled(cc_source_dirs, &options.classic_patches)?;
+    let cc_tiledata = TileData::load_with_verdata(tiledata_path.clone(), verdata.clone())?;
     let tex_art_ec = &ec_sources.art_definition;
 
     let cc_radarcol = if !options.use_ec_radarcol || radarcol_path.is_some() {
@@ -1010,6 +1160,8 @@ fn build_tilemeta_tables_with_ec_sources(
     info!("tilemeta: {} tileart.uop records kept byte for byte ({} bytes)", tileart_records.len(),
         tileart_records.iter().map(|(_, bytes)| bytes.len()).sum::<usize>());
     let classic_paperdoll = build_classic_paperdoll(cc_source_dirs)?;
+    let ec_source_dir = ec_sources.tileart_path.parent().filter(|_| options.enhanced_item_animations);
+    let item_animations = build_item_animations(cc_source_dirs, verdata, ec_source_dir)?;
 
     Ok(BuiltTileMetaTables {
         land_tiles: tilemeta_land,
@@ -1021,6 +1173,7 @@ fn build_tilemeta_tables_with_ec_sources(
         item_lights,
         tileart_records,
         classic_paperdoll,
+        item_animations,
         package_compression: options.package_compression,
     })
 }

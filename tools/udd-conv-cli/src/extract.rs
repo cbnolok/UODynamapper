@@ -12,6 +12,7 @@ use udd_assets::tex_land_ec::{
     MISSING_SLOT_ID, MISSING_TERRAIN_LAYER_INDEX, MISSING_TEXTURE_ID,
 };
 use udd_assets::tex_art_cc::PagePixelFormat;
+use udd_assets::tilemeta::TileMetaItemAnimations;
 use udd_container::{
     reconstruct_stored_size, unpack_codec, Codec, FileKey, LookupMode, UddpReader,
 };
@@ -298,9 +299,11 @@ fn extract_tilemeta(package: &UddpReader, out_dir: &Path) -> eyre::Result<bool> 
         .wrap_err_with(|| format!("create {}", metadata_dir.display()))?;
 
     let summary = format!(
-        "package=tilemeta\nland_tiles={}\nitem_tiles={}\n",
+        "package=tilemeta\nland_tiles={}\nitem_tiles={}\nclassic_animations={}\nenhanced_animations={}\n",
         package.land_tiles().len(),
         package.item_tiles().len(),
+        package.item_animations().classic_animations().len(),
+        package.item_animations().enhanced_animations().len(),
     );
     write_text_file(&metadata_dir.join("summary.txt"), &summary)?;
 
@@ -360,7 +363,28 @@ fn extract_tilemeta(package: &UddpReader, out_dir: &Path) -> eyre::Result<bool> 
     }
     pb.finish_with_message("Tilemeta extracted");
     write_text_file(&out_dir.join("item_tiles.csv"), &item_csv)?;
+
+    let (classic_csv, enhanced_csv) = item_animation_csvs(package.item_animations());
+    write_text_file(&out_dir.join("classic_item_animations.csv"), &classic_csv)?;
+    write_text_file(&out_dir.join("enhanced_item_animations.csv"), &enhanced_csv)?;
     Ok(true)
+}
+
+/// The `animdata.mul` and the `AnimationDefinition.uop` records as CSV, each frame list as item ids between spaces. The
+/// Classic interval is in the file's unit.
+fn item_animation_csvs(animations: &TileMetaItemAnimations) -> (String, String) {
+    let list = |frames: &[u32]| frames.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+    let mut classic_csv = String::from("tile_id,frame_interval,phase,start_index,frames\n");
+    for record in animations.classic_animations() {
+        writeln!(classic_csv, "{},{},{},{},{}", record.tile_id, record.frame_interval, record.phase,
+            record.start_index, list(animations.classic_frames(record))).unwrap();
+    }
+    let mut enhanced_csv = String::from("tile_id,frame_interval_seconds,frames\n");
+    for record in animations.enhanced_animations() {
+        writeln!(enhanced_csv, "{},{},{}", record.tile_id, record.frame_interval,
+            list(animations.enhanced_frames(record))).unwrap();
+    }
+    (classic_csv, enhanced_csv)
 }
 
 fn extract_generic(package: &UddpReader, out_dir: &Path) -> eyre::Result<()> {

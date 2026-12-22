@@ -17,9 +17,12 @@ pub struct AnimDataEntry {
     pub id: u32,
     pub chunk_header: i32,
     pub frames: [i8; ANIMDATA_FRAME_COUNT],
+    /// The index of the frame the Classic client counts from (docs/client_research/ghidra-item-animation).
     pub unknown: u8,
     pub frame_count: u8,
+    /// The ticks of 100 ms each frame stays; 0 keeps the item's own picture.
     pub frame_interval: u8,
+    /// How many ticks the item's changes come early.
     pub frame_start: u8,
 }
 

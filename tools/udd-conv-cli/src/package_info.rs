@@ -316,10 +316,12 @@ fn print_known_package_summary(package: &UddpReader) -> eyre::Result<bool> {
         info!("Recognized package: tilemeta");
         info!("Known logical files: metadata=2");
         info!(
-            "Tilemeta: land_tiles={}, item_tiles={}, item_definitions={}",
+            "Tilemeta: land_tiles={}, item_tiles={}, item_definitions={}, classic_animations={}, enhanced_animations={}",
             package.land_tiles().len(),
             package.item_tiles().len(),
-            package.item_definitions().entry_ids().count()
+            package.item_definitions().entry_ids().count(),
+            package.item_animations().classic_animations().len(),
+            package.item_animations().enhanced_animations().len()
         );
         return Ok(true);
     }

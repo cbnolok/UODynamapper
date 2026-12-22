@@ -5,8 +5,10 @@ use std::path::Path;
 use udd_container::UddpReader;
 
 pub mod classic_paperdoll;
+pub mod item_animations;
 pub mod item_definitions;
 pub use classic_paperdoll::{TileMetaClassicPaperdoll, TILEMETA_CLASSIC_PAPERDOLL_ENTRY_PATH};
+pub use item_animations::{TileMetaItemAnimations, TILEMETA_ITEM_ANIMATION_ENTRY_PATH};
 pub use item_definitions::{TileMetaItemDefinition, TileMetaItemDefinitions};
 
 pub const TILEMETA_LAND_ENTRY_PATH: &str = "metadata/land.bin";
@@ -117,6 +119,13 @@ pub const TILEMETA_FORMAT_VERSION: u32 = 1;
 /// including items whose KR art the client still packs, so the client disabled that art on purpose.
 /// Enhanced mode draws KR art wherever `tex_art_ec` has a slot, then the Classic art, then magenta.
 pub const TILEMETA_ITEM_EC_ART_FLAG_USE_NEW_ART: u16 = 1 << 0;
+
+/// `TileMetaItemTile::ec_art_flags`: the official Enhanced Client draws the item as a tile animation, with the frames
+/// of its `AnimationDefinition.uop` record (`TileMetaItemAnimations::enhanced_animation`): `Animation` (bit 24) in the
+/// tileart record's `flags1`, or in `flags2` without `UseNewArt`. It draws the other items as they stand, a record or
+/// not: the waterfall 0x3517 is a blank picture under an effect, whose frames are not used
+/// (docs/client_research/ghidra-item-animation).
+pub const TILEMETA_ITEM_EC_ART_FLAG_ANIMATED: u16 = 1 << 1;
 
 /// Role of a tileart texture item: the shader input it feeds.
 ///
@@ -339,8 +348,7 @@ pub struct TileMetaItemTile {
     pub value: u8,
     pub height: i8,
     pub _pad1: u8,
-    /// `TILEMETA_ITEM_EC_ART_FLAG_*` bits from the tileart record. Informational client data: the
-    /// renderer does not read them (see `TILEMETA_ITEM_EC_ART_FLAG_USE_NEW_ART`).
+    /// `TILEMETA_ITEM_EC_ART_FLAG_*` bits from the tileart record.
     pub ec_art_flags: u16,
     pub radar_color: [u8; 4],
     pub name: [u8; 20],
@@ -395,6 +403,12 @@ impl TileMetaItemTile {
     /// (see `TILEMETA_ITEM_EC_ART_FLAG_USE_NEW_ART`).
     pub fn uses_new_art(&self) -> bool {
         self.ec_art_flags & TILEMETA_ITEM_EC_ART_FLAG_USE_NEW_ART != 0
+    }
+
+    /// The official Enhanced Client draws the item with the frames of its `AnimationDefinition.uop` record
+    /// (`TILEMETA_ITEM_EC_ART_FLAG_ANIMATED`).
+    pub fn ec_animated(&self) -> bool {
+        self.ec_art_flags & TILEMETA_ITEM_EC_ART_FLAG_ANIMATED != 0
     }
 
     pub fn set_visual_kind(&mut self, kind: TileMetaItemVisualKind) {
@@ -778,6 +792,7 @@ pub struct TileMetaPackage {
     item_lights: Vec<TileMetaItemLight>,
     tileart_records: TileMetaTileArtRecords,
     classic_paperdoll: TileMetaClassicPaperdoll,
+    item_animations: TileMetaItemAnimations,
 }
 
 impl TileMetaPackage {
@@ -821,6 +836,9 @@ impl TileMetaPackage {
         let classic_paperdoll_bytes = read_path_entry_cow(&package, TILEMETA_CLASSIC_PAPERDOLL_ENTRY_PATH)
             .wrap_err("tilemeta missing the Classic paperdoll tables; repack with the current udd-cli")?;
         let classic_paperdoll = TileMetaClassicPaperdoll::from_bytes(classic_paperdoll_bytes.as_ref())?;
+        let item_animation_bytes = read_path_entry_cow(&package, TILEMETA_ITEM_ANIMATION_ENTRY_PATH)
+            .wrap_err("tilemeta missing the item animations; repack with the current udd-cli")?;
+        let item_animations = TileMetaItemAnimations::from_bytes(item_animation_bytes.as_ref())?;
 
         Ok(Self {
             package,
@@ -833,6 +851,7 @@ impl TileMetaPackage {
             item_lights,
             tileart_records,
             classic_paperdoll,
+            item_animations,
         })
     }
 
@@ -893,6 +912,12 @@ impl TileMetaPackage {
     /// `Equipconv.def` and `gump.def`.
     pub fn classic_paperdoll(&self) -> &TileMetaClassicPaperdoll {
         &self.classic_paperdoll
+    }
+
+    /// The frame lists of the items that animate, of the Classic and of the Enhanced Client. The Enhanced table of the
+    /// Kingdom Reborn tile data ([`Self::kr_tilemeta`]) is empty.
+    pub fn item_animations(&self) -> &TileMetaItemAnimations {
+        &self.item_animations
     }
 
     pub fn land_tiles(&self) -> &[TileMetaLandTile] {
@@ -1347,6 +1372,15 @@ mod tests {
     }
 
     fn package_with_tileart_records(refs: &[u8], lights: Option<&[u8]>, records: Option<&[u8]>) -> eyre::Result<TileMetaPackage> {
+        package_with_item_animations(refs, lights, records, Some(&TileMetaItemAnimations::default().to_bytes()))
+    }
+
+    fn package_with_item_animations(
+        refs: &[u8],
+        lights: Option<&[u8]>,
+        records: Option<&[u8]>,
+        animations: Option<&[u8]>,
+    ) -> eyre::Result<TileMetaPackage> {
         let mut builder = udd_container::UddpBuilder::new(udd_container::LookupMode::VirtualPathHash);
         let classic_paperdoll = TileMetaClassicPaperdoll::default().to_bytes();
         let entries = [
@@ -1359,7 +1393,8 @@ mod tests {
             (TILEMETA_ITEM_DEFINITION_ENTRY_PATH, EMPTY_DEFINITIONS.as_slice()),
         ];
         for (path, data) in entries.into_iter().chain(lights.map(|lights| (TILEMETA_ITEM_LIGHT_ENTRY_PATH, lights)))
-            .chain(records.map(|records| (TILEMETA_TILEART_RECORD_ENTRY_PATH, records))) {
+            .chain(records.map(|records| (TILEMETA_TILEART_RECORD_ENTRY_PATH, records)))
+            .chain(animations.map(|animations| (TILEMETA_ITEM_ANIMATION_ENTRY_PATH, animations))) {
             builder.add_file(udd_container::AddFileRequest {
                 data_type: udd_container::DataType::Metadata as u8,
                 compression: udd_container::CompressionFlag::ZstdNoDict,
@@ -1471,6 +1506,25 @@ mod tests {
         assert!(message(Some(&unsorted)).contains("not sorted"));
     }
 
+    /// A package without the item animations, or with another version of them, is refused; an empty table is not.
+    #[test]
+    fn item_animations_are_required_at_the_current_version() {
+        let (refs, lights) = (encode_item_texture_refs(&[]), encode_item_lights(&[]));
+        let records = TileMetaTileArtRecords::default().to_bytes();
+        let package = |animations: Option<&[u8]>| {
+            package_with_item_animations(&refs, Some(&lights), Some(&records), animations)
+        };
+        let current = TileMetaItemAnimations::default().to_bytes();
+        let mut other_version = current.clone();
+        other_version[4..8].copy_from_slice(&(TILEMETA_FORMAT_VERSION + 1).to_le_bytes());
+        for animations in [None, Some(other_version.as_slice())] {
+            let message = package(animations).err().expect("rejected").to_string();
+            assert!(message.contains("repack with the current udd-cli"), "{message}");
+        }
+        let loaded = package(Some(&current)).expect("package");
+        assert_eq!(loaded.item_animations(), &TileMetaItemAnimations::default());
+    }
+
     /// Undoing the overrides puts back the flags and lights their record keeps and leaves the package's own tables
     /// alone; a package built without them has nothing to undo.
     #[test]
@@ -1489,6 +1543,7 @@ mod tests {
             let (refs, lights) = (encode_item_texture_refs(&[]), encode_item_lights(&[light]));
             let tileart = TileMetaTileArtRecords::default().to_bytes();
             let classic_paperdoll = TileMetaClassicPaperdoll::default().to_bytes();
+            let animations = TileMetaItemAnimations::default().to_bytes();
             let record = record.map(TileMetaOverridesRecord::to_bytes);
             let entries = [
                 (TILEMETA_CLASSIC_PAPERDOLL_ENTRY_PATH, classic_paperdoll.as_slice()),
@@ -1500,6 +1555,7 @@ mod tests {
                 (TILEMETA_ITEM_DEFINITION_ENTRY_PATH, EMPTY_DEFINITIONS.as_slice()),
                 (TILEMETA_ITEM_LIGHT_ENTRY_PATH, lights.as_slice()),
                 (TILEMETA_TILEART_RECORD_ENTRY_PATH, tileart.as_slice()),
+                (TILEMETA_ITEM_ANIMATION_ENTRY_PATH, animations.as_slice()),
             ];
             for (path, data) in entries.into_iter().chain(record.as_deref().map(|record|
                 (TILEMETA_OVERRIDES_ENTRY_PATH, record))) {

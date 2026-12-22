@@ -11,6 +11,9 @@
 //! `gumps_cc.uddp` beside it: every shared gump's hash against that package's image, single or on an atlas page.
 //! Without one beside it, the report notes that the package depends on it.
 //!
+//! For a tilemeta package, the report notes which frames of its item animations the `tex_art_cc.uddp` beside it has no
+//! art of.
+//!
 //! The Enhanced packages Kingdom Reborn draws differently (`tex_art_ec`, `tex_land_ec`, `tex_aux_ec`, `tilemeta`) are
 //! also checked for their Kingdom Reborn section (`udd_conv::kr_sections`): read by the package's reader, and an
 //! overlay's listed ids present in the package holding it. The earlier standalone Kingdom Reborn packages
@@ -44,6 +47,7 @@ use udd_container::{
     reconstruct_stored_size, unpack_codec, unpack_offset40, unpack_type, Codec, DataType, FileKey,
     FileRecord, LookupMode, UddpReader, UddpReaderOptions,
 };
+use uocf::classic::art::STATIC_TILE_ID_BASE;
 use uocf::classic::statics::StaticTile;
 
 /// File extension of UDDP packages.
@@ -61,6 +65,8 @@ const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 const SHARED_CLASSIC_GUMPS_FILE_NAME: &str = "gumps_cc.uddp";
 /// The tilemeta whose item lights a tex_aux_ec beside it must carry the textures of.
 const TILEMETA_FILE_NAME: &str = "tilemeta.uddp";
+/// The Classic art the frames of a tilemeta's item animations are drawn with, looked for beside it.
+const CLASSIC_ART_FILE_NAME: &str = "tex_art_cc.uddp";
 /// What a package without its Kingdom Reborn section, or of the earlier standalone Kingdom Reborn layout, fails with.
 const KR_SECTION_REPACK: &str = "the Enhanced packages hold the Kingdom Reborn data: repack tex_art_ec, tex_land_ec, \
     tilemeta and tex_aux_ec with the current udd-cli (pack-ec-textures, pack-ec-tex-aux)";
@@ -395,6 +401,7 @@ pub fn validate_package(path: &Path) -> PackageReport {
                 }
                 if kind == PackageKind::TileMeta {
                     check_tilemeta_overrides(path, &package, &mut report);
+                    check_item_animation_art(path, &package, &mut report);
                 }
                 check_kr_section(kind, &package, &mut report);
             }
@@ -507,6 +514,31 @@ fn check_item_light_textures_of(label: &str, tilemeta: &TileMetaPackage, aux: &T
         ));
     }
     report.failures.push(format!("light textures {missing:?} of {label} are not packed: repack tex_aux_ec against it"));
+}
+
+/// The frames of a tilemeta package's item animations against the Classic art beside it. A frame without art is a note,
+/// not a failure: the client files have some. The Kingdom Reborn section animates the same Classic items.
+fn check_item_animation_art(path: &Path, package: &UddpReader, report: &mut PackageReport) {
+    let art_path = path.with_file_name(CLASSIC_ART_FILE_NAME);
+    if !art_path.is_file() {
+        return report.notes.push(format!(
+            "no {CLASSIC_ART_FILE_NAME} beside it: the frames of the item animations were not looked up in its art"
+        ));
+    }
+    let read = || eyre::Ok((TileMetaPackage::from_uddp_package(package.clone())?, TexArtCcPackage::load(&art_path)?));
+    let (tilemeta, art) = match read() {
+        Ok(packages) => packages,
+        Err(error) => return report.notes.push(format!("item animation frames not looked up in the art: {error:#}")),
+    };
+    let frames = tilemeta.item_animations().frame_ids().iter().copied().collect::<BTreeSet<_>>();
+    let missing =
+        frames.iter().filter(|&&frame| art.present_slot(STATIC_TILE_ID_BASE + frame).is_none()).collect::<Vec<_>>();
+    report.notes.push(format!(
+        "item animations: {} of their {} frame items have no art in {}: {missing:?}",
+        missing.len(),
+        frames.len(),
+        art_path.display()
+    ));
 }
 
 /// The Kingdom Reborn section of an Enhanced package (`udd_conv::kr_sections`), read by the package's reader; an
@@ -753,12 +785,16 @@ fn land_summary(reader: &TexLandEcPackage) -> eyre::Result<String> {
 
 fn tilemeta_summary(reader: &TileMetaPackage) -> String {
     format!(
-        "land_tiles={}, item_tiles={}, item_definitions={}, item_lights={}, tileart_records={}",
+        "land_tiles={}, item_tiles={}, item_definitions={}, item_lights={}, tileart_records={}, \
+         classic_animations={}, enhanced_animations={}, animation_frames={}",
         reader.land_tiles().len(),
         reader.item_tiles().len(),
         reader.item_definitions().entry_ids().count(),
         reader.item_lights().len(),
-        reader.tileart_records().len()
+        reader.tileart_records().len(),
+        reader.item_animations().classic_animations().len(),
+        reader.item_animations().enhanced_animations().len(),
+        reader.item_animations().frame_ids().len()
     )
 }
 

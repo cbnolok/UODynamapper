@@ -445,6 +445,12 @@ impl InspectorApp {
                     metadata_label(ui, "CC Texture:");
                     ui.label(info.cc_texture_id.to_string());
                     ui.end_row();
+                    for (client, animation) in &info.animations {
+                        metadata_label(ui, &format!("{client} Animation:"));
+                        ui.label(format!("{} frames, interval {}", animation.frames.len(), animation.interval))
+                            .on_hover_text(format!("Items drawn in turn: {:?}", animation.frames));
+                        ui.end_row();
+                    }
                     metadata_label(ui, "Name:");
                     ui.label(if info.name.is_empty() {
                         "<unnamed>"

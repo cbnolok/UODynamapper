@@ -2309,6 +2309,7 @@ where
                             use_ec_radarcol: tilemeta_use_ec_radarcol,
                             classic_patches: classic_patches.into(),
                             package_compression: CompressionFlag::ZstdNoDict,
+                            ..TileMetaBuildOptions::default()
                         },
                     )?;
                     info!(
@@ -2582,6 +2583,7 @@ where
                 use_ec_radarcol,
                 classic_patches: classic_patches.into(),
                 package_compression: zstd.map(zstd_compression).unwrap_or(CompressionFlag::ZstdNoDict),
+                ..TileMetaBuildOptions::default()
             };
             match (source_dir_args.ccdir.as_ref(), source_dir_args.ecdir.as_ref()) {
                 (Some(ccdir), Some(ecdir)) => {

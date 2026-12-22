@@ -606,7 +606,7 @@ pub fn pack_kr_art_and_tilemeta(kr_dir: &Path, ec: &TexArtEcLoadedSources, art_o
             &kr,
             &crop_adjustments,
             tilemeta.out,
-            &TileMetaBuildOptions::default(),
+            &TileMetaBuildOptions { enhanced_item_animations: false, ..TileMetaBuildOptions::default() },
         )?;
     }
     info!("Kingdom Reborn items: {} art slots on {} pages, {} items left to tex_art_ec.uddp", art.populated_slot_count,

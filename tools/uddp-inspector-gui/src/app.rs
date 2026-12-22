@@ -1043,6 +1043,10 @@ impl InspectorApp {
                             crate::logic::tilemeta_refs::item_texture_refs(tilemeta, tile.tile_id, holders)
                         })
                         .unwrap_or_default();
+                    let animations = tilemeta
+                        .as_ref()
+                        .map(|tilemeta| TileMetaAnimationInfo::of_item(tilemeta, tile.tile_id))
+                        .unwrap_or_default();
                     VirtualEntry {
                         id: tile.tile_id,
                         _data_type: 11, // Metadata
@@ -1080,6 +1084,7 @@ impl InspectorApp {
                             cc_offset_y: 0,
                             texture_refs,
                             main_texture,
+                            animations,
                         }),
                     }
                 }));

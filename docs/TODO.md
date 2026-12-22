@@ -110,12 +110,15 @@ Builds, releases and platforms:
 
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 
-- Animated statics (first: dynamic items need the same): `animdata.mul` and `AnimationDefinition.uop` reach neither the
-  packages nor the renderer, so torches, fires, braziers, candles and waterfalls show one frame in every style. The
+- Animated statics (first: dynamic items need the same): the frame lists of `animdata.mul` and
+  `AnimationDefinition.uop` are in `tilemeta.uddp` (`metadata/item_animations.bin`), but the renderer does not read
+  them, so torches, fires, braziers, candles and waterfalls show one frame in every style. The
   Classic maps hold 34,087 statics with tiledata's Animation flag, 29,938 of them not Wet (`uocf-cli facet count-statics
-  --flag Animation`; only the Wet ones move today). Needed: the frame lists in a package (a repack), the art pages of
-  all frames kept resident, and a frame chosen by time in the art shaders, for drawing and picking alike, without
-  rebuilding chunks.
+  --flag Animation`; only the Wet ones move today). How the clients choose the frame is
+  [traced](client_research/ghidra-item-animation/README.md). Needed: the art pages of all frames kept resident, and a
+  frame chosen by time in the art shaders, for drawing and picking alike, without rebuilding chunks. Unchecked:
+  `uocf`'s `verdata.mul` patches of `animdata.mul` replace one record each, where the client may patch whole chunks of
+  eight (no client here has a `verdata.mul`).
 - Classic art ignores PartialHue and picks the hue's shade by brightness instead of the red channel
   (art/hue.wesl `apply_static_hue`, static_batches.rs `static_hue_payload`; the gumps follow the client's rule): hued
   flowers and tent walls come out coloured whole. Small on today's maps, common on items.

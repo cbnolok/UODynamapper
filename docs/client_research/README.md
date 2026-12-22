@@ -111,6 +111,9 @@ What the Classic Client (7.0.102.3) reads from its own copy of `tileart.uop` (th
 Enhanced Client's: only animation appearance, body type, the alternate animation, the paperdoll appearance and
 sitting; never art ids, offsets, flags or heights, which come from `tiledata.mul`) is traced in
 [`ghidra-cc-tileart`](ghidra-cc-tileart/README.md).
+How an animated item picks its frame over time (the `animdata.mul` bytes and the 100 ms tick of the Classic Client, the
+per-object clock of the EC and KR tile animation, and when EC and KR draw a tile animation, a static sprite or an
+effect) is traced in [`ghidra-item-animation`](ghidra-item-animation/README.md).
 The effect definitions at the end of tileart records, which share their format with
 `EffectDefinitionCollection.uop`, are decoded in [`ghidra-effects`](ghidra-effects/README.md). The
 Chaos particle engine that plays `.ems` effects is documented in

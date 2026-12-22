@@ -158,6 +158,33 @@ pub struct TileMetaItemInfo {
     pub texture_refs: Vec<TileMetaTextureRefInfo>,
     /// The role-aware main-texture choice.
     pub main_texture: Option<TileMetaMainTextureInfo>,
+    /// The item's animation in the Classic (CC) and in the Enhanced Client (EC), where it has one.
+    pub animations: Vec<(&'static str, TileMetaAnimationInfo)>,
+}
+
+/// The animation of a `tilemeta` item in one client.
+#[derive(Debug, Clone)]
+pub struct TileMetaAnimationInfo {
+    /// The frame interval as the client's file gives it.
+    pub interval: String,
+    /// The item ids drawn in turn.
+    pub frames: Vec<u32>,
+}
+
+impl TileMetaAnimationInfo {
+    /// The animations of `tile_id`, each with the label of its client.
+    pub fn of_item(tilemeta: &udd_assets::TileMetaPackage, tile_id: u32) -> Vec<(&'static str, Self)> {
+        let animations = tilemeta.item_animations();
+        let classic = animations.classic_animation(tile_id).map(|record| ("CC", Self {
+            interval: record.frame_interval.to_string(),
+            frames: animations.classic_frames(record).to_vec(),
+        }));
+        let enhanced = animations.enhanced_animation(tile_id).map(|record| ("EC", Self {
+            interval: format!("{} s", record.frame_interval),
+            frames: animations.enhanced_frames(record).to_vec(),
+        }));
+        classic.into_iter().chain(enhanced).collect()
+    }
 }
 
 /// One tileart texture ref of a `tilemeta` item.
