@@ -62,6 +62,9 @@ const SRGB_SCALE: f32 = 1.055;
 const SRGB_OFFSET: f32 = 0.055;
 const SRGB_GAMMA: f32 = 2.4;
 
+// The pass is compiled without zeroing the workgroup memory below (sprite_stats.rs): FXC (Direct3D 12 without DXC)
+// took about 40 s to compile the zeroing, on the render thread. So every element must be written before it is read.
+
 // The lanes' sums of their opaque texels' premultiplied colour and alpha.
 var<workgroup> colour_sums: array<vec4<f32>, WORKGROUP_SIZE>;
 // A pass's blocks of one level, a tile's after another's: their opaque texels' premultiplied colour and alpha, and

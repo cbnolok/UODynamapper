@@ -104,7 +104,11 @@ impl SpriteStats {
         let constants = [(MIN_ALPHA_CONSTANT, f64::from(min_alpha))];
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(ENTRY), layout: Some(&pipeline_layout), module: &module, entry_point: Some(ENTRY),
-            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &constants,
+                // Not zeroed (FXC took about 40 s to compile that): the shader writes every workgroup element first.
+                zero_initialize_workgroup_memory: false,
+            },
             cache: None,
         });
         Self { layout, pipeline }

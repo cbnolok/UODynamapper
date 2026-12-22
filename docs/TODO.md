@@ -99,6 +99,12 @@ Builds, releases and platforms:
   callback panicked. Fixed 2026-12-22: the GPU tests read back through `test_readback` (lib.rs), whose callback only
   passes the result on and whose wait allows 600 s, as the page encoder's does, so a timeout is an ordinary failure.
   Untried on WARP since. The strides, in-betweens and frame upscales still wait 60 s (an error there, no abort).
+  Since 2026-12-22 sprite_stats is compiled without zeroing its workgroup memory (FXC under Wine: 40.6 s with it,
+  0.63 s without): the app compiles it on the render thread as the first art page arrives, so with FXC every launch
+  froze there (Not Responding); about 0.6 s remain. Open: the SPAN and RIFE convolutions and RIFE's pixel corner sums
+  pay the same zeroing in their FXC warm-up (one SPAN convolution 27.1 s with it, 0.43 s without, under Wine), and the
+  BC7 RDO walk declares small workgroup arrays (unmeasured); turn it off in each after the same proof, that every
+  element is written before it is read.
 
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 
