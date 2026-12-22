@@ -176,3 +176,7 @@ the current control and prioritize an articulated shape fit for the forelegs.
 
 The follow-up [horse articulation experiment](ARTICULATION.md) compares a
 shared rig, sparse manual seeds, and CoTracker3 against the independent hulls.
+
+The [Enhanced daemon wing experiment](DAEMON.md) compares thin articulated
+membranes with independent hulls and a clipped-body control, with direction
+5 withheld from both calibration and fitting.
