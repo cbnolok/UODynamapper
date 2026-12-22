@@ -640,8 +640,9 @@ fn scale_slider(scale: &mut f32) -> egui::Slider<'_> {
 
 /// The slider `slider` makes, after `label`, for a setting whose change starts costly work or moves the dialog: its
 /// value reaches `value` when a drag ends, while the value dragged waits in egui's memory. A click or a key reaches it
-/// at once, a value typed in once its edit ends. A value outside the slider's range, from a hand-edited file, stays
-/// until edited.
+/// at once, a value typed in once its edit ends. A drag the window closed on, which the slider never saw end, is
+/// dropped when the window opens again. A value outside the slider's range, from a hand-edited file, stays until
+/// edited.
 fn deferred_slider<T>(
     ui: &mut egui::Ui,
     label: &str,
@@ -654,13 +655,16 @@ where
     ui.horizontal(|ui| {
         ui.label(label);
         let dragged_id = ui.make_persistent_id(label);
-        let mut shown = ui.data(|data| data.get_temp::<T>(dragged_id)).unwrap_or(*value);
+        let dragged = ui.data(|data| data.get_temp::<T>(dragged_id));
+        let mut shown = dragged.unwrap_or(*value);
         let response = ui.add(slider(&mut shown).clamping(egui::SliderClamping::Edits).update_while_editing(false));
         if response.dragged() {
             ui.data_mut(|data| data.insert_temp(dragged_id, shown));
         } else {
             ui.data_mut(|data| data.remove::<T>(dragged_id));
-            *value = shown;
+            if dragged.is_none() || response.drag_stopped() || response.changed() {
+                *value = shown;
+            }
         }
         response
     })
@@ -807,10 +811,10 @@ mod tests {
         assert_eq!(graphics.land_texture_source, LandTextureSource::Ec);
     }
 
-    /// The Enhanced terrain cache takes the size a drag of its slider ends on, not every size the drag passes; a key
-    /// changes it at once.
-    #[test]
-    fn the_terrain_cache_takes_the_size_a_drag_ends_on() {
+    /// An app that runs the dialog over the bundled settings, drawn for `DRAWN_FRAMES` frames; its egui context; the
+    /// Enhanced terrain cache's size, its slider, and the points inside the slider's ends, where it takes its range's
+    /// ends.
+    fn dialog_app_at_cache_slider() -> (App, egui::Context, u32, accesskit::NodeId, egui::Pos2, egui::Pos2) {
         /// How far inside the slider's ends the pointer presses and lets go.
         const INSIDE_EDGE: f32 = 1.0;
         let settings = crate::settings::bundled_settings();
@@ -823,10 +827,21 @@ mod tests {
         let tree = tree.unwrap();
         let (slider, node) = slider_showing(&tree, f64::from(cache_mib));
         let bounds = node.bounds().expect("the slider has bounds");
-        // Inside the slider's ends, where it takes its range's ends.
         let start = egui::pos2(bounds.x0 as f32 + INSIDE_EDGE, bounds.y0.midpoint(bounds.y1) as f32);
         let end = egui::pos2(bounds.x1 as f32 - INSIDE_EDGE, start.y);
-        let cache_mib_now = |app: &App| app.world().resource::<Settings>().graphics.ec_terrain_cache_mib;
+        (app, ctx, cache_mib, slider, start, end)
+    }
+
+    /// The Enhanced terrain cache's size in `app`'s settings.
+    fn cache_mib_now(app: &App) -> u32 {
+        app.world().resource::<Settings>().graphics.ec_terrain_cache_mib
+    }
+
+    /// The Enhanced terrain cache takes the size a drag of its slider ends on, not every size the drag passes; a key
+    /// changes it at once.
+    #[test]
+    fn the_terrain_cache_takes_the_size_a_drag_ends_on() {
+        let (mut app, ctx, cache_mib, slider, start, end) = dialog_app_at_cache_slider();
 
         frame(&mut app, &ctx, vec![egui::Event::PointerMoved(start), primary_button(start, true)]);
         frame(&mut app, &ctx, vec![egui::Event::PointerMoved(end)]);
@@ -837,6 +852,26 @@ mod tests {
         frame(&mut app, &ctx, vec![request(slider, accesskit::Action::Decrement, None)]);
         assert_eq!(cache_mib_now(&app), EC_TERRAIN_CACHE_MIB_RANGE.end() - STACK_CACHE_LAYER_MIB,
             "a key did not resize the cache");
+    }
+
+    /// A drag of the Enhanced terrain cache's slider that the window closed on, by Escape or the Options key, leaves
+    /// the cache as it was, then and when the window opens again.
+    #[test]
+    fn a_drag_the_window_closed_on_changes_no_setting() {
+        let (mut app, ctx, cache_mib, _, start, end) = dialog_app_at_cache_slider();
+        let set_open = |app: &mut App, open: bool| app.world_mut().resource_mut::<PreferencesDialogState>().open = open;
+
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(start), primary_button(start, true)]);
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(end)]);
+        set_open(&mut app, false);
+        frame(&mut app, &ctx, vec![primary_button(end, false)]);
+        assert_eq!(cache_mib_now(&app), cache_mib, "the drag the window closed on resized the cache");
+
+        set_open(&mut app, true);
+        for _ in 0..DRAWN_FRAMES {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        assert_eq!(cache_mib_now(&app), cache_mib, "opening the window again resized the cache");
     }
 
     /// A target FPS from the settings file that is none of the presets stays through the dialog drawn, and is listed
