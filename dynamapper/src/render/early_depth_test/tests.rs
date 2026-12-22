@@ -141,9 +141,10 @@ fn metal_and_directx_12_take_every_entry_shader() {
 }
 
 /// Naga's validation does not say what the platform's own compiler makes of its translation: Apple's on a Mac, FXC or
-/// DXC on Windows (DXC where a dxcompiler.dll lies beside the app, as Bevy picks). This makes a pipeline of every entry
-/// point of every entry shader on the device Bevy would choose, with the defs that device gets. CI runs it on Linux,
-/// Windows and macOS (see its test job); its machines have no GPU, so Linux draws with lavapipe and Windows with WARP.
+/// DXC on Windows (as Bevy's default settings pick: `WGPU_DX12_COMPILER`, else DXC where dxcompiler.dll lies in the
+/// working directory, else FXC; CI runs it with each). This makes a pipeline of every entry point of every entry shader
+/// on the device Bevy would choose, with the defs that device gets. CI runs it on Linux, Windows and macOS (see its test
+/// job); its machines have no GPU, so Linux draws with lavapipe and Windows with WARP.
 #[test]
 #[ignore = "needs a device: a GPU, lavapipe or WARP; CI runs it on Linux, Windows and macOS"]
 fn the_platforms_compiler_takes_every_entry_shader() {

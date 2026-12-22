@@ -86,3 +86,5 @@ Keep `shared/models/` beside `bin/` in desktop and static musl tools bundles. It
 ## License and credits
 
 Released under the [Apache license](LICENSE). See [credits and references](CREDITS.md) for UO file-format and algorithm sources.
+
+The Windows packages of releases include Microsoft's DirectX Shader Compiler (`dxcompiler.dll`), which is not under the Apache license: its terms, and the notices of its parts, are in `docs/dxc/`. Without it the app uses FXC, the compiler that comes with Windows, which takes minutes over the larger shaders.

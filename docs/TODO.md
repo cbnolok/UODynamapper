@@ -63,23 +63,30 @@ renderer stand in the [architecture audit](reviews/2026-11-08-dynamapper-archite
 Builds, releases and platforms:
 
 - Since 84f72f1b (2026-12-21) CI runs the workspace's tests on Linux, Windows and macOS, then has each system's own
-  device create the pipelines of every entry shader: lavapipe, WARP (DirectX 12 through FXC) and Metal take them all.
-  The [`directx12-shader-check`](../skills/directx12-shader-check/SKILL.md) skill compiles them with FXC under Wine. Not
-  seen yet: the app run on a Mac or on Windows with DX12, DXC, a GPU driver other than RADV, and any package but the
+  device create the pipelines of every entry shader: lavapipe, WARP (DirectX 12 through FXC, and through DXC since
+  2026-12-22) and Metal take them all. The
+  [`directx12-shader-check`](../skills/directx12-shader-check/SKILL.md) skill compiles them with FXC under Wine. Not
+  seen yet: the app run on a Mac or on Windows with DX12, a GPU driver other than RADV, and any package but the
   Linux x86_64 ones of the first published release (298a8ba4, the prerelease `main-latest`).
-- Direct3D 12 compiles with FXC unless Bevy finds `dxcompiler.dll` in the working directory, is built with its
-  `statically-linked-dxc` feature, or `WGPU_DX12_COMPILER` names another compiler; the release packages do none of
-  these. FXC inlines every function at each of its calls, and some shaders take minutes (under Wine, 2026-12-21):
-  art/main's fragment with MOBILE_FRAMES about 9, with STATIC_PICK too about 4, land/main's fragment 1.5 to 2, all 273
-  entry points about 18 on 8 threads. The cost is `sprite_page_client_filtered` (art/main.wesl), inlined at every tap.
+- Direct3D 12 compiles with FXC, which comes with Windows, unless `dxcompiler.dll` (DXC) lies beside the app or
+  `WGPU_DX12_COMPILER` names a compiler; the Windows packages of releases (main and tags) carry DXC since 2026-12-22,
+  prereleases and nightlies don't. FXC inlines every function at each of its calls, and some shaders take minutes
+  (under Wine, 2026-12-21): art/main's fragment with MOBILE_FRAMES about 9, with STATIC_PICK too about 4, land/main's
+  fragment 1.5 to 2, all 273 entry points about 18 on 8 threads. The cost is `sprite_page_client_filtered`
+  (art/main.wesl), inlined at every tap.
   In uot-gpu-compute (CI's WARP, 2026-12-21) the warm-up takes about 5 minutes (RIFE's 20 convolutions 9 to 12 s each,
   the upscaler's 8 from 6 to 16 s) and the BC7 encoder at UltraFast, the default, 48 s more. FXC refuses VeryFast and
   the slower qualities after about 8 minutes (X4505: more temporary registers than it allows; modes 1, 3 and 7 call the
   partition encoder three times, and each inlined call brings its arrays of its own). Chosen in the app, the encoder
   ready goes on encoding since be69fa1a, where Bevy quit the app before; udd-conv's page encoder offers VeryFast and
-  Fast too (`bc_encode_device.rs`, which falls back to the CPU when the GPU fails; unchecked for a refusal). Waits for
-  the maintainer: ship DXC (the DLL in the working directory, or the static feature), or restructure the client filter's
-  taps and the BC7 mode calls.
+  Fast too (`bc_encode_device.rs`, which falls back to the CPU when the GPU fails; unchecked for a refusal). DXC
+  v1.10.2611 (its Linux build, 2026-12-22) took every entry point of the unchecked HLSL, for shader model 6.6, in 20 s
+  on 8 threads and 112 s one at a time, the slowest (art/main's fragment with MOBILE_FRAMES) in 7 s; FXC, under Wine
+  the same day, took the same entry points in 584 s on 8 threads (3642 s of CPU), that fragment in 557 s. On CI's WARP
+  the pipeline test (124 pipelines) took 709 s through FXC and 56 s through DXC. Open: prereleases keep FXC's minutes
+  (restructure the client filter's taps and the BC7 mode calls if they matter); the uot-gpu-compute warm-up and the BC7
+  qualities FXC refuses are untried with DXC; under DXC wgpu lists no DX12 adapter whose driver stops at shader model
+  5.1 (Vulkan stays); DXIL's speed on a real GPU is unmeasured.
 - uot-gpu-compute's shaders are outside the pipeline test and the skill: most are templates its Rust fills in. In CI
   only sprite_stats' GPU test runs (the others are ignored without a GPU). All of them ran on WARP in a temporary job
   (2026-12-21), which found, fixed since: sprite_stats and the BC7 RDO walk returned before a workgroup barrier, which

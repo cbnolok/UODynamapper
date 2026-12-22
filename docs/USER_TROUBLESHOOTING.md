@@ -14,6 +14,12 @@ Welcome to UODynamapper! This guide is designed to help you resolve common issue
   ```bash
   su -c "echo 256 > /proc/sys/fs/inotify/max_user_instances"
   ```
+
+### Symptom: DirectX 12 fails, or the GPU is missing, with a release on Windows (Windows Only)
+- **Cause**: The Windows packages of releases compile the shaders with Microsoft's DXC (`dxcompiler.dll`, beside
+  `dynamapper.exe`), which needs a driver for shader model 6 or newer.
+- **Fix**: Set the environment variable `WGPU_DX12_COMPILER` to `fxc`, or remove `dxcompiler.dll`, to compile with
+  FXC, which comes with Windows. The first start then takes a few minutes longer while the shaders compile.
 ---
 
 ## 2. Reporting a Bug (no feature requests for now)

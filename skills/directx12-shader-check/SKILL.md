@@ -7,8 +7,9 @@ description: Check on this Linux machine that Direct3D 12 on Windows can compile
 
 On Windows, Bevy draws with Vulkan where the GPU has a Vulkan driver and with Direct3D 12 elsewhere (no Vulkan driver,
 virtual machines, WARP). There, wgpu translates each shader to HLSL with naga and compiles it with **FXC**
-(`d3dcompiler_47.dll`), unless Bevy finds `dxcompiler.dll` in the working directory, is built with its
-`statically-linked-dxc` feature, or `WGPU_DX12_COMPILER` names another compiler; the release packages do none of these. FXC refuses
+(`d3dcompiler_47.dll`, part of Windows), unless `dxcompiler.dll`, Microsoft's newer compiler DXC, lies beside the app
+(`dx12_shader_compiler` in `dynamapper/src/app.rs`) or `WGPU_DX12_COMPILER` names a compiler. The Windows packages
+of releases (main and tags) carry DXC; prereleases, nightlies and your own builds use FXC. FXC refuses
 some HLSL that Vulkan and Metal take, and a refused shader is a pipeline that never exists: what it draws is missing,
 and wgpu reports an internal error, not a validation error.
 
@@ -89,8 +90,12 @@ The machine has all of it. Elsewhere, `fxc_check.sh` stops with exit 2 and names
   effect combinations other than the default (as CI's test). Those shaders' GPU tests check them on Windows with WARP
   (`cargo test --release -p uot-gpu-compute -- --include-ignored`); CI runs only sprite_stats', the others are ignored
   without a GPU.
-- DXC, shader model 6, and what a GPU driver, or WARP, does with FXC's output: on 2026-12-21 WARP crashed translating
-  compute shaders FXC had taken, which returned before a workgroup barrier (`docs/TODO.md`).
+- DXC, which the release packages use: CI's Windows test job runs the pipeline test a second time with it
+  (`WGPU_DX12_COMPILER=dxc`, the pinned release that `just fetch-dxc` downloads). On 2026-12-22 DXC v1.10.2611 took
+  every entry point of the unchecked HLSL, written for shader model 6.6, in 20 s, 8 at once, the slowest in 9 s; FXC took
+  584 s. On CI's WARP the pipeline test takes 56 s through DXC, 709 s through FXC.
+- What a GPU driver, or WARP, does with FXC's or DXC's output: on 2026-12-21 WARP crashed translating compute shaders
+  FXC had taken, which returned before a workgroup barrier (`docs/TODO.md`).
 - The register numbers wgpu's pipeline layout assigns: naga's `fake_missing_bindings` puts each bind group in a register
   space of its own, which FXC takes the same way.
 

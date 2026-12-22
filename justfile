@@ -186,6 +186,15 @@ tool_runtime_files := if is_windows == "true" {
 } else {
     "libuocf_rt_common.so libuocf_rt_cli.so libuocf_rt_gui.so"
 }
+# Microsoft's DirectX shader compiler (DXC), pinned. The Windows packages of releases (main and tags) carry its
+# dxcompiler.dll beside dynamapper.exe and the tool launchers, where DirectX 12 compiles the shaders with it instead of
+# with FXC, which comes with Windows and takes minutes over the larger ones. Bump the three together; the hash is the
+# archive's SHA-256, as the release page lists it.
+dxc_release := "v1.10.2611"
+dxc_archive := "dxc_2026_11_26.zip"
+dxc_sha256 := "c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113"
+# Its licence terms and the notices of its parts, which each package carries in docs/dxc/.
+dxc_licences := "LICENSE-MS.txt LICENSE-LLVM.txt LICENCE-MIT.txt"
 
 # --- Recipes ---
 
@@ -495,6 +504,60 @@ verify-packaged-cli name="dynamapper-pkg":
 
 # Package a native release and smoke-test its staged CLI tools.
 package-release-native name="dynamapper-pkg" target="": (package-release name target) (verify-packaged-cli name)
+
+# Download the pinned DXC archive, check its SHA-256, and put its <arch> (x64 or arm64) dxcompiler.dll and its licences
+# in <dir>.
+[windows]
+[script("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
+fetch-dxc dir arch:
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    # .NET for the hash and the archive, not Get-FileHash and Expand-Archive: Windows PowerShell started from PowerShell
+    # 7, as CI's steps start it, finds no script module.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $dir = (New-Item -ItemType Directory -Force -Path '{{dir}}').FullName
+    $archive = Join-Path ([System.IO.Path]::GetTempPath()) '{{dxc_archive}}'
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/{{dxc_release}}/{{dxc_archive}}' -OutFile $archive
+    try {
+        $sha256 = [System.Security.Cryptography.SHA256]::Create()
+        $stream = [System.IO.File]::OpenRead($archive)
+        try { $hash = -join ($sha256.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) } finally { $stream.Dispose() }
+        if ($hash -ne '{{dxc_sha256}}') { throw "{{dxc_archive}} has SHA-256 $hash, not {{dxc_sha256}}" }
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+        try {
+            # The archive's entry names separate folders with backslashes.
+            foreach ($name in @('bin/{{arch}}/dxcompiler.dll') + '{{dxc_licences}}'.Split(' ')) {
+                $entry = $zip.Entries | Where-Object { ($_.FullName -replace '\\', '/') -eq $name }
+                if (-not $entry) { throw "{{dxc_archive}} holds no $name" }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $dir $name.Split('/')[-1]), $true)
+            }
+        } finally { $zip.Dispose() }
+    } finally {
+        Remove-Item -Force -ErrorAction SilentlyContinue $archive
+    }
+    Write-Host "DXC {{dxc_release}} ({{arch}}) in $dir"
+
+# Add the pinned DXC to the Windows packages <name> that package-release made: dxcompiler.dll beside dynamapper.exe and
+# beside the tool launchers in bin/, its licences in each package's docs/dxc/. CI does it for releases only.
+[windows]
+[script("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
+[extension(".ps1")]
+package-add-dxc name arch: (fetch-dxc ("artifact/dxc-" + arch) arch)
+    $ErrorActionPreference = 'Stop'
+    $fetched = 'artifact/dxc-{{arch}}'
+    $appDir = 'artifact/{{name}}/UODynamapper'
+    $toolsDir = 'artifact/{{name}}-tools/UODynamapper-tools'
+    foreach ($dir in $appDir, "$toolsDir/bin") {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "missing package folder $dir (package-release makes it)" }
+        Copy-Item -LiteralPath "$fetched/dxcompiler.dll" -Destination $dir
+    }
+    foreach ($docs in "$appDir/docs/dxc", "$toolsDir/docs/dxc") {
+        New-Item -ItemType Directory -Force -Path $docs | Out-Null
+        foreach ($licence in '{{dxc_licences}}'.Split(' ')) { Copy-Item -LiteralPath "$fetched/$licence" -Destination $docs }
+    }
+    Remove-Item -Recurse -Force $fetched
+    Write-Host "DXC {{dxc_release}} added to artifact/{{name}} and artifact/{{name}}-tools"
 
 # --- Maintenance ---
 

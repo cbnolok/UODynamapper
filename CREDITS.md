@@ -10,6 +10,10 @@
 - Stefanomerotta's proof of concept [UO Client](https://github.com/stefanomerotta/UOClient/) for initial guidance on animated land textures shaders.
 - UOFiddler: audio, fonts.
 
+### Shipped with the Windows releases
+
+- [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) (DXC), Microsoft: the release the justfile pins (`dxc_release`), whose `dxcompiler.dll` the Windows packages of releases carry beside the app and the tool launchers. Microsoft Software License Terms, with the LLVM and MIT notices of its parts, in each package's `docs/dxc/`.
+
 ### Algorithms
 
 Used as references or sources for Rust translation, which has been incrementally optimized further.
