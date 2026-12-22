@@ -5,11 +5,11 @@
 //! does.
 
 use super::*;
-use std::time::{Duration, Instant};
+use crate::test_readback::{read_back, wait};
+use std::time::Instant;
 
 const REFERENCE_DIR_VARIABLE: &str = "RIFE_REFERENCE_DIR";
 const TIMESTEPS: [f32; RIFE_TIMESTEP_SLOTS] = [0.25, 0.5, 0.75];
-const POLL_TIMEOUT: Duration = Duration::from_secs(60);
 /// fp16 against fp32 weights alone moves the merged frame by up to 0.64/255; the port should stay well inside these.
 const FLOW_TOLERANCE_PX: f32 = 0.05;
 const MASK_TOLERANCE: f32 = 0.01;
@@ -58,21 +58,6 @@ fn gpu() -> Option<Gpu> {
         }
         Some(Gpu { device, queue, timestamps, units })
     })
-}
-
-fn wait(device: &wgpu::Device) {
-    device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(POLL_TIMEOUT) }).unwrap();
-}
-
-fn read_back(gpu: &Gpu, buffer: &wgpu::Buffer) -> Vec<f32> {
-    let slice = buffer.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| sender.send(result).unwrap());
-    wait(&gpu.device);
-    receiver.recv().unwrap().unwrap();
-    let values = bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec();
-    buffer.unmap();
-    values
 }
 
 fn read_f32(path: &std::path::Path) -> Vec<f32> {
@@ -151,7 +136,7 @@ fn matches_pytorch_reference() {
                     base + RIFE_BLOCKS as u64 * flow_bytes + mask_bytes, merged_bytes);
             }
             gpu.queue.submit([encoder.finish()]);
-            let actual = read_back(&gpu, &readback);
+            let actual: Vec<f32> = read_back(&gpu.device, &readback);
             let floats = |bytes: u64| (bytes / F32_BYTES) as usize;
             for (slot, &timestep) in TIMESTEPS.iter().enumerate() {
                 let tag = entry["files"][timestep.to_string()].as_str().unwrap();
@@ -227,11 +212,7 @@ fn time_passes(gpu: &Gpu, passes: &[Vec<&RifeDispatch>]) -> (Vec<f64>, f64) {
         }
         wall_ms.push(wall);
         if queries.is_some() {
-            let slice = readback.slice(..);
-            slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
-            wait(&gpu.device);
-            let ticks: Vec<u64> = bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec();
-            readback.unmap();
+            let ticks: Vec<u64> = read_back(&gpu.device, &readback);
             for (index, times) in pass_ms.iter_mut().enumerate() {
                 times.push(ticks[2 * index + 1].wrapping_sub(ticks[2 * index]) as f64 * period / NANOS_PER_MILLI);
             }
@@ -397,9 +378,9 @@ fn frame_steps_carry_frames_between_a_texture_and_a_workspace() {
         encoder.copy_buffer_to_buffer(output, 0, readback, 0, output_bytes);
     }
     gpu.queue.submit([encoder.finish()]);
-    let input = read_back(&gpu, &input_readback);
-    let bytes = |readback: &wgpu::Buffer| bytemuck::cast_slice::<f32, u8>(&read_back(&gpu, readback)).to_vec();
-    let (copied, stored) = (bytes(&readbacks[0]), bytes(&readbacks[1]));
+    let input: Vec<f32> = read_back(&gpu.device, &input_readback);
+    let copied: Vec<u8> = read_back(&gpu.device, &readbacks[0]);
+    let stored: Vec<u8> = read_back(&gpu.device, &readbacks[1]);
 
     let unit = |byte: u8| f32::from(byte) / 255.0;
     let near = |actual: f32, expected: f32, what: &str| {

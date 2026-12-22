@@ -88,12 +88,17 @@ Builds, releases and platforms:
   qualities FXC refuses are untried with DXC; under DXC wgpu lists no DX12 adapter whose driver stops at shader model
   5.1 (Vulkan stays); DXIL's speed on a real GPU is unmeasured.
 - uot-gpu-compute's shaders are outside the pipeline test and the skill: most are templates its Rust fills in. In CI
-  only sprite_stats' GPU test runs (the others are ignored without a GPU). All of them ran on WARP in a temporary job
+  only sprite_stats' and tile_levels' GPU tests run (the others are ignored without a GPU). All of them ran on WARP in a temporary job
   (2026-12-21), which found, fixed since: sprite_stats and the BC7 RDO walk returned before a workgroup barrier, which
   crashes WARP's shader translation; FXC refused the BC7 RDO walk, the BC7 encoder and the upscale pixel steps (a vector
   lane written at a computed index makes it unroll every loop around). Since f3301d69 every GPU test passes on WARP but
-  VeryFast's two and `tiles_stitch_into_the_whole_canvas`, whose wait outlasts its 60 s poll timeout on the software
-  device (and the map callback's send then aborts the process). The twelve take about 40 minutes there.
+  VeryFast's two and `tiles_stitch_into_the_whole_canvas`, whose wait outlasted its 60 s poll timeout on the software
+  device. The twelve take about 40 minutes there. A test that failed with a buffer's map pending aborted the whole test
+  binary (0xc0000409, all its output lost), as sprite_stats' did in CI run 51131974240, where WARP compiled the shader
+  during the poll for over 60 s: the buffer dropped as the test unwound called the map callback with an error, and the
+  callback panicked. Fixed 2026-12-22: the GPU tests read back through `test_readback` (lib.rs), whose callback only
+  passes the result on and whose wait allows 600 s, as the page encoder's does, so a timeout is an ordinary failure.
+  Untried on WARP since. The strides, in-betweens and frame upscales still wait 60 s (an error there, no abort).
 
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 

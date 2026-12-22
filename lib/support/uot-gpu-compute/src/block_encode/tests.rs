@@ -17,9 +17,10 @@ mod span_frames;
 mod source_encodes;
 
 use super::*;
+use crate::test_readback::{read_back, wait};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use wgpu::util::DeviceExt;
 use udd_assets::animation::mobile_anim_cc::{self as anim_cc, MobileAnimCcPackage};
 use udd_assets::animation::mobile_anim_ec::{self as anim_ec, MobileAnimEcPackage};
@@ -76,7 +77,6 @@ const ALPHA: usize = 3;
 const F32_BYTES: u64 = 4;
 const CHANNEL_MAX: f32 = 255.0;
 const OUTPUT_ALIGNMENT: u64 = 256;
-const POLL_TIMEOUT: Duration = Duration::from_secs(60);
 const NANOS_PER_MILLI: f64 = 1e6;
 const KIB: f64 = 1024.0;
 // sRGB's encoding (IEC 61966-2-1).
@@ -121,21 +121,6 @@ fn gpu() -> Option<Gpu> {
         Some(Gpu { device, queue, timestamps: features.contains(wgpu::Features::TIMESTAMP_QUERY),
             bc_textures: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) })
     })
-}
-
-fn wait(device: &wgpu::Device) {
-    device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(POLL_TIMEOUT) }).unwrap();
-}
-
-fn read_back(gpu: &Gpu, buffer: &wgpu::Buffer) -> Vec<u8> {
-    let slice = buffer.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| sender.send(result).unwrap());
-    wait(&gpu.device);
-    receiver.recv().unwrap().unwrap();
-    let bytes = slice.get_mapped_range().unwrap().to_vec();
-    buffer.unmap();
-    bytes
 }
 
 fn readback_buffer(gpu: &Gpu, size: u64) -> wgpu::Buffer {
@@ -289,7 +274,7 @@ fn encode(gpu: &Gpu, encoder: &mut MobileBlockEncoder, format: MobileBlockFormat
         if run == 0 || queries.is_none() {
             continue;
         }
-        let ticks: Vec<u64> = bytemuck::cast_slice(&read_back(gpu, &timestamp_readback)).to_vec();
+        let ticks: Vec<u64> = read_back(&gpu.device, &timestamp_readback);
         for (index, times) in alone.iter_mut().enumerate() {
             times.push(time_ms(&ticks, period, index));
         }
@@ -299,7 +284,7 @@ fn encode(gpu: &Gpu, encoder: &mut MobileBlockEncoder, format: MobileBlockFormat
     let mut commands = gpu.device.create_command_encoder(&Default::default());
     commands.copy_buffer_to_buffer(&output, 0, &readback, 0, total);
     gpu.queue.submit([commands.finish()]);
-    let bytes = read_back(gpu, &readback);
+    let bytes: Vec<u8> = read_back(&gpu.device, &readback);
     let blocks = samples.iter().zip(&offsets).map(|(sample, &offset)| {
         bytes[offset as usize..][..format.encoded_bytes(sample.width, sample.height) as usize].to_vec()
     }).collect();
@@ -374,7 +359,7 @@ impl UnboundedBc7 {
             commands.resolve_query_set(&queries, 0..2, &resolve, 0);
             commands.copy_buffer_to_buffer(&resolve, 0, &timestamp_readback, 0, query_bytes);
             gpu.queue.submit([commands.finish()]);
-            let ticks: Vec<u64> = bytemuck::cast_slice(&read_back(gpu, &timestamp_readback)).to_vec();
+            let ticks: Vec<u64> = read_back(&gpu.device, &timestamp_readback);
             if run > 0 {
                 times.push(time_ms(&ticks, period, 0));
             }
@@ -383,7 +368,7 @@ impl UnboundedBc7 {
         let mut commands = gpu.device.create_command_encoder(&Default::default());
         commands.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
         gpu.queue.submit([commands.finish()]);
-        (read_back(gpu, &readback), median(&mut times))
+        (read_back(&gpu.device, &readback), median(&mut times))
     }
 }
 
@@ -583,7 +568,7 @@ fn check_gpu_decoding(gpu: &Gpu, format: MobileBlockFormat, sample: &Sample, blo
     }
     commands.copy_buffer_to_buffer(&texels, 0, &readback, 0, texels.size());
     gpu.queue.submit([commands.finish()]);
-    let linear: Vec<f32> = bytemuck::cast_slice(&read_back(gpu, &readback)).to_vec();
+    let linear: Vec<f32> = read_back(&gpu.device, &readback);
     let (mut inside, mut around) = (0u8, 0u8);
     for y in 0..height {
         for x in 0..width {
@@ -660,7 +645,7 @@ fn in_between(gpu: &Gpu, model: &RifeModel, side: u32, canvases: &[Vec<u8>; 2], 
     }
     commands.copy_buffer_to_buffer(workspace.merged(), 0, &readback, 0, readback.size());
     gpu.queue.submit([commands.finish()]);
-    let merged: Vec<f32> = bytemuck::cast_slice(&read_back(gpu, &readback)).to_vec();
+    let merged: Vec<f32> = read_back(&gpu.device, &readback);
     let to_byte = |value: f32| (value.clamp(0.0, 1.0) * CHANNEL_MAX).round() as u8;
     (0..plane).flat_map(|at| {
         let coverage = merged[RIFE_ALPHA_CHANNEL as usize * plane + at].clamp(0.0, 1.0);
@@ -932,7 +917,7 @@ fn a_frame_below_others_encodes_as_at_its_own_corner() {
     let readback = readback_buffer(&gpu, total);
     commands.copy_buffer_to_buffer(&output, 0, &readback, 0, total);
     gpu.queue.submit([commands.finish()]);
-    let blocks = read_back(&gpu, &readback);
+    let blocks: Vec<u8> = read_back(&gpu.device, &readback);
     for (index, format) in FORMATS.into_iter().enumerate() {
         let (at_corner, at_row) = blocks[starts[index] as usize..][..2 * bytes[index] as usize]
             .split_at(bytes[index] as usize);
@@ -1124,7 +1109,7 @@ fn encode_blocks(gpu: &Gpu, format: MobileBlockFormat, samples: &[&Sample],
     }
     commands.copy_buffer_to_buffer(&output, 0, &readback, 0, total);
     gpu.queue.submit([commands.finish()]);
-    let bytes = read_back(gpu, &readback);
+    let bytes: Vec<u8> = read_back(&gpu.device, &readback);
     samples.iter().zip(&offsets).map(|(sample, &offset)| {
         bytes[offset as usize..][..format.encoded_bytes(sample.width, sample.height) as usize].to_vec()
     }).collect()

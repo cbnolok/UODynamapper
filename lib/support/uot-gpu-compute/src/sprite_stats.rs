@@ -148,6 +148,7 @@ impl SpriteStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_readback::read_back;
 
     const OPAQUE: f32 = 0.5;
     const LAYERS: u32 = 2;
@@ -167,7 +168,6 @@ mod tests {
     /// A level texel's colour bytes, sRGB-encoded from a linear mean of decoded texels: within a step of the
     /// formula's.
     const LEVEL_BYTE_TOLERANCE: i32 = 1;
-    const POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
     fn gpu() -> Option<crate::Gpu> {
         crate::own_device().ok().map(|(gpu, _)| gpu)
@@ -365,13 +365,8 @@ mod tests {
         encoder.copy_buffer_to_buffer(&records, 0, &records_readback, 0, records.size());
         encoder.copy_buffer_to_buffer(&levels, 0, &levels_readback, 0, levels.size());
         gpu.queue.submit([encoder.finish()]);
-        for buffer in [&records_readback, &levels_readback] {
-            buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
-        }
-        gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(POLL_TIMEOUT) }).unwrap();
-        let words: Vec<u32> = bytemuck::cast_slice(&records_readback.slice(..).get_mapped_range().unwrap()).to_vec();
-        let level_words: Vec<u32> =
-            bytemuck::cast_slice(&levels_readback.slice(..).get_mapped_range().unwrap()).to_vec();
+        let words: Vec<u32> = read_back(&gpu.device, &records_readback);
+        let level_words: Vec<u32> = read_back(&gpu.device, &levels_readback);
         let record = |index: usize| &words[index * RECORD_WORDS..(index + 1) * RECORD_WORDS];
 
         assert_eq!(record(0), [0; RECORD_WORDS], "a sprite without an opaque texel has no statistics");

@@ -120,3 +120,38 @@ pub unsafe fn network_shader_module(device: &wgpu::Device, label: &str, source: 
     // SAFETY: the caller guarantees every loop ends, which is all the loop bounding protects against.
     unsafe { device.create_shader_module_trusted(descriptor, checks) }
 }
+
+/// The GPU tests' wait for a device and readback of a buffer.
+#[cfg(test)]
+mod test_readback {
+    use std::time::Duration;
+
+    /// As long as the page encoder and the RDO wait: on CI's Windows runner, without a GPU, WARP compiles a shader
+    /// during the poll, seen to take over 60 s.
+    pub(crate) const POLL_TIMEOUT: Duration = Duration::from_secs(600);
+
+    /// Waits for the device's work; a timeout is reported at the caller's line.
+    #[track_caller]
+    pub(crate) fn wait(device: &wgpu::Device) {
+        device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(POLL_TIMEOUT) })
+            .expect("wait for the GPU");
+    }
+
+    /// The contents of `buffer`, a readback; a failure is reported at the caller's line. The map callback only passes
+    /// its result on: a test that fails with the map pending (a wait that times out) drops the buffer as it unwinds,
+    /// which calls the callback with an error, and a panic there would abort the test binary and lose the output of
+    /// all its tests.
+    #[track_caller]
+    pub(crate) fn read_back<T: bytemuck::Pod>(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<T> {
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        wait(device);
+        receiver.recv().expect("the readback's map callback was dropped").expect("map the readback");
+        let values = bytemuck::cast_slice(&slice.get_mapped_range().expect("read the readback")).to_vec();
+        buffer.unmap();
+        values
+    }
+}

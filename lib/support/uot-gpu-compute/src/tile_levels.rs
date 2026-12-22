@@ -138,12 +138,12 @@ impl TileLevels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_readback::read_back;
     use wgpu::util::DeviceExt;
 
     const ATLAS_SIDE: u32 = 128;
     const LAYERS: u32 = 2;
     const TEXEL_BYTES: usize = 4;
-    const POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
     /// 8-bit rounding of each level.
     const TOLERANCE: i32 = 2;
 
@@ -215,14 +215,10 @@ mod tests {
             (level, row, buffer)
         }).collect();
         gpu.queue.submit([encoder.finish()]);
-        for (_, _, buffer) in &readbacks {
-            buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
-        }
-        gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(POLL_TIMEOUT) }).unwrap();
         // Half black and half white in linear light, sRGB-encoded.
         const HALF_LIGHT: u8 = 188;
         for (level, row, buffer) in &readbacks {
-            let bytes = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+            let bytes: Vec<u8> = read_back(&gpu.device, buffer);
             for (tile, expected) in [(flat, FLAT), (stripes, [HALF_LIGHT, HALF_LIGHT, HALF_LIGHT, 255])] {
                 for y in 0..tile.height >> level {
                     for x in 0..tile.width >> level {

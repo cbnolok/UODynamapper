@@ -4,10 +4,10 @@
 //! `{case}_output.f32` (the 4x RGB, unclamped), CHW f32 little-endian, computed with the same fp16 weights.
 
 use super::*;
-use std::time::{Duration, Instant};
+use crate::test_readback::{read_back, wait};
+use std::time::Instant;
 
 const REFERENCE_DIR_VARIABLE: &str = "UPSCALE_REFERENCE_DIR";
-const POLL_TIMEOUT: Duration = Duration::from_secs(60);
 /// fp16 against fp32 weights alone moves the output by up to 0.08/255; the port should stay well inside this.
 const OUTPUT_TOLERANCE: f32 = 0.25 / 255.0;
 /// On the matrix units, the activations rounded to fp16 too (0.2 to 0.3/255 on the references); inside the 0.64/255
@@ -66,21 +66,6 @@ fn gpu() -> Option<Gpu> {
         }
         Some(Gpu { device, queue, timestamps, units })
     })
-}
-
-fn wait(device: &wgpu::Device) {
-    device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(POLL_TIMEOUT) }).unwrap();
-}
-
-fn read_back(gpu: &Gpu, buffer: &wgpu::Buffer) -> Vec<u8> {
-    let slice = buffer.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| sender.send(result).unwrap());
-    wait(&gpu.device);
-    receiver.recv().unwrap().unwrap();
-    let bytes = slice.get_mapped_range().unwrap().to_vec();
-    buffer.unmap();
-    bytes
 }
 
 fn readback_buffer(gpu: &Gpu, bytes: u64) -> wgpu::Buffer {
@@ -183,7 +168,7 @@ fn matches_pytorch_reference() {
             encoder.copy_buffer_to_buffer(&workspace.arena, NETWORK_OUTPUT_PLANE as u64 * plane_bytes, &readback, 0,
                 network_bytes);
             gpu.queue.submit([encoder.finish()]);
-            let network: Vec<f32> = bytemuck::cast_slice(&read_back(&gpu, &readback)).to_vec();
+            let network: Vec<f32> = read_back(&gpu.device, &readback);
             let actual = pixel_shuffle(&network, width as usize, height as usize);
             let expected = read_f32(&directory.join(format!("{case}_output.f32")));
             let (max, mean) = errors(&actual, &expected);
@@ -345,7 +330,7 @@ fn frame_steps_match_cpu() {
         network_bytes);
     encoder.copy_buffer_to_buffer(workspace.output(), 0, &readback, input_bytes + network_bytes, output_bytes);
     gpu.queue.submit([encoder.finish()]);
-    let bytes = read_back(&gpu, &readback);
+    let bytes: Vec<u8> = read_back(&gpu.device, &readback);
     let floats: &[f32] = bytemuck::cast_slice(&bytes[..(input_bytes + network_bytes) as usize]);
     let (input, network) = floats.split_at((input_bytes / F32_BYTES) as usize);
 
@@ -437,7 +422,7 @@ fn time_passes(gpu: &Gpu, passes: &[Vec<&UpscaleDispatch>]) -> (Vec<f64>, f64) {
         }
         wall_ms.push(wall);
         if queries.is_some() {
-            let ticks: Vec<u64> = bytemuck::cast_slice(&read_back(gpu, &readback)).to_vec();
+            let ticks: Vec<u64> = read_back(&gpu.device, &readback);
             for (index, times) in pass_ms.iter_mut().enumerate() {
                 times.push(ticks[2 * index + 1].wrapping_sub(ticks[2 * index]) as f64 * period / NANOS_PER_MILLI);
             }
@@ -508,7 +493,7 @@ fn upscaled_texels(gpu: &Gpu, workspace: &UpscaleWorkspace, frame: SourceRect, o
     record(&mut encoder, &mut workspace.upscale(0));
     encoder.copy_buffer_to_buffer(workspace.output(), 0, &readback, 0, workspace.output().size());
     gpu.queue.submit([encoder.finish()]);
-    let bytes = read_back(gpu, &readback);
+    let bytes: Vec<u8> = read_back(&gpu.device, &readback);
     let (width, height) = workspace.output_size();
     let row = workspace.output_bytes_per_row() as usize;
     let packed = (width * UPSCALE_OUTPUT_TEXEL_BYTES) as usize;
