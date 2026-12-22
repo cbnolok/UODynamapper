@@ -9,7 +9,9 @@ mod cache;
 pub(crate) use cache::{RenderStackBakes, init_bake_pipeline as init_stack_bake_pipeline,
     sys_dispatch_bakes as sys_dispatch_stack_cache_bakes, sys_extract_bakes as sys_extract_stack_cache_bakes,
     sys_map_bake_readbacks as sys_map_stack_cache_readbacks, sys_prepare as sys_prepare_stack_cache,
-    DEFAULT_BUDGET_MIB as DEFAULT_STACK_CACHE_MIB, LAYER_MIB as STACK_CACHE_LAYER_MIB};
+    LAYER_MIB as STACK_CACHE_LAYER_MIB};
+#[cfg(test)]
+pub(crate) use cache::DEFAULT_BUDGET_MIB as DEFAULT_STACK_CACHE_MIB;
 
 /// GPU role 6: material ID, signed sorting key, cardinal/diagonal bytes,
 /// then class (bits 0..2), positive exponent (3), terrain policy (4..6),

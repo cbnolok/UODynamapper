@@ -88,11 +88,6 @@ Builds, releases and platforms:
   VeryFast's two and `tiles_stitch_into_the_whole_canvas`, whose wait outlasts its 60 s poll timeout on the software
   device (and the map callback's send then aborts the process). The twelve take about 40 minutes there.
 
-Settings, input and dialogs:
-
-- An open Options window writes its whole draft, so it undoes what World Scene or the control socket changed meanwhile
-  (D10, NEW35; waits for the maintainer's choice of the dialog's model).
-
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 
 - Animated statics (first: dynamic items need the same): `animdata.mul` and `AnimationDefinition.uop` reach neither the

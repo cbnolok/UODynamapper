@@ -39,8 +39,8 @@ pub fn frame_limiter_for_settings(settings: &crate::settings::Settings) -> Limit
     )
 }
 
-/// Applies the saved performance settings to the limiter whenever the settings change. The preferences dialog
-/// registers it.
+/// Applies the performance settings to the limiter whenever the settings change, as the Options dialog edits them.
+/// The preferences dialog registers it.
 pub fn sys_apply_performance_settings(
     settings: Res<crate::settings::Settings>,
     mut frame_limiter: ResMut<FrameLimiterSettings>,

@@ -30,6 +30,7 @@ pub(crate) const MAX_LAYERS: u32 = u16::MAX as u32 / PAGES_PER_LAYER;
 /// The bundled budget (settings/graphics.toml `ec_terrain_cache_mib`): 16 layers, 4096 pages for the chunks nearest the
 /// view's centre, one each, or up to five where their corners blend many materials. A 3840 x 2160 view shows 3255
 /// chunks at zoom 19, a 1900 x 1000 one 795.
+#[cfg(test)]
 pub(crate) const DEFAULT_BUDGET_MIB: u32 = 256;
 /// The bakes the cache asks the render world for in a frame (bake.rs). Sixteen take 0.4-0.5 ms of GPU and 0.6-0.8 ms
 /// of this system (about 40 µs a chunk, reading and checking its halo), and bake a 1900 x 1000 view's 470 chunks at

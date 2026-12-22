@@ -21,7 +21,7 @@ use color_eyre::eyre;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-#[derive(Clone, Deserialize, Serialize, Resource, TypePath)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Resource, TypePath)]
 pub struct Settings {
     pub core: SectCore,
     pub graphics: SectGraphics,
@@ -1076,6 +1076,7 @@ fn sys_apply(
     settings_res: Res<Settings>,
     mut windows_q: Query<&mut Window>,
     mut zoom_res: ResMut<RenderZoom>,
+    mut wireframe_config: ResMut<WireframeConfig>,
 ) {
     let mut w = windows_q.single_mut().unwrap();
     w.resolution = WindowResolution::new(
@@ -1084,6 +1085,10 @@ fn sys_apply(
     );
 
     zoom_res.write_val(settings_res.session_state.window.zoom);
+
+    if wireframe_config.global != settings_res.app.debug.map_render_wireframe {
+        wireframe_config.global = settings_res.app.debug.map_render_wireframe;
+    }
 }
 
 // ----

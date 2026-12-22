@@ -6,7 +6,9 @@ mod bake;
 mod runtime;
 pub(crate) use bake::{init_pipeline as init_bake_pipeline, sys_dispatch as sys_dispatch_bakes,
     sys_map_readbacks as sys_map_bake_readbacks, RenderStackBakes};
-pub(crate) use runtime::{StackCache, sys_extract_bakes, sys_prepare, DEFAULT_BUDGET_MIB, LAYER_MIB};
+pub(crate) use runtime::{StackCache, sys_extract_bakes, sys_prepare, LAYER_MIB};
+#[cfg(test)]
+pub(crate) use runtime::DEFAULT_BUDGET_MIB;
 #[cfg(test)]
 mod gpu_tests;
 
