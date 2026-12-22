@@ -1454,6 +1454,23 @@ mod tests {
         assert!(reread == load.value);
     }
 
+    /// A NaN never equals itself, so the Options dialog's write-back would flag the settings changed every frame: a
+    /// hand-edited cache copy whose `ui_scale` is `nan` loads with the bundled scale.
+    #[test]
+    fn a_cached_ui_scale_that_is_not_a_number_takes_the_bundled_value() {
+        let bundled: SectApp = parse_strict(USER_PREFERENCES_CONFIG_FILE, BUNDLED_USER_PREFERENCES).expect("bundled");
+        let cache = BUNDLED_USER_PREFERENCES.replace("ui_scale = 1.15", "ui_scale = nan");
+        assert_ne!(cache, BUNDLED_USER_PREFERENCES);
+        let load = parse_app_state("user_preferences.toml", &cache, &bundled).expect("lenient load");
+
+        assert!(load.value == bundled);
+        assert_eq!(
+            load.warnings,
+            ["user_preferences.toml: invalid value nan of key `window.ui_scale` reset to the default (a finite number is \
+              needed)"]
+        );
+    }
+
     /// A cache file from before the gump background takes the bundled one, the window's own; a picked colour is
     /// written and read back.
     #[test]

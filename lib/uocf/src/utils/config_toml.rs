@@ -3,17 +3,38 @@
 //! - Hand-written files (settings bundled with an app, profiles, tool configs) are read with [`parse_strict`]: their
 //!   structs use `#[serde(deny_unknown_fields)]`, so an unknown key is an error, and a missing required key is an
 //!   error. The message names the file, the line and column, the key and the allowed keys.
-//! - Files an app writes itself and nobody edits by hand (session state, a GUI's remembered settings) are read with
-//!   [`parse_app_state`]: a key missing from the file is filled from the defaults, an unknown key is dropped and a key
-//!   with a value the struct rejects takes its default, each with a warning, so an older or newer build's file still
-//!   loads with every other key as saved. The app rewrites the file complete on its next save.
+//! - Files an app writes itself, which a user may still edit by hand (session state, a GUI's remembered settings), are
+//!   read with [`parse_app_state`]: a key missing from the file is filled from the defaults, an unknown key is dropped
+//!   and a key with a value the struct rejects takes its default, each with a warning, so an older or newer build's
+//!   file still loads with every other key as saved. The app rewrites the file complete on its next save.
+//!
+//! Neither lets a non-finite float (`nan`, `inf`, `-inf`, which TOML accepts) reach the struct: no configuration has
+//! a use for one, and a NaN never equals itself, so a struct holding one never compares equal even to an unchanged
+//! copy. [`parse_strict`] refuses the file, naming the key; [`parse_app_state`] resets the key, or the array that
+//! holds the float, to its default. A finite number too large for an `f32` field (`1e39`) still becomes an infinity
+//! there: the check reads the numbers as TOML holds them, as `f64`.
 
 use color_eyre::eyre;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// Parses a hand-written TOML file. Errors start with `file_name`.
+/// Why a non-finite float is refused or reset.
+const FINITE_NUMBER_NEEDED: &str = "a finite number is needed";
+
+/// Parses a hand-written TOML file. Errors start with `file_name`. A non-finite float anywhere in the file is an
+/// error that names its key path, dotted, with the index inside an array (`layers[1].opacity`).
 pub fn parse_strict<T: DeserializeOwned>(file_name: &str, text: &str) -> eyre::Result<T> {
+    let value = parse_toml(file_name, text)?;
+    // Deserializing `T` from a table would lose the line and column of its errors, so the floats are checked on a
+    // second parse of the text, which succeeds once the first one has.
+    let table: toml::Table = parse_toml(file_name, text)?;
+    if let Some((path, float)) = non_finite_in(&table, "") {
+        eyre::bail!("{file_name}: invalid value {float} of key `{path}` ({FINITE_NUMBER_NEEDED})");
+    }
+    Ok(value)
+}
+
+fn parse_toml<T: DeserializeOwned>(file_name: &str, text: &str) -> eyre::Result<T> {
     toml::from_str(text).map_err(|error| eyre::eyre!("{file_name}: {}", error.to_string().trim_end()))
 }
 
@@ -26,18 +47,25 @@ pub struct AppStateLoad<T> {
 }
 
 /// Parses a file the app writes itself. Keys missing from the file take their value from `defaults`, unknown keys
-/// are dropped, and a key whose value the struct rejects (an unknown enum variant, a value of the wrong type) takes
-/// its default alone; each is reported in [`AppStateLoad::warnings`].
+/// are dropped, and a key whose value the struct rejects (an unknown enum variant, a value of the wrong type) or that
+/// holds a non-finite float takes its default alone; each is reported in [`AppStateLoad::warnings`]. Arrays are taken
+/// whole, so a non-finite float inside one resets the whole array; one under a key without a default is dropped.
 ///
-/// Errors (invalid TOML, values that are valid one by one but not together) start with `file_name`; the caller falls
-/// back to its defaults.
+/// Errors (invalid TOML, values that are valid one by one but not together, `defaults` that hold a non-finite float)
+/// start with `file_name`; the caller falls back to its defaults.
 pub fn parse_app_state<T>(file_name: &str, text: &str, defaults: &T) -> eyre::Result<AppStateLoad<T>>
 where
     T: Serialize + DeserializeOwned,
 {
-    let file: toml::Table = parse_strict(file_name, text)?;
+    let file: toml::Table = parse_toml(file_name, text)?;
     let defaults = toml::Table::try_from(defaults)
         .map_err(|error| eyre::eyre!("{file_name}: cannot serialize the defaults: {error}"))?;
+    // A file value is reset to its default, so the defaults must hold no value a file may not.
+    if let Some((path, float)) = non_finite_in(&defaults, "") {
+        eyre::bail!(
+            "{file_name}: the defaults hold the invalid value {float} of key `{path}` ({FINITE_NUMBER_NEEDED})"
+        );
+    }
 
     let mut warnings = Vec::new();
     let mut extras = Vec::new();
@@ -59,16 +87,35 @@ where
             }
         }
     }
+    // A non-finite float the struct takes resets its own key to the default, or the whole array that holds it; one
+    // under a key of another type was reset above, with the struct's reason. The defaults hold none, so each one
+    // differs from its default.
+    let mut changed = Vec::new();
+    changed_values(&accepted, &defaults, &[], &mut changed);
+    for (path, value, default) in changed {
+        if non_finite(&value, String::new()).is_some() {
+            warnings.push(format!(
+                "invalid value {value} of key `{}` reset to the default ({FINITE_NUMBER_NEEDED})",
+                path.join(".")
+            ));
+            insert(&mut accepted, &path, default);
+        }
+    }
 
     // Keys the defaults do not serialize: unknown keys, or optional keys whose default is unset. Keep each one the
-    // struct accepts.
+    // struct accepts, unless it holds a non-finite float.
     for (path, value) in &extras {
         let mut candidate = accepted.clone();
         insert(&mut candidate, path, value.clone());
-        if deserialize::<T>(file_name, candidate.clone()).is_ok() {
-            accepted = candidate;
-        } else {
+        if deserialize::<T>(file_name, candidate.clone()).is_err() {
             warnings.push(format!("unknown key `{}` dropped", path.join(".")));
+        } else if non_finite(value, String::new()).is_some() {
+            warnings.push(format!(
+                "invalid value {value} of key `{}` dropped ({FINITE_NUMBER_NEEDED})",
+                path.join(".")
+            ));
+        } else {
+            accepted = candidate;
         }
     }
 
@@ -134,6 +181,27 @@ fn changed_values(
             _ if value != default => changed.push((key_path, value.clone(), default.clone())),
             _ => {}
         }
+    }
+}
+
+/// The key path and value of the first non-finite float in `table`, whose own key path is `path` (empty at the top),
+/// nested tables, inline tables and arrays included.
+fn non_finite_in<'a>(table: &'a toml::Table, path: &str) -> Option<(String, &'a toml::Value)> {
+    table.iter().find_map(|(key, value)| {
+        let key_path = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+        non_finite(value, key_path)
+    })
+}
+
+/// [`non_finite_in`] for one value at `path`; the elements of an array are at `path[index]`.
+fn non_finite(value: &toml::Value, path: String) -> Option<(String, &toml::Value)> {
+    match value {
+        toml::Value::Float(float) if !float.is_finite() => Some((path, value)),
+        toml::Value::Table(table) => non_finite_in(table, &path),
+        toml::Value::Array(array) => {
+            array.iter().enumerate().find_map(|(index, value)| non_finite(value, format!("{path}[{index}]")))
+        }
+        _ => None,
     }
 }
 
@@ -273,5 +341,122 @@ mod tests {
         assert_eq!(load.warnings.len(), 1, "{:?}", load.warnings);
         let error = parse_app_state("state.toml", "zoom = \n", &defaults()).expect_err("invalid TOML").to_string();
         assert!(error.starts_with("state.toml: "), "{error}");
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Look {
+        view: View,
+        layers: Vec<Layer>,
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct View {
+        zoom: f32,
+        scale: f32,
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Layer {
+        opacity: f32,
+    }
+
+    /// The spellings of a non-finite float TOML accepts.
+    const NON_FINITE: [&str; 3] = ["nan", "inf", "-inf"];
+    const DEFAULT_SCALE: f32 = 1.0;
+    const DEFAULT_OPACITY: f32 = 1.0;
+
+    fn look_defaults() -> Look {
+        let view = View { zoom: DEFAULT_ZOOM, scale: DEFAULT_SCALE };
+        Look { view, layers: vec![Layer { opacity: DEFAULT_OPACITY }] }
+    }
+
+    /// A file with `scale` under `[view]`, next to a zoom of 2, and a `[[layers]]` table per opacity.
+    fn look_text(scale: &str, opacities: &[&str]) -> String {
+        let layers: String = opacities.iter().map(|opacity| format!("[[layers]]\nopacity = {opacity}\n")).collect();
+        format!("[view]\nzoom = 2.0\nscale = {scale}\n{layers}")
+    }
+
+    #[test]
+    fn strict_refuses_non_finite_floats_naming_the_key_path() {
+        let look: Look = parse_strict("look.toml", &look_text("3.0", &["1.0", "0.5"])).expect("ordinary file");
+        let layers = vec![Layer { opacity: 1.0 }, Layer { opacity: 0.5 }];
+        assert_eq!(look, Look { view: View { zoom: 2.0, scale: 3.0 }, layers });
+
+        for float in NON_FINITE {
+            let error = parse_strict::<Look>("look.toml", &look_text(float, &["1.0"])).expect_err(float).to_string();
+            assert_eq!(error, format!("look.toml: invalid value {float} of key `view.scale` ({FINITE_NUMBER_NEEDED})"));
+            let error =
+                parse_strict::<Look>("look.toml", &look_text("1.0", &["1.0", float])).expect_err(float).to_string();
+            assert_eq!(
+                error,
+                format!("look.toml: invalid value {float} of key `layers[1].opacity` ({FINITE_NUMBER_NEEDED})")
+            );
+        }
+    }
+
+    #[test]
+    fn app_state_resets_only_the_non_finite_key() {
+        let defaults = look_defaults();
+        let load = parse_app_state("look.toml", &look_text("3.0", &["0.5", "1.0"]), &defaults).expect("load");
+        let layers = vec![Layer { opacity: 0.5 }, Layer { opacity: 1.0 }];
+        assert_eq!(load.value, Look { view: View { zoom: 2.0, scale: 3.0 }, layers });
+        assert!(load.warnings.is_empty(), "{:?}", load.warnings);
+
+        for float in NON_FINITE {
+            // The zoom, edited in the same table, keeps the file's value.
+            let load = parse_app_state("look.toml", &look_text(float, &["0.5"]), &defaults).expect("load");
+            let view = View { zoom: 2.0, scale: DEFAULT_SCALE };
+            assert_eq!(load.value, Look { view, layers: vec![Layer { opacity: 0.5 }] });
+            let reset = format!("invalid value {float} of key `view.scale` reset to the default ({FINITE_NUMBER_NEEDED})");
+            assert_eq!(load.warnings, [format!("look.toml: {reset}")]);
+
+            // An array is taken whole.
+            let load = parse_app_state("look.toml", &look_text("3.0", &["0.5", float]), &defaults).expect("load");
+            assert_eq!(load.value, Look { view: View { zoom: 2.0, scale: 3.0 }, layers: look_defaults().layers });
+            assert_eq!(load.warnings.len(), 1, "{:?}", load.warnings);
+            let reset = format!("of key `layers` reset to the default ({FINITE_NUMBER_NEEDED})");
+            let warning = &load.warnings[0];
+            assert!(warning.starts_with("look.toml: invalid value [") && warning.ends_with(&reset), "{warning}");
+        }
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Lens {
+        zoom: f32,
+        focus: Option<f32>,
+        name: String,
+    }
+
+    #[test]
+    fn app_state_gives_each_non_finite_value_the_reason_its_key_has() {
+        let defaults = Lens { zoom: DEFAULT_ZOOM, focus: None, name: "lens".into() };
+        for float in NON_FINITE {
+            // A float key, an optional float key without a default, a string key and an unknown key.
+            let text = format!("zoom = {float}\nfocus = {float}\nname = {float}\nretired = {float}\n");
+            let load = parse_app_state("lens.toml", &text, &defaults).expect("load");
+            assert_eq!(load.value, Lens { zoom: DEFAULT_ZOOM, focus: None, name: "lens".into() });
+            assert_eq!(load.warnings.len(), 4, "{:?}", load.warnings);
+            let name = &load.warnings[0];
+            assert!(name.starts_with(&format!("lens.toml: invalid value {float} of key `name` reset")), "{name}");
+            assert!(name.contains("expected a string") && !name.contains(FINITE_NUMBER_NEEDED), "{name}");
+            let zoom = format!("invalid value {float} of key `zoom` reset to the default ({FINITE_NUMBER_NEEDED})");
+            let focus = format!("invalid value {float} of key `focus` dropped ({FINITE_NUMBER_NEEDED})");
+            let unknown = "unknown key `retired` dropped".to_string();
+            let rest = [zoom, focus, unknown].map(|warning| format!("lens.toml: {warning}"));
+            assert_eq!(load.warnings[1..], rest);
+        }
+    }
+
+    #[test]
+    fn app_state_refuses_non_finite_defaults() {
+        let mut defaults = look_defaults();
+        defaults.view.scale = f32::NAN;
+        let error =
+            parse_app_state("look.toml", &look_text("1.0", &["1.0"]), &defaults).expect_err("NaN default").to_string();
+        assert!(error.starts_with("look.toml: the defaults hold the invalid value nan of key `view.scale`"), "{error}");
     }
 }
