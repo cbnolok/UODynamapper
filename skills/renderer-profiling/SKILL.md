@@ -356,9 +356,104 @@ result only when it is clearly larger than its error**, about four times with 3 
 are too few to know the error. Otherwise run more rounds or call it noise. A GPU gain in a CPU-bound frame shows in
 `GPU sum` and the pass, not in the frame.
 
+`ab` cannot settle a GPU difference under about 0.3 ms on a machine that others use too: go on to
+[`paired_timing.py`](#a-gpu-difference-too-small-for-ab).
+
 After a renderer change, also check the pictures: the quick tier of the
 [renderer-reference-validation](../renderer-reference-validation/SKILL.md#regression-harness) harness, all four
 styles (Classic, Enhanced, KR-like, UOD-Painterly).
+
+## A GPU difference too small for `ab`
+
+[`scripts/paired_timing.py`](scripts/paired_timing.py) opens two builds at once and times them in turns of about two
+seconds, in the order A B B A, B A A B. It stops one app (`SIGSTOP`) while the other is timed. A change of the clock, of
+the heat or of what other sessions do then falls on both builds alike.
+
+| Question | Tool |
+|---|---|
+| Does a shader, preset, package or pass cost a few hundredths or tenths of a ms of GPU time? | `paired_timing.py` |
+| `ab` gave a GPU difference about as large as its error | `paired_timing.py` |
+| Frame time, FPS, CPU, instructions, long frames, a walk, nightfall | `frame_profile.py ab` |
+| More than two builds | `frame_profile.py ab`, or `paired_timing.py` once for each pair |
+
+What it can tell apart, from five views and 4 to 5 rounds of
+[the first study](../../docs/agent_notes/gpu_frame_profile.md#dyed-statics-that-keep-their-undyed-parts): over all views
+about 0.03 ms in Classic and Enhanced and 0.08 ms in KR-like and UOD-Painterly; in a single view 0.02 to 0.1 ms in most,
+in the worst 0.3.
+
+**1. Plug in.** On battery the GPU is slower. The script reads the AC state before and after every view and stops
+without keeping the view when it is off.
+
+**2. Time the "before" build against itself.** This is the noise floor. Use the views, styles and options of the real
+run, and the same number of rounds:
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+python3 -I -B skills/renderer-profiling/scripts/paired_timing.py run "$S/floor.json" \
+  --variant before "$S/bin/before" "$S/before" --variant again "$S/bin/before" "$S/before" \
+  --view city:1496,1628,10:1,2.5,5 --view mountains:2542,488,-5:1
+python3 -I -B skills/renderer-profiling/scripts/paired_timing.py report "$S/floor.json"
+```
+
+**3. Time "before" against "after".** Give "before" first, since the report is the second minus the first:
+
+```sh
+S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+python3 -I -B skills/renderer-profiling/scripts/paired_timing.py run "$S/pair.json" \
+  --variant before "$S/bin/before" "$S/before" --variant after "$S/bin/after" . \
+  --view city:1496,1628,10:1,2.5,5 --view mountains:2542,488,-5:1
+python3 -I -B skills/renderer-profiling/scripts/paired_timing.py report "$S/pair.json"
+```
+
+- `--variant LABEL BINARY TREE [PACKAGES]`: the package folder is optional, for two builds that read different packages.
+- `--view NAME:X,Y,Z:ZOOM,...` (repeatable): choose places that show what you changed. Give each place its own name.
+  `--map N` sets the map of all of them (default 1).
+- `--style` (default all four), `--art cc|ec` and `--land cc|ec|kr` (default the style's own sources), `--time`,
+  `--camera`, `--window`.
+- `--rounds N` (default 5): a round is one fresh launch of each build. `--cycles N` (default 2): the A B B A cycles a
+  view gets in each round. For smaller intervals add rounds, not cycles: launches differ more than turns.
+- **Time:** about 20 s a view and style, and 20 s more a pair of launches, which has room for about 12 of them. The four
+  views above in four styles take about 6 minutes a round, half an hour for 5 rounds. Run it in the background and wait
+  for the line `every view has its N rounds` in its output.
+- **Stop and go on:** every view is saved as soon as it is timed. Give the same command again and it times only what the
+  file lacks. A higher `--rounds` adds rounds. A round that failed is named at the end, with exit status 1: give the
+  same command again.
+- **After a rebuild take a new file.** The script knows the builds by their labels only.
+- **To interrupt it,** press Ctrl+C once, or `kill PID` with the script's PID. It wakes and closes both apps and
+  releases the locks, in about 10 s. Never `kill -9`: a stopped app then stays until the preview helper closes it, up
+  to 5 minutes after its launch.
+
+**How to read the report.** One table per style:
+
+```text
+kr, art cc, land cc, afternoon orthographic 1900x1000: after minus before, GPU ms at 2300 MHz (the clock was 2425-2591)
+view                rounds    before                all passes       main_opaque_pass_3d ...    all passes, unscaled
+tents-z2.5               2     4.481          +0.127 +-0.439            +0.074 +-0.393 ...          +0.137 +-0.215
+all views                2     3.728          +0.022 +-0.135            +0.007 +-0.187 ...          +0.037 +-0.066
+```
+
+- `before` is the first build's GPU time, all render passes together. The other columns are differences: the mean over
+  the rounds and the half width of its 95 % interval. `*` marks an interval that does not hold 0.
+- `all passes`, the costliest passes (`--passes N`, default 2) and `other passes` are scaled to one GPU clock
+  (`--mhz`, default 2300). `all passes, unscaled` is as measured.
+- `all views` counts only the rounds that have every view.
+- **It is a result when `all views`, or every view that shows the change, has a `*`, and the difference is clearly
+  larger than what the floor run shows in the same row.** One cell in twenty gets a `*` by chance, so a lone one in a
+  single view or pass is not a result. Otherwise say "not distinguishable from zero" and give the interval.
+- With 2 rounds the intervals are too wide to judge by, as above. That only shows that the run works. Take 5.
+- A `WARNING` on static instances means that a binary does not match its tree: the figures are worthless.
+
+**Limits:**
+
+- **Memory.** Two apps share the 4 GB card. With the desktop they took 3.0-3.2 GB of VRAM and 0.4-0.5 GB of GTT at
+  1900x1000. Each view's line in the log has both figures. If VRAM comes near 4096 MiB or GTT is much larger, textures
+  have spilled and the times are those of the spill: close other GPU programs, or take a smaller window. Fullscreen and
+  zoom 50 have not been tried.
+- **The clock scaling is an approximation** (ms x MHz / 2300). A pass that waits for memory does not follow the clock.
+  When the scaled and the unscaled column disagree, trust neither.
+- **Whole frames are not covered,** nor the CPU: one app is stopped half of the time. A GPU cost in a CPU-bound frame
+  may not show in the frame at all. Ask `ab`.
+- Only what the `Render passes` line times is counted ([what is not](#which-render-pass-costs-what)).
 
 ## Before/after clips for the user's visual review
 
@@ -405,6 +500,8 @@ frame), opened in AMD's Radeon GPU Profiler. Neither has been set up on this mac
 |---|---|
 | [`frame_profile.py`](scripts/frame_profile.py) | `run`, `ab`, `report`, `probe-tree`: everything above |
 | [`test_frame_profile.py`](scripts/test_frame_profile.py) | its unit tests, without the app; after an edit run `python3 -I -B skills/renderer-profiling/scripts/test_frame_profile.py` |
+| [`paired_timing.py`](scripts/paired_timing.py) | `run`, `report`: the GPU cost of a change to a few hundredths of a ms, two builds open at once |
+| [`test_paired_timing.py`](scripts/test_paired_timing.py) | its unit tests, without the app; after an edit run `python3 -I -B skills/renderer-profiling/scripts/test_paired_timing.py` |
 | [`capture_views.py`](scripts/capture_views.py) | stills and a zoom sweep of fixed views |
 | [`before_after_video.py`](scripts/before_after_video.py) | lossless before/after mp4s, split under 30 MiB; `--centre-on-change` enlarges what changed the most |
 | [`shader_registers.py`](scripts/shader_registers.py) | registers, waves, the values live at the peak and every stage's statistics, without the app |
