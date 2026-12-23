@@ -14,8 +14,8 @@
 //! For a tilemeta package, the report notes which frames of its item animations the `tex_art_cc.uddp` beside it has no
 //! art of.
 //!
-//! A multis package fails when a part's item id is not in the `tilemeta.uddp` beside it, or when a part lies farther
-//! from its multi's anchor than `MULTI_PART_MAX_REACH`; the report notes the farthest part either way.
+//! A multis package fails when a part's item id is not in the `tilemeta.uddp` beside it; the report notes the farthest
+//! part, and whether it lies past `MULTI_PART_MAX_REACH`, the bound of sane definitions.
 //!
 //! The Enhanced packages Kingdom Reborn draws differently (`tex_art_ec`, `tex_land_ec`, `tex_aux_ec`, `tilemeta`) are
 //! also checked for their Kingdom Reborn section (`udd_conv::kr_sections`): read by the package's reader, and an
@@ -484,9 +484,9 @@ fn check_shared_classic_gumps(path: &Path, package: &UddpReader, report: &mut Pa
     ));
 }
 
-/// A multis package's parts: the farthest from its multi's anchor against `MULTI_PART_MAX_REACH`, the distance at
-/// which the z-view and the light cover look for the multis around a region, and every item id against the item
-/// tiles of the tilemeta beside it, or a note that none is there.
+/// A multis package's parts: a note of the farthest from its multi's anchor against `MULTI_PART_MAX_REACH`, a bound
+/// of sane definitions that no reader relies on (the app places each part on its own cell), and every item id against
+/// the item tiles of the tilemeta beside it, or a note that none is there.
 fn check_multi_parts(path: &Path, package: &UddpReader, report: &mut PackageReport) {
     let multis = match MultisPackage::from_uddp_package(package) {
         Ok(multis) => multis,
@@ -494,9 +494,9 @@ fn check_multi_parts(path: &Path, package: &UddpReader, report: &mut PackageRepo
     };
     let summary = multis.summary();
     match summary.farthest_reach {
-        Some((multi_id, reach)) if reach > MULTI_PART_MAX_REACH => report.failures.push(format!(
+        Some((multi_id, reach)) if reach > MULTI_PART_MAX_REACH => report.notes.push(format!(
             "multi {multi_id} has a part {reach} cells from its anchor, beyond MULTI_PART_MAX_REACH \
-             ({MULTI_PART_MAX_REACH}): the z-view and the light cover miss the parts past it"
+             ({MULTI_PART_MAX_REACH}), the bound of sane definitions: check the client file it was packed from"
         )),
         Some((multi_id, reach)) => report.notes.push(format!(
             "the farthest part lies {reach} cells from its anchor (multi {multi_id}), within MULTI_PART_MAX_REACH \
@@ -1085,7 +1085,8 @@ mod tests {
 
         write_multis_package(&path, MULTI_PART_MAX_REACH as i16 + 1);
         let report = validate_package(&path);
-        assert!(report.failures.iter().any(|failure| failure.contains("beyond MULTI_PART_MAX_REACH")), "{report:?}");
+        assert!(report.passed(), "{:?}", report.failures);
+        assert!(report.notes.iter().any(|note| note.contains("beyond MULTI_PART_MAX_REACH")), "{:?}", report.notes);
         fs::remove_dir_all(&dir).ok();
     }
 

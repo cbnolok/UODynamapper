@@ -11,7 +11,7 @@ use uocf::classic::map::MapSizeCells;
 
 use crate::content::MAX_MAP_INDEX;
 use crate::world::placed::{ObjectFlags, PlacedContext, PlacedError, PlacedKind, PlacedMapBounds, PlacedObject,
-    PlacedSource};
+    PlacedSource, MAX_PLACED_TILES_PER_MAP};
 
 /// The most cells one `fill` covers: a 64 x 64 floor.
 pub const MAX_FILL_CELLS: u32 = 4096;
@@ -85,7 +85,7 @@ pub fn decode(source_name: &str, text: &str, map_id: u8, context: &PlacedContext
     let document = uot_kdl::parse_ast_line_span(source_name, text)
         .map_err(|error| strict::in_file(source_name, strict::describe_error(text, &error)))?;
     let bounds = *context.map_bounds(map_id).map_err(|error| strict::in_file(source_name, eyre::eyre!("{error}")))?;
-    let mut decoder = Decoder { map_id, bounds, context, scene: SceneMap::default() };
+    let mut decoder = Decoder { map_id, bounds, context, scene: SceneMap::default(), tiles: 0 };
     decoder.sections(&document.nodes).map_err(|error| strict::in_file(source_name, error))?;
     Ok(decoder.scene)
 }
@@ -103,6 +103,8 @@ struct Decoder<'a> {
     bounds: PlacedMapBounds,
     context: &'a PlacedContext,
     scene: SceneMap,
+    /// The tiles the objects of `scene` expand to (`PlacedObject::tile_count`).
+    tiles: usize,
 }
 
 /// A section of objects: the rows it takes, and those an `at` inside it takes.
@@ -256,7 +258,7 @@ impl Decoder<'_> {
         let object = PlacedObject { source: PlacedSource::Scene, map_id: self.map_id, x, y, z, hue,
             flags: ObjectFlags::default(), kind: PlacedKind::Multi { multi_id } };
         self.context.check(&object).map_err(|error| strict::error_at(id.literal.span(), error))?;
-        self.make_room(node, 1)?;
+        self.make_room(node, std::slice::from_ref(&object))?;
         self.scene.objects.push(object);
         Ok(())
     }
@@ -319,17 +321,25 @@ impl Decoder<'_> {
                 (0..tiles).map(|tile| object(x, y, (i32::from(z1) + tile * step) as i16)).collect()
             }
         };
-        self.make_room(node, objects.len())?;
+        self.make_room(node, &objects)?;
         self.scene.objects.extend(objects);
         Ok(())
     }
 
-    /// Refuses a row whose `count` objects would take the file past `MAX_SCENE_OBJECTS_PER_MAP`.
-    fn make_room(&self, node: &Node<LineSpan>, count: usize) -> eyre::Result<()> {
-        if self.scene.objects.len() + count > MAX_SCENE_OBJECTS_PER_MAP {
+    /// Refuses a row whose `objects` would take the file past `MAX_SCENE_OBJECTS_PER_MAP` objects, or past the
+    /// `MAX_PLACED_TILES_PER_MAP` tiles a map holds, which the store would refuse with no line to point at; else counts
+    /// their tiles.
+    fn make_room(&mut self, node: &Node<LineSpan>, objects: &[PlacedObject]) -> eyre::Result<()> {
+        if self.scene.objects.len() + objects.len() > MAX_SCENE_OBJECTS_PER_MAP {
             return Err(strict::error_at(node.node_name.span(),
                 format!("the file places more than {MAX_SCENE_OBJECTS_PER_MAP} objects, the most a map file may")));
         }
+        let multis = self.context.multis.as_deref();
+        let tiles = self.tiles + objects.iter().map(|object| object.tile_count(multis)).sum::<usize>();
+        if tiles > MAX_PLACED_TILES_PER_MAP {
+            return Err(strict::error_at(node.node_name.span(), PlacedError::TooManyTiles(self.map_id)));
+        }
+        self.tiles = tiles;
         Ok(())
     }
 
@@ -579,6 +589,20 @@ mod tests {
         fails(&format!("{text}    - 1 0 0 0\n}}\n"), (fills + 2, 5), &message);
         // A multi counts as one object, whatever its parts.
         fails(&format!("{text}}}\nmultis {{\n    - 0x64 10 10 0\n}}\n"), (fills + 4, 5), &message);
+    }
+
+    /// The tiles the store holds per map bound a file too, a multi counting one per part: the row that crosses the
+    /// bound is refused, not the whole file at apply time.
+    #[test]
+    fn a_file_places_at_most_the_tiles_a_map_holds() {
+        let part = MultiPart { item_id: 1, x: 0, y: 0, z: 0, drawn: true };
+        let half = definitions(vec![part; MAX_PLACED_TILES_PER_MAP / 2]);
+        let context = PlacedContext { multis: Some(half), ..context() };
+        let text = "multis {\n    - 0x64 10 10 0\n    - 0x64 10 10 0\n}\n";
+        assert_eq!(decode(FILE, text, 0, &context).unwrap().objects.len(), 2);
+        let over = format!("{text}items {{\n    - 1 0 0 0\n}}\n");
+        let error = decode(FILE, &over, 0, &context).expect_err("one tile over");
+        assert_eq!(format!("{error:#}"), format!("{FILE}: line 6, column 5: {}", PlacedError::TooManyTiles(0)));
     }
 
     /// The example the user docs show (docs/scene_example/map0.kdl) decodes, so it cannot rot.

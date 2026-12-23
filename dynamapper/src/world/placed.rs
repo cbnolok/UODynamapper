@@ -179,7 +179,7 @@ impl PlacedObject {
     }
 
     /// How many tiles it expands to with the definitions `multis` (`tiles`), once checked.
-    fn tile_count(&self, multis: Option<&MultiDefinitions>) -> usize {
+    pub(crate) fn tile_count(&self, multis: Option<&MultiDefinitions>) -> usize {
         match self.kind {
             PlacedKind::Item { .. } => 1,
             PlacedKind::Multi { multi_id } => multis.and_then(|multis| multis.parts(multi_id)).map_or(0, <[_]>::len),

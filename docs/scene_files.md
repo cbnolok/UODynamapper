@@ -107,8 +107,9 @@ One row per multi (a house, a boat, a tent: every building the client files defi
 - Each part stands at the anchor plus its own offsets, on its own cell; its z is the anchor's plus its own.
 - `hue` is 0 for none; every part takes it.
 - There are no flags, `fill` or `stack` for multis.
-- The parts the definitions mark as not drawn, which the clients leave out, show only with Show Hidden Multi Parts;
-  walking never stands on them.
+- The parts the definitions mark as not drawn, which the clients leave out, show only with Show Hidden Multi Parts.
+  Shown, they also cut the floor view, cover lights and roof the mobiles under them as the drawn parts do; walking
+  never stands on them.
 
 ### Checks
 
@@ -121,9 +122,13 @@ A file is refused, and the map keeps what it showed, when:
 - a multi's `id` has no parts in `multis.uddp`, or no `multis.uddp` is loaded;
 - a part of a multi, drawn or not, lands outside the map or its band ("multi 0x0064 has a part on the cell 6144,201,
   outside the map's 6144x4096 cells"); the error points at the multi's `id`;
-- it places more than 65,536 objects, items and multis together, a multi counting as one.
+- it places more than 65,536 objects, items and multis together, a multi counting as one;
+- its objects make more than 2,097,152 tiles, the most a map holds, an item counting as one tile and a multi as one per
+  part ("map 0 would hold more than 2097152 placed tiles"); the error points at the row that crosses it.
 
-The control channel's commands make the same checks, with the same messages.
+The control channel's commands make the same checks, with the same messages. The tiles are counted for the map, not
+the file: the objects the control channel placed on it count too, so a file within the bound can still be refused when
+it is applied, with the same message and no line.
 
 ## How placed objects draw
 

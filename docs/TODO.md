@@ -153,11 +153,13 @@ Builds, releases and platforms:
   - mobiles, a `mobiles` section in place of `spawn_mobile`;
   - lights, with a light.mul id and an intensity.
 
-  Left for items: a change assembles every visible static chunk again and uploads the whole list, which frequent
-  changes (server packets, drag-and-drop) may need an instance list of their own for; stacked and corpse art; caves
-  that a placed roof makes. The draw order: a cell has 4 tie ranks per priority z, the tiles past the fourth share the
-  last, the mobiles take the two levels above, and more levels do not fit the depth's precision. The 26 animated
-  graphics flagged to play once (0x9F42-0xB075, none on the maps) loop.
+  Left for items: a change assembles every visible static chunk again and uploads the whole list, which frequent changes
+  (server packets, drag-and-drop) may need an instance list of their own for; stacked and corpse art; caves that a
+  placed roof makes. The Enhanced boundary coverage of ground patches (`apply_boundary_coverage`) reads the map's
+  statics alone, so a placed patch's side fades as an open edge even where another placed patch continues it. The draw
+  order: a cell has 4 tie ranks per priority z, the tiles past the fourth share the last, the mobiles take the two
+  levels above, and more levels do not fit the depth's precision. The 26 animated graphics flagged to play once
+  (0x9F42-0xB075, none on the maps) loop.
 
 ### Current Renderer Focus: Visual Fidelity
 

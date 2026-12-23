@@ -316,9 +316,10 @@ messages:
 
 A change that cannot be drawn changes nothing and replies `{"ok":false,"error":"..."}`: the map data still loading, a
 map not open or without statics, a cell outside the map, a z outside the map's band (`z 128 is outside map 0's
--128..=127`), a graphic past tiledata's items, a multi `multis.uddp` lacks (or no `multis.uddp`), a multi's
-part outside the map or its band, an unknown id. Of equal tiles on one cell and z, the one placed or moved last draws on
-top.
+-128..=127`), a graphic past tiledata's items, a multi `multis.uddp` lacks (or no `multis.uddp`), a multi's part outside
+the map or its band, more than 2,097,152 placed tiles on the map (`MAX_PLACED_TILES_PER_MAP`: an item is one tile, a
+multi one per part, every source's together, a scene's included), an unknown id. Of equal tiles on one cell and z, the
+one placed or moved last draws on top.
 
 `status.placed` gives `objects`, how many are placed, `items` and `multis`, how many of each kind, and `revision`, which
 each change moves on, a scene file's save included. `status.scene` gives `folder`, the folder loaded (null for none),

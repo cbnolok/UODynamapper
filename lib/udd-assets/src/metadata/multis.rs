@@ -125,13 +125,6 @@ pub struct MultisSummary {
     pub farthest_reach: Option<(u32, i32)>,
 }
 
-impl MultisSummary {
-    /// Whether every part lies within [`MULTI_PART_MAX_REACH`] of its multi's anchor.
-    pub fn within_max_reach(&self) -> bool {
-        self.farthest_reach.is_none_or(|(_, reach)| reach <= MULTI_PART_MAX_REACH)
-    }
-}
-
 /// A `multis.uddp` package: its source and its definitions by ascending multi id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MultisPackage {
@@ -372,7 +365,6 @@ mod tests {
                 farthest_reach: Some((7, 40)),
             }
         );
-        assert!(!summary.within_max_reach());
-        assert!(part(1, -MULTI_PART_MAX_REACH as i16, 0, 0, 0, 0, Vec::new()).reach() <= MULTI_PART_MAX_REACH);
+        assert_eq!(part(1, -MULTI_PART_MAX_REACH as i16, 0, 0, 0, 0, Vec::new()).reach(), MULTI_PART_MAX_REACH);
     }
 }

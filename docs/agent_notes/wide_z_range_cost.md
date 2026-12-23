@@ -95,10 +95,11 @@ The structs that grow if z becomes 16 bits wide. Padding absorbs the others.
 
 These already have room: `MapCell` (`lib/uocf/src/classic/maps/map.rs:44`, 4 B, z takes `_pad`), `StaticTile` (8 B, z takes
 `_pad`), `StaticRenderTile`, `StaticPickTile`, `StaticCut`, `StaticLightKey`, `ClientLightSpriteKey`, `CoverStatic`,
-`MapWalkCells` tuples and `PlacedMulti`.
+`MapWalkCells` tuples and `PlacedTile` (i16 z).
 
-These are already i16 or i32: `CaveBlock.below_z`, `PlayerCaveCell`, `ItemSurfaces`, `ZViewCut`, `Ceiling`,
-`walk_z`, `MobileGroundInputs`, `MultiPart`.
+These are already i16 or i32: `CaveBlock.below_z`, `PlayerCaveCell`, `ItemSurfaces`, `ZViewCut`, `Ceiling`, `walk_z`,
+`MobileGroundInputs`, `MultiPart`, and a placed multi part's z, the i32 sum of `world/placed.rs` `part_place` that
+`PlacedContext::check` holds to the map's band.
 
 **i8 range assumptions.** Each of these would silently clip z if missed.
 
@@ -106,7 +107,6 @@ These are already i16 or i32: `CaveBlock.below_z`, `PlayerCaveCell`, `ItemSurfac
   - `:126` `ALL_LAND_HIDDEN_Z` (i8::MIN - 1);
   - `:447` `clamp_to_i8`.
 - `walk_z.rs:22-24`: `NO_Z` -128 and `CEILING_Z` 128.
-- `multis.rs:173` `expanded_multi_part_z`.
 - `caves.rs:354` `floor_z`.
 - `player_movement.rs:143`, `:416`.
 - `maps.rs:346` and `:431`, the package decode: `(packed_meta as u8).wrapping_sub(128)`.
