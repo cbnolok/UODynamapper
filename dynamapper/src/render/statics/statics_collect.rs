@@ -865,33 +865,25 @@ pub(super) fn build_static_chunk(
                 resources.tilemeta_package_for_art(frame.art_source),
             );
 
-            // Every static draws as itself, whatever its graphic: map statics are never multis (`world::multis`).
-            for tile in tiles {
-                let render_tile = static_cell_tile(gx, gy, *tile);
+            // The multis' parts, then the statics, then the placed items, as `block_objects` gives them: of equals on a
+            // cell and priority z, the tie levels draw a part behind the statics and an item in front
+            // (`assign_sprite_tie_levels`), and of two placed tiles the one placed or moved last on top. Every static
+            // draws as itself, whatever its graphic: map statics are never multis (`world::multis`).
+            let placed_tile = |tile: &&PlacedTile| (placed_render_tile(tile), Some(tile.owner));
+            let ordered = block_placed.iter().filter(|tile| tile.part.is_some()).map(placed_tile)
+                .chain(tiles.iter().map(|tile| (static_cell_tile(gx, gy, *tile), None)))
+                .chain(block_placed.iter().filter(|tile| tile.part.is_none()).map(placed_tile));
+            for (render_tile, owner) in ordered {
                 let block_statics = || tiles.iter().map(|tile| static_cell_tile(gx, gy, *tile));
-                // The liquid below shows instead (`lies_on_drawn_liquid`).
-                if is_effect_liquid_tile(render_tile.graphic, frame, resources, surface_resolution_cache)
+                // The liquid below shows instead of a map static of liquid (`lies_on_drawn_liquid`).
+                if owner.is_none() && is_effect_liquid_tile(render_tile.graphic, frame, resources, surface_resolution_cache)
                     && lies_on_drawn_liquid(render_tile, block_statics(), frame, resources, surface_resolution_cache,
                         &mut build) {
                     continue;
                 }
                 emit_static_render_tile_on_surfaces(
                     render_tile,
-                    None,
-                    &[&block_surface_tops, &neighbour_surface_tops],
-                    frame,
-                    resources,
-                    sprite_atlas,
-                    ground_atlas,
-                    surface_resolution_cache,
-                    &mut build,
-                );
-            }
-            // Then the placed tiles, in arrival order: of equals on a cell, the one placed or moved last draws on top.
-            for tile in block_placed {
-                emit_static_render_tile_on_surfaces(
-                    placed_render_tile(tile),
-                    Some(tile.owner),
+                    owner,
                     &[&block_surface_tops, &neighbour_surface_tops],
                     frame,
                     resources,
@@ -969,9 +961,11 @@ fn chunk_placed_cells(key: StaticChunkBatchKey) -> PlacedReadCells {
     [Some(own_and_west), north]
 }
 
-/// Copies of the placed tiles the chunk `key` reads (`chunk_placed_cells`), each block's in arrival order.
-fn chunk_placed_tiles(placed: &PlacedObjects, key: StaticChunkBatchKey) -> Vec<PlacedTile> {
-    chunk_placed_cells(key).into_iter().flatten().flat_map(|cells| placed.tiles_in(key.map_id, cells)).collect()
+/// Copies of the placed tiles the chunk `key` reads (`chunk_placed_cells`), each block's in arrival order: the hidden
+/// parts of multis only with `show_hidden_parts` (`PlacedTile::shown`).
+fn chunk_placed_tiles(placed: &PlacedObjects, key: StaticChunkBatchKey, show_hidden_parts: bool) -> Vec<PlacedTile> {
+    chunk_placed_cells(key).into_iter().flatten().flat_map(|cells| placed.tiles_in(key.map_id, cells))
+        .filter(|tile| tile.shown(show_hidden_parts)).collect()
 }
 
 /// The build of the chunk `key` for the cache's `generation`, with copies of the cells of `tile_atlas` it reads, its
@@ -988,7 +982,11 @@ fn static_chunk_job(
     let (xs, ys) = (key.gx * CHUNK_CELLS_DIM..(key.gx + key.scale) * CHUNK_CELLS_DIM,
         key.gy * CHUNK_CELLS_DIM..(key.gy + key.scale) * CHUNK_CELLS_DIM);
     let multis: ChunkMultis = placed_multis.anchored_in(key.map_id, xs.clone(), ys.clone())
-        .filter_map(|multi| Some((*multi, definitions?.parts(multi.multi_id, frame.show_hidden_multi_parts)?.to_vec())))
+        .filter_map(|multi| {
+            let parts = definitions?.0.shown_parts(multi.multi_id, frame.show_hidden_multi_parts).copied()
+                .collect::<Vec<_>>();
+            (!parts.is_empty()).then_some((*multi, parts))
+        })
         .collect();
     let mut cells = AtlasCells::new(UVec2::new(xs.start, ys.start), UVec2::new(xs.end - 1, ys.end - 1));
     for (multi, parts) in &multis {
@@ -1010,7 +1008,7 @@ fn static_chunk_job(
         shared: shared.clone(),
         land: LandSnapshot::new(tile_atlas, cells),
         multis,
-        placed: chunk_placed_tiles(placed, key),
+        placed: chunk_placed_tiles(placed, key, frame.show_hidden_multi_parts),
         placed_revision: placed.revision(),
         own_land: PackageLand::opened(map_planes, key.map_id),
         store: None,
@@ -3974,32 +3972,31 @@ pub(crate) mod tests {
 
     #[test]
     fn placed_multi_expands_hidden_parts_only_on_request() {
-        let definitions = MultiDefinitionsRes::from_test_parts(vec![
-            (MultiPart { item_id: 10, x: 0, y: 0, z: 0 }, true),
-            (MultiPart { item_id: 11, x: 0, y: 0, z: 0 }, false),
-        ]);
+        let definitions = crate::world::multis::MultiDefinitions::from_parts([(0, vec![
+            MultiPart { item_id: 10, x: 0, y: 0, z: 0, drawn: true },
+            MultiPart { item_id: 11, x: 0, y: 0, z: 0, drawn: false },
+        ])]);
         let multi = PlacedMulti { multi_id: 0, x: 0, y: 0, z: 0, hue: 0 };
         let mut output = Vec::new();
+        let parts = |show_hidden| definitions.shown_parts(multi.multi_id, show_hidden).copied().collect::<Vec<_>>();
 
-        collect_multi_render_tiles(&multi, definitions.parts(multi.multi_id, false).unwrap(), &mut output);
+        collect_multi_render_tiles(&multi, &parts(false), &mut output);
         let graphics: Vec<u16> = output.iter().map(|tile| tile.graphic).collect();
         assert_eq!(graphics, vec![10]);
 
-        collect_multi_render_tiles(&multi, definitions.parts(multi.multi_id, true).unwrap(), &mut output);
+        collect_multi_render_tiles(&multi, &parts(true), &mut output);
         let graphics: Vec<u16> = output.iter().map(|tile| tile.graphic).collect();
         assert_eq!(graphics, vec![10, 11]);
     }
 
     #[test]
     fn placed_multi_expands_visible_parts_at_world_offsets() {
-        let definitions = MultiDefinitionsRes::from_test_parts(vec![
-            (MultiPart { item_id: 10, x: -1, y: 2, z: 3 }, true),
-            (MultiPart { item_id: 11, x: 9, y: -4, z: -2 }, true),
-        ]);
+        let parts = [MultiPart { item_id: 10, x: -1, y: 2, z: 3, drawn: true },
+            MultiPart { item_id: 11, x: 9, y: -4, z: -2, drawn: true }];
         let multi = PlacedMulti { multi_id: 0, x: 19, y: 28, z: 5, hue: 9 };
         let mut output = Vec::new();
 
-        collect_multi_render_tiles(&multi, definitions.parts(multi.multi_id, false).unwrap(), &mut output);
+        collect_multi_render_tiles(&multi, &parts, &mut output);
 
         assert_eq!(
             output,
@@ -4869,7 +4866,7 @@ pub(crate) mod tests {
         let cells = chunk_placed_cells(key)[0].unwrap();
         let land = LandSnapshot::new(&TileAtlas::new(Default::default(), 0), cells);
         let chunk = build_static_chunk(key, frame_config(ClientTextureSource::Cc), &shared, &land,
-            (&Vec::new(), &chunk_placed_tiles(&placed, key)), PackageLand::default(),
+            (&Vec::new(), &chunk_placed_tiles(&placed, key, false)), PackageLand::default(),
             &mut crate::world::statics::tests::store_of_chunks(1), &mut Default::default());
 
         let blocks = CHUNK_STORAGE_BLOCKS_DIM * CHUNK_STORAGE_BLOCKS_DIM;
@@ -4881,6 +4878,52 @@ pub(crate) mod tests {
         let drawn = chunk.sprite_pick_indices.iter().map(|&index| &chunk.pick_tiles[index]).filter(on_cell)
             .map(|tile| tile.owner).collect::<Vec<_>>();
         assert_eq!(drawn, [None, Some(first), Some(second)], "the instances keep the order on one cell and z");
+    }
+
+    /// Of equals on a cell and priority z, a multi's part draws behind the block's map static and a placed item in
+    /// front, as in ClassicUO: the chunk emits them in that order and the tie levels rank them so, below the levels
+    /// the mobiles take (render/mobiles/draw.rs). A part the client does not draw is left out unless asked for.
+    #[test]
+    fn a_multis_part_draws_behind_its_cells_statics_and_a_placed_item_in_front() {
+        use crate::world::placed::tests::{definitions, multi, store_of_map_with, HOUSE};
+        // The test store's statics: the item 0 at z 0 on the first cell of each block (`store_of_chunks`).
+        const CELL: (u16, u16) = (8, 8);
+        const SPRITE_SIZE: [u16; 2] = [44, 44];
+        let items = [udd_assets::tilemeta::TileMetaItemTile::zeroed()];
+        let pages = ArtPageGeometry { page_sizes: [UVec2::splat(TEST_PAGE_SIZE); 2] };
+        let shared = StaticBuildShared { tex_art_cc: Some(classic_art_package(&[(0, SPRITE_SIZE)])), tex_art_ec: None,
+            tex_land_ec: None,
+            tilemeta: Some(TileMetaPackageRes::new(Arc::new(tilemeta_package(&items, None))).unwrap()),
+            tex_aux_ec: None, kingdom_reborn: None, static_lights: Default::default(), terrain: None, caves: None,
+            player_cave: None, art_pages: (pages, pages) };
+        let parts = vec![MultiPart { item_id: 0, x: 0, y: 0, z: 0, drawn: true },
+            MultiPart { item_id: 0, x: 0, y: 0, z: 0, drawn: false }];
+        let mut placed = store_of_map_with(PLACED_TEST_MAP_CELLS, 1, Some(definitions(parts)));
+        let item = placed.place(placed_item(CELL.0, CELL.1, 1)).unwrap();
+        // Placed after the item, the multi's part still draws before it.
+        let house = crate::world::placed::PlacedObject { hue: 2, ..multi(0, CELL.0, CELL.1, 0, HOUSE) };
+        let house = placed.place(house).unwrap();
+        let key = StaticChunkBatchKey { map_id: 0, gx: 0, gy: 0, scale: 1 };
+        let land = LandSnapshot::new(&TileAtlas::new(Default::default(), 0), chunk_placed_cells(key)[0].unwrap());
+        let build = |show_hidden| {
+            let frame = StaticCollectFrameConfig { show_hidden_multi_parts: show_hidden,
+                ..frame_config(ClientTextureSource::Cc) };
+            build_static_chunk(key, frame, &shared, &land, (&Vec::new(), &chunk_placed_tiles(&placed, key, show_hidden)),
+                PackageLand::default(), &mut crate::world::statics::tests::store_of_chunks(1), &mut Default::default())
+        };
+        let on_cell = |tile: &StaticPickTile| (tile.tile.world_x, tile.tile.world_z) == (8.0, 8.0);
+        let drawn = |chunk: &CachedStaticChunk| chunk.sprite_pick_indices.iter().map(|&index| &chunk.pick_tiles[index])
+            .filter(|tile| on_cell(tile)).map(|tile| (tile.owner, tile.tile.hue)).collect::<Vec<_>>();
+        let mut chunk = build(false);
+        assert_eq!(drawn(&chunk), [(Some(house), 2), (None, 0), (Some(item), 1)]);
+        assert_eq!(drawn(&build(true)), [(Some(house), 2), (Some(house), 2), (None, 0), (Some(item), 1)]);
+        // Their tie levels: one rank apart, in that order, each the rank's second level as the instances' anchor x is
+        // odd (`cell_depth_anchor`).
+        assign_sprite_tie_levels(&mut chunk.sprite_instances);
+        let levels = chunk.sprite_instances.iter().zip(&chunk.sprite_pick_indices)
+            .filter(|&(_, &index)| on_cell(&chunk.pick_tiles[index])).map(|(instance, _)| instance.sort_bias_ordinal())
+            .collect::<Vec<_>>();
+        assert_eq!(levels, [2, 4, 6]);
     }
 
     /// The chunks that read the placed tiles of changed cells are stale: a chunk reads its own cells and the block west

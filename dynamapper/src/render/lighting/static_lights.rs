@@ -519,7 +519,8 @@ pub fn sys_collect_visible_static_lights(
         for gy in start_gy..end_gy {
             for gx in start_gx..end_gx {
                 // Copied out of the store, which `static_light_is_hidden` reads again for the cover cells.
-                let lit_tiles = block_objects(&mut statics_store, placed, map_id, gx, gy)
+                let lit_tiles = block_objects(&mut statics_store, placed, map_id, (gx, gy),
+                        settings.world_rendering.show_hidden_multi_parts)
                     .filter(|tile| {
                         tilemeta.item_tile(tile.graphic as u32).is_some_and(|meta| meta.flags & TILE_FLAG_LIGHT_SOURCE != 0)
                     })

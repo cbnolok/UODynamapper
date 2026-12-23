@@ -416,7 +416,7 @@ mod tests {
         let mut maps = vec![PlacedMapSlot::NoMap; SCENE_MAP_FILE_COUNT];
         maps[..OPEN_MAPS].fill(open);
         let mut placed = PlacedObjects::default();
-        placed.set_context(PlacedContext { maps, item_count: ITEM_COUNT });
+        placed.set_context(PlacedContext { maps, item_count: ITEM_COUNT, multis: None });
         placed
     }
 

@@ -563,7 +563,8 @@ pub fn visit_region_statics(
     };
     for block_y in block_range(center_y) {
         for block_x in block_range(center_x) {
-            for object in block_objects(statics_store, placed, map_id, block_x as u32, block_y as u32) {
+            let block = (block_x as u32, block_y as u32);
+            for object in block_objects(statics_store, placed, map_id, block, show_hidden_multi_parts) {
                 let (x, y) = (object.x as i32, object.y as i32);
                 if in_region(x, y) {
                     visit(x, y, object.graphic, object.z);
@@ -577,9 +578,7 @@ pub fn visit_region_statics(
     let reach = radius + MULTI_PART_MAX_REACH;
     let anchor_cells = |center: i32| (center - reach).max(0) as u32..(center + reach + 1).max(0) as u32;
     for multi in placed_multis.anchored_in(map_id, anchor_cells(center_x), anchor_cells(center_y)) {
-        let Some(parts) = multis.parts(multi.multi_id, show_hidden_multi_parts) else {
-            continue;
-        };
+        let parts = multis.0.shown_parts(multi.multi_id, show_hidden_multi_parts).collect::<Vec<_>>();
         let (x, y) = (multi.x as i32, multi.y as i32);
         let bounds = parts.iter().map(|part| IVec2::new(x + i32::from(part.x), y + i32::from(part.y)))
             .fold(None, |bounds: Option<IRect>, cell| Some(bounds.map_or(IRect::from_corners(cell, cell),

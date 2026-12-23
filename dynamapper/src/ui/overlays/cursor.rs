@@ -7,7 +7,7 @@ use crate::render::statics::static_source::{static_tile_is_surface_like, static_
 use crate::render::picking::cursor_map_id;
 use crate::render::picking::hovered_static::{HoveredStaticKind, hovered_static};
 use crate::render::picking::static_geometry::{StaticArtRoute, StaticPickingResources};
-use crate::world::placed::{PlacedId, PlacedObjects, PlacedObjectsRes};
+use crate::world::placed::{PlacedId, PlacedObjects, PlacedObjectsRes, PlacedTile};
 use crate::world::player::Player;
 use crate::render::picking::terrain_cursor::{TerrainCursor, TerrainCursorSystems};
 use crate::render::view::camera::PlayerCamera;
@@ -446,8 +446,8 @@ fn build_cursor_inspect_label(
         (statics_res, placed),
         tilemeta_res,
         map_id,
-        cursor_x,
-        cursor_y,
+        (cursor_x, cursor_y),
+        settings.world_rendering.show_hidden_multi_parts,
     );
 
     format!(
@@ -562,13 +562,15 @@ fn placed_object_hue(placed: &PlacedObjects, owner: Option<PlacedId>) -> Option<
     owner.and_then(|owner| placed.get(owner)).map(|object| object.hue)
 }
 
+/// The statics of the cell (`x`, `y`) in the order its block draws them (`block_objects`): the multis' parts, the
+/// hidden ones only with `show_hidden_parts`, the map statics, then the placed items.
 fn describe_static_tiles(
     picking: &mut StaticPickingResources,
     (statics_res, placed): (&StaticsStoreRes, &PlacedObjects),
     tilemeta_res: Option<&TileMetaPackageRes>,
     map_id: u8,
-    x: u16,
-    y: u16,
+    (x, y): (u16, u16),
+    show_hidden_parts: bool,
 ) -> String {
     let Some(store) = statics_res
         .0
@@ -588,15 +590,22 @@ fn describe_static_tiles(
     let read_error = if block_tiles.is_err() { "\n  [map statics: read error]" } else { "" };
     let block_tiles = block_tiles.unwrap_or_default();
 
-    // The map statics, then the placed tiles in arrival order, each in the hue it is drawn in.
-    let mut matches = block_tiles
+    // The parts, the map statics, then the placed items, the placed tiles in arrival order, each in the hue it is drawn
+    // in.
+    let placed_tiles = placed.cell_tiles(u32::from(map_id), x, y).filter(|tile| tile.shown(show_hidden_parts))
+        .collect::<Vec<_>>();
+    let placed_tile =
+        |tile: &&PlacedTile| (PackedStaticTile::new(tile.graphic, local_x, local_y, tile.z, tile.hue), Some(tile.owner));
+    let mut matches = placed_tiles
         .iter()
-        .copied()
-        .filter(|tile| tile.x_offset() == local_x && tile.y_offset() == local_y)
-        .map(|tile| (tile, None))
-        .chain(placed.cell_tiles(u32::from(map_id), x, y).map(|tile| {
-            (PackedStaticTile::new(tile.graphic, local_x, local_y, tile.z, tile.hue), Some(tile.owner))
-        }))
+        .filter(|tile| tile.part.is_some())
+        .map(placed_tile)
+        .chain(block_tiles
+            .iter()
+            .copied()
+            .filter(|tile| tile.x_offset() == local_x && tile.y_offset() == local_y)
+            .map(|tile| (tile, None)))
+        .chain(placed_tiles.iter().filter(|tile| tile.part.is_none()).map(placed_tile))
         .collect::<Vec<_>>();
 
     if matches.is_empty() {

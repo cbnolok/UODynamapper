@@ -16,93 +16,81 @@
 
 use bevy::prelude::*;
 use std::ops::Range;
+use std::sync::Arc;
 use udd_assets::multis::MultiDefinition;
 use uocf::world_z::clamp_world_z;
 
+/// A part of a multi definition, at its offset from the multi's anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MultiPart {
     pub item_id: u16,
     pub x: i16,
     pub y: i16,
     pub z: i16,
+    /// Whether the client draws it (`MultiDefinitionPart::is_drawn`): Classic parts without `MULTI_PART_VISIBLE_FLAG`
+    /// and UOP `not_drawn` parts are never drawn, and the clients make no world object of them. The readers show them
+    /// only with "Show Hidden Multi Parts".
+    pub drawn: bool,
 }
 
-/// Multi definitions indexed by multi id. Parts the client never draws (`MultiDefinitionPart::is_drawn`: Classic parts
-/// without `MULTI_PART_VISIBLE_FLAG`, UOP `not_drawn` parts) are kept apart, so they can be shown on demand.
-#[derive(Resource, Default)]
-pub struct MultiDefinitionsRes {
-    visible_definitions: Vec<Vec<MultiPart>>,
-    all_definitions: Vec<Vec<MultiPart>>,
+/// The multi definitions, by multi id: what the placed store expands its multis with (`PlacedContext::multis`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MultiDefinitions {
+    /// By multi id; empty for an id without parts.
+    parts: Vec<Vec<MultiPart>>,
 }
 
-impl MultiDefinitionsRes {
-    /// The definitions of any source, such as `multis.uddp` (`MultisPackage::definitions`), by multi id.
+impl MultiDefinitions {
+    /// The definitions of any source, such as `multis.uddp` (`MultisPackage::definitions`). An id past `u16::MAX`,
+    /// which no source can name (an object's graphic is a u16 in the protocol and in the store), is left out.
     pub fn from_definitions(definitions: &[MultiDefinition]) -> Self {
-        let slots = definitions.iter().map(|definition| definition.multi_id as usize + 1).max().unwrap_or(0);
-        let mut tagged = vec![Vec::new(); slots];
-        for definition in definitions {
-            tagged[definition.multi_id as usize] = definition
-                .parts
-                .iter()
-                .map(|part| (MultiPart { item_id: part.item_id, x: part.x, y: part.y, z: part.z }, part.is_drawn()))
-                .collect();
+        Self::from_parts(definitions.iter().filter_map(|definition| {
+            let multi_id = u16::try_from(definition.multi_id).ok()?;
+            let parts = definition.parts.iter().map(|part| MultiPart { item_id: part.item_id, x: part.x, y: part.y,
+                z: part.z, drawn: part.is_drawn() }).collect();
+            Some((multi_id, parts))
+        }))
+    }
+
+    /// The definitions of `multis`, each a multi id and its parts.
+    pub fn from_parts(multis: impl IntoIterator<Item = (u16, Vec<MultiPart>)>) -> Self {
+        let mut parts: Vec<Vec<MultiPart>> = Vec::new();
+        for (multi_id, multi_parts) in multis {
+            let slot = usize::from(multi_id);
+            if parts.len() <= slot {
+                parts.resize_with(slot + 1, Vec::new);
+            }
+            parts[slot] = multi_parts;
         }
-        Self::from_tagged_parts(tagged)
+        Self { parts }
     }
 
-    /// Multi 0 of `parts`, each tagged with whether the client draws it.
-    #[cfg(test)]
-    pub fn from_test_parts(parts: Vec<(MultiPart, bool)>) -> Self {
-        Self::from_tagged_parts([parts])
+    /// The parts of the multi `multi_id`, drawn or not, in their source's order; none for an id without parts.
+    pub fn parts(&self, multi_id: u16) -> Option<&[MultiPart]> {
+        self.parts.get(usize::from(multi_id)).map(Vec::as_slice).filter(|parts| !parts.is_empty())
     }
 
-    /// Builds both definition lists from parts tagged with whether the client draws them.
-    fn from_tagged_parts(definitions: impl IntoIterator<Item = Vec<(MultiPart, bool)>>) -> Self {
-        let mut visible_definitions = Vec::new();
-        let mut all_definitions = Vec::new();
-        for parts in definitions {
-            visible_definitions.push(
-                parts
-                    .iter()
-                    .filter(|(_, visible)| *visible)
-                    .map(|(part, _)| *part)
-                    .collect(),
-            );
-            all_definitions.push(parts.into_iter().map(|(part, _)| part).collect());
-        }
-
-        Self {
-            visible_definitions,
-            all_definitions,
-        }
+    /// The parts of the multi `multi_id` the readers show: the drawn ones, or all with `show_hidden`.
+    pub fn shown_parts(&self, multi_id: u16, show_hidden: bool) -> impl Iterator<Item = &MultiPart> {
+        self.parts(multi_id).unwrap_or_default().iter().filter(move |part| part.drawn || show_hidden)
     }
 
-    /// Parts of a multi, optionally including the ones the client never draws.
-    pub fn parts(&self, multi_id: u32, include_hidden: bool) -> Option<&[MultiPart]> {
-        let definitions = if include_hidden {
-            &self.all_definitions
-        } else {
-            &self.visible_definitions
-        };
-        definitions
-            .get(multi_id as usize)
-            .map(Vec::as_slice)
-            .filter(|parts| !parts.is_empty())
-    }
-
-    pub fn definition_count(&self) -> usize {
-        self.visible_definitions
-            .iter()
-            .filter(|parts| !parts.is_empty())
-            .count()
+    /// How many multis have parts the client draws.
+    pub fn drawn_count(&self) -> usize {
+        self.parts.iter().filter(|parts| parts.iter().any(|part| part.drawn)).count()
     }
 }
+
+/// The multi definitions of `multis.uddp`, loaded once with the content; absent without the package. Shared with the
+/// placed store's context, never copied.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct MultiDefinitionsRes(pub Arc<MultiDefinitions>);
 
 /// A multi placed in the world by its multi id, anchored on the cell (`x`, `y`) at `z`: its parts lie at their offsets
 /// from the anchor, their z added to the anchor's (`expanded_multi_part_z`), all with the multi's hue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacedMulti {
-    pub multi_id: u32,
+    pub multi_id: u16,
     pub x: u32,
     pub y: u32,
     pub z: i16,
@@ -171,23 +159,26 @@ mod tests {
     }
 
     #[test]
-    fn definitions_keep_only_drawn_parts_by_default() {
+    fn definitions_mark_the_parts_the_client_draws() {
         let part = |item_id, flags| {
             MultiDefinitionPart { item_id, x: 1, y: -2, z: 3, flags, flag2: 0, string_ids: Vec::new() }
         };
-        let definitions = MultiDefinitionsRes::from_definitions(&[
+        let definitions = MultiDefinitions::from_definitions(&[
             MultiDefinition { multi_id: 3, parts: vec![part(1, MULTI_PART_VISIBLE_FLAG), part(2, 0)] },
             MultiDefinition { multi_id: 1, parts: Vec::new() },
+            MultiDefinition { multi_id: 5, parts: vec![part(4, 0)] },
+            MultiDefinition { multi_id: u32::from(u16::MAX) + 1, parts: vec![part(6, MULTI_PART_VISIBLE_FLAG)] },
         ]);
 
-        assert_eq!(definitions.parts(0, false), None);
-        assert_eq!(definitions.parts(1, true), None, "a multi without parts has no definition");
-        assert_eq!(definitions.parts(3, false), Some(&[MultiPart { item_id: 1, x: 1, y: -2, z: 3 }][..]));
-        let parts = definitions.parts(3, true).expect("full multi definition");
-        assert_eq!(parts.iter().map(|part| part.item_id).collect::<Vec<_>>(), [1, 2]);
-        assert_eq!(definitions.parts(4, true), None);
-        assert_eq!(definitions.definition_count(), 1);
-        assert_eq!(MultiDefinitionsRes::from_definitions(&[]).definition_count(), 0);
+        assert_eq!(definitions.parts(0), None);
+        assert_eq!(definitions.parts(1), None, "a multi without parts has no definition");
+        let drawn = MultiPart { item_id: 1, x: 1, y: -2, z: 3, drawn: true };
+        assert_eq!(definitions.parts(3), Some(&[drawn, MultiPart { item_id: 2, drawn: false, ..drawn }][..]));
+        assert_eq!(definitions.shown_parts(3, false).collect::<Vec<_>>(), [&drawn]);
+        assert_eq!(definitions.shown_parts(3, true).map(|part| part.item_id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(definitions.shown_parts(4, true).count(), 0);
+        assert_eq!(definitions.drawn_count(), 1, "multi 5 has no part the client draws");
+        assert_eq!(MultiDefinitions::from_definitions(&[]).drawn_count(), 0);
     }
 
     #[test]

@@ -870,7 +870,7 @@ pub fn sys_collect_client_light_sprites(
         if centre_on_items {
             let mut lit_graphics = BTreeSet::new();
             for &(gy, gx) in &unread {
-                lit_graphics.extend(block_objects(&mut statics_store, placed, map_id, gx, gy)
+                lit_graphics.extend(block_objects(&mut statics_store, placed, map_id, (gx, gy), show_hidden_multi_parts)
                     .map(|object| object.graphic)
                     .filter(|graphic| tilemeta.item_light(u32::from(*graphic)).is_some()));
             }
@@ -882,7 +882,7 @@ pub fn sys_collect_client_light_sprites(
         let land = RefCell::new(PackageLand::default());
         for (gy, gx) in unread {
             // Copied out of the store, which `static_light_is_hidden` reads again for the cover cells.
-            let lit_tiles = block_objects(&mut statics_store, placed, map_id, gx, gy)
+            let lit_tiles = block_objects(&mut statics_store, placed, map_id, (gx, gy), show_hidden_multi_parts)
                 .filter(|tile| tilemeta.item_light(u32::from(tile.graphic)).is_some())
                 .collect::<Vec<_>>();
             let block_sprites = state.blocks.entry((gy, gx)).or_default();

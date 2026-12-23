@@ -5,7 +5,7 @@ pub mod paperdoll;
 
 use crate::settings::{ClientTextureSource, Settings};
 use crate::world::maps::{package_chunk_cell, read_package_chunk_land_z, MapPlane};
-use crate::world::multis::MultiDefinitionsRes;
+use crate::world::multis::{MultiDefinitions, MultiDefinitionsRes};
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 use crate::app::system_sets::StartupSystems;
 use gumps::{ClassicGumpSource, GumpMapRes, GUMPS_CC_FILE_NAME, GUMPS_EC_FILE_NAME};
@@ -837,15 +837,15 @@ fn load_multi_definitions(
     let package = udd_assets::MultisPackage::load(&path)
         .map_err(|error| lg_err(&optional_package_unreadable(&path, &format!("{error:#}"))))
         .ok()?;
-    let definitions = MultiDefinitionsRes::from_definitions(package.definitions());
+    let definitions = MultiDefinitions::from_definitions(package.definitions());
     lg(&format!(
         "Loaded {} multi definitions, {} with parts the client draws, from {} ({}).",
         package.definitions().len(),
-        definitions.definition_count(),
+        definitions.drawn_count(),
         path.display(),
         package.source().label()
     ));
-    Some(definitions)
+    Some(MultiDefinitionsRes(Arc::new(definitions)))
 }
 
 #[cfg(test)]
@@ -911,9 +911,9 @@ mod tests {
         std::fs::write(&path, builder.build().unwrap()).unwrap();
 
         let definitions = super::load_multi_definitions(&dir, &lg, &lg_err).expect("definitions from multis.uddp");
-        assert_eq!(definitions.parts(2, true).map(<[_]>::len), Some(2));
-        assert_eq!(definitions.parts(2, false).map(<[_]>::len), Some(1));
-        assert_eq!(definitions.parts(5, false), None);
+        assert_eq!(definitions.0.parts(2).map(<[_]>::len), Some(2));
+        assert_eq!(definitions.0.shown_parts(2, false).count(), 1);
+        assert_eq!(definitions.0.shown_parts(5, false).count(), 0);
         let loaded = last_line();
         assert!(loaded.starts_with("Loaded 2 multi definitions, 1 with parts the client draws"), "{loaded}");
         assert!(errors.borrow().is_empty());

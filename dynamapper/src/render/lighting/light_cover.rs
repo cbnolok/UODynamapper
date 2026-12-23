@@ -239,16 +239,14 @@ impl PlacedCover {
         let flags = |graphic: u16| tilemeta.item_tile(u32::from(graphic)).map_or(0, |meta| meta.flags);
         if let Some(multis) = multis {
             for multi in placed_multis.anchored_in(map_id, anchor_cells(&tiles_x), anchor_cells(&tiles_y)) {
-                let Some(parts) = multis.parts(multi.multi_id, show_hidden_parts) else {
-                    continue;
-                };
-                let on_cells = multi_parts_on_cells((multi.x, multi.y), multi.z, parts, &tiles_x, &tiles_y, flags);
+                let parts = multis.0.shown_parts(multi.multi_id, show_hidden_parts).copied().collect::<Vec<_>>();
+                let on_cells = multi_parts_on_cells((multi.x, multi.y), multi.z, &parts, &tiles_x, &tiles_y, flags);
                 for (cell, part) in on_cells {
                     cover.cells.entry(cell).or_default().push(part);
                 }
             }
         }
-        for (cell, item) in placed_items_on_cells(placed, map_id, cells, flags) {
+        for (cell, item) in placed_tiles_on_cells(placed, map_id, cells, show_hidden_parts, flags) {
             cover.cells.entry(cell).or_default().push(item);
         }
         cover
@@ -271,14 +269,16 @@ pub fn light_read_cells(blocks_x: Range<u32>, blocks_y: Range<u32>) -> Option<At
     Some(AtlasCells::new(first, UVec2::new(last_x, last_y)))
 }
 
-/// The placed items of the map `map_id` on the `cells`, with their tile flags from `flags`, by cell.
-fn placed_items_on_cells(
+/// The placed tiles of the map `map_id` on the `cells`, the hidden parts of multis only with `show_hidden_parts`
+/// (`PlacedTile::shown`), with their tile flags from `flags`, by cell.
+fn placed_tiles_on_cells(
     placed: &PlacedObjects,
     map_id: u32,
     cells: AtlasCells,
+    show_hidden_parts: bool,
     flags: impl Fn(u16) -> u64,
 ) -> Vec<((u32, u32), CoverStatic)> {
-    placed.tiles_in(map_id, cells).into_iter()
+    placed.tiles_in(map_id, cells).into_iter().filter(|tile| tile.shown(show_hidden_parts))
         .map(|tile| ((u32::from(tile.x), u32::from(tile.y)), CoverStatic { flags: flags(tile.graphic), z: tile.z }))
         .collect()
 }
@@ -512,9 +512,9 @@ mod tests {
 
     #[test]
     fn multi_parts_land_on_their_cells_at_their_expanded_z() {
-        let floor = MultiPart { item_id: 1, x: 1, y: 1, z: 20 };
-        let far = MultiPart { item_id: 1, x: 40, y: 0, z: 20 };
-        let behind = MultiPart { item_id: 1, x: -11, y: 0, z: 0 };
+        let floor = MultiPart { item_id: 1, x: 1, y: 1, z: 20, drawn: true };
+        let far = MultiPart { item_id: 1, x: 40, y: 0, z: 20, drawn: true };
+        let behind = MultiPart { item_id: 1, x: -11, y: 0, z: 0, drawn: true };
         let parts = multi_parts_on_cells((10, 10), 5, &[floor, far, behind], &(0..20), &(0..20), |_| OPAQUE);
         assert_eq!(parts, [((11, 11), item(OPAQUE, 25))]);
         // A part over a light's cover cell covers it as a static does.
@@ -539,14 +539,31 @@ mod tests {
         placed.place(placed_item(0, 16, 16, 20, 1)).unwrap();
         let cells = light_read_cells(0..1, 0..1).unwrap();
         assert_eq!(cells, AtlasCells::new(UVec2::ZERO, UVec2::splat(8)));
-        let items = placed_items_on_cells(&placed, 0, cells, |_| OPAQUE);
+        let items = placed_tiles_on_cells(&placed, 0, cells, false, |_| OPAQUE);
         assert_eq!(items, [((8, 8), item(OPAQUE, 20))]);
         // The cover cell of a light on (7, 7) at z 0.
         assert_eq!(light_cover_cell(7, 7), (8, 8));
         assert!(light_is_hidden(0, items.iter().map(|(_, item)| (item.flags, item.z)), NO_Z_VIEW_LIMIT));
-        assert!(placed_items_on_cells(&placed, 1, cells, |_| OPAQUE).is_empty(), "another map's");
+        assert!(placed_tiles_on_cells(&placed, 1, cells, false, |_| OPAQUE).is_empty(), "another map's");
         assert_eq!(light_read_cells(2..4, 1..2), Some(AtlasCells::new(UVec2::new(16, 8), UVec2::new(32, 16))));
         assert_eq!(light_read_cells(0..0, 0..1), None);
+    }
+
+    /// A placed multi's parts land on their cells and cover lights as statics do, a part the client does not draw
+    /// only when hidden parts show.
+    #[test]
+    fn a_placed_multis_hidden_parts_cover_only_when_shown() {
+        use crate::world::placed::tests::{definitions, multi, store_of_map_with, HOUSE};
+        const MULTI_Z: i16 = 20;
+        const HIDDEN_Z: i16 = 10;
+        let part = |z, drawn| MultiPart { item_id: 1, x: 0, y: 0, z, drawn };
+        let mut placed = store_of_map_with(64, 2, Some(definitions(vec![part(0, true), part(HIDDEN_Z, false)])));
+        placed.place(multi(0, 8, 8, MULTI_Z, HOUSE)).unwrap();
+        let cells = light_read_cells(0..1, 0..1).unwrap();
+        let floor = ((8, 8), item(OPAQUE, MULTI_Z));
+        assert_eq!(placed_tiles_on_cells(&placed, 0, cells, false, |_| OPAQUE), [floor]);
+        let hidden = ((8, 8), item(OPAQUE, MULTI_Z + HIDDEN_Z));
+        assert_eq!(placed_tiles_on_cells(&placed, 0, cells, true, |_| OPAQUE), [floor, hidden]);
     }
 
     #[test]

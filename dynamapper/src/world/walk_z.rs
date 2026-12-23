@@ -349,7 +349,8 @@ impl WalkCells for MapWalkCells<'_> {
         let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else { return };
         let (block_x, block_y) = (x / MAP_STORAGE_BLOCK_TILE_DIM, y / MAP_STORAGE_BLOCK_TILE_DIM);
         let tilemeta = self.tilemeta;
-        out.extend(block_objects(self.statics, self.placed, self.map_id, block_x, block_y)
+        // The clients make no object of a multi's part they do not draw, so it never stands in the way.
+        out.extend(block_objects(self.statics, self.placed, self.map_id, (block_x, block_y), false)
             .filter(|object| (object.x, object.y) == (x, y))
             .filter_map(|object| tilemeta.item_tile(u32::from(object.graphic)).map(|meta| WalkStatic {
                 z: i32::from(object.z),
@@ -642,5 +643,58 @@ mod tests {
         // Onto the floor's top, along it, then 3 up each step, the last onto the stack's top step at z 6.
         assert_eq!(reached, [(2, 2), (3, 2), (4, 3), (5, 6), (6, 9)]);
         assert_eq!(walk_z(&mut cells, 7, 2, z, EAST), None, "the crates");
+    }
+
+    /// A walker steps from the land onto a placed house's floor parts and along them, over a part the client does not
+    /// draw, which stands in no one's way whatever it is, and a wall part stops it.
+    #[test]
+    fn a_walker_steps_onto_a_houses_floor_and_a_wall_stops_it() {
+        use crate::world::maps::MapPlane;
+        use crate::world::multis::MultiPart;
+        use crate::world::placed::tests::{definitions, multi, store_of_map_with, HOUSE};
+        use bytemuck::Zeroable;
+        use udd_assets::tilemeta::TileMetaItemTile;
+        use uocf::classic::map::MapSizeBlocks;
+        const LAND: u16 = 3;
+        const FLOOR: u16 = 1;
+        const FLOOR_HEIGHT: i8 = 2;
+        const WALL: u16 = 2;
+        const WALL_HEIGHT: i8 = 20;
+        const HIDDEN: u16 = 3;
+        const MAP_CELLS: u32 = 32;
+        const MAP_BLOCKS: u32 = MAP_CELLS / MAP_STORAGE_BLOCK_TILE_DIM;
+        const ANCHOR: (u16, u16) = (2, 2);
+        const START: (i32, i32, i32) = (1, 2, 0);
+        let mut items = (0..=u32::from(HIDDEN)).map(|tile_id| TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
+            .collect::<Vec<_>>();
+        items[usize::from(FLOOR)].flags = TaeFlag::Surface.bits();
+        items[usize::from(FLOOR)].height = FLOOR_HEIGHT;
+        for blocker in [WALL, HIDDEN] {
+            items[usize::from(blocker)].flags = TaeFlag::Impassable.bits();
+            items[usize::from(blocker)].height = WALL_HEIGHT;
+        }
+        let tilemeta = crate::render::statics::statics_collect::tests::tilemeta_package(&items, None);
+        // Three floor tiles east of the anchor, the hidden part on the second, the wall past the third.
+        let part = |item_id, x, drawn| MultiPart { item_id, x, y: 0, z: 0, drawn };
+        let parts = vec![part(FLOOR, 0, true), part(FLOOR, 1, true), part(HIDDEN, 1, false), part(FLOOR, 2, true),
+            part(WALL, 3, true)];
+        let mut placed = store_of_map_with(MAP_CELLS, items.len() as u32, Some(definitions(parts)));
+        placed.place(multi(0, ANCHOR.0, ANCHOR.1, 0, HOUSE)).unwrap();
+        // The land: flat at z 0. The test statics: the item 0, with no flags, on the first cell of each block.
+        let blocks = MapSizeBlocks { width: MAP_BLOCKS, height: MAP_BLOCKS };
+        let package = MapPlane::with_one_chunk(0, blocks, LAND).package();
+        let mut statics = crate::world::statics::tests::store_of_chunks(1);
+        let size = MapSizeCells { width: MAP_CELLS, height: MAP_CELLS };
+        let mut cells =
+            MapWalkCells::new(package, size, MapZBounds::CLIENT_FILES, &mut statics, &placed, 0, &tilemeta);
+        let (mut x, y, mut z) = START;
+        let mut reached = Vec::new();
+        while let Some((_, to_x, _, to_z)) = walk_step(&mut cells, x, y, z, EAST) {
+            (x, z) = (to_x, to_z);
+            reached.push((x, z));
+        }
+        let top = i32::from(FLOOR_HEIGHT);
+        assert_eq!(reached, [(2, top), (3, top), (4, top)], "onto the floor's top and along it");
+        assert_eq!(walk_z(&mut cells, 5, 2, z, EAST), None, "the wall");
     }
 }

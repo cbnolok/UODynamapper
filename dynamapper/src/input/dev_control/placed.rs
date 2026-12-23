@@ -121,7 +121,7 @@ mod tests {
         let mut placed = PlacedObjects::default();
         let open = PlacedMapSlot::Open(PlacedMapBounds { size: MapSizeCells { width: MAP_WIDTH, height: MAP_HEIGHT },
             z_band: MapZBounds::CLIENT_FILES });
-        placed.set_context(PlacedContext { maps: vec![open], item_count: ITEM_COUNT });
+        placed.set_context(PlacedContext { maps: vec![open], item_count: ITEM_COUNT, multis: None });
         placed
     }
 

@@ -349,7 +349,7 @@ mod tests {
         maps[0] = open(MapZBounds::CLIENT_FILES);
         maps[1] = PlacedMapSlot::NoStatics;
         maps[usize::from(WIDE_MAP)] = open(WIDE_BAND);
-        PlacedContext { maps, item_count: ITEM_COUNT }
+        PlacedContext { maps, item_count: ITEM_COUNT, multis: None }
     }
 
     fn scene(text: &str) -> eyre::Result<SceneMap> {
@@ -369,7 +369,10 @@ mod tests {
     /// The items' graphic, cell and z, in order.
     fn items(text: &str) -> Vec<(u16, u16, u16, i16)> {
         scene(text).unwrap_or_else(|error| panic!("{error:#}")).objects.iter()
-            .map(|object| match object.kind { PlacedKind::Item { graphic } => (graphic, object.x, object.y, object.z) })
+            .map(|object| match object.kind {
+                PlacedKind::Item { graphic } => (graphic, object.x, object.y, object.z),
+                PlacedKind::Multi { .. } => panic!("a multi among the items"),
+            })
             .collect()
     }
 
