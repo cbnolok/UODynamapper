@@ -57,3 +57,23 @@ A replay of direction 5 using the shared preparation script reproduced
 all 20 hull archives exactly. Each scored fold has a labelled native
 comparison, fixed-light ground masks, and a 10-frame WebP loop. The
 decoded loops run for 1,111 ms and repeat indefinitely.
+
+## Articulated tail experiment
+
+A follow-up used retained side-view shaft traces and a triangulated
+terminal point to place a neutral tapered chain on each flight pose.
+It compared the calibrated hull, the same hull with a bounded posterior
+cut, and the cut plus the chain. All 50 calibrated hull meshes replayed
+exactly before edits. The tip IoU over 24 held-out regions was 53.17% for
+the hull, 4.22% for the cut alone, and 32.69% with the chain. Shaft IoU
+over 29 regions was 76.83%, 43.83%, and 63.30% respectively. The chain
+reduced average tip excess from 208.2 to 167.2 pixels and increased
+missing foreground from 62.9 to 160.5. Whole IoU fell from 69.81%
+to 69.41% with the combined mesh.
+
+Keep the calibrated hull for this clip. The round cross-section misses
+the terminal blade in side views, and end-on views provide little shaft
+evidence. The result gives no direct evidence about the hidden tail
+attachment. The reproducible fit, traces, registered comparisons and
+mesh and WebP checks are in
+`target/mobile3d-joint-refit.RXfj5Cg7/tail/README.md`.

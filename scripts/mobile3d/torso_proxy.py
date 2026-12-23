@@ -76,14 +76,18 @@ def torso_field(field, axes, centre, shape):
     return result
 
 
-def prepare(slot, pose, axes, step, margin, joints, wing_shape):
-    field = core_field(pose, axes, step, margin)
+def trunk_samples(field, axes):
     samples = np.stack([axis[index] for axis, index in zip(axes, np.nonzero(field < 0), strict=True)], axis=1)
     spine = samples[(abs(samples[:, 0]) < SPINE_HALFWIDTH) & (samples[:, 2] > SPINE_BAND[0])
                     & (samples[:, 2] < SPINE_BAND[1])]
     if not len(spine):
-        raise ValueError(f"pose {slot}: no support in the central trunk")
-    centre = np.median(spine, axis=0)
+        raise ValueError("no support in the central trunk")
+    return samples, np.median(spine, axis=0)
+
+
+def prepare(slot, pose, axes, step, margin, joints, wing_shape):
+    field = core_field(pose, axes, step, margin)
+    samples, centre = trunk_samples(field, axes)
     wings = merge(wing(points, wing_shape, THICKNESS) for points in joints)
     views = prepare_views(pose, wings)
     pixels = []

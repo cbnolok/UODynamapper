@@ -49,3 +49,24 @@ and [the stand landmarks](lich-stand-landmarks.json). Pass
 `--model calibrated "Calibrated camera"` and
 `--regions scripts/mobile3d/lich-walk-staff-regions.json` when scoring.
 The scored meshes retain four native directions in each fold.
+
+## Rigid liche staff experiment
+
+The liche follow-up fitted a generic rigid staff shape across all ten
+walk poses, with one rotation and translation per pose and a separate
+scoring direction in each of five folds. The retained cues were visible
+cap, grip, tip and shaft centerline observations. Only 20 of the 50
+fold-poses had sufficiently conditioned tip triangulation to include the
+lower segment in the combined mesh. Median held-out reprojection error was
+0.90 px at the grip, 1.30 px at the cap, and 1.35 px at the lower tip. A
+known rigid-rod fixture recovered its five input shape dimensions and
+projected all 20 withheld observations within 0.001 px.
+
+A bounded replacement improved cap-region IoU from 76.16% to 76.88%
+across 40 regions. Upper shaft IoU fell from 71.08% to 69.59%, lower shaft
+IoU fell from 62.52% to 61.73%, and whole IoU changed from 69.22% to
+69.19%. The grip and robe controls matched. The rod has value as a pose
+and attachment estimate, while the calibrated hull remains the stronger
+whole-character proxy in this walk. The fit, validation, registered
+comparison and exact commands are in
+`target/mobile3d-joint-refit.RXfj5Cg7/staff/README.md`.

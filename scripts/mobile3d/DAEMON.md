@@ -209,3 +209,143 @@ The measured run is `target/mobile3d-autonomous.Kl516Yyx`. Its
 `arm-score` directory includes the frozen aperture scorer, the five
 comparisons, and the independent wrist measurements. Its `arms`
 directory records shoulder, fixed length, and ground-section checks.
+
+## Wrist refit and neutral palms
+
+The hand study pairs three proxies with identical body and wing geometry
+per fold. The control replays the prior seated rig. The refit uses
+retained shoulder, elbow and wrist marks to optimize each arm's joint
+positions with fixed upper- and lower-arm lengths. Its shoulder can move
+within the nearest grid cell whose eight corners are interior to the
+torso. A second variant adds a tapered capsule along each forearm beyond
+the wrist. Each fold selects one palm length and radius from the retained
+wrist masks, with an excess-pixel penalty. The refit and palm variants
+have identical wrist positions.
+
+Action 22 walk contributed 50 pose-direction pairs, including the
+direction-5 development fold. The scorer measures wrist reprojection
+on 26 visible markers and coverage within a 10-pixel circle at each
+marker. Coverage includes any part of the silhouette inside the circle.
+The automatic aperture measure uses enclosed openings in the upper
+75 percent of the source silhouette and excludes components under
+24 pixels. Its pooled result covers 5,336 aperture pixels across 26
+pose-direction pairs.
+
+| Action 22 walk, all directions | Hull | Current rig | Refit | Refit and palm |
+|---|---:|---:|---:|---:|
+| Mean wrist error, px | | 3.09 | 2.88 | 2.88 |
+| 95th-percentile wrist error, px | | 6.32 | 6.68 | 6.68 |
+| Wrist-region IoU | 59.00% | 47.78% | 49.46% | 54.99% |
+| Mean wrist-region missing, px | 0.2 | 59.1 | 56.9 | 44.3 |
+| Mean wrist-region excess, px | 114.5 | 41.3 | 41.6 | 47.3 |
+| Pooled opening filled | 93.20% | 68.35% | 69.00% | 69.00% |
+| Foreground recall near openings | 99.98% | 91.09% | 91.27% | 91.33% |
+| Whole silhouette IoU | 67.67% | 70.16% | 70.09% | 70.18% |
+
+Excluding direction 5, the palm variant changes whole IoU from 69.90%
+to 69.90% at two decimal places. It leaves 2,299 of 3,842 aperture pixels
+filled, compared with 2,264 for the current rig. The added coverage comes
+with a modest increase in excess around the wrists, and the refit's
+largest point errors remain worth inspecting.
+
+### Transfer to action 24
+
+Action 24 is a forward-leaning run, eight slots at 9 fps in all five
+native directions. Its underlying frame spans are distinct from those of
+stand 25 and walk 22. The direction-4 walk results supply the camera,
+torso envelope, wing dimensions, arm lengths and radii, and palm
+dimensions. The palm is 3 model units long with a radius of 4. The
+run infers a new torso center and retained-view core per pose and
+fits wing and arm poses from the retained run views. Its
+[arm](daemon-run-arm-landmarks.json) and [wing](daemon-run-wing-landmarks.json)
+marks cover slots 0, 2, 4 and 6. The existing stand camera helped check
+cross-view landmark correspondence. The left elbow has no triangulated
+anchor for this fold, so the baseline uses the neutral bend. Direction 4
+contributes seven wrist markers to evaluation.
+
+| Action 24 run, direction 4 withheld | Hull | Current rig | Refit | Refit and palm |
+|---|---:|---:|---:|---:|
+| Mean wrist error, px | | 4.41 | 3.77 | 3.77 |
+| Wrist-region IoU | 68.38% | 42.44% | 43.79% | 53.80% |
+| Mean wrist-region missing, px | 0.0 | 91.0 | 89.0 | 67.7 |
+| Mean wrist-region excess, px | 93.4 | 24.9 | 26.0 | 32.7 |
+| Pooled opening filled | 90.81% | 92.98% | 93.48% | 94.82% |
+| Foreground recall near openings | 100.00% | 95.14% | 95.04% | 96.07% |
+| Whole silhouette IoU | 73.24% | 60.56% | 60.54% | 60.98% |
+
+The shared palm recovers hand coverage in this run. The whole-model
+score and the aperture score favor the hull, and the native views show
+larger residuals along the wing roots, membrane contours and trunk.
+This one direction establishes a local result on the run. The next
+experiment should pair a movable, seated wing root with additional
+membrane correspondences and measure separate wing and torso regions
+against the hull before trying finer hand anatomy.
+
+### Reproduce the hand study
+
+Run the walk command once per fold with the camera, hulls and split
+body of the previous daemon comparison. Set `run` to a fresh output
+root, `baseline` to the root containing the previous `fold-N` fits
+(`target/mobile3d-autonomous.Kl516Yyx/arm-rigged-fits` in the measured run),
+and `walk_source` to the complete action-22 manifest.
+
+```sh
+export OPENBLAS_NUM_THREADS=1
+for d in 3 4 5 6 7; do
+    source_fold="$baseline/fold-$d"
+    fold="$run/walk/fold-$d"
+    mkdir -p "$fold"
+    ln -s "$(realpath "$source_fold/hulls")" "$fold/hulls"
+    python3 -B scripts/mobile3d/hand_proxy.py --holdout "$d" \
+        --manifest "$source_fold/walk-fit-input.json" --camera "$source_fold/camera.json" \
+        --hulls "$source_fold/hulls" --wing-fit "$source_fold/wing-fit/fit.json" \
+        --arm-fit "$source_fold/compare/arm-fit.json" \
+        --arm-marks scripts/mobile3d/daemon-walk-arm-landmarks.json --out "$fold/compare"
+done
+python3 -B scripts/mobile3d/score_hands.py --source "$walk_source" \
+    --run "$run/walk" --out "$run/walk/score" \
+    --arm-marks scripts/mobile3d/daemon-walk-arm-landmarks.json
+```
+
+For transfer, export Enhanced body 9 action 24 with `mobile-frames` as
+in the [source export instructions](README.md#export-and-reconstruct-a-clip). Set
+`run_source` to its manifest and pass it through `retained_manifest`
+from [native fold preparation](prepare_native_folds.py) with direction 4
+held out. Reconstruct the run hulls from the filtered manifest at the
+direction-4 walk pitch and vertical scale using the same fixed bounds,
+grid resolution and silhouette margin. Then use the direction-4 parent
+fit to freeze the dimensions.
+
+```sh
+fold="$run/transfer/fold-4"
+mkdir -p "$fold"
+PYTHONPATH=scripts/mobile3d python3 -B - "$run_source" "$fold/retained.json" <<'PY'
+from pathlib import Path
+import sys
+from prepare_native_folds import read_native, retained_manifest, write_json
+
+source, destination = map(Path, sys.argv[1:])
+write_json(destination, retained_manifest(read_native(source), source.resolve(), 4))
+PY
+python3 -B scripts/mobile3d/reconstruct.py "$fold/retained.json" \
+    --exclude-direction 4 --bounds -144 -144 -48 144 144 144 --resolution 149 \
+    --pitch 26.779497201773165 --vertical-scale 1.5841144218341487 --margin .65 \
+    --out "$fold/hulls"
+python3 -B scripts/mobile3d/hand_proxy.py --holdout 4 \
+    --manifest "$fold/retained.json" --camera "$baseline/fold-4/camera.json" \
+    --hulls "$fold/hulls" --frozen-fit "$run/walk/fold-4/compare/hand-fit.json" \
+    --arm-marks scripts/mobile3d/daemon-run-arm-landmarks.json \
+    --wing-marks scripts/mobile3d/daemon-run-wing-landmarks.json --out "$fold/compare"
+python3 -B scripts/mobile3d/score_hands.py --source "$run_source" --directions 4 \
+    --run "$run/transfer" --out "$run/transfer/score" \
+    --arm-marks scripts/mobile3d/daemon-run-arm-landmarks.json
+```
+
+The measured run is `target/mobile3d-joint-refit.RXfj5Cg7`. All 50 walk
+control archives matched their predecessors array for array. All 174
+walk and run variant ground-crossing triangle sets matched their
+respective hulls, and all refits converged with shoulders inside the torso
+and arm lengths preserved within floating-point precision. Decoded
+shadow previews retain all 10 walk or eight run frames, returning to the
+first pose after 1,111 or 889 ms respectively. The shadow images show a
+fixed-light projection with no independent reference shadow.

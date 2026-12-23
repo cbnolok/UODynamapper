@@ -78,7 +78,7 @@ def line_fit(landmark, views, camera):
     return point, error, rank == 3 and error <= MARK_ERROR_LIMIT
 
 
-def seeds(slots, manifest_views, camera, marks, hull_dir, retained):
+def seeds(slots, manifest_views, camera, marks, hull_dir, retained, cyclic=True):
     accepted, rejected, points = [], [], {}
     for mark in marks:
         if not set(map(int, mark["pixels"])) <= set(retained):
@@ -97,7 +97,8 @@ def seeds(slots, manifest_views, camera, marks, hull_dir, retained):
             return None
         clock = np.array(sorted(samples))
         values = np.stack([samples[slot] for slot in clock])
-        return np.column_stack([np.interp(slots, clock, axis, period=len(slots)) for axis in values.T])
+        period = len(slots) if cyclic else None
+        return np.column_stack([np.interp(slots, clock, axis, period=period) for axis in values.T])
 
     result = []
     for side, sign in zip(SIDES, (-1, 1), strict=True):
@@ -209,16 +210,19 @@ def descend(initial, lower, upper, steps, cost):
     return result
 
 
-def fit(points, data):
+def fit(points, data, fixed_shape=None, cyclic=True):
     def shape_cost(shape):
         return np.mean([view_loss(p, shape, views) for p, views in zip(points, data, strict=True)])
 
-    shape = descend(SHAPE_START, *SHAPE_BOUNDS, SHAPE_STEPS, shape_cost)
+    shape = (descend(SHAPE_START, *SHAPE_BOUNDS, SHAPE_STEPS, shape_cost)
+             if fixed_shape is None else np.asarray(fixed_shape))
     delta = np.zeros_like(points[:, :, 1:])
     lower = np.full(delta[0].shape, -MAX_POSE_SHIFT)
     upper = np.full(delta[0].shape, MAX_POSE_SHIFT)
     for slot, views in enumerate(data):
-        neighbors = delta[[(slot - 1) % len(data), (slot + 1) % len(data)]].mean(axis=0)
+        neighbors = np.array([slot - 1, slot + 1])
+        neighbors = neighbors % len(data) if cyclic else np.clip(neighbors, 0, len(data) - 1)
+        neighbors = delta[neighbors].mean(axis=0)
 
         def pose_cost(displacement):
             joints = points[slot].copy()
@@ -233,14 +237,14 @@ def fit(points, data):
     return adjusted, shape
 
 
-def read_fold(args):
+def read_fold(args, action=WALK_ACTION):
     manifest = json.loads(args.manifest.read_text())
     manifest_views = {view["direction"]: view for view in manifest["views"]}
     retained = tuple(direction for direction in NATIVE_DIRECTIONS if direction != args.holdout)
     if any(item["status"] == "present" for item in manifest_views[args.holdout]["slots"]):
         raise ValueError(f"remove direction {args.holdout} from the fit input before opening any sprites")
-    if manifest["family"] != "ec" or (manifest["body"], manifest["action"]) != (DAEMON_BODY, WALK_ACTION):
-        raise ValueError("expected the Enhanced body 9 action 22 pilot")
+    if manifest["family"] != "ec" or (manifest["body"], manifest["action"]) != (DAEMON_BODY, action):
+        raise ValueError(f"expected the Enhanced body {DAEMON_BODY} action {action}")
     calibration = json.loads(args.camera.read_text())
     if any(str(args.holdout) in mark["errors_px"] for mark in calibration["fit"]["landmarks"]):
         raise ValueError(f"calibration must also exclude direction {args.holdout}")

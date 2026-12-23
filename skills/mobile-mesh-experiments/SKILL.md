@@ -14,6 +14,12 @@ Use the [mobile mesh tools](../../scripts/mobile3d/README.md) with local animati
 3. Calibrate using corresponding visible landmarks on the same source pose. Use pixel centers in the original crop and the manifest anchor minus its offset. Mark a landmark as grounded only when the observation supports that. Record residuals, skipped observations and available views.
 4. Keep a per-pose hull across the retained inputs as a control. Use matched grid spacing, bounds, pivots, mask threshold, and light. For a shape comparison, also use the same camera. Verify complete playback and inspect grid truncation and topology diagnostics. Label a direction used to design the method as development and report it apart from additional folds.
 
+## Compare a local geometry change
+
+- Replay the current model first and compare its mesh arrays with the archived meshes. Keep the unedited geometry shared across variants. If replacing a feature requires cutting the hull, include the cut alone to measure what the cut removes.
+- Score joint reprojection and regional silhouette coverage independently. A better joint position can still miss the visible feature. Report missing and excess pixels together. Verify the intended structural constraints, such as fixed lengths, seated roots and unchanged ground sections.
+- For transfer, freeze fitted dimensions and the fold camera from the training action. Compare the source frame spans to verify that the new action has distinct data. Pose fitting may use retained views from the new action. Report which dimensions were frozen, what was fitted again and which direction was reserved for scoring.
+
 ## Measure and publish
 
 - [Native fold scoring](../../scripts/mobile3d/compare_native_folds.py) rasterizes at source pixel centers on a common enclosing canvas and writes whole IoU, missing and excess pixels, contour error, and optional source regions. Choose thin-part, foot or gap regions before scoring candidates. For gap recovery, report how much opening stays blocked **and** how much adjacent foreground remains. Document sample counts and aggregation when one direction dominates.

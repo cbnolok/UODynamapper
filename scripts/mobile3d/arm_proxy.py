@@ -36,7 +36,7 @@ WRIST_TAPER = 0.56
 MIN_BEND = 1e-4
 
 
-def arm_tracks(slots, manifest_views, camera, marks, retained):
+def arm_tracks(slots, manifest_views, camera, marks, retained, cyclic=True):
     by_name, taken, omitted = {}, [], []
     names = {f"{side} arm {joint}" for side in SIDES for joint in ARM_JOINTS}
     for record in marks:
@@ -57,7 +57,8 @@ def arm_tracks(slots, manifest_views, camera, marks, retained):
     def interpolate(samples):
         anchors = np.array(sorted(samples))
         positions = np.stack([samples[slot] for slot in anchors])
-        return np.column_stack([np.interp(slots, anchors, axis, period=len(slots)) for axis in positions.T])
+        period = len(slots) if cyclic else None
+        return np.column_stack([np.interp(slots, anchors, axis, period=period) for axis in positions.T])
 
     results = []
     for side, sign in zip(SIDES, (-1, 1), strict=True):
@@ -106,8 +107,9 @@ def locked_bend(shoulder, elbow, wrist, lengths):
     return np.stack((shoulder, shoulder + along * axis + bend, shoulder + distance * axis))
 
 
-def seat_arms(arms, fields, axes, origin, step):
-    lengths = np.median(np.linalg.norm(np.diff(arms, axis=2), axis=-1), axis=0)
+def seat_arms(arms, fields, axes, origin, step, lengths=None):
+    if lengths is None:
+        lengths = np.median(np.linalg.norm(np.diff(arms, axis=2), axis=-1), axis=0)
     seated = []
     for joints, field in zip(arms, fields, strict=True):
         support = np.stack([axis[index] for axis, index in zip(axes, np.nonzero(field < 0), strict=True)], axis=1)
