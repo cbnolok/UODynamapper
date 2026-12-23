@@ -59,6 +59,7 @@ use udd_conv::paperdoll_ec::{pack_paperdoll_ec, PaperdollEcPackOptions};
 use udd_conv::hues::{convert_hues_to_hues_uddp_from_sources, HuesOptions};
 use udd_conv::source_paths::find_first_existing_file;
 use udd_conv::world_lights::{convert_client_lights_to_world_lights_uddp, WorldLightsOptions};
+use udd_conv::multis::{convert_client_multis_to_multis_uddp, MultisOptions};
 use uocf::enhanced::effect_texture::EFFECT_TEXTURE_UOP_NAME;
 use uocf::enhanced::hues::HUES_UOP_NAME;
 use uocf::enhanced::paperdoll::PAPERDOLL_UOP_NAME;
@@ -669,9 +670,11 @@ fn pack_gumps_cc_and_ec(
     Ok((cc_summary, ec_summary))
 }
 
-/// What `pack-hues`, `pack-lights`, `pack-ec-effects` and `pack-ec-paperdoll` write without `--output`.
+/// What `pack-hues`, `pack-lights`, `pack-multis`, `pack-ec-effects` and `pack-ec-paperdoll` write without
+/// `--output`.
 pub(crate) const HUES_OUTPUT: &str = "hues.uddp";
 pub(crate) const WORLD_LIGHTS_OUTPUT: &str = "world_lights.uddp";
+pub(crate) const MULTIS_OUTPUT: &str = udd_conv::multis::MULTIS_FILE_NAME;
 pub(crate) const EFFECTS_EC_OUTPUT: &str = "effects_ec.uddp";
 pub(crate) const PAPERDOLL_EC_OUTPUT: &str = "paperdoll_ec.uddp";
 /// The Classic hues file the hues job reads first.
@@ -768,6 +771,44 @@ fn pack_world_lights(settings: &AppSettings, output: &Path) -> eyre::Result<Stri
         &world_lights_options(settings),
     )?;
     Ok(format!("Wrote {WORLD_LIGHTS_OUTPUT} to {}", output.display()))
+}
+
+/// The multis job's options, mapped from the settings as `pack-multis` maps its flags; of the Classic patch files only
+/// verdata.mul patches the multis, and only a `multi.mul` source.
+fn multis_options(settings: &AppSettings) -> MultisOptions {
+    MultisOptions {
+        compression: package_compression(settings.multis_no_compression, settings.zstd_multis),
+        classic_patches: classic_patch_options(settings),
+    }
+}
+
+/// Packs the multi definitions as `pack-multis` does: from the Classic folder, compared with the Enhanced one, else
+/// from the Enhanced folder.
+fn pack_multis(settings: &AppSettings, output: &Path) -> eyre::Result<String> {
+    if settings.cc_dir.is_none() && settings.ec_dir.is_none() {
+        eyre::bail!(
+            "No Classic or Enhanced source dir configured; the multis come from MultiCollection.uop or multi.mul"
+        );
+    }
+    ensure_output_parent(output)?;
+    format_log::asset_settings(settings, AssetPackTask::Multis);
+    let report = convert_client_multis_to_multis_uddp(
+        settings.cc_dir.as_deref(),
+        settings.ec_dir.as_deref(),
+        output,
+        &multis_options(settings),
+    )?;
+    let compared = match &report.compared_with {
+        Some(path) => format!("; {} multis differ from {}", report.differing_multis.len(), path.display()),
+        None => String::new(),
+    };
+    Ok(format!(
+        "Wrote {MULTIS_OUTPUT} to {}: {} multis, {} parts from {}{compared}",
+        output.display(),
+        report.summary.multis,
+        report.summary.parts,
+        report.source_path.display()
+    ))
 }
 
 /// The EffectTexture.uop the Enhanced effects job reads, as `pack-ec-effects --ecdir` finds it.
@@ -1645,6 +1686,20 @@ impl UddConvApp {
         );
     }
 
+    pub fn convert_multis(&self) {
+        let settings = self.settings.clone();
+        let output = self.get_output_path(MULTIS_OUTPUT);
+        self.spawn_asset_task(
+            AssetPackTask::Multis,
+            "Multis Packing".to_string(),
+            vec![output.clone()],
+            move |progress| {
+                progress.set(AssetPackProgressState::Running, UNREPORTED_PACKING_PROGRESS, "Packing multis");
+                pack_multis(&settings, &output)
+            },
+        );
+    }
+
     pub fn convert_effects_ec(&self) {
         let settings = self.settings.clone();
         let output = self.get_output_path(EFFECTS_EC_OUTPUT);
@@ -2106,6 +2161,10 @@ mod tests {
         assert_eq!(lights.compression, CompressionFlag::ZstdNoDict);
         assert!(!lights.classic_patches.verdata);
 
+        let multis = multis_options(&settings);
+        assert_eq!(multis.compression, CompressionFlag::ZstdNoDict);
+        assert!(!multis.classic_patches.verdata);
+
         let effects = effects_ec_options(&settings);
         assert!(effects.bc7, "the Enhanced effects default to BC7, as pack-ec-effects without --raw");
         assert_eq!(effects.compression, CompressionFlag::ZstdNoDict);
@@ -2123,6 +2182,7 @@ mod tests {
         settings.hues_ramp = crate::models::HueRamp::Flat;
         settings.zstd_hues = Some(CHOSEN_PACKAGE_ZSTD_LEVEL);
         settings.zstd_lights = Some(CHOSEN_PACKAGE_ZSTD_LEVEL);
+        settings.zstd_multis = Some(CHOSEN_PACKAGE_ZSTD_LEVEL);
         settings.include_verdata = true;
         settings.effects_ec_bc7 = true;
         settings.zstd_effects_ec = Some(CHOSEN_PACKAGE_ZSTD_LEVEL);
@@ -2135,6 +2195,9 @@ mod tests {
         let lights = world_lights_options(&settings);
         assert_eq!(lights.compression, chosen);
         assert!(lights.classic_patches.verdata, "--use-verdata");
+        let multis = multis_options(&settings);
+        assert_eq!(multis.compression, chosen);
+        assert!(multis.classic_patches.verdata, "--use-verdata");
         let effects = effects_ec_options(&settings);
         assert!(effects.bc7 && effects.strict);
         assert_eq!(effects.compression, chosen);
@@ -2153,10 +2216,13 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.hues_no_compression = true;
         settings.lights_no_compression = true;
+        settings.multis_no_compression = true;
         settings.zstd_hues = Some(CHOSEN_PACKAGE_ZSTD_LEVEL);
+        settings.zstd_multis = Some(CHOSEN_PACKAGE_ZSTD_LEVEL);
 
         assert_eq!(hues_options(&settings).compression, CompressionFlag::None);
         assert_eq!(world_lights_options(&settings).compression, CompressionFlag::None);
+        assert_eq!(multis_options(&settings).compression, CompressionFlag::None);
     }
 
     fn scratch_dir(name: &str) -> PathBuf {

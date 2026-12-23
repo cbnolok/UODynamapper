@@ -21,6 +21,9 @@ Common commands:
 - `pack-tilemeta`: pack Classic Client tiledata and Enhanced Client tileart metadata into `tilemeta.uddp`, with the Classic paperdoll's tables from the Classic folder (`mobtypes.txt`, `Equipconv.def`, `gump.def`) and the frame lists of animated items of both clients (`animdata.mul`, `AnimationDefinition.uop`).
 - `pack-ec-tex-aux`: pack the EC support images that runtime consumers read (WorldArt hue masks, terrain-surface masks, liquid inputs) from a `tilemeta.uddp`'s texture refs into `tex_aux_ec.uddp`. The package also holds the client's missing-texture fallback and its day, night and night-sight maps (`TerrainTexture.uop`); see below.
 - `pack-mobile-anims`: pack the Classic Client's mobile animations (`anim*.mul`, `AnimationFrame*.uop`) into `mobile_anim_cc.uddp`, with the client's server body routing resolved (see below).
+- `pack-multis`: pack the multi definitions (the parts of houses and boats) into `multis.uddp`, from the Classic
+  Client's `MultiCollection.uop`, else its `multi.mul`, compared with the Enhanced Client's `MultiCollection.uop` when
+  `--ecdir` is given too, or from that file alone without `--ccdir`.
 - `pack-ec-paperdoll`: pack the Enhanced Client's 3D paperdoll frames (`Paperdoll.uop`), lossless, into `paperdoll_ec.uddp`, with what each dress-layer item takes off; Dynamapper hues them with `hues.uddp`.
 - `pack-radar`: generate a radar map such as `facet0X.dds` from Classic Client map and statics data.
 - `pack-map`: pack Classic Client map data into a block-based `.uddp` package.
@@ -75,6 +78,7 @@ udd-cli pack pack-texmaps --ccdir CC --output OUT/tex_land_cc.uddp
 udd-cli pack pack-ec-textures --ccdir CC --ecdir EC --art-output OUT/tex_art_ec.uddp --land-output OUT/tex_land_ec.uddp --tilemeta-output OUT/tilemeta.uddp
 udd-cli pack pack-lights --zstd --ccdir CC --output OUT/world_lights.uddp
 udd-cli pack pack-hues --zstd --ccdir CC --output OUT/hues.uddp
+udd-cli pack pack-multis --ccdir CC --ecdir EC --output OUT/multis.uddp
 udd-cli pack pack-map-statics --zstd --ccdir CC --map-id N --map-output OUT/mapN.uddp --statics-output OUT/staticsN.uddp
 udd-cli pack pack-gumps --ccdir CC --output OUT/gumps_cc.uddp
 udd-cli pack pack-ec-gumps --share-with OUT/gumps_cc.uddp --ecdir EC --output OUT/gumps_ec.uddp

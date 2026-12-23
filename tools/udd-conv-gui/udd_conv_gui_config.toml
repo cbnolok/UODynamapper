@@ -61,6 +61,7 @@ gumps_ec_sharing = "ShareWithGumpsCc"
 hues_ramp = "Linear"
 hues_no_compression = false
 lights_no_compression = false
+multis_no_compression = false
 effects_ec_bc7 = true
 effects_ec_strict = false
 validate_after_packing = false

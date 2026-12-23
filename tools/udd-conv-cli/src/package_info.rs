@@ -12,9 +12,10 @@ use udd_assets::mobile_anim_ec::{
 
 /// Manifests of `mobile_anim_ec.uddp`: pages, animations, frames, items, source hints, bodies.
 const MOBILE_ANIM_EC_METADATA_ENTRY_COUNT: usize = 6;
+use udd_assets::multis::MULTI_PART_MAX_REACH;
 use udd_assets::{
-    HuesPackage, MobileAnimCcPackage, MobileAnimEcPackage, PaperdollEcPackage, TexArtCcPackage, TexArtEcPackage,
-    TexLandEcPackage, TileMetaPackage,
+    HuesPackage, MobileAnimCcPackage, MobileAnimEcPackage, MultisPackage, PaperdollEcPackage, TexArtCcPackage,
+    TexArtEcPackage, TexLandEcPackage, TileMetaPackage,
 };
 use udd_container::{
     reconstruct_stored_size, unpack_codec, unpack_type, Codec, LookupMode, UDDP_MAGIC, UDPI_MAGIC,
@@ -327,6 +328,31 @@ fn print_known_package_summary(package: &UddpReader) -> eyre::Result<bool> {
             package.item_animations().classic_animations().len(),
             package.item_animations().enhanced_animations().len()
         );
+        return Ok(true);
+    }
+
+    if let Ok(package) = MultisPackage::from_uddp_package(package) {
+        let summary = package.summary();
+        info!("Recognized package: multis");
+        info!("Known logical files: metadata=1");
+        info!(
+            "Multis: source={}, multis={}, parts={}, not_drawn={}, flag2={}, string_ids={}",
+            package.source().label(),
+            summary.multis,
+            summary.parts,
+            summary.not_drawn_parts,
+            summary.flag2_parts,
+            summary.string_ids
+        );
+        if let Some((multi_id, part_count)) = summary.largest_multi {
+            info!("Largest multi: {multi_id} ({part_count} parts)");
+        }
+        if let Some((multi_id, reach)) = summary.farthest_reach {
+            info!(
+                "Farthest part: {reach} cells from the anchor of multi {multi_id} (MULTI_PART_MAX_REACH \
+                 {MULTI_PART_MAX_REACH})"
+            );
+        }
         return Ok(true);
     }
 

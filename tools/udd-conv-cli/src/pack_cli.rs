@@ -103,6 +103,7 @@ use udd_conv::{
     },
     upscale::{EnhancementFilter, UpscaleFilter, UpscalePass},
     world_lights::{convert_client_lights_to_world_lights_uddp, WorldLightsOptions},
+    multis::{convert_client_multis_to_multis_uddp, MultisOptions},
     CompressionFlag, PagePixelFormat,
 };
 use udd_conv::atlas::bc7_rdo_device::{set_bc7_rdo_device, Bc7RdoDevice};
@@ -1692,6 +1693,21 @@ enum Commands {
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = DEFAULT_ZSTD_LEVEL_VALUE, help = "Use Zstd package compression. Optionally pass --zstd=LEVEL.")]
         zstd: Option<i32>,
     },
+    /// Packs the multi definitions into multis.uddp: the Classic MultiCollection.uop, else multi.mul (`--ccdir`); the
+    /// Enhanced MultiCollection.uop (`--ecdir`) only without `--ccdir`, else compared with the Classic one, each multi
+    /// that differs warned of.
+    PackMultis {
+        #[command(flatten)]
+        source_dirs: SourceDirArgs,
+        #[command(flatten)]
+        classic_patches: ClassicPatchArgs,
+        #[arg(long, default_value = "multis.uddp")]
+        output: PathBuf,
+        #[arg(long, default_value_t = false, help = "Do not use compression.")]
+        no_compression: bool,
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = DEFAULT_ZSTD_LEVEL_VALUE, help = "Use Zstd package compression. Optionally pass --zstd=LEVEL.")]
+        zstd: Option<i32>,
+    },
     /// Packs Classic hues.mul or EC hues.uop into hues.uddp.
     PackHues {
         #[command(flatten)]
@@ -2817,6 +2833,41 @@ where
                 },
             )?;
             info!("Wrote world_lights.uddp to '{}'.", out_file.display());
+        }
+        Commands::PackMultis {
+            source_dirs: source_dir_args,
+            classic_patches,
+            output,
+            no_compression,
+            zstd,
+        } => {
+            collect_source_dirs(&source_dir_args)?;
+            let out_file = resolve_output_path(&output);
+            let compression = if no_compression {
+                CompressionFlag::None
+            } else if let Some(level) = zstd {
+                zstd_compression(level)
+            } else {
+                CompressionFlag::ZstdNoDict
+            };
+            let report = convert_client_multis_to_multis_uddp(
+                source_dir_args.ccdir.as_deref(),
+                source_dir_args.ecdir.as_deref(),
+                &out_file,
+                &MultisOptions { compression, classic_patches: classic_patches.into() },
+            )?;
+            let summary = report.summary;
+            info!(
+                "Wrote multis.uddp to '{}' from {}: {} multis, {} parts, {} not drawn.",
+                out_file.display(),
+                report.source_path.display(),
+                summary.multis,
+                summary.parts,
+                summary.not_drawn_parts
+            );
+            if let Some(compared_with) = &report.compared_with {
+                info!("{} multis differ from {}.", report.differing_multis.len(), compared_with.display());
+            }
         }
         Commands::PackHues {
             source_dirs: source_dir_args,
@@ -4556,6 +4607,21 @@ mod tests {
                     .is_err(),
                 "{command}"
             );
+        }
+    }
+
+    #[test]
+    fn cli_parses_pack_multis_with_both_client_folders() {
+        let cli = Cli::try_parse_from(["uddpack", "pack-multis", "--ccdir", "/cc", "--ecdir", "/ec", "--use-verdata"])
+            .expect("parse multis args");
+        match cli.command {
+            Commands::PackMultis { source_dirs, classic_patches, output, .. } => {
+                assert_eq!(source_dirs.ccdir.as_deref(), Some(Path::new("/cc")));
+                assert_eq!(source_dirs.ecdir.as_deref(), Some(Path::new("/ec")));
+                assert!(classic_patches.use_verdata);
+                assert_eq!(output, PathBuf::from("multis.uddp"));
+            }
+            _ => panic!("unexpected command parsed"),
         }
     }
 

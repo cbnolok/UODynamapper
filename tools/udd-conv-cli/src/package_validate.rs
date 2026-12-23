@@ -14,6 +14,9 @@
 //! For a tilemeta package, the report notes which frames of its item animations the `tex_art_cc.uddp` beside it has no
 //! art of.
 //!
+//! A multis package fails when a part's item id is not in the `tilemeta.uddp` beside it, or when a part lies farther
+//! from its multi's anchor than `MULTI_PART_MAX_REACH`; the report notes the farthest part either way.
+//!
 //! The Enhanced packages Kingdom Reborn draws differently (`tex_art_ec`, `tex_land_ec`, `tex_aux_ec`, `tilemeta`) are
 //! also checked for their Kingdom Reborn section (`udd_conv::kr_sections`): read by the package's reader, and an
 //! overlay's listed ids present in the package holding it. The earlier standalone Kingdom Reborn packages
@@ -34,14 +37,15 @@ use rayon::prelude::*;
 use udd_assets::gumps::gump_image_hash;
 use udd_assets::kr_delta::KrDeltaPackage;
 use udd_assets::map_metadata::{decode_map_package_metadata, read_statics_package_metadata};
+use udd_assets::multis::MULTI_PART_MAX_REACH;
 use udd_assets::tex_aux_ec::{tex_aux_ec_terrain_texture_key, TexAuxEcPackage};
 use udd_assets::tilemeta::TileMetaOverridesRecord;
 use udd_assets::tilemeta_overrides::TilemetaOverrides;
 use udd_conv::conversion_tables::TILEMETA_OVERRIDES_KDL;
 use udd_assets::{
     AtlasCacheOptions, EffectsEcPackage, GumpsPackage, HuesPackage, MobileAnimCcPackage, MobileAnimEcPackage,
-    PaperdollEcPackage, TexArtCcPackage, TexArtEcPackage, TexLandCcPackage, TexLandEcPackage, TileMetaPackage,
-    WorldLightsPackage,
+    MultisPackage, PaperdollEcPackage, TexArtCcPackage, TexArtEcPackage, TexLandCcPackage, TexLandEcPackage,
+    TileMetaPackage, WorldLightsPackage,
 };
 use udd_container::{
     reconstruct_stored_size, unpack_codec, unpack_offset40, unpack_type, Codec, DataType, FileKey,
@@ -63,7 +67,8 @@ const MAX_LISTED_ENTRY_FAILURES: usize = 16;
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 /// The package a gumps package that shares gumps draws them from, looked for beside it.
 const SHARED_CLASSIC_GUMPS_FILE_NAME: &str = "gumps_cc.uddp";
-/// The tilemeta whose item lights a tex_aux_ec beside it must carry the textures of.
+/// The tilemeta whose item lights a tex_aux_ec beside it must carry the textures of, and whose item tiles a multis
+/// package beside it must name.
 const TILEMETA_FILE_NAME: &str = "tilemeta.uddp";
 /// The Classic art the frames of a tilemeta's item animations are drawn with, looked for beside it.
 const CLASSIC_ART_FILE_NAME: &str = "tex_art_cc.uddp";
@@ -85,6 +90,7 @@ pub enum PackageKind {
     ObsoleteKr,
     Hues,
     WorldLights,
+    Multis,
     MobileAnimCc,
     MobileAnimEc,
     EffectsEc,
@@ -97,10 +103,11 @@ pub enum PackageKind {
 }
 
 /// UDDP kinds offered, in order, to a package whose file name names no kind.
-const SNIFFED_KINDS: [PackageKind; 14] = [
+const SNIFFED_KINDS: [PackageKind; 15] = [
     PackageKind::TileMeta,
     PackageKind::Hues,
     PackageKind::WorldLights,
+    PackageKind::Multis,
     PackageKind::TexArtCc,
     PackageKind::TexArtEc,
     PackageKind::TexLandCc,
@@ -129,6 +136,7 @@ impl PackageKind {
             "tex_land_kr" | "tilemeta_kr" | "tex_art_kr" | "tex_aux_kr" => Self::ObsoleteKr,
             "hues" => Self::Hues,
             "world_lights" => Self::WorldLights,
+            "multis" => Self::Multis,
             "mobile_anim_cc" => Self::MobileAnimCc,
             "mobile_anim_ec" => Self::MobileAnimEc,
             "paperdoll_ec" => Self::PaperdollEc,
@@ -159,6 +167,7 @@ impl PackageKind {
             Self::ObsoleteKr => "standalone Kingdom Reborn".into(),
             Self::Hues => "hues".into(),
             Self::WorldLights => "world_lights".into(),
+            Self::Multis => "multis".into(),
             Self::MobileAnimCc => "mobile_anim_cc".into(),
             Self::MobileAnimEc => "mobile_anim_ec".into(),
             Self::EffectsEc => "effects_ec".into(),
@@ -399,6 +408,9 @@ pub fn validate_package(path: &Path) -> PackageReport {
                 if kind == PackageKind::TexAuxEc {
                     check_item_light_textures(path, &package, &mut report);
                 }
+                if kind == PackageKind::Multis {
+                    check_multi_parts(path, &package, &mut report);
+                }
                 if kind == PackageKind::TileMeta {
                     check_tilemeta_overrides(path, &package, &mut report);
                     check_item_animation_art(path, &package, &mut report);
@@ -469,6 +481,58 @@ fn check_shared_classic_gumps(path: &Path, package: &UddpReader, report: &mut Pa
         "{differing_count} of {shared_count} shared gumps differ: {} is not the {SHARED_CLASSIC_GUMPS_FILE_NAME} this \
          package was packed against",
         classic_path.display()
+    ));
+}
+
+/// A multis package's parts: the farthest from its multi's anchor against `MULTI_PART_MAX_REACH`, the distance at
+/// which the z-view and the light cover look for the multis around a region, and every item id against the item
+/// tiles of the tilemeta beside it, or a note that none is there.
+fn check_multi_parts(path: &Path, package: &UddpReader, report: &mut PackageReport) {
+    let multis = match MultisPackage::from_uddp_package(package) {
+        Ok(multis) => multis,
+        Err(error) => return report.failures.push(format!("multis reader: {error:#}")),
+    };
+    let summary = multis.summary();
+    match summary.farthest_reach {
+        Some((multi_id, reach)) if reach > MULTI_PART_MAX_REACH => report.failures.push(format!(
+            "multi {multi_id} has a part {reach} cells from its anchor, beyond MULTI_PART_MAX_REACH \
+             ({MULTI_PART_MAX_REACH}): the z-view and the light cover miss the parts past it"
+        )),
+        Some((multi_id, reach)) => report.notes.push(format!(
+            "the farthest part lies {reach} cells from its anchor (multi {multi_id}), within MULTI_PART_MAX_REACH \
+             ({MULTI_PART_MAX_REACH})"
+        )),
+        None => {}
+    }
+
+    let tilemeta_path = path.with_file_name(TILEMETA_FILE_NAME);
+    if !tilemeta_path.is_file() {
+        return report.notes.push(format!("no {TILEMETA_FILE_NAME} beside it: the part item ids were not checked"));
+    }
+    let tilemeta = match TileMetaPackage::load(&tilemeta_path) {
+        Ok(tilemeta) => tilemeta,
+        Err(error) => return report.failures.push(format!("part item ids: {}: {error:#}", tilemeta_path.display())),
+    };
+    let mut unknown = BTreeMap::<u16, BTreeSet<u32>>::new();
+    for definition in multis.definitions() {
+        for part in definition.parts.iter().filter(|part| tilemeta.item_tile(u32::from(part.item_id)).is_none()) {
+            unknown.entry(part.item_id).or_default().insert(definition.multi_id);
+        }
+    }
+    if unknown.is_empty() {
+        return report.notes.push(format!(
+            "the item ids of all {} parts are item tiles of {}",
+            summary.parts,
+            tilemeta_path.display()
+        ));
+    }
+    let unknown_count = unknown.len();
+    report.failures.extend(unknown.into_iter().take(MAX_LISTED_ENTRY_FAILURES).map(|(item_id, multi_ids)| {
+        format!("item {item_id:#06x} of multis {multi_ids:?} is not an item tile of {}", tilemeta_path.display())
+    }));
+    report.failures.push(format!(
+        "{unknown_count} part item ids are not in {}: pack the multis and the tilemeta from the same client",
+        tilemeta_path.display()
     ));
 }
 
@@ -847,6 +911,21 @@ fn run_package_reader(kind: PackageKind, package: &UddpReader) -> eyre::Result<S
             }
             format!("slots={}, lights with darkening pixels={darkening}", reader.slots().len())
         }
+        PackageKind::Multis => {
+            let reader = MultisPackage::from_uddp_package(package)?;
+            let summary = reader.summary();
+            let mut text = format!(
+                "source={}, multis={}, parts={}, not drawn={}",
+                reader.source().label(),
+                summary.multis,
+                summary.parts,
+                summary.not_drawn_parts
+            );
+            if let Some((multi_id, part_count)) = summary.largest_multi {
+                text.push_str(&format!(", largest=multi {multi_id} ({part_count} parts)"));
+            }
+            text
+        }
         PackageKind::MobileAnimCc => {
             let reader = MobileAnimCcPackage::from_uddp_package(package.clone())?;
             format!(
@@ -965,10 +1044,49 @@ mod tests {
         assert_eq!(PackageKind::from_file_name("effects_ec_bc7.uddp"), Some(PackageKind::EffectsEc));
         assert_eq!(PackageKind::from_file_name("gumps_cc.uddp"), Some(PackageKind::Gumps));
         assert_eq!(PackageKind::from_file_name("paperdoll_ec.uddp"), Some(PackageKind::PaperdollEc));
+        assert_eq!(PackageKind::from_file_name("multis.uddp"), Some(PackageKind::Multis));
         assert_eq!(PackageKind::from_file_name("map5.uddp"), Some(PackageKind::Map(5)));
         assert_eq!(PackageKind::from_file_name("statics0.uddp"), Some(PackageKind::Statics(0)));
         assert_eq!(PackageKind::from_file_name("mapx.uddp"), None);
         assert_eq!(PackageKind::from_file_name("facet00.dds"), None);
+    }
+
+    fn write_multis_package(path: &Path, reach: i16) {
+        use udd_assets::multis::{MultiDefinition, MultiDefinitionPart, MultisSource, MULTIS_MANIFEST_ENTRY_PATH};
+        let part = MultiDefinitionPart { item_id: 1, x: reach, y: 0, z: 0, flags: 1, flag2: 0, string_ids: Vec::new() };
+        let definitions = vec![MultiDefinition { multi_id: 3, parts: vec![part] }];
+        let manifest = MultisPackage::new(MultisSource::ClassicUop, definitions).unwrap().to_manifest_bytes();
+        let mut builder = UddpBuilder::new(LookupMode::VirtualPathHash);
+        builder
+            .add_file(AddFileRequest {
+                data_type: DataType::Multi as u8,
+                compression: CompressionFlag::None,
+                width: 0,
+                height: 0,
+                virtual_path: Some(MULTIS_MANIFEST_ENTRY_PATH),
+                path_hash64: None,
+                id: None,
+                data: &manifest,
+            })
+            .expect("add multis manifest");
+        fs::write(path, builder.build().expect("build package")).expect("write package");
+    }
+
+    #[test]
+    fn multis_report_the_farthest_part_against_the_reach() {
+        let dir = scratch_dir("multis");
+        let path = dir.join("multis.uddp");
+        write_multis_package(&path, -(MULTI_PART_MAX_REACH as i16));
+        let report = validate_package(&path);
+        assert!(report.passed(), "{:?}", report.failures);
+        assert!(report.reader_summary.as_deref().is_some_and(|summary| summary.contains("multis=1, parts=1")));
+        assert!(report.notes.iter().any(|note| note.contains("within MULTI_PART_MAX_REACH")), "{:?}", report.notes);
+        assert!(report.notes.iter().any(|note| note.contains("no tilemeta.uddp beside it")), "{:?}", report.notes);
+
+        write_multis_package(&path, MULTI_PART_MAX_REACH as i16 + 1);
+        let report = validate_package(&path);
+        assert!(report.failures.iter().any(|failure| failure.contains("beyond MULTI_PART_MAX_REACH")), "{report:?}");
+        fs::remove_dir_all(&dir).ok();
     }
 
     fn scratch_dir(name: &str) -> PathBuf {

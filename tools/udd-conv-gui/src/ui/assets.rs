@@ -18,6 +18,7 @@ use udd_conv::ec_gumps::{find_ec_gumpart_dir, find_interface_uop, EC_LOSSY_SINGL
 use udd_conv::gump_atlas::{
     is_paperdoll_equipment_gump_id, PAPERDOLL_EQUIPMENT_GUMP_ID_END, PAPERDOLL_EQUIPMENT_GUMP_ID_START,
 };
+use udd_conv::multis::{multis_source, MultisSource};
 use udd_conv::page_compression::LOSSLESS_PAGE_ZSTD_LEVEL;
 use udd_conv::single_gumps::{GumpPixelFormat, PAPERDOLL_BODY_GUMP_BY_BODY};
 use udd_conv::source_paths::gather_source_dirs;
@@ -25,6 +26,7 @@ use udd_conv::tex_art_cc::resolve_tex_art_cc_tiledata;
 use udd_conv::tex_land_cc::CLASSIC_LAND_LOSSY_REFUSAL;
 use udd_conv::upscale::UpscaleFilter;
 use uocf::enhanced::effect_texture::EFFECT_TEXTURE_UOP_NAME;
+use uocf::enhanced::multis::MULTI_COLLECTION_UOP_NAME;
 
 impl UddConvApp {
     pub fn ui_assets(&mut self, ui: &mut egui::Ui) {
@@ -48,10 +50,15 @@ impl UddConvApp {
             });
 
             ui.add_space(4.0);
-            draw_section_header(ui, "Hues and Lights", "Read from both clients: hues.uddp and world_lights.uddp");
+            draw_section_header(
+                ui,
+                "Hues, Lights and Multis",
+                "Read from both clients: hues.uddp, world_lights.uddp and multis.uddp",
+            );
             draw_asset_cards(ui, "hues_and_lights_cards", |cards| {
                 cards.card(|ui| self.ui_hues(ui, is_busy));
                 cards.card(|ui| self.ui_world_lights(ui, is_busy));
+                cards.card(|ui| self.ui_multis(ui, is_busy));
             });
 
             ui.add_space(4.0);
@@ -405,6 +412,35 @@ impl UddConvApp {
             draw_gump_note(ui, WORLD_LIGHTS_PATCH_NOTE, egui::Color32::GRAY);
         });
         if clicked { self.convert_world_lights(); }
+        if stop_clicked { self.request_cancel_conversion(); }
+    }
+
+    fn ui_multis(&mut self, ui: &mut egui::Ui, is_busy: bool) {
+        let source = multis_source_label(&self.settings);
+        let progress = self.asset_pack_progress(AssetPackTask::Multis);
+        let mut clicked = false;
+        let mut stop_clicked = false;
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+            (clicked, stop_clicked) = draw_asset_card_header(
+                ui,
+                "Multis",
+                "Multi definitions from MultiCollection.uop or multi.mul",
+                Some(&source),
+                &progress,
+                !is_busy,
+            );
+            ui.separator();
+            let settings = &mut self.settings;
+            ui.add_enabled_ui(!is_busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
+                    draw_package_compression_cells(ui, &mut settings.multis_no_compression, &mut settings.zstd_multis);
+                });
+            });
+            draw_gump_note(ui, MULTIS_PATCH_NOTE, egui::Color32::GRAY);
+        });
+        if clicked { self.convert_multis(); }
         if stop_clicked { self.request_cancel_conversion(); }
     }
 
@@ -936,6 +972,8 @@ const PACKAGE_ZSTD_TOOLTIP: &str = "Zstd level of the package's entries (--zstd=
 const PACKAGE_ZSTD_REFUSAL: &str = "The package is stored raw: nothing is compressed.";
 const WORLD_LIGHTS_PATCH_NOTE: &str = "verdata.mul (Classic patch files, above) patches the Classic lights; the dif \
 options don't apply to them.";
+const MULTIS_PATCH_NOTE: &str = "verdata.mul (Classic patch files, above) patches a multi.mul source only; \
+MultiCollection.uop has no patches.";
 const EFFECTS_EC_RGBA_TOOLTIP: &str = "Uncompressed source textures stay RGBA8: the default. DXT1/DXT5 sources stay \
 BC1/BC3.";
 const EFFECTS_EC_BC7_TOOLTIP: &str = "Encode uncompressed textures whose size is a multiple of 4 to BC7 (pack-ec-effects \
@@ -961,6 +999,20 @@ fn hues_source_label(source: &HuesSource) -> String {
         HuesSource::Mul(path) => format!("Source (MUL): {}", path.display()),
         HuesSource::Uop(path) => format!("Source (UOP, copied as it is): {}", path.display()),
         HuesSource::Missing => "Source: missing hues.mul or Hues.uop".to_string(),
+    }
+}
+
+/// The file the multis job reads, as `pack-multis` chooses it, and the Enhanced file it is compared with.
+fn multis_source_label(settings: &AppSettings) -> String {
+    match multis_source(settings.cc_dir.as_deref(), settings.ec_dir.as_deref()) {
+        Ok((_, path)) if !path.is_file() => format!("Source: missing {MULTI_COLLECTION_UOP_NAME} or multi.mul"),
+        Ok((MultisSource::EnhancedUop, path)) => format!("Source: {}", path.display()),
+        Ok((_, path)) if settings.ec_dir.is_some() => {
+            format!("Source: {}, compared with the Enhanced {MULTI_COLLECTION_UOP_NAME}", path.display())
+        }
+        Ok((_, path)) => format!("Source: {}", path.display()),
+        Err(_) if settings.ec_dir.is_some() => format!("Source: missing {MULTI_COLLECTION_UOP_NAME}"),
+        Err(_) => "Source: select a Classic or Enhanced source directory".to_string(),
     }
 }
 

@@ -19,6 +19,7 @@ const QUICK_STRIDE_MEASUREMENT: StrideMeasurement = StrideMeasurement::Changed;
 enum PackageJob {
     TileMeta,
     Hues,
+    Multis,
     WorldLights,
     ArtCc,
     LandCc,
@@ -40,6 +41,7 @@ impl PackageJob {
         let name = match self {
             Self::TileMeta => "tilemeta.uddp",
             Self::Hues => HUES_OUTPUT,
+            Self::Multis => MULTIS_OUTPUT,
             Self::WorldLights => WORLD_LIGHTS_OUTPUT,
             Self::ArtCc => "tex_art_cc.uddp",
             Self::LandCc => "tex_land_cc.uddp",
@@ -64,6 +66,7 @@ impl PackageJob {
         match self {
             Self::TileMeta => pack_tilemeta(settings, output, progress).map(drop),
             Self::Hues => pack_hues(settings, output).map(drop),
+            Self::Multis => pack_multis(settings, output).map(drop),
             Self::WorldLights => pack_world_lights(settings, output).map(drop),
             Self::ArtCc => pack_tex_art_cc(settings, output, progress).map(drop),
             Self::LandCc => pack_tex_land_cc(settings, output, progress).map(drop),
@@ -159,7 +162,7 @@ fn quick_jobs(settings: &AppSettings, mode: QuickConvertMode) -> Vec<PackageJob>
         if classic_ready {
             jobs.push(TileMeta);
         }
-        jobs.push(Hues);
+        jobs.extend([Hues, Multis]);
     }
     if classic {
         jobs.extend([WorldLights, ArtCc, LandCc, GumpsCc]);
@@ -316,14 +319,14 @@ mod tests {
 
         let mut quick = AppSettings { ec_dir: Some(PathBuf::from("ec")), ..AppSettings::default() };
         assert_eq!(quick_jobs(&quick, EnhancedTextures), [ArtEc, LandEc, GumpsEc, EffectsEc, PaperdollEc, MobileEc]);
-        assert_eq!(quick_jobs(&quick, Metadata), [Hues]);
+        assert_eq!(quick_jobs(&quick, Metadata), [Hues, Multis]);
         assert!(quick_jobs(&quick, ClassicTextures).is_empty());
         assert!(quick_jobs(&quick, Everything).is_empty());
 
         quick.cc_dir = Some(PathBuf::from("cc"));
         assert_eq!(quick_jobs(&quick, ClassicTextures), [WorldLights, ArtCc, LandCc, GumpsCc, MobileCc]);
         assert_eq!(quick_jobs(&quick, EnhancedTextures), [ArtEc, LandEc, AuxEc, GumpsEc, EffectsEc, PaperdollEc, MobileEc]);
-        assert_eq!(quick_jobs(&quick, Metadata), [TileMeta, Hues]);
+        assert_eq!(quick_jobs(&quick, Metadata), [TileMeta, Hues, Multis]);
         let both = quick_jobs(&quick, Everything);
         let separate: Vec<_> = [ClassicTextures, EnhancedTextures, Metadata].into_iter()
             .flat_map(|mode| quick_jobs(&quick, mode))

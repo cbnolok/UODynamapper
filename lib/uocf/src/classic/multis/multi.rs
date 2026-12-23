@@ -2,6 +2,7 @@
 
 crate::eyre_imports!();
 use crate::classic::generic_index::IndexFile;
+use crate::classic::multi_write::{decode_parts, MultiPartRecord};
 use crate::classic::verdata::{VerFileId, Verdata};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
@@ -60,38 +61,40 @@ impl MultiMap {
     }
 
     pub fn get_parts(&self, multi_id: u32) -> eyre::Result<Vec<MultiPart>> {
-        if let Some(verdata) = &self.verdata {
-            if let Some(bytes) = verdata.read_patch(VerFileId::Multi, multi_id as i32)? {
-                return self.parse_parts(&bytes);
-            }
-        }
+        Ok(parts_of(self.get_records(multi_id)?))
+    }
 
+    /// The parts of `multi_id` with their High Seas field (0 in 12-byte files); none for an absent multi.
+    pub fn get_records(&self, multi_id: u32) -> eyre::Result<Vec<MultiPartRecord>> {
         let file = File::open(&self.mul_path)?;
         let mut reader = BufReader::new(file);
-        self.read_parts_from_reader(multi_id, &mut reader)
+        self.read_records(multi_id, &mut reader)
     }
 
     pub fn load_all_parts(&self) -> eyre::Result<Vec<Vec<MultiPart>>> {
+        Ok(self.load_all_records()?.into_iter().map(parts_of).collect())
+    }
+
+    /// Every multi's parts with their High Seas field, by multi id, patched by the verdata when given.
+    pub fn load_all_records(&self) -> eyre::Result<Vec<Vec<MultiPartRecord>>> {
         let file = File::open(&self.mul_path)?;
         let mut reader = BufReader::new(file);
-        let mut definitions = Vec::with_capacity(self.index_file.element_count());
-
-        for multi_id in 0..self.index_file.element_count() {
-            definitions.push(self.read_parts_from_reader(multi_id as u32, &mut reader)?);
-        }
-
-        Ok(definitions)
+        (0..self.index_file.element_count())
+            .map(|multi_id| self.read_records(multi_id as u32, &mut reader))
+            .collect()
     }
 
     pub fn max_id(&self) -> u32 {
         self.index_file.element_count() as u32
     }
 
-    fn read_parts_from_reader(
-        &self,
-        multi_id: u32,
-        reader: &mut BufReader<File>,
-    ) -> eyre::Result<Vec<MultiPart>> {
+    fn read_records(&self, multi_id: u32, reader: &mut BufReader<File>) -> eyre::Result<Vec<MultiPartRecord>> {
+        if let Some(verdata) = &self.verdata {
+            if let Some(bytes) = verdata.read_patch(VerFileId::Multi, multi_id as i32)? {
+                return self.parse_records(&bytes);
+            }
+        }
+
         let entry = self
             .index_file
             .element(multi_id as usize)
@@ -112,7 +115,7 @@ impl MultiMap {
         let mut bytes = vec![0u8; length as usize];
         reader.read_exact(&mut bytes)?;
 
-        self.parse_parts(&bytes)
+        self.parse_records(&bytes)
     }
 
     /// The part record size of the file (12 bytes before High Seas, 16 from High Seas on), when its entry
@@ -121,12 +124,16 @@ impl MultiMap {
         self.record_size
     }
 
-    fn parse_parts(&self, bytes: &[u8]) -> eyre::Result<Vec<MultiPart>> {
+    fn parse_records(&self, bytes: &[u8]) -> eyre::Result<Vec<MultiPartRecord>> {
         match self.record_size {
-            Some(stride) => parse_multi_parts_with_stride(bytes, stride),
-            None => parse_multi_parts(bytes),
+            Some(stride) => parse_multi_records_with_stride(bytes, stride),
+            None => parse_multi_records(bytes),
         }
     }
+}
+
+fn parts_of(records: Vec<MultiPartRecord>) -> Vec<MultiPart> {
+    records.into_iter().map(|record| record.part).collect()
 }
 
 /// The part record size every entry of `index` is a whole number of, when only one of the two sizes is: a file
@@ -147,31 +154,13 @@ fn file_multi_part_record_size(index: &IndexFile) -> Option<usize> {
     }
 }
 
-fn parse_multi_parts(bytes: &[u8]) -> eyre::Result<Vec<MultiPart>> {
-    parse_multi_parts_with_stride(bytes, choose_multi_part_record_size(bytes))
+fn parse_multi_records(bytes: &[u8]) -> eyre::Result<Vec<MultiPartRecord>> {
+    parse_multi_records_with_stride(bytes, choose_multi_part_record_size(bytes))
 }
 
-fn parse_multi_parts_with_stride(bytes: &[u8], stride: usize) -> eyre::Result<Vec<MultiPart>> {
-    let count = bytes.len() / stride;
-    let mut parts = Vec::with_capacity(count);
-
-    for i in 0..count {
-        let base = i * stride;
-        parts.push(MultiPart {
-            item_id: u16::from_le_bytes([bytes[base], bytes[base + 1]]),
-            x: i16::from_le_bytes([bytes[base + 2], bytes[base + 3]]),
-            y: i16::from_le_bytes([bytes[base + 4], bytes[base + 5]]),
-            z: i16::from_le_bytes([bytes[base + 6], bytes[base + 7]]),
-            flags: u32::from_le_bytes([
-                bytes[base + 8],
-                bytes[base + 9],
-                bytes[base + 10],
-                bytes[base + 11],
-            ]),
-        });
-    }
-
-    Ok(parts)
+/// The whole records of `bytes`; a partial record at the end is ignored.
+fn parse_multi_records_with_stride(bytes: &[u8], stride: usize) -> eyre::Result<Vec<MultiPartRecord>> {
+    decode_parts(&bytes[..bytes.len() - bytes.len() % stride], stride)
 }
 
 fn choose_multi_part_record_size(bytes: &[u8]) -> usize {
@@ -232,6 +221,8 @@ fn find_multi_index_path(client_path: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    const HIGH_SEAS_TEST_FIELD: u32 = 0x7F7F_FFFE;
+
     fn push_record(bytes: &mut Vec<u8>, item_id: u16, x: i16, y: i16, z: i16, flags: u32) {
         bytes.extend_from_slice(&item_id.to_le_bytes());
         bytes.extend_from_slice(&x.to_le_bytes());
@@ -249,7 +240,7 @@ mod tests {
         flags: u32,
     ) {
         push_record(bytes, item_id, x, y, z, flags);
-        bytes.extend_from_slice(&[0xFE, 0xFF, 0x7F, 0x7F]);
+        bytes.extend_from_slice(&HIGH_SEAS_TEST_FIELD.to_le_bytes());
     }
 
     #[test]
@@ -258,13 +249,15 @@ mod tests {
         push_extended_record(&mut bytes, 0x0123, -1, 2, 3, 1);
         push_extended_record(&mut bytes, 0x0456, 4, -5, 6, 0x100);
 
-        let parts = parse_multi_parts(&bytes).expect("parse extended multi parts");
+        let records = parse_multi_records(&bytes).expect("parse extended multi parts");
+        let parts = parts_of(records.clone());
 
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].item_id, 0x0123);
         assert_eq!((parts[0].x, parts[0].y, parts[0].z, parts[0].flags), (-1, 2, 3, 1));
         assert_eq!(parts[1].item_id, 0x0456);
         assert_eq!((parts[1].x, parts[1].y, parts[1].z, parts[1].flags), (4, -5, 6, 0x100));
+        assert!(records.iter().all(|record| record.high_seas_field == HIGH_SEAS_TEST_FIELD));
     }
 
     #[test]
@@ -276,7 +269,7 @@ mod tests {
 
         assert_eq!(bytes.len(), 48);
         assert_eq!(choose_multi_part_record_size(&bytes), EXTENDED_MULTI_PART_RECORD_SIZE);
-        let parts = parse_multi_parts(&bytes).expect("parse ambiguous extended multi parts");
+        let parts = parts_of(parse_multi_records(&bytes).expect("parse ambiguous extended multi parts"));
 
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[2].item_id, 0x0102);

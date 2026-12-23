@@ -72,6 +72,10 @@ pub(super) fn asset_settings(settings: &AppSettings, task: AssetPackTask) {
             log::info!("Format: raw signed 8-bit light masks. Upscaling: off.");
             return;
         }
+        Multis => {
+            log::info!("Format: binary multi definitions, every part field of the source kept.");
+            return;
+        }
         EffectsEc => {
             let pixels = if settings.effects_ec_bc7 { "BC7 where supported, otherwise raw RGBA8" } else { "raw RGBA8" };
             log::info!("Format: {pixels} for newly encoded effect textures, source BC blocks preserved, binary particle definitions. RDO: off. Upscaling: off.");

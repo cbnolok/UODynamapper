@@ -7,7 +7,7 @@ use color_eyre::eyre::{self, WrapErr};
 use image::{ColorType, ImageFormat};
 use rayon::prelude::*;
 use uot_logging::progress::{ProgressBar, ProgressStyle};
-use udd_assets::{TexArtCcPackage, TexArtEcPackage, TexLandEcPackage, TileMetaPackage};
+use udd_assets::{MultisPackage, TexArtCcPackage, TexArtEcPackage, TexLandEcPackage, TileMetaPackage};
 use udd_assets::tex_land_ec::{
     MISSING_SLOT_ID, MISSING_TERRAIN_LAYER_INDEX, MISSING_TEXTURE_ID,
 };
@@ -40,6 +40,10 @@ pub fn extract_package(file: &Path, output: Option<&Path>) -> eyre::Result<()> {
     }
     if extract_tilemeta(&package, &out_dir)? {
         info!("Extracted tilemeta package to '{}'", out_dir.display());
+        return Ok(());
+    }
+    if extract_multis(&package, &out_dir)? {
+        info!("Extracted multis package to '{}'", out_dir.display());
         return Ok(());
     }
 
@@ -287,6 +291,55 @@ fn extract_tex_land_ec(package: &UddpReader, out_dir: &Path) -> eyre::Result<boo
         .unwrap();
     }
     write_text_file(&out_dir.join("metadata/terrain_provenance.csv"), &provenance_csv)?;
+    Ok(true)
+}
+
+/// `metadata/summary.txt` and every part of every multi in `metadata/multi_parts.csv`, its string ids separated by
+/// spaces.
+fn extract_multis(package: &UddpReader, out_dir: &Path) -> eyre::Result<bool> {
+    let Ok(package) = MultisPackage::from_uddp_package(package) else {
+        return Ok(false);
+    };
+    let metadata_dir = out_dir.join("metadata");
+    std::fs::create_dir_all(&metadata_dir).wrap_err_with(|| format!("create {}", metadata_dir.display()))?;
+
+    let summary = package.summary();
+    let mut text = format!(
+        "package=multis\nsource={}\nmultis={}\nparts={}\nnot_drawn_parts={}\nflag2_parts={}\nstring_ids={}\n",
+        package.source().label(),
+        summary.multis,
+        summary.parts,
+        summary.not_drawn_parts,
+        summary.flag2_parts,
+        summary.string_ids
+    );
+    if let Some((multi_id, part_count)) = summary.largest_multi {
+        writeln!(text, "largest_multi={multi_id} ({part_count} parts)")?;
+    }
+    if let Some((multi_id, reach)) = summary.farthest_reach {
+        writeln!(text, "farthest_reach={reach} (multi {multi_id})")?;
+    }
+    write_text_file(&metadata_dir.join("summary.txt"), &text)?;
+
+    let mut parts_csv = String::from("multi_id,part_index,item_id,x,y,z,flags,flag2,drawn,string_ids\n");
+    for definition in package.definitions() {
+        for (part_index, part) in definition.parts.iter().enumerate() {
+            let string_ids = part.string_ids.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+            writeln!(
+                parts_csv,
+                "{},{part_index},{},{},{},{},{},{},{},{string_ids}",
+                definition.multi_id,
+                part.item_id,
+                part.x,
+                part.y,
+                part.z,
+                part.flags,
+                part.flag2,
+                part.is_drawn()
+            )?;
+        }
+    }
+    write_text_file(&metadata_dir.join("multi_parts.csv"), &parts_csv)?;
     Ok(true)
 }
 

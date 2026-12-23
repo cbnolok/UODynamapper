@@ -13,7 +13,7 @@ On the first screen, choose the client installation folders and an output folder
   Its Classic gumps and mobile animations come from the Classic Client folder only. On the Assets tab, the Classic
   Gumps card can take the gumps from the Enhanced client's copy (`gumpartLegacyMUL.uop`) instead.
 - **Convert Enhanced textures** builds Enhanced art, land, mobile animations, gumps, effects, and paperdolls. For auxiliary textures, configure both clients and run **Create metadata** first. The converter reads `tilemeta.uddp` from the output folder.
-- **Create metadata** builds hues and, with a Classic Client folder, tile metadata, maps, and statics. Add an Enhanced Client folder to include Enhanced data in the tile metadata and palettes.
+- **Create metadata** builds hues, multis and, with a Classic Client folder, tile metadata, maps, and statics. Add an Enhanced Client folder to include Enhanced data in the tile metadata and palettes, and to compare the multis with the Classic ones.
 - **Create everything** requires both clients and builds the full set in dependency order.
 
 The batch uses BC7 and BC1 where supported and Zstd by default. The packer can choose faster-decoding LZ4 HC for atlas pages that stay within its size threshold. Native formats remain in use for packages such as the Classic texmaps and paperdoll frames. Quick Convert disables upscaling, upscale profiles, and optional filters. The other tabs keep their manual job settings.
@@ -79,6 +79,7 @@ Two gaps apply to the image jobs, and the rows below leave them out:
 | `pack-map-statics` | Partial: World, ALL, which also builds the radar | `--map-output`, `--statics-output`, `--zstd`, `--stored`; `--uop` only in the settings file |
 | `pack-radar` | Partial: World, RadarMap | `--zstd-level` and `--uop` only in the settings file (`radar_zstd`, `map_preferences`); `--output` |
 | `pack-lights` | Yes: Assets, World Lights (`--use-verdata` is the overview's verdata.mul) | |
+| `pack-multis` | Yes: Assets, Multis (`--use-verdata` is the overview's verdata.mul) | |
 | `pack-hues` | Yes: Assets, Hues (the hue ramp is greyed out when the source is an Enhanced `Hues.uop`, which is copied as it is) | |
 | `pack-ec-effects` | Yes: Assets, Enhanced Effects | |
 | `pack-ec-paperdoll` | Yes: Assets, Enhanced Paperdoll (`--report` is the Findings Report cell; per-item decisions also appear when verbose packaging logs are enabled) | |

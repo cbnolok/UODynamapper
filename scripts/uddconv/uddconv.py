@@ -277,6 +277,8 @@ def run_all(
         run_pack("pack-tilemeta", *non_texture_zstd, *source_args, "--output", f"{output_dir}/tilemeta.uddp")
     run_pack("pack-lights", *non_texture_zstd, "--ccdir", ccdir, "--output", f"{output_dir}/world_lights.uddp")
     run_pack("pack-hues", *non_texture_zstd, "--ccdir", ccdir, "--output", f"{output_dir}/hues.uddp")
+    # The Classic multis, compared with the Enhanced ones when the Enhanced folder is given.
+    run_pack("pack-multis", *non_texture_zstd, *source_args, "--output", f"{output_dir}/multis.uddp")
     for map_id in map_ids:
         run_pack(
             "pack-map-statics",

@@ -539,3 +539,50 @@ Both manifests carry version 1 (`PAPERDOLL_EC_METADATA_VERSION`); a package of a
 - `frames/SS/NNNNN.rgba8888` (`DataType::Paperdoll`, 16): the straight-alpha RGBA of frame `NNNNN` of set `SS` as `AnimationFrame::decode_frame` gives it, edge pixels carrying their coverage in alpha (the lit lantern 0xA15 is 375x306 with 85,894 partly transparent texels).
 - `frames/SS/NNNNN.r8` (`DataType::Paperdoll`): the hue mask of a `FRAME_HUE_MASKED` frame, one byte per pixel, `HUE_MASK_HUEABLE` where the palette colour takes the hue, else 0.
 - `metadata/dress_decisions.bin`: magic `PDDD`, `u32` version, `u32` slots (bit n set for layer n of `uocf::enhanced::paperdoll::SLOT_NAMES`, no bit past 25: the layers the decisions take garments off, torso, legs, skirt, arms, chest and abovechest), `u32` count, then per decision, ascending by (item id, body): `u32` item id, `u16` body (the number of the body frame the paperdoll draws: 400, 401, 605, 606, 666, 667), `u16` kept count, then per kept garment, ascending by id, `u32` item id and `u32` texels beyond the edge. Not client data: what the packer measured each dress-layer item to take off on each player body (`udd_conv::paperdoll_ec_dress`). The client draws the shirt, trousers, skirt, sleeves and chest pieces beneath a robe, and their edges show past it; for each garment of those slots the client draws beneath the item, the packer draws the body wearing it and the item, with and without the garment, and counts the texels that vanish where the item is not opaque, beyond 16 texels of the item. A garment is kept when 1,600 or more vanish there: it is in plain view. Dynamapper's paperdolls take off every garment of the slots that the client draws beneath a drawn item with a decision, except the garments it keeps and those the packer cannot measure (without a `tileart.uop` Layer or a frame for the body), then take the draw order again; without a decision, nothing. `PaperdollOverrides.kdl` overrides a decision: its garment rules (`show items=`, `hide items=`) beat its slot rules (`hide "<slot>"`), which beat the stored decision. EC 2024: 72 dress-layer items, 372 decisions (60 item and body pairs have no frame), 113 keeping none of the garments drawn beneath the item and 259 some; of the 61,120 garments measured, 9,770 are kept and 51,350 taken off. A slot rule (the largest garment deciding its slot) would take off 458 garments in plain view and keep 2,287 whose edges alone show; deciding each garment draws all of them as measured.
+
+---
+
+## 6. `multis.uddp`
+
+This package holds the multi definitions of one client source, every field of it kept: for each multi (a house, a boat,
+a tent), the item tiles that make it up, placed relative to its anchor (`udd_assets::multis`; packer
+`udd_conv::multis`, `udd-cli pack pack-multis`). The source is the one ClassicUO reads in a UOP install: the Classic
+folder's `MultiCollection.uop`, else its `multi.mul` and `multi.idx` (patched by `verdata.mul` with
+`--use-verdata`; the UOP has no patches); the Enhanced folder's `MultiCollection.uop` only when no Classic folder is
+given. With both folders the Enhanced file is read too and compared with the Classic source: each multi that differs is
+warned of once, and the Classic one is packed. `dynamapper` builds its multi definitions from this package; without
+it, it logs that multis cannot be placed until the package is packed.
+
+The Classic and Enhanced `MultiCollection.uop` of the clients here (2026-12) are the same: 862 multis, 178,808 parts,
+4,026 of them not drawn, 1,359 with a nonzero `flag2`, 3,914 string ids. The largest multi is 5250 (4,354 parts); the
+farthest part lies 26 cells from its anchor (multi 5000), within `MULTI_PART_MAX_REACH` (32), the reach the z-view and
+the light cover search for multi parts. `udd-cli tool validate` checks that reach, and with a `tilemeta.uddp` beside
+the package that every part's item id is an item tile. The Classic `multi.mul` of the same install is older: 800 multis
+with parts, 62,177 parts, 540 multis unlike their UOP definitions (62 of them only in the UOP).
+
+**Virtual file:** `metadata/multis.bin` (`DataType::Multi`, 8), the only entry:
+
+| Offset | Type | Name | Description |
+|--------|------|------|-------------|
+| 0x00 | `[u8; 4]` | `magic` | `MLTI`. |
+| 0x04 | `u32` | `version` | `MULTIS_FORMAT_VERSION` = 1. |
+| 0x08 | `u32` | `source` | `MultisSource`: 1 the Classic `MultiCollection.uop`, 2 the Classic `multi.mul`, 3 the Enhanced `MultiCollection.uop`. |
+| 0x0C | `u32` | `multi_count` | The multis that follow. |
+
+Then each multi, ascending by id, none twice: `u32` multi id, `u32` part count, and its parts in source order, each:
+
+| Offset | Type | Name | Description |
+|--------|------|------|-------------|
+| 0x00 | `u16` | `item_id` | The item tile drawn. |
+| 0x02 | `i16` | `x` | Cells east of the anchor. |
+| 0x04 | `i16` | `y` | Cells south of the anchor. |
+| 0x06 | `i16` | `z` | Height above the anchor. |
+| 0x08 | `u32` | `flags` | A `multi.mul` record's flags as stored; for a UOP part `MULTI_PART_VISIBLE_FLAG` (1), or 0 when the entry marks it not drawn. Bit 0 clear: the client does not draw the part. |
+| 0x0C | `u32` | `flag2` | The High Seas dword of a 16-byte `multi.mul` record (0 in a 12-byte one); for a UOP part, the entry's second flag byte. |
+| 0x10 | `u32` | `string_id_count` | The string ids that follow. |
+| 0x14 | `u32` x count | `string_ids` | The string (cliloc) ids a UOP part lists, in order; none from `multi.mul`. |
+
+No bytes follow the last multi. A UOP multi listed with no parts is kept; a `multi.mul` slot without data is not a
+multi. A reader refuses another magic or version (with the repack message), an unknown source, ids out of order and
+bytes left over (`MultisPackage::from_manifest_bytes`). The comparison of a Classic `multi.mul` with the Enhanced UOP
+looks at the fields both hold (item id, x, y, z, drawn or not, `flag2`); two UOPs are compared on the string ids too.

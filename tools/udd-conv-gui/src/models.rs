@@ -323,6 +323,10 @@ pub struct AppSettings {
     pub lights_no_compression: bool,
     /// The Zstd level of the world lights package (`pack-lights --zstd=LEVEL`); `None` keeps the packer's level.
     pub zstd_lights: Option<i32>,
+    /// The multis package stored raw (`pack-multis --no-compression`).
+    pub multis_no_compression: bool,
+    /// The Zstd level of the multis package (`pack-multis --zstd=LEVEL`); `None` keeps the packer's level.
+    pub zstd_multis: Option<i32>,
     /// The uncompressed Enhanced effect textures whose sides are multiples of 4 as BC7 (`pack-ec-effects --bc7`), else
     /// RGBA8.
     pub effects_ec_bc7: bool,
@@ -426,6 +430,8 @@ impl Default for AppSettings {
             zstd_hues: None,
             lights_no_compression: false,
             zstd_lights: None,
+            multis_no_compression: false,
+            zstd_multis: None,
             effects_ec_bc7: true,
             zstd_effects_ec: None,
             effects_ec_strict: false,
@@ -503,6 +509,7 @@ pub enum AssetPackTask {
     GumpsEc,
     Hues,
     WorldLights,
+    Multis,
     EffectsEc,
     PaperdollEc,
 }
@@ -659,6 +666,8 @@ mod tests {
         assert_eq!(settings.zstd_hues, None);
         assert!(!settings.lights_no_compression);
         assert_eq!(settings.zstd_lights, None);
+        assert!(!settings.multis_no_compression);
+        assert_eq!(settings.zstd_multis, None);
         assert!(settings.effects_ec_bc7);
         assert_eq!(settings.zstd_effects_ec, None);
         assert!(!settings.effects_ec_strict);
@@ -695,6 +704,8 @@ mod tests {
         settings.zstd_hues = Some(ZSTD_LEVEL);
         settings.lights_no_compression = true;
         settings.zstd_lights = Some(ZSTD_LEVEL);
+        settings.multis_no_compression = true;
+        settings.zstd_multis = Some(ZSTD_LEVEL);
         settings.effects_ec_bc7 = false;
         settings.zstd_effects_ec = Some(ZSTD_LEVEL);
         settings.effects_ec_strict = true;
