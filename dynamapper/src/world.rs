@@ -2,6 +2,7 @@
 //! world analyses the renderer draws by: the caves and the floor-view cut (z-view).
 //! The render tree draws from it (`render::scene::world` is the rendered world, not this one).
 
+pub mod block_change_log;
 pub mod caves;
 pub mod coords;
 pub mod maps;

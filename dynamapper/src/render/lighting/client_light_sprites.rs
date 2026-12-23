@@ -25,7 +25,8 @@
 
 use crate::app::background::{background_pool, Priority};
 use super::light_cover::{static_light_ceiling_z, static_light_is_hidden, LightCoverRule, MultiCoverParts};
-use crate::world::caves::{map_block_cells, CavesRes};
+use crate::world::block_change_log::map_block_cells;
+use crate::world::caves::CavesRes;
 use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
 use super::static_lights::{StaticLightInstance, StaticLightKey, StaticLightTarget, LIGHT_PIXELS_PER_WORLD_TILE,
     STATIC_LIGHT_Y_BIAS};

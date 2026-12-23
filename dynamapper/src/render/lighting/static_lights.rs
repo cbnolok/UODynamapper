@@ -13,7 +13,8 @@ use crate::render::terrain::mesh_material::{ClientLocalLights, ClientNightLighti
 use crate::render::terrain::{
     CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM,
 };
-use crate::world::caves::{map_block_cells, CavesRes};
+use crate::world::block_change_log::map_block_cells;
+use crate::world::caves::CavesRes;
 use crate::render::lighting::client_night::{
     client_night_dimming, CLIENT_FULL_DAY_LEVEL, LIGHT_BUFFER_LAYER,
 };

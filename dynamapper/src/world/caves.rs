@@ -65,6 +65,7 @@ use crate::console_logger::{self, LogAbout, LogSev};
 use crate::world::maps::{package_chunk_cell, read_package_chunk_land_z, PACKAGE_CHUNK_CELL_DIM};
 use crate::render::assets::tile_atlas::AtlasCells;
 use crate::render::terrain::draw_mesh::PendingTextureBake;
+use crate::world::block_change_log::{map_block_cells, BlockChangeLog};
 use crate::render::terrain::{LCMesh, CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM};
 use crate::world::player::Player;
 use crate::world::z_view::{CLIENT_BAND_HEIGHT, NO_Z_VIEW_LIMIT};
@@ -76,7 +77,7 @@ use crate::content::{MapPlanesRes, TileMetaPackageRes};
 use bevy::prelude::*;
 use color_eyre::eyre;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use udd_assets::tilemeta::TileMetaPackage;
@@ -172,10 +173,6 @@ const NEIGHBOURS: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0)
 const SIDES: [(i32, i32); 4] = [(0, -1), (-1, 0), (1, 0), (0, 1)];
 /// A block's cells, `MAP_STORAGE_BLOCK_TILE_DIM` squared, one bit each in a `u64`.
 const BLOCK_CELLS: usize = (MAP_STORAGE_BLOCK_TILE_DIM * MAP_STORAGE_BLOCK_TILE_DIM) as usize;
-/// How many changed rectangles of cells `CavesRes::changed_after` keeps, one per 8x8 map block: a reader further behind
-/// takes every cell as changed. A component found or dropped changes the blocks of its cells and the ring around them,
-/// tens of blocks for the Minoc mine or the caves north of Britain.
-const CAVE_CHANGES_LOG_CAPACITY: usize = 4096;
 /// The cells of a package chunk.
 const CHUNK_CELLS: usize = (PACKAGE_CHUNK_CELL_DIM * PACKAGE_CHUNK_CELL_DIM) as usize;
 /// Surface statics no one stands on: roofs, and the impassable ones items are put on (tables, counters).
@@ -1118,12 +1115,6 @@ fn same_caves(a: &Option<Arc<CaveMap>>, b: &Option<Arc<CaveMap>>) -> bool {
     }
 }
 
-/// The cells of the 8x8 map block (`block_x`, `block_y`).
-pub fn map_block_cells(block_x: u32, block_y: u32) -> AtlasCells {
-    let min = UVec2::new(block_x, block_y) * MAP_STORAGE_BLOCK_TILE_DIM;
-    AtlasCells::new(min, min + UVec2::splat(MAP_STORAGE_BLOCK_TILE_DIM - 1))
-}
-
 /// The cells whose caves packing the land chunk `chunk` reads: its blocks and the ring of blocks around them, whose
 /// cells it packs too (draw_mesh.rs).
 fn land_chunk_cave_cells(chunk: &LCMesh) -> AtlasCells {
@@ -1156,11 +1147,8 @@ pub struct CavesRes {
     /// Counts the changes of `active` and `player`, so the caches built from them rebuild what read the cells changed
     /// (`changed_after`).
     revision: u64,
-    /// The cells whose caves changed, by 8x8 map block, each with the `revision` it changed at, oldest first
-    /// (`changed_after`), at most `CAVE_CHANGES_LOG_CAPACITY` of them.
-    changes: VecDeque<(u64, AtlasCells)>,
-    /// The revision `changes` holds every change after: an older one dropped out of the log, or changed every cell.
-    changes_since: u64,
+    /// The cells whose caves changed, by 8x8 map block, each with the `revision` it changed at (`changed_after`).
+    changes: BlockChangeLog,
     /// The caves found so far, by map: those of a map not drawn with its caves for `IDLE_WORLD_DATA_TIMEOUT` go.
     maps: HashMap<u32, MapCaves>,
     /// The map whose finder a background job has, and the job.
@@ -1211,11 +1199,7 @@ impl CavesRes {
     /// from them then rebuilds only what read the cells changed: every cell may have when the log no longer reaches
     /// back to `revision`, or a change touched every cell (the player entering or leaving a cave).
     pub fn changed_after(&self, revision: u64, read: AtlasCells) -> bool {
-        if revision < self.changes_since {
-            return true;
-        }
-        let first = self.changes.partition_point(|&(changed, _)| changed <= revision);
-        self.changes.range(first..).any(|(_, cells)| cells.intersects(&read))
+        self.changes.changed_after(revision, read)
     }
 
     /// `record_change`, for the tests of the caches built from the caves.
@@ -1231,19 +1215,7 @@ impl CavesRes {
             return;
         }
         self.revision += 1;
-        let Some(blocks) = blocks.filter(|blocks| blocks.len() <= CAVE_CHANGES_LOG_CAPACITY) else {
-            self.changes.clear();
-            self.changes_since = self.revision;
-            return;
-        };
-        for (block_x, block_y) in blocks {
-            if self.changes.len() == CAVE_CHANGES_LOG_CAPACITY {
-                if let Some((dropped, _)) = self.changes.pop_front() {
-                    self.changes_since = dropped;
-                }
-            }
-            self.changes.push_back((self.revision, map_block_cells(block_x, block_y)));
-        }
+        self.changes.record(self.revision, blocks.as_ref());
     }
 
     pub fn player(&self) -> Option<&PlayerCave> {
@@ -1470,6 +1442,7 @@ pub fn sys_update_caves(
 mod tests {
     use super::*;
     use crate::render::scene::VisibleLandChunkTarget;
+    use crate::world::block_change_log::BLOCK_CHANGE_LOG_CAPACITY;
     use crate::render::terrain::TILE_NUM_PER_CHUNK_DIM;
     use crate::world::maps::MapPlane;
     use whole_map::cave_candidates;
@@ -1803,7 +1776,7 @@ mod tests {
         assert!(!caves.changed_after(caves.revision(), map_block_cells(9, 9)));
         // A log full of one change: a reader behind it is told which; past it, which it no longer holds, all.
         let before = caves.revision();
-        caves.record_change(Some((0..CAVE_CHANGES_LOG_CAPACITY as u32).map(|x| (x, 0)).collect()));
+        caves.record_change(Some((0..BLOCK_CHANGE_LOG_CAPACITY as u32).map(|x| (x, 0)).collect()));
         let full = caves.revision();
         assert!(caves.changed_after(before, map_block_cells(0, 0)));
         assert!(!caves.changed_after(before, map_block_cells(0, 1)));
@@ -1813,7 +1786,7 @@ mod tests {
         assert!(caves.changed_after(full, map_block_cells(0, 5)));
         // A change of more blocks than the log holds changes every cell.
         let before = caves.revision();
-        caves.record_change(Some((0..=CAVE_CHANGES_LOG_CAPACITY as u32).map(|x| (x, 0)).collect()));
+        caves.record_change(Some((0..=BLOCK_CHANGE_LOG_CAPACITY as u32).map(|x| (x, 0)).collect()));
         assert!(caves.changed_after(before, map_block_cells(0, 9)));
     }
 
