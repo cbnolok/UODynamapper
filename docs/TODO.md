@@ -133,8 +133,10 @@ Builds, releases and platforms:
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 
 - Animated statics play their frames (`render/statics/item_frames.rs`). Left in Enhanced art:
-  - The items their client shows by an effect alone, such as most waterfalls, lava falls and fires, show nothing until
-    the particle effects are drawn ("Effects, Sound"; `shown_by_effect_alone`).
+  - The items their client shows by an effect alone, such as most waterfalls, lava falls and fires, are drawn from their
+    Classic art (`world_rendering.effect_items_as_sprites`) until the particle effects are ("Effects, Sound"). The later
+    frames of these items placed as statics of their own (187 statics, such as 26 of the fire 0x19AC) have neither a
+    picture nor an effect in the Enhanced Client, and show nothing.
   - Some items hop by one to three pixels, as their frames differ in size: the skull candle 0x1858 and 0x34B0, 0x34B1
     and 0x34B4 (54 statics), the rocks 0x3486-0x3489 and 0x34AC-0x34AF (48), the floor spikes and saw 0x119B, 0x11A1
     and 0x11AD (5). Unread: where the client's quad holds a smaller picture.
@@ -482,7 +484,10 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 ### Effects, Sound
 
 - Draw the Enhanced Client's particle effects in the world: nothing in `dynamapper/src` loads `effects_ec.uddp` or the
-  simulator (`lib/ec-effects/particle-sim`), so items whose tileart names an effect show no smoke, sparks or flames.
+  simulator (`lib/ec-effects/particle-sim`), so items whose tileart names an effect show no smoke, sparks or flames; the
+  items that are nothing but their effect are drawn from their Classic art meanwhile
+  (`world_rendering.effect_items_as_sprites`, on by default). Before drawing any, find out whether the format they are
+  stored in (`effects_ec.uddp`) should change (the user, 2026-12-23).
 - Sound and music: the clients' formats and playback rules are documented
   ([ec_audio_formats.md](agent_notes/ec_audio_formats.md)); the app has no audio at all.
 

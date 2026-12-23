@@ -555,12 +555,20 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
             ui.add_space(4.0);
             ui.checkbox(&mut draft.app.window.perspective_camera, "Perspective Camera Mode");
             ui.checkbox(&mut draft.world_rendering.enable_statics, "Render Static Items");
-            ui.indent("preferences_animate_static_items", |ui| {
+            ui.indent("preferences_static_items", |ui| {
                 ui.add_enabled(draft.world_rendering.enable_statics,
                     egui::Checkbox::new(&mut draft.world_rendering.animate_static_items, "Animate Them"))
                     .on_hover_text(
                         "Torches, fountains and the other animated items play their frames, as in the clients. \
                          Off, each shows its own still picture.",
+                    );
+                ui.add_enabled(draft.world_rendering.enable_statics,
+                    egui::Checkbox::new(&mut draft.world_rendering.effect_items_as_sprites,
+                        "Sprites Instead of Particle Effects"))
+                    .on_hover_text(
+                        "Fires, waterfalls, lava falls and the other items the Enhanced Client draws only as a \
+                         particle effect show their Classic art, which moves with \"Animate Them\". Off, most show \
+                         nothing until particle effects are supported. Classic art always shows them.",
                     );
             });
             ui.checkbox(&mut draft.world_rendering.enable_static_lights, "Render Static Light Decals");

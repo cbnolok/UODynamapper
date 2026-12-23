@@ -190,16 +190,55 @@ the style.
   which the pictures line up. Our clock is one for all; the Enhanced Client's starts with each object.
   `world_rendering.animate_static_items` turns it off.
   An item the Enhanced Client shows by an effect alone has a blank picture in EC art (`00005703_blank.tga`): the
-  waterfall 0x3517 is still and blank there, and plays in CC art. An item whose own picture is blank stays so, even if
-  its frames have pictures: most of these, such as the lava fall 0x1A47, have the Animation flag in tileart's `flags2`
-  alone, by which the client plays Classic-style art, not the art we draw. The torch 0x0A07 has it there alone too, and
-  plays, as its EC art has a picture in each frame. An item most of whose frames are blank also stays still (the magic
-  fields, such as 0x398C). Source:
+  waterfall 0x3517 is still and blank there, and plays in CC art, which it is drawn from by default in every style (the
+  next rule). In EC art an item whose own picture is blank stays so, even if its frames have pictures: most of these,
+  such as the lava fall 0x1A47, have the Animation flag in tileart's `flags2` alone, by which the client plays
+  Classic-style art, not the art we draw. The torch 0x0A07 has it there alone too, and plays, as its EC art has a
+  picture in each frame. An item most of whose frames are blank also stays still (the magic fields, such as 0x398C).
+  Source:
   [client study](../../client_research/ghidra-item-animation/README.md). Code: `art/item_frames.rs`,
   `resolve_animated_item` (`art/statics_collect.rs`), `sh/art/item_frames.wesl`. Tests:
   `classic_frames_follow_the_clients_ticks`, `the_client_of_the_art_decides_which_statics_animate`,
   `a_frame_lies_where_a_static_of_its_item_would`, `canonical_enhanced_items_play_in_their_place`. The harness holds
   them still.
+- **Items the Enhanced Client shows by a particle effect alone are drawn from their Classic art**, in the styles with EC
+  art and until we draw the effects: most waterfalls, lava falls, fires, fields of fire and swamp bubbles. Such an item
+  is drawn, lit, picked and animated as one that EC art lacks: by its Classic art, tile data and `animdata.mul` frames.
+  The rule has three parts, all of the EC data:
+  - its art is blank: its own picture, or most of its animation's frames (`shown_by_effect_alone`);
+  - its tileart record holds an effect. 651 of the 783 items with a blank picture have none, and stay empty as in the
+    client, though Classic art has pictures for them: the parts of trees, sails and lighthouses that the art of the part
+    beside them holds (they would show twice), markers, light sources, and the later frames of a fire or a waterfall;
+  - it is not a HoverOver item, whose effect the client leaves out too (the sparkle 0x5683).
+
+  They are 143 items (2026-12-23), 78 of them on the six maps with 9,767 statics. Under KR land the lava 0x343B takes
+  its KR texture instead; no other item with an effect is drawn from KR art that is blank. CC art changes nowhere. An
+  item with an effect beside a picture (torches, braziers, fireplaces) keeps its EC picture.
+  `world_rendering.effect_items_as_sprites` (Preferences: "Sprites Instead of Particle Effects") turns it off: they show
+  nothing, but for 12, mostly magic fields, whose EC art has a still picture and mostly blank frames. With
+  `animate_static_items` off, those 12 show their Classic first picture too, not the EC one: a field of fire its flames,
+  the paralysis fields 0x3967 and 0x3979 a row of dots, from which their Classic frames grow.
+
+  A whole tile of liquid among the map's statics (Wet, with Classic art of 44 × 44 px: the swamp 0x3213, the ripples
+  0x34D1, the lava 0x343B and seven more; a placed item is always drawn, or it could not be picked) is left out, and not hovered, where the style draws liquid on its cell within 1 z of it:
+  EC or KR liquid land, or a static drawn from that land's liquid, such as the water 0x179A. There the client shows the
+  effect over the seamless liquid, which the tile would cover with a diamond of another colour. Elsewhere it is drawn,
+  as it is mostly the pool itself: the dungeon pools of 0x3220 and 0x3226. Of the 965 on the six maps, 835 lie on
+  liquid land, 9 on a liquid static and 121 on neither. Always drawn: the bubbles 0x322C and 0x3459, smaller than a
+  tile, and the tiles that are not Wet: the whirlpools 0x34B5 and 0x3490, nowhere on liquid at their height, and the
+  lava 0x1A71, one of the tiles that make up a lava burst (map 4 at 1176,678), whose own lava shows around it.
+  Two placements known to show as a diamond on drawn liquid are left so: the swamp 0x3213 at map 4 266,1129, whose land
+  is a swamp's shore, not liquid, and the whirlpool 0x34B5 at map 3 358,1959, 5 z over its cell's water.
+
+  These sprites cast no shadow, neither KR-like's nor UOD-Painterly's projected one (`client_shadow_flags` decides
+  both), as the effect they stand in for casts none. The KR client's own shadow is a copy of its picture of the item:
+  blank for all but the 12 above, whose still picture's shadow is left out with that picture.
+
+  Source: user decision (2026-12-23) and the client study above. Code: `static_visual_kind`,
+  `effect_shows_enhanced_item` (`art/static_source.rs`), `stands_in_for_effect`, `is_effect_liquid_tile`,
+  `lies_on_drawn_liquid` (`art/statics_collect.rs`). Tests: `canonical_items_an_effect_alone_shows_take_their_classic_art`,
+  `canonical_effect_items_are_picked_as_the_classic_art_they_show`,
+  `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`.
 
 ## 2. Geometry
 
