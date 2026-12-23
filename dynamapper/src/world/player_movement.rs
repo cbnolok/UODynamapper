@@ -540,6 +540,7 @@ mod tests {
             .insert_resource(MoveCooldown(Timer::new(interval, TimerMode::Repeating)))
             .insert_resource(MoveDirection { dir: Some(IVec2::X), vertical_dir: 1, ..default() })
             .init_resource::<Time>()
+            .init_resource::<PlacedObjectsRes>()
             .add_message::<RecomputeVisibleChunksEvent>()
             .add_systems(Update, sys_player_move);
         let drawn_at = Transform::from_translation(start.to_bevy_vec3_ignore_map());
