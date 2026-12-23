@@ -197,6 +197,10 @@ Older captures apply to their recorded package revisions.
   - a present tileart-owned EC image wins over an `ec_land` match
   - otherwise try Classic art before the terrain-liquid fallback
   - never route normal art through unsafe `selected_texture_id -> canonical_slot_id` shortcuts
+- The swamp tile 0x3241 shows as a lighter diamond on the swamp's land in the Enhanced and KR-like styles, as at map 4
+  269,1125 and 270,1126 (2026-12-23). It is drawn from its own Enhanced picture, and 585 of its 603 placements lie on
+  liquid land within 1 z. Unread: how the Enhanced Client draws it there. If it shows no diamond, draw the tile from
+  the land's liquid, as the water statics are.
 - Preserve the safe `ec_land` runtime rule:
   - direct populated slot wins
   - only then fall back through provenance or canonical mapping
