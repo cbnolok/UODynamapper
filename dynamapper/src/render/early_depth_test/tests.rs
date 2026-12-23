@@ -140,11 +140,11 @@ fn metal_and_directx_12_take_every_entry_shader() {
     }
 }
 
-/// Naga's validation does not say what the platform's own compiler makes of its translation: Apple's on a Mac, FXC or
-/// DXC on Windows (as Bevy's default settings pick: `WGPU_DX12_COMPILER`, else DXC where dxcompiler.dll lies in the
-/// working directory, else FXC; CI runs it with each). This makes a pipeline of every entry point of every entry shader
-/// on the device Bevy would choose, with the defs that device gets. CI runs it on Linux, Windows and macOS (see its test
-/// job); its machines have no GPU, so Linux draws with lavapipe and Windows with WARP.
+/// Naga's validation does not say what the platform's own compiler makes of its translation: Apple's on a Mac, DXC on
+/// Windows (Microsoft's dxcompiler.dll, which every Windows package carries; CI runs this with the pinned release that
+/// `just fetch-dxc` downloads, named by `WGPU_DX12_COMPILER=dxc`). This makes a pipeline of every entry point of every
+/// entry shader on the device Bevy would choose, with the defs that device gets. CI runs it on Linux, Windows and
+/// macOS (see its test job); its machines have no GPU, so Linux draws with lavapipe and Windows with WARP.
 #[test]
 #[ignore = "needs a device: a GPU, lavapipe or WARP; CI runs it on Linux, Windows and macOS"]
 fn the_platforms_compiler_takes_every_entry_shader() {
@@ -181,28 +181,31 @@ fn the_platforms_compiler_takes_every_entry_shader() {
     println!("{} ({:?}): {pipelines} pipelines", adapter_info.name, adapter_info.backend);
 }
 
-/// What the DirectX 12 backend hands FXC, for the `directx12-shader-check` skill: each entry point of every entry shader
-/// in HLSL, written to the folder `FXC_HLSL_DIR` names as `<shader>__<defs>__<entry>.hlsl` with a `.args` file beside it
-/// ("<HLSL entry> <target>"). Bevy makes its modules without runtime checks; `FXC_RUNTIME_CHECKS=checked` writes them
-/// with the checks wgpu adds to a module made the checked way, as the test above makes them.
+/// What the DirectX 12 backend hands DXC, for the `directx12-shader-check` skill: each entry point of every entry
+/// shader in HLSL, written to the folder `DXC_HLSL_DIR` names as `<shader>__<defs>__<entry>.hlsl` with a `.args` file
+/// beside it ("<HLSL entry> <DXC profile>", as in `fragment ps_6_0`). Bevy makes its modules without runtime checks;
+/// `DXC_RUNTIME_CHECKS=checked` writes them with the checks wgpu adds to a module made the checked way, as the test
+/// above makes them.
 ///
 /// naga's HLSL writer comes with wgpu's DirectX 12 backend, which wgpu builds on these systems only (not on a Mac).
 #[cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))]
 #[test]
-#[ignore = "writes HLSL to FXC_HLSL_DIR for the directx12-shader-check skill"]
-fn write_the_hlsl_fxc_compiles() {
+#[ignore = "writes HLSL to DXC_HLSL_DIR for the directx12-shader-check skill"]
+fn write_the_hlsl_dxc_compiles() {
     use std::collections::HashSet;
     use naga::back::{hlsl, pipeline_constants::process_overrides};
-    /// The highest model FXC compiles, which wgpu then asks for.
-    const FXC_SHADER_MODEL: hlsl::ShaderModel = hlsl::ShaderModel::V5_1;
+    /// The shader model the HLSL is written for and DXC compiles at. wgpu asks naga for the lower of the device's
+    /// highest model and DXC's (6.9 for the pinned release), and hides a device below 6.0 when DXC compiles: 6.0 is the
+    /// lowest model a device that draws through DirectX 12 has, the one whose HLSL may use the least.
+    const DXC_SHADER_MODEL: hlsl::ShaderModel = hlsl::ShaderModel::V6_0;
     /// A register space past the bind groups', for the constants wgpu adds (the first vertex and instance).
     const SPECIAL_CONSTANTS_SPACE: u8 = 9;
 
-    let dir = std::path::PathBuf::from(std::env::var_os("FXC_HLSL_DIR").expect("FXC_HLSL_DIR names the output folder"));
-    let checked = std::env::var("FXC_RUNTIME_CHECKS").is_ok_and(|mode| mode == "checked");
+    let dir = std::path::PathBuf::from(std::env::var_os("DXC_HLSL_DIR").expect("DXC_HLSL_DIR names the output folder"));
+    let checked = std::env::var("DXC_RUNTIME_CHECKS").is_ok_and(|mode| mode == "checked");
     std::fs::create_dir_all(&dir).unwrap();
     let mut options = hlsl::Options::default();
-    options.shader_model = FXC_SHADER_MODEL;
+    options.shader_model = DXC_SHADER_MODEL;
     // Each bind group's bindings in a register space of their own, as wgpu's layouts place them.
     options.fake_missing_bindings = true;
     options.special_constants_binding = Some(hlsl::BindTarget { space: SPECIAL_CONSTANTS_SPACE, ..Default::default() });
@@ -225,12 +228,9 @@ fn write_the_hlsl_fxc_compiles() {
                 let info = Validator::new(ValidationFlags::all(), capabilities).validate(&module)
                     .unwrap_or_else(|error| panic!("{path} {variant:?}: {}", error.emit_to_string(&wgsl)));
                 for entry in &module.entry_points {
-                    let stage = match entry.stage {
-                        naga::ShaderStage::Vertex => "vs",
-                        naga::ShaderStage::Fragment => "ps",
-                        naga::ShaderStage::Compute => "cs",
-                        other => panic!("{path} {}: no FXC target for {other:?}", entry.name),
-                    };
+                    // The profile wgpu gives DXC: the stage's prefix and the shader model.
+                    let profile =
+                        format!("{}_{}", hlsl::shader_stage_to_hlsl_str(entry.stage), DXC_SHADER_MODEL.to_str());
                     let (module, info) =
                         process_overrides(&module, &info, Some((entry.stage, entry.name.as_str())), &Default::default())
                             .unwrap_or_else(|error| panic!("{path} {}: {error}", entry.name));
@@ -242,8 +242,7 @@ fn write_the_hlsl_fxc_compiles() {
                         .unwrap_or_else(|error| panic!("{path} {}: {error}", entry.name));
                     let name = format!("{}__{}__{}", path.replace('/', "_"), variant.join("+"), entry.name);
                     std::fs::write(dir.join(format!("{name}.hlsl")), &source).unwrap();
-                    std::fs::write(dir.join(format!("{name}.args")), format!("{hlsl_entry} {stage}_{}", FXC_SHADER_MODEL.to_str()))
-                        .unwrap();
+                    std::fs::write(dir.join(format!("{name}.args")), format!("{hlsl_entry} {profile}")).unwrap();
                     written += 1;
                 }
             }

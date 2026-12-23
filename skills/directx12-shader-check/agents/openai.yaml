@@ -1,4 +1,4 @@
 interface:
   display_name: "DirectX 12 Shader Check"
-  short_description: "Compile every shader with FXC, as Direct3D 12 does"
-  default_prompt: "Use $directx12-shader-check to find the shaders Direct3D 12 refuses or compiles slowly."
+  short_description: "Compile every shader with DXC, as Direct3D 12 does"
+  default_prompt: "Use $directx12-shader-check to find the shaders Direct3D 12's compiler, DXC, refuses or compiles slowly."
