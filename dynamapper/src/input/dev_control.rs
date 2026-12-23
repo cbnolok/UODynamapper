@@ -79,6 +79,11 @@ enum ControlCommand {
     Remove { id: u64 },
     /// Every object the control channel placed removed; the reply says how many.
     ClearPlaced {},
+    /// The scene folder `path` loaded at once, in place of the one loaded (`world::scene_folder`): the reply gives each
+    /// map file's objects and base, or its error. Refused in a webmap export.
+    LoadScene { path: std::path::PathBuf },
+    /// The scene folder unloaded: its objects removed, every base back to `world`.
+    UnloadScene {},
 }
 
 /// A mobile spawned through the control channel (`ControlCommand::SpawnMobile`).
@@ -367,6 +372,7 @@ fn poll_control(
                             .map(|(threshold, count)| (format!("over_{}ms", threshold.as_millis()), json!(count)))
                             .collect::<serde_json::Map<_, _>>(),
                         "terrain": terrain, "art": art, "placed": control_placed.status(),
+                        "scene": control_placed.scene_status(),
                         "picking": picking.as_ref().map(|p| {
                             let (serial, pending, ready, pixel, render_seen, encoded) = p.status();
                             json!({"serial": serial, "pending": pending, "ready": ready, "pixel": pixel,
@@ -497,6 +503,8 @@ fn poll_control(
                     placed::move_object(control_placed.objects(), id, (x, y, z, map)),
                 ControlCommand::Remove { id } => placed::remove(control_placed.objects(), id),
                 ControlCommand::ClearPlaced {} => Ok(placed::clear_placed(control_placed.objects())),
+                ControlCommand::LoadScene { path } => control_placed.load_scene(&path),
+                ControlCommand::UnloadScene {} => Ok(control_placed.unload_scene()),
                 command => {
                     let (entity, window) = windows.single().map_err(|error| error.to_string())?;
                     input.enqueue(command, entity, Vec2::new(window.width(), window.height()))?;
@@ -612,7 +620,8 @@ mod tests {
             r#"{"command":"place_item","graphic":3821,"x":1,"y":2,"z":0,"flags":256}"#,
             r#"{"command":"move","id":4294967296,"x":1,"y":2}"#, r#"{"command":"move","x":1,"y":2,"z":0}"#,
             r#"{"command":"remove","id":-1}"#, r#"{"command":"remove","id":1,"all":true}"#,
-            r#"{"command":"clear_placed","source":"scene"}"#] {
+            r#"{"command":"clear_placed","source":"scene"}"#, r#"{"command":"load_scene"}"#,
+            r#"{"command":"load_scene","path":"a","base":"land"}"#, r#"{"command":"unload_scene","path":"a"}"#] {
             assert!(serde_json::from_str::<ControlCommand>(value).is_err(), "{value}");
         }
         let ControlCommand::PlaceItem { graphic, x, y, z, hue, flags, map } = serde_json::from_str::<ControlCommand>(
@@ -630,6 +639,12 @@ mod tests {
             ControlCommand::Remove { id: 4294967297 }));
         assert!(matches!(serde_json::from_str::<ControlCommand>(r#"{"command":"clear_placed"}"#).unwrap(),
             ControlCommand::ClearPlaced {}));
+        let ControlCommand::LoadScene { path } =
+            serde_json::from_str::<ControlCommand>(r#"{"command":"load_scene","path":"scenes/bank"}"#).unwrap()
+        else { panic!("load_scene") };
+        assert_eq!(path, std::path::Path::new("scenes/bank"));
+        assert!(matches!(serde_json::from_str::<ControlCommand>(r#"{"command":"unload_scene"}"#).unwrap(),
+            ControlCommand::UnloadScene {}));
     }
 
     /// The largest reply of frame times, each a hitch of 0.9999 s, fits what control.py reads.

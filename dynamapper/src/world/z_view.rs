@@ -616,6 +616,8 @@ pub struct ZViewInputs {
     building_only: bool,
     /// The surroundings of the player's cave, with the player in one: its cut (`player_cave_z_view_cut`).
     player_cave: Option<CaveSurroundings>,
+    /// What the map's statics store gives (`LazyStaticsStore::statics_revision`): its item routes and shown statics.
+    statics_revision: u64,
 }
 
 /// ClassicUO's `Land.AverageZ` from the cell's corners (`top` its own z, then east, south-east and south).
@@ -829,6 +831,7 @@ pub fn sys_update_z_view_limit(
         show_hidden_multi_parts: settings.world_rendering.show_hidden_multi_parts,
         building_only: settings.world_rendering.player_floor_building_only,
         player_cave: caves.player().map(|cave| cave.surroundings()),
+        statics_revision: statics_res.statics_revision(map_id),
     };
     let placed = &multis.2.0;
     // The revisions of one map's log alone compare: a change of map changes the inputs.

@@ -9,6 +9,8 @@ pub mod maps;
 pub mod multis;
 pub mod placed;
 pub mod player;
+pub mod scene_file;
+pub mod scene_folder;
 pub mod mobile_motion;
 pub mod player_movement;
 pub mod statics;

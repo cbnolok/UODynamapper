@@ -44,18 +44,20 @@ pub const LOCAL_ID_BASE: u64 = 1 << u32::BITS;
 /// The highest id a JSON number (an f64) carries exactly, for the control channel's replies.
 pub const MAX_PLACED_ID: u64 = (1 << f64::MANTISSA_DIGITS) - 1;
 
-/// Who placed an object. It never changes. The scene files join with their step, the server (packets) and the user
-/// (drag-and-drop) with their phases.
+/// Who placed an object. It never changes. The server (packets) and the user (drag-and-drop) join with their phases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlacedSource {
     /// The control socket's `place_item`.
     Control,
+    /// A scene folder's map files (`world::scene_folder`).
+    Scene,
 }
 
 impl fmt::Display for PlacedSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             PlacedSource::Control => "control",
+            PlacedSource::Scene => "scene",
         })
     }
 }
@@ -180,18 +182,11 @@ impl PlacedContext {
     /// map's z band, and its graphic is one of the tile data's items. The flags may be any byte.
     pub fn check(&self, object: &PlacedObject) -> Result<(), PlacedError> {
         let map_id = object.map_id;
-        if u32::from(map_id) > MAX_MAP_INDEX {
-            return Err(PlacedError::NoSuchMap(map_id));
-        }
-        let bounds = match self.maps.get(usize::from(map_id)) {
-            Some(PlacedMapSlot::Open(bounds)) => bounds,
-            Some(PlacedMapSlot::NoStatics) => return Err(PlacedError::NoStatics(map_id)),
-            Some(PlacedMapSlot::NoMap) | None => return Err(PlacedError::MapNotOpen(map_id)),
-        };
+        let bounds = self.map_bounds(map_id)?;
         let MapSizeCells { width, height } = bounds.size;
         let (x, y) = (object.x, object.y);
         if u32::from(x) >= width || u32::from(y) >= height {
-            return Err(PlacedError::OutsideMap { x, y, width, height });
+            return Err(PlacedError::OutsideMap { x: i32::from(x), y: i32::from(y), width, height });
         }
         let band = bounds.z_band;
         if !(band.min..=band.max).contains(&object.z) {
@@ -201,6 +196,18 @@ impl PlacedContext {
             PlacedKind::Item { graphic } if u32::from(graphic) >= self.item_count =>
                 Err(PlacedError::UnknownGraphic { graphic, item_count: self.item_count }),
             PlacedKind::Item { .. } => Ok(()),
+        }
+    }
+
+    /// The size and z band of the map `map_id`, when it is open with its statics.
+    pub fn map_bounds(&self, map_id: u8) -> Result<&PlacedMapBounds, PlacedError> {
+        if u32::from(map_id) > MAX_MAP_INDEX {
+            return Err(PlacedError::NoSuchMap(map_id));
+        }
+        match self.maps.get(usize::from(map_id)) {
+            Some(PlacedMapSlot::Open(bounds)) => Ok(bounds),
+            Some(PlacedMapSlot::NoStatics) => Err(PlacedError::NoStatics(map_id)),
+            Some(PlacedMapSlot::NoMap) | None => Err(PlacedError::MapNotOpen(map_id)),
         }
     }
 }
@@ -214,7 +221,8 @@ pub enum PlacedError {
     NoSuchMap(u8),
     MapNotOpen(u8),
     NoStatics(u8),
-    OutsideMap { x: u16, y: u16, width: u32, height: u32 },
+    /// A cell, as a scene file's row gives it: its x or y may lie before the map.
+    OutsideMap { x: i32, y: i32, width: u32, height: u32 },
     ZOutsideBand { z: i32, map_id: u8, band: MapZBounds },
     UnknownGraphic { graphic: u16, item_count: u32 },
     /// The number as the caller gave it, 0 included; also an id removed earlier in the same batch.

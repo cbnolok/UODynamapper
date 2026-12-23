@@ -257,13 +257,13 @@ impl StaticChunkBuilder {
 
     /// Sends the builds of the `keys` not current in the cache (`StaticChunkRenderCache::is_current`) nor sent yet, nearest
     /// the centre of `keys` first, while fewer than `MAX_STATIC_CHUNK_BUILDS_IN_FLIGHT` are out. `make_job` makes a build;
-    /// the first of a map, or after its item routes changed (`item_routes_revision`), brings a fork of `store`.
+    /// the first of a map, or after what its blocks give changed (`statics_revision`), brings a fork of `store`.
     pub(super) fn send(
         &mut self,
         cache: &StaticChunkRenderCache,
         keys: &[StaticChunkBatchKey],
         store: &Mutex<LazyStaticsStore>,
-        item_routes_revision: u64,
+        statics_revision: u64,
         mut make_job: impl FnMut(StaticChunkBatchKey) -> StaticChunkJob,
     ) {
         let room = MAX_STATIC_CHUNK_BUILDS_IN_FLIGHT.saturating_sub(self.in_flight.len());
@@ -278,7 +278,7 @@ impl StaticChunkBuilder {
         wanted.sort_by(|a, b| centre(a).distance_squared(view_centre).total_cmp(&centre(b).distance_squared(view_centre)));
         for key in wanted.into_iter().take(room) {
             let mut job = make_job(key);
-            if self.sent_stores.insert(key.map_id, item_routes_revision) != Some(item_routes_revision) {
+            if self.sent_stores.insert(key.map_id, statics_revision) != Some(statics_revision) {
                 job.store = Some(store.lock().fork());
             }
             self.in_flight.insert(key);

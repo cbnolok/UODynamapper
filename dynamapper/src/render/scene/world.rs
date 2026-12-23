@@ -4,7 +4,7 @@ use crate::render::terrain;
 use bevy::prelude::*;
 use crate::prelude::*;
 use crate::world::maps::{sys_populate_world_geo_data, WorldGeoData};
-use crate::world::{caves, z_view};
+use crate::world::{caves, scene_folder, z_view};
 
 
 use crate::app::system_sets::{MovementSystems, SceneRenderArtSystems, StartupSystems};
@@ -25,6 +25,7 @@ impl Plugin for WorldPlugin
             .init_resource::<caves::CavesRes>()
             .init_resource::<crate::world::multis::PlacedMultisRes>()
             .init_resource::<crate::world::placed::PlacedObjectsRes>()
+            .init_resource::<scene_folder::SceneFolderRes>()
             .add_systems(
                 Startup,
                 sys_populate_world_geo_data
@@ -46,6 +47,20 @@ impl Plugin for WorldPlugin
                 crate::world::placed::sys_sync_placed_context
                     .before(MovementSystems::MovementActions)
                     .run_if(in_state(AppState::InGame)),
+            )
+            .add_systems(
+                Update,
+                (scene_folder::sys_apply_scene_requests, scene_folder::sys_watch_scene_folder)
+                    .chain()
+                    .after(crate::world::placed::sys_sync_placed_context)
+                    .before(MovementSystems::MovementActions)
+                    .run_if(in_state(AppState::InGame)),
+            )
+            .add_systems(
+                Update,
+                scene_folder::sys_show_scene_notices
+                    .run_if(in_state(AppState::InGame))
+                    .run_if(|scene: Res<scene_folder::SceneFolderRes>| scene.has_pending_notices()),
             )
             .add_systems(
                 Update,

@@ -69,6 +69,9 @@ pub struct SectApp {
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SectSessionState {
+    /// The scene folder last loaded (`world::scene_folder`), loaded again at the next start. Optional: a fresh install
+    /// has loaded none, and an unload clears it. It comes first, so the file holds it before the tables.
+    pub scene_folder: Option<std::path::PathBuf>,
     pub world: SectSessionWorld,
     pub window: SectSessionWindow,
 }
@@ -1256,6 +1259,21 @@ mod tests {
         let read: SectSessionState = parse_strict(SESSION_STATE_CONFIG_FILE, &saved).unwrap_or_else(|error| panic!("{error}"));
         let saved_p = read.world.last_p;
         assert_eq!((saved_p.x, saved_p.y, saved_p.z, saved_p.m), (elsewhere.x, elsewhere.y, elsewhere.z, elsewhere.m));
+    }
+
+    /// The scene folder last loaded is saved with the session and reads back from the cache copy; a session without
+    /// one writes no key.
+    #[test]
+    fn the_scene_folder_is_saved_with_the_session() {
+        let bundled: SectSessionState = load_bundled_settings(SESSION_STATE_CONFIG_FILE).unwrap();
+        assert_eq!(bundled.scene_folder, None);
+        assert!(!toml::to_string_pretty(&bundled).unwrap().contains("scene_folder"));
+        let folder = std::path::PathBuf::from("/scenes/bank");
+        let session = SectSessionState { scene_folder: Some(folder.clone()), ..bundled.clone() };
+        let saved = toml::to_string_pretty(&session).unwrap();
+        let load = parse_app_state(SESSION_STATE_CONFIG_FILE, &saved, &bundled).expect("lenient load");
+        assert_eq!(load.value.scene_folder, Some(folder));
+        assert!(load.warnings.is_empty(), "{:?}", load.warnings);
     }
 
     #[test]

@@ -16,6 +16,9 @@
 //!   stood inside the upper one's floor, which the cut keeps up to `PLAYER_CEILING_MIN_RISE` over the player, and was
 //!   covered by it. The marker goes to the z itself, as the altitude keys move it. The next step of a drawn body takes
 //!   its z from the ground again. The position, z included, is saved with the session.
+//! - The scene folder (`world::scene_folder`, docs/scene_files.md): a folder of map files whose items are placed on
+//!   the maps, loaded, read again or unloaded here; each map file's objects and base, or its error. The folder loaded
+//!   is watched for saves, and loaded again at the next start.
 
 use crate::input::input_actions::{ActionCloseActiveDialog, ActionToggleWorldScene};
 use crate::render::lighting::client_night::{
@@ -31,10 +34,12 @@ use crate::ui::dialogs::shading::{
 };
 use crate::world::player::Player;
 use crate::world::player_movement::{drawn_body, GroundData};
+use crate::world::scene_folder::{map_file_name, SceneFolderRes, SceneMapState, SceneRequest};
 use crate::prelude::*;
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPrimaryContextPass};
 use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
 use udd_assets::map_metadata::MapZBounds;
 use uocf::world_z::clamp_world_z;
 
@@ -69,14 +74,33 @@ const SCENE_LIGHT_TIP: &str =
     "The share of the day's light the level leaves where no light source shines: (32 - level) / 32 in Classic, 1 - level / 31 in the other styles, before their night map tint.";
 const PLAYER_Z_TIP: &str =
     "The player's z, from -128 to 127. A body stands on the floor of its cell nearest it, the land or a floor; the marker goes to the z itself. With Show Only the Player's Floor, what is above it is hidden, and under the land it shows the cave the player stands in. Walking takes the z from the ground again.";
+const SCENE_FOLDER_TIP: &str =
+    "A folder of map files, map0.kdl to map5.kdl, whose items are placed on the maps (docs/scene_files.md). The folder loaded is watched: a saved file is read again at once, and it is loaded again at the next start.";
+const SCENE_LOAD_TIP: &str = "Loads the folder in place of the one loaded.";
+const SCENE_RELOAD_TIP: &str = "Reads every map file of the folder again, saved or not.";
+const SCENE_UNLOAD_TIP: &str = "Removes the scene's objects and shows every map's statics again.";
+const SCENE_PATH_HINT: &str = "The scene folder's path";
 const SHOW_ONLY_PLAYER_FLOOR_TIP: &str =
     "Hides the roofs and upper floors over the player, and the land over a cave the player is in, as the clients do. The same setting as in Options.";
 
-/// Whether the World Scene window is shown, and whether it changed the shader presets since it opened.
+/// Whether the World Scene window is shown, whether it changed the shader presets since it opened, and the scene
+/// folder's path being written.
 #[derive(Resource, Default)]
 pub struct WorldSceneUiState {
     pub open: bool,
     pub presets_edited: bool,
+    /// Filled in, when the window first shows, from the folder loaded or the session's (`scene_path_field`).
+    pub scene_path: Option<String>,
+}
+
+/// The scene folder's path the window shows first: the folder `loaded`, else the session's `remembered`.
+fn scene_path_field(loaded: Option<&Path>, remembered: Option<&Path>) -> String {
+    loaded.or(remembered).map(|folder| folder.display().to_string()).unwrap_or_default()
+}
+
+/// A map file's line: "map0.kdl: 42 objects, base world".
+fn scene_map_line(map: usize, state: &SceneMapState) -> String {
+    format!("{}: {} objects, base {}", map_file_name(map), state.objects(), state.base().name())
 }
 
 pub struct WorldScenePlugin {
@@ -207,6 +231,7 @@ fn sys_render_world_scene(
     mut settings: ResMut<Settings>,
     mut player_q: Query<(&mut Player, &mut Transform)>,
     ground: GroundData,
+    mut scene: ResMut<SceneFolderRes>,
     mut was_open: Local<bool>,
 ) {
     // One more pass after closing, to save the presets.
@@ -221,6 +246,7 @@ fn sys_render_world_scene(
     let mut presets_edited = false;
     let mut look_choice = None;
     let mut z_choice = None;
+    let mut scene_choice = None;
     let mut show_only_player_floor = settings.world_rendering.show_only_player_floor;
     let player_pos = player_q.single().ok().and_then(|(player, _)| player.current_pos);
 
@@ -315,7 +341,47 @@ fn sys_render_world_scene(
             }
             ui.checkbox(&mut show_only_player_floor, "Show Only the Player's Floor")
                 .on_hover_text(SHOW_ONLY_PLAYER_FLOOR_TIP);
+
+            ui.add_space(SECTION_SPACING);
+            ui.separator();
+            ui.strong("Scene folder");
+            let path = state.scene_path.get_or_insert_with(|| {
+                scene_path_field(scene.folder(), settings.session_state.scene_folder.as_deref())
+            });
+            ui.add(egui::TextEdit::singleline(path).hint_text(SCENE_PATH_HINT).desired_width(f32::INFINITY))
+                .on_hover_text(SCENE_FOLDER_TIP);
+            let loaded = scene.folder().is_some();
+            ui.horizontal_wrapped(|ui| {
+                let folder = path.trim();
+                let load = ui.add_enabled(!folder.is_empty(), egui::Button::new("Load")).on_hover_text(SCENE_LOAD_TIP);
+                if load.clicked() {
+                    scene_choice = Some(SceneRequest::Load(PathBuf::from(folder)));
+                }
+                if ui.add_enabled(loaded, egui::Button::new("Reload")).on_hover_text(SCENE_RELOAD_TIP).clicked() {
+                    scene_choice = Some(SceneRequest::Reload);
+                }
+                if ui.add_enabled(loaded, egui::Button::new("Unload")).on_hover_text(SCENE_UNLOAD_TIP).clicked() {
+                    scene_choice = Some(SceneRequest::Unload);
+                }
+            });
+            match scene.folder() {
+                Some(folder) => ui.small(format!("Watching {}", folder.display())),
+                None => ui.weak("No scene folder is loaded."),
+            };
+            if let Some(error) = scene.error() {
+                ui.colored_label(ui.visuals().warn_fg_color, error);
+            }
+            for (map, map_state) in scene.maps().iter().enumerate().filter(|(_, map_state)| map_state.present()) {
+                match map_state.error() {
+                    Some(error) => ui.colored_label(ui.visuals().warn_fg_color, error),
+                    None => ui.label(scene_map_line(map, map_state)),
+                };
+            }
         });
+
+    if let Some(request) = scene_choice {
+        scene.request(request);
+    }
 
     if let Some(look) = look_choice {
         look.apply(&mut settings.core.world);
@@ -350,6 +416,15 @@ mod tests {
 
     fn world(hide_player: bool, player_body: u16, player_mount_body: u16) -> SectWorld {
         SectWorld { start_p: UOVec4::new(0, 0, 0, 0), hide_player, player_body, player_mount_body }
+    }
+
+    #[test]
+    fn the_scene_section_shows_the_folder_loaded_or_the_sessions() {
+        let (loaded, remembered) = (Path::new("/scenes/bank"), Path::new("/scenes/old"));
+        assert_eq!(scene_path_field(Some(loaded), Some(remembered)), "/scenes/bank");
+        assert_eq!(scene_path_field(None, Some(remembered)), "/scenes/old");
+        assert_eq!(scene_path_field(None, None), "");
+        assert_eq!(scene_map_line(3, &SceneMapState::default()), "map3.kdl: 0 objects, base world");
     }
 
     /// Every look sets the settings that read back as that look, through a save and a load of the core settings.

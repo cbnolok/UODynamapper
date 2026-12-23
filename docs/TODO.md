@@ -151,13 +151,20 @@ Builds, releases and platforms:
   lamps (both collectors read map statics only); a pick that names the multi; a definitions package
   (`load_multi_definitions` reads the raw `multi.mul` or `MultiCollection.uop` from the package folder, where no
   converter puts them); walking (under "Mobiles, Animation, Hues, And Paperdoll").
-- Dynamic items: nothing exists yet. They need an instance list of their own, as the mobiles have: a change in the static
-  chunks assembles every visible chunk again and uploads the whole list. Also their lights, stacked and corpse
-  art, picking, the z-view's cut, and a rule for the draw order: a cell has 4 tie ranks per priority z, the statics past
-  the fourth share the last, the mobiles take the two levels above, and more levels do not fit the depth's precision.
-  Their frames can come from the animated statics' table (`ItemFrameTable`), whose records are per item: an instance
-  names its record in `layer`. The 26 animated graphics flagged to play once (0x9F42-0xB075, none on the maps) loop
-  there.
+- Dynamic items: placed through one store that every source shares (`world::placed`, 2026-12-23): the control
+  channel (`place_item`, `move`, `remove`) and scene folders of hand-written map files read again on save, with a
+  `land` base that hides a map's statics ([scene_files.md](scene_files.md); `--scene`, the World Scene window,
+  `load_scene`). They draw as statics, in the static chunks, and walking, the z-view, the light cover, the lights and
+  the mobiles' ground see them. Next, through the same store and the same scene files:
+  - multis, folding `PlacedMultisRes` into the store;
+  - mobiles, a `mobiles` section in place of `spawn_mobile`;
+  - lights, with a light.mul id and an intensity.
+
+  Left for items: a change assembles every visible static chunk again and uploads the whole list, which frequent
+  changes (server packets, drag-and-drop) may need an instance list of their own for; stacked and corpse art; caves
+  that a placed roof makes. The draw order: a cell has 4 tie ranks per priority z, the tiles past the fourth share the
+  last, the mobiles take the two levels above, and more levels do not fit the depth's precision. The 26 animated
+  graphics flagged to play once (0x9F42-0xB075, none on the maps) loop.
 
 ### Current Renderer Focus: Visual Fidelity
 

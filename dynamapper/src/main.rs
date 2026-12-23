@@ -32,9 +32,21 @@ fn main() -> ExitCode {
     color_eyre::install() // colored panic and backtrace
         .expect("Can't install color_eyre?");
     uot_error_box::install_panic_hook(app::APP_TITLE);
+    let options = match app::start_options::parse_start_options(std::env::args_os().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            let usage = app::start_options::START_USAGE;
+            settings::report_startup_config_error(&color_eyre::eyre::eyre!("{error}\n{usage}"));
+            return ExitCode::from(settings::STARTUP_CONFIG_ERROR_EXIT_CODE);
+        }
+    };
+    if options.help {
+        println!("{}", app::start_options::START_USAGE);
+        return ExitCode::SUCCESS;
+    }
 
     // Before any package decodes: udd's parallel decodes share the background pool's threads.
     app::background::install_udd_executor();
     console_logger::system("Starting Bevy app.");
-    app::run_bevy_app()
+    app::run_bevy_app(options)
 }

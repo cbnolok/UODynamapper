@@ -1,15 +1,21 @@
-//! The control channel's placed objects (`world::placed`): `place_item`, `move`, `remove` and `clear_placed`. They go
-//! through the store's API that every source shares, so they are checked as a scene file's objects are, with the same
-//! messages.
+//! The control channel's placed objects (`world::placed`): `place_item`, `move`, `remove` and `clear_placed`, and
+//! the scene folder (`world::scene_folder`): `load_scene` and `unload_scene`. They go through the store's API that
+//! every source shares, so they are checked as a scene file's objects are, with the same messages.
+
+use std::path::Path;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use serde_json::{Value, json};
 use crate::world::placed::{ObjectFlags, PlacedError, PlacedId, PlacedKind, PlacedObject, PlacedObjects,
     PlacedObjectsRes, PlacedSource};
+use crate::world::scene_folder::SceneFolderRes;
+use crate::world::statics::StaticsStoreRes;
 
 #[derive(SystemParam)]
 pub(super) struct ControlPlaced<'w> {
     placed: ResMut<'w, PlacedObjectsRes>,
+    scene: ResMut<'w, SceneFolderRes>,
+    statics: Option<Res<'w, StaticsStoreRes>>,
 }
 
 impl ControlPlaced<'_> {
@@ -21,6 +27,35 @@ impl ControlPlaced<'_> {
     pub(super) fn status(&self) -> Value {
         json!({"objects": self.placed.0.len(), "revision": self.placed.0.revision()})
     }
+
+    /// `status.scene`: the folder loaded, and the errors of its load and of its map files.
+    pub(super) fn scene_status(&self) -> Value {
+        json!({"folder": self.scene.folder().map(|folder| folder.display().to_string()), "errors": self.scene.errors()})
+    }
+
+    /// Loads the scene folder `folder` at once, in place of the one loaded.
+    pub(super) fn load_scene(&mut self, folder: &Path) -> Result<Value, String> {
+        let Self { placed, scene, statics } = self;
+        load_scene(scene, &mut placed.0, statics.as_deref(), folder)
+    }
+
+    /// Unloads the scene folder.
+    pub(super) fn unload_scene(&mut self) -> Value {
+        let Self { placed, scene, statics } = self;
+        scene.unload(&mut placed.0, statics.as_deref());
+        json!({"ok": true})
+    }
+}
+
+/// Loads the scene folder `folder`; the reply gives each map file of it, with its objects and base, or its error.
+fn load_scene(scene: &mut SceneFolderRes, placed: &mut PlacedObjects, statics: Option<&StaticsStoreRes>, folder: &Path)
+    -> Result<Value, String> {
+    scene.load(folder, placed, statics)?;
+    let maps = scene.maps().iter().enumerate().filter(|(_, map)| map.present()).map(|(map_id, map)| match map.error() {
+        Some(error) => json!({"map": map_id, "error": error}),
+        None => json!({"map": map_id, "objects": map.objects(), "base": map.base().name()}),
+    });
+    Ok(json!({"ok": true, "maps": maps.collect::<Vec<_>>()}))
 }
 
 /// The item `graphic` the control channel places at `x`, `y`, `z` of the map `map`, hued `hue`, with the protocol's
@@ -91,6 +126,22 @@ mod tests {
         assert_eq!(place_item(&mut placed, control_item(0x0EED, (10, 20, 128, 0), 0, 0)),
             Err("z 128 is outside map 0's -128..=127".to_string()));
         assert_eq!(placed.len(), 1);
+    }
+
+    #[test]
+    fn load_scene_replies_with_each_map_file_or_the_loads_error() {
+        let folder = std::env::temp_dir().join(format!("dynamapper-control-scene-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("map0.kdl"), "base \"land\"\nitems {\n    - 0x0EED 10 20 0\n}\n").unwrap();
+        std::fs::write(folder.join("map3.kdl"), "items {\n}\n").unwrap();
+        let (mut scene, mut placed) = (SceneFolderRes::default(), store());
+        let reply = load_scene(&mut scene, &mut placed, None, &folder);
+        let missing = load_scene(&mut scene, &mut placed, None, &folder.join("missing"));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(reply, Ok(json!({"ok": true, "maps": [{"map": 0, "objects": 1, "base": "land"},
+            {"map": 3, "error": "Scene map3.kdl: map 3 is not open: its map package is missing"}]})));
+        assert!(missing.is_err_and(|error| error.starts_with("The scene folder is not loaded: ")));
+        assert_eq!(placed.len(), 1, "a load refused keeps the scene loaded");
     }
 
     #[test]

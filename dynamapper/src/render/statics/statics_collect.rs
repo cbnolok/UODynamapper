@@ -421,7 +421,7 @@ pub(super) struct StaticCollectFrameConfig {
     static_art_local_lights: bool,
     show_hidden_multi_parts: bool,
     height_scale: f32,
-    item_routes_revision: u64,
+    statics_revision: u64,
     z_view: ZViewCut,
     /// `CavesRes::revision`: the caves the chunks are built from, whose changes rebuild the chunks that read the cells
     /// changed (`StaticChunkRenderCache::invalidate_changed_caves`).
@@ -612,7 +612,7 @@ fn static_chunk_cache_config(
         art_pages,
         static_art_local_light_signature,
         show_hidden_multi_parts: frame.show_hidden_multi_parts,
-        item_routes_revision: frame.item_routes_revision,
+        statics_revision: frame.statics_revision,
         terrain_sources_revision: frame.terrain_sources_revision,
     }
 }
@@ -2284,9 +2284,9 @@ pub fn sys_collect_visible_statics(
         static_art_local_lights: settings.world_rendering.enable_static_art_local_lights,
         show_hidden_multi_parts: settings.world_rendering.show_hidden_multi_parts,
         height_scale,
-        // A change of the route file's item routes rebuilds the cached chunks from the blocks read again.
-        item_routes_revision: statics_res.0.get(map_id as usize).and_then(|store| store.as_ref())
-            .map_or(0, |store| store.lock().item_routes_revision()),
+        // A change of what the blocks give (the item routes, the shown statics) rebuilds the cached chunks.
+        statics_revision: statics_res.0.get(map_id as usize).and_then(|store| store.as_ref())
+            .map_or(0, |store| store.lock().statics_revision()),
         z_view: z_view.0,
         caves_revision: caves.revision(),
         terrain_sources_revision: terrain_bases.as_ref().map_or(0, |bases| bases.sources_revision()),
@@ -2320,7 +2320,7 @@ pub fn sys_collect_visible_statics(
     let statics_store = statics_res.0.get(map_id as usize).and_then(|x| x.as_ref());
     if let Some(statics_store) = statics_store {
         let generation = cache.generation();
-        builder.send(cache, &visible_chunk_keys, statics_store, frame.item_routes_revision, |key| static_chunk_job(
+        builder.send(cache, &visible_chunk_keys, statics_store, frame.statics_revision, |key| static_chunk_job(
             key, generation, frame, &shared, &tile_atlas, (multis_res.as_deref(), &placed_multis, &placed.0),
             map_planes.as_deref()));
     }
@@ -2614,7 +2614,7 @@ pub(crate) mod tests {
         };
         StaticCollectFrameConfig { map_id: 0, art_source: Some(source), land_style, is_dot_mode: false,
             static_art_local_lights: false, show_hidden_multi_parts: false,
-            height_scale: crate::world::coords::UO_Z_TO_WORLD_SCALE, item_routes_revision: 0, z_view: ZViewCut::NONE,
+            height_scale: crate::world::coords::UO_Z_TO_WORLD_SCALE, statics_revision: 0, z_view: ZViewCut::NONE,
             caves_revision: 0, terrain_sources_revision: 0 }
     }
 
@@ -4054,7 +4054,7 @@ pub(crate) mod tests {
             land_style: StaticLandStyle::Unknown,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
-            item_routes_revision: 0,
+            statics_revision: 0,
             terrain_sources_revision: 0,
         });
         cache.insert_built(key, CachedStaticChunk::default(), (atlas.content_revision, 0, 0),
@@ -4069,7 +4069,7 @@ pub(crate) mod tests {
             land_style: StaticLandStyle::Unknown,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
-            item_routes_revision: 1,
+            statics_revision: 1,
             terrain_sources_revision: 0,
         }));
 
@@ -4086,7 +4086,7 @@ pub(crate) mod tests {
             land_style: StaticLandStyle::Unknown,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
-            item_routes_revision: 1,
+            statics_revision: 1,
             terrain_sources_revision: 0,
         }));
         assert!(cache.chunks.is_empty());
@@ -4103,7 +4103,7 @@ pub(crate) mod tests {
             land_style: StaticLandStyle::Unknown,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
-            item_routes_revision: 0,
+            statics_revision: 0,
             terrain_sources_revision: 0,
         });
 
@@ -4122,7 +4122,7 @@ pub(crate) mod tests {
             land_style: StaticLandStyle::Unknown,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
-            item_routes_revision: 0,
+            statics_revision: 0,
             terrain_sources_revision: 0,
         }));
 
@@ -4140,7 +4140,7 @@ pub(crate) mod tests {
             land_style: StaticLandStyle::Unknown,
             static_art_local_light_signature: Some(0),
             show_hidden_multi_parts: false,
-            item_routes_revision: 0,
+            statics_revision: 0,
             terrain_sources_revision: 0,
         });
         let key = StaticChunkBatchKey { map_id: 1, gx: 0, gy: 0, scale: 1 };
@@ -4158,7 +4158,7 @@ pub(crate) mod tests {
             land_style: StaticLandStyle::Unknown,
             static_art_local_light_signature: Some(1),
             show_hidden_multi_parts: false,
-            item_routes_revision: 0,
+            statics_revision: 0,
             terrain_sources_revision: 0,
         }));
 

@@ -1222,6 +1222,36 @@ impl CavesRes {
         self.player.as_deref()
     }
 
+    /// Forgets the caves found on the map `map_id`, and drops a job finding them (dropping its task cancels it), while
+    /// a scene's base hides its statics (`LazyStaticsStore::statics_shown`): no finder is built then, the drawn caves
+    /// switch to none (`switch_active`), and they are found again once the statics show. The finders read the statics
+    /// package as it is, so the caves found under the map's statics would keep lowering the land with none left there.
+    fn forget_hidden_statics(&mut self, map_id: u32, statics_shown: bool) {
+        if statics_shown {
+            return;
+        }
+        if self.finding.as_ref().is_some_and(|(job_map, _)| *job_map == map_id) {
+            self.finding = None;
+        }
+        if self.maps.remove(&map_id).is_some() {
+            console_logger::one(LogSev::Info, LogAbout::RenderWorldLand,
+                &format!("Caves of map {map_id}: dropped, its statics are hidden."));
+        }
+    }
+
+    /// Draws the caves `next` over the map in place of those drawn, recording the blocks they change; returns the
+    /// revision before, for the land chunks to pack again (`bake_changed_land`), or `None` for the same caves.
+    fn switch_active(&mut self, next: Option<Arc<CaveMap>>) -> Option<u64> {
+        if same_caves(&self.active, &next) {
+            return None;
+        }
+        let changed = CaveMap::changed_blocks(self.active(), next.as_deref());
+        let seen = self.revision;
+        self.active = next;
+        self.record_change(Some(changed));
+        Some(seen)
+    }
+
     /// The caves drawn over the map and the player's cave (`active`, `player`), for a reader off the main thread.
     pub fn shared(&self) -> (Option<Arc<CaveMap>>, Option<Arc<PlayerCave>>) {
         (self.active.clone(), self.player.clone())
@@ -1267,8 +1297,15 @@ impl CavesRes {
     }
 }
 
-/// What the player's cave was last found from: the map, the player's cell and z, and `world_rendering.cave_surroundings`.
-type PlayerCaveInputs = (u32, u16, u16, i16, CaveSurroundings);
+/// What the player's cave was last found from: the map, the player's cell and z, `world_rendering.cave_surroundings`
+/// and whether the map's statics are shown (`LazyStaticsStore::statics_shown`).
+type PlayerCaveInputs = (u32, u16, u16, i16, CaveSurroundings, bool);
+
+/// Whether the map `map_id`'s statics are shown (`LazyStaticsStore::statics_shown`); a map without a store shows none
+/// to hide.
+fn map_statics_shown(statics: &StaticsStoreRes, map_id: u32) -> bool {
+    statics.0.get(map_id as usize).and_then(Option::as_ref).is_none_or(|store| store.lock().statics_shown())
+}
 
 /// Finds the player's cave when the player moves, with "Show Only the Player's Floor" on (module docs), and changes
 /// `CavesRes::revision` for the cells it changes: every cell when the player enters or leaves a cave, as the statics
@@ -1292,17 +1329,18 @@ pub fn sys_update_player_cave(
     let map_id = scene_state.map_id;
     let pos = player_q.iter().find_map(|player| player.current_pos);
     let surroundings = settings.world_rendering.cave_surroundings;
+    let statics_shown = map_statics_shown(&statics_res, map_id);
     let inputs = pos.filter(|_| settings.world_rendering.show_only_player_floor)
-        .map(|pos| (map_id, pos.x, pos.y, pos.z, surroundings));
+        .map(|pos| (map_id, pos.x, pos.y, pos.z, surroundings, statics_shown));
     if *last_inputs == inputs {
         return;
     }
     // A map without a finder (no statics package, or the tile data not loaded) has no player's cave, not the last
-    // map's; its finder is tried again on the next frame.
+    // map's; its finder is tried again on the next frame. A map whose statics are hidden has none, without a retry.
     let mut retry = false;
     let next = match inputs {
-        None => None,
-        Some((_, x, y, z, _)) => {
+        None | Some((.., false)) => None,
+        Some((_, x, y, z, _, true)) => {
             if finder.as_ref().is_none_or(|finder| finder.map_id != map_id) {
                 let plane = map_planes.as_ref().and_then(|planes| planes.0.get(map_id as usize)?.as_ref());
                 let statics = statics_res.0.get(map_id as usize).and_then(|store| store.as_ref());
@@ -1383,6 +1421,8 @@ pub fn sys_update_caves(
     let map_id = scene_state.map_id;
     let now = Instant::now();
     let finding = settings.world_rendering.caves == CaveView::DrawnOverMap;
+    let statics_shown = map_statics_shown(&statics_res, map_id);
+    caves.forget_hidden_statics(map_id, statics_shown);
     if let Some(map) = caves.maps.get_mut(&map_id).filter(|_| finding) {
         map.shown_at = now;
     }
@@ -1397,7 +1437,7 @@ pub fn sys_update_caves(
         }
         keep
     });
-    if finding && caves.finding.is_none() {
+    if finding && statics_shown && caves.finding.is_none() {
         if !caves.maps.contains_key(&map_id) {
             let plane = map_planes.as_ref().and_then(|planes| planes.0.get(map_id as usize)?.as_ref());
             let statics = statics_res.0.get(map_id as usize).and_then(|store| store.as_ref());
@@ -1428,14 +1468,9 @@ pub fn sys_update_caves(
 
     // The player's cave takes their place.
     let next = (finding && caves.player.is_none()).then(|| caves.maps.get(&map_id)?.drawn.clone()).flatten();
-    if same_caves(&caves.active, &next) {
-        return;
+    if let Some(seen) = caves.switch_active(next) {
+        bake_changed_land(&mut commands, &chunks, caves, seen);
     }
-    let changed = CaveMap::changed_blocks(caves.active(), next.as_deref());
-    let seen = caves.revision;
-    caves.active = next;
-    caves.record_change(Some(changed));
-    bake_changed_land(&mut commands, &chunks, caves, seen);
 }
 
 #[cfg(test)]
@@ -1751,6 +1786,30 @@ mod tests {
         let found = CaveMap::changed_blocks(Some(west), Some(&both));
         assert!(!found.contains(&block((3, 3))) && found.contains(&block((14, 14))), "{found:?}");
         assert!(CaveMap::changed_blocks(Some(&both), Some(&CaveMap::merged(&parts))).is_empty());
+    }
+
+    /// Hidden statics forget the map's caves, and the drawn caves switch to none, recording their blocks; shown
+    /// statics, or another map's hidden, keep them.
+    #[test]
+    fn hidden_statics_forget_the_maps_caves() {
+        const MAP: u32 = 2;
+        let cells = Cells::default().tunnel(2, 3, 9, 4, 0).with(1, 3, 0, &[]);
+        let drawn = Arc::new(CaveMap::new(&cells.components()[0].floors, &cells));
+        let mut caves = CavesRes::default();
+        let now = Instant::now();
+        caves.maps.insert(MAP, MapCaves { finder: None, drawn: Some(drawn.clone()), view: default(), looked_at: now,
+            shown_at: now });
+        assert!(caves.switch_active(Some(drawn.clone())).is_some());
+        assert!(caves.switch_active(Some(drawn)).is_none(), "the same caves");
+        caves.forget_hidden_statics(MAP, true);
+        caves.forget_hidden_statics(MAP + 1, false);
+        assert!(caves.maps.contains_key(&MAP));
+        caves.forget_hidden_statics(MAP, false);
+        assert!(caves.maps.is_empty());
+        let revision = caves.revision();
+        assert_eq!(caves.switch_active(None), Some(revision));
+        assert!(caves.active().is_none() && caves.revision() > revision);
+        assert!(caves.changed_after(revision, map_block_cells(0, 0)));
     }
 
     /// A change of the caves names the 8x8 blocks it changed: a cache that read other cells keeps what it built; one

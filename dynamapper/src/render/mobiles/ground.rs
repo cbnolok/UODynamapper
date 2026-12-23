@@ -312,6 +312,8 @@ struct MobileGroundInputs {
     show_hidden_multi_parts: bool,
     land_max_z: f32,
     floors_overhang: bool,
+    /// What the map's statics store gives (`LazyStaticsStore::statics_revision`).
+    statics_revision: u64,
 }
 
 impl MobileGroundInputs {
@@ -394,6 +396,7 @@ pub fn sys_update_mobile_grounds(
     let floors_overhang = art_source.is_some_and(|state| state.active_source == Some(ClientTextureSource::Ec));
     let land_max_z = z_view.0.land_max_z();
     let placed = &multis.2.0;
+    let statics_revision = statics_res.statics_revision(map_id);
     for (transform, appearance, choice, mut cache, on_map) in &mut mobiles_q {
         // A mobile of another map is not drawn: its ground is read once back on its map.
         if !MobileOnMap::on(on_map, map_id) {
@@ -403,7 +406,7 @@ pub fn sys_update_mobile_grounds(
         let window = MobileGroundWindow::reaching(mobile_frame_reach(&mut reaches, &packages.0, appearance, choice));
         let inputs = MobileGroundInputs { map_id, x: x as i32, y: y as i32,
             z: scale_bevy_units_to_uo_z(transform.translation.y).round() as i32, window, show_hidden_multi_parts,
-            land_max_z, floors_overhang };
+            land_max_z, floors_overhang, statics_revision };
         let caves_changed = cache.caves_revision != caves.revision()
             && caves.changed_after(cache.caves_revision, inputs.read_cells());
         // The revisions of one map's log alone compare: a change of map changes the inputs.

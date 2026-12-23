@@ -23,6 +23,13 @@ const PACKAGE_CHUNK_BLOCKS: usize = (PACKAGE_CHUNK_BLOCK_DIM * PACKAGE_CHUNK_BLO
 #[derive(Resource)]
 pub struct StaticsStoreRes(pub Vec<Option<Mutex<LazyStaticsStore>>>);
 
+impl StaticsStoreRes {
+    /// The `LazyStaticsStore::statics_revision` of the map `map_id`'s store; 0 without one.
+    pub fn statics_revision(&self, map_id: u32) -> u64 {
+        self.0.get(map_id as usize).and_then(Option::as_ref).map_or(0, |store| store.lock().statics_revision())
+    }
+}
+
 /// The statics of a package chunk read into a store, block after block.
 struct LoadedStaticsChunk {
     tiles: Box<[PackedStaticTile]>,
@@ -54,8 +61,11 @@ pub struct LazyStaticsStore {
     item_routes: Option<Arc<AreaRoutes<Vec<u16>>>>,
     /// The route profile's areas on this store's map.
     item_route_areas: MapRouteAreas,
-    /// Counts the changes of `item_routes`, so the caches built from the blocks are rebuilt.
-    item_routes_revision: u64,
+    /// Whether `block_tiles` gives the map's statics; a scene's `land` base hides them from every reader.
+    statics_shown: bool,
+    /// Counts the changes of what `block_tiles` gives (`item_routes`, `statics_shown`), so the caches built from the
+    /// blocks are rebuilt.
+    statics_revision: u64,
     /// The package chunks that could not be read, by package chunk index, with the error: shared with the forks, so
     /// each is logged once and not read again.
     unreadable_chunks: Arc<Mutex<HashMap<u32, String>>>,
@@ -92,7 +102,8 @@ impl LazyStaticsStore {
             loaded_chunks: 0,
             item_routes: None,
             item_route_areas: MapRouteAreas::default(),
-            item_routes_revision: 0,
+            statics_shown: true,
+            statics_revision: 0,
             unreadable_chunks: Arc::default(),
         })
     }
@@ -105,13 +116,13 @@ impl LazyStaticsStore {
         }
         self.item_route_areas = item_routes.as_ref().map(|routes| routes.areas.on_map(self.map_id)).unwrap_or_default();
         self.item_routes = item_routes;
-        self.item_routes_revision += 1;
+        self.statics_revision += 1;
         self.chunks.fill_with(|| None);
         self.loaded_chunks = 0;
     }
 
-    /// A store of the same package read through the same item routes, with no block read yet: a reader on another
-    /// thread keeps its own.
+    /// A store of the same package read through the same item routes and showing its statics alike, with no block read
+    /// yet: a reader on another thread keeps its own.
     pub fn fork(&self) -> Self {
         Self {
             package: self.package.clone(),
@@ -123,13 +134,27 @@ impl LazyStaticsStore {
             loaded_chunks: 0,
             item_routes: self.item_routes.clone(),
             item_route_areas: self.item_route_areas.clone(),
-            item_routes_revision: self.item_routes_revision,
+            statics_shown: self.statics_shown,
+            statics_revision: self.statics_revision,
             unreadable_chunks: Arc::clone(&self.unreadable_chunks),
         }
     }
 
-    pub fn item_routes_revision(&self) -> u64 {
-        self.item_routes_revision
+    pub fn statics_revision(&self) -> u64 {
+        self.statics_revision
+    }
+
+    /// Shows or hides the map's statics from every reader of `block_tiles` (a scene's base, `world::scene_folder`);
+    /// a change counts a revision. The blocks read stay: hidden, they are not given.
+    pub fn set_statics_shown(&mut self, shown: bool) {
+        if self.statics_shown != shown {
+            self.statics_shown = shown;
+            self.statics_revision += 1;
+        }
+    }
+
+    pub fn statics_shown(&self) -> bool {
+        self.statics_shown
     }
 
     /// The statics package, for readers that scan it apart from the store (caves.rs).
@@ -142,10 +167,11 @@ impl LazyStaticsStore {
             + (block_y / PACKAGE_CHUNK_BLOCK_DIM)
     }
 
-    /// The statics of the block (`block_x`, `block_y`), none past the map's edges. A package chunk that cannot be
-    /// read is an error, logged the first time and given again without reading it.
+    /// The statics of the block (`block_x`, `block_y`), none past the map's edges or while they are hidden
+    /// (`set_statics_shown`). A package chunk that cannot be read is an error, logged the first time and given again
+    /// without reading it.
     pub fn block_tiles(&mut self, block_x: u32, block_y: u32) -> eyre::Result<&[PackedStaticTile]> {
-        if block_x >= self.block_width || block_y >= self.block_height {
+        if !self.statics_shown || block_x >= self.block_width || block_y >= self.block_height {
             return Ok(&[]);
         }
         let chunk_index = self.package_chunk_index(block_x, block_y) as usize;
@@ -348,8 +374,8 @@ pub(crate) mod tests {
             package: Arc::new(UddpReader::open(builder.build().unwrap()).unwrap()), map_id: 0,
             block_width: side * PACKAGE_CHUNK_BLOCK_DIM, block_height: side * PACKAGE_CHUNK_BLOCK_DIM,
             package_chunk_height: side, chunks: std::iter::repeat_with(|| None).take((side * side) as usize).collect(),
-            loaded_chunks: 0, item_routes: None, item_route_areas: MapRouteAreas::default(), item_routes_revision: 0,
-            unreadable_chunks: Arc::default(),
+            loaded_chunks: 0, item_routes: None, item_route_areas: MapRouteAreas::default(), statics_shown: true,
+            statics_revision: 0, unreadable_chunks: Arc::default(),
         }
     }
 
@@ -405,6 +431,22 @@ pub(crate) mod tests {
         store.touch_blocks(last_block as i32..=last_block as i32 + 1, 0..=0);
         assert_eq!((store.evict_idle(AGE / 2), store.loaded_chunks()), (1, 1));
         assert!(store.chunks[2].is_some());
+    }
+
+    /// Hidden statics give no block, for the forks too, and each change of the flag counts a revision; shown again,
+    /// the blocks give their statics as before.
+    #[test]
+    fn hidden_statics_give_no_block() {
+        let mut store = store_of_chunks(1);
+        assert_eq!(graphics(&mut store, 0, 0), vec![0]);
+        store.set_statics_shown(false);
+        store.set_statics_shown(false);
+        assert_eq!((store.statics_shown(), store.statics_revision()), (false, 1));
+        assert!(graphics(&mut store, 0, 0).is_empty());
+        let mut fork = store.fork();
+        assert!(!fork.statics_shown() && graphics(&mut fork, 0, 0).is_empty());
+        store.set_statics_shown(true);
+        assert_eq!((graphics(&mut store, 0, 0), store.statics_revision()), (vec![0], 2));
     }
 
     /// A static whose z lies outside the world's range is left out of its chunk, the others kept in their order.

@@ -45,8 +45,8 @@ pub(super) struct StaticChunkCacheConfig {
     // changed cells (`StaticChunkRenderCache::invalidate_changed_land`).
     pub(super) static_art_local_light_signature: Option<u64>,
     pub(super) show_hidden_multi_parts: bool,
-    /// The statics store's item routes (`LazyStaticsStore::item_routes_revision`).
-    pub(super) item_routes_revision: u64,
+    /// What the statics store's blocks give (`LazyStaticsStore::statics_revision`).
+    pub(super) statics_revision: u64,
     // The z-view's cut is not here: the chunks keep what it reads of their statics (`StaticCut`), and assembling them
     // leaves out what it hides.
     // The caves and the placed objects are not here: a change rebuilds only the chunks that read the changed cells

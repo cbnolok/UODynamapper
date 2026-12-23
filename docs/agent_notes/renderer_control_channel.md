@@ -298,16 +298,26 @@ checked the same way and refused with the same messages:
 - `{"command":"remove","id":N}`: removes the object `id`, of any kind and source. The reply is `{"ok":true}`.
 - `{"command":"clear_placed"}`: removes every object the control channel placed, in one change. The reply is
   `{"ok":true,"removed":N}`.
+- `{"command":"load_scene","path":"/abs/scene"}`: loads a scene folder at once, in place of the one loaded
+  ([docs/scene_files.md](../scene_files.md)). The reply lists each map file of it:
+  `{"ok":true,"maps":[{"map":0,"objects":42,"base":"world"},{"map":1,"error":"..."}]}`. A folder that is not one, or
+  holds none of `map0.kdl` to `map5.kdl`, is refused and leaves the scene loaded as it was; so is every folder in a
+  webmap export. The folder becomes the session's, loaded again at the next start, and is watched: a saved file is
+  read again within a second, changing only its edited rows.
+- `{"command":"unload_scene"}`: removes the scene's objects and shows every map's statics again. The reply is
+  `{"ok":true}`.
 
 A change that cannot be drawn changes nothing and replies `{"ok":false,"error":"..."}`: the map data still loading, a
 map not open or without statics, a cell outside the map, a z outside the map's band (`z 128 is outside map 0's
 -128..=127`), a graphic past tiledata's items, an unknown id. Of equal tiles on one cell and z, the one placed or
 moved last draws on top.
 
-`status.placed` gives `objects`, how many are placed, and `revision`, which each change moves on. A change shows once
-the chunks reading its cells are built again: until then they draw as they were, so a moved object can show in both
-places, or in neither, for a few frames. `control.py wait-ready` waits for those builds as for any other; capture
-after it, not after the reply.
+`status.placed` gives `objects`, how many are placed, and `revision`, which each change moves on, a scene file's
+save included. `status.scene` gives `folder`, the folder loaded (null for none), and `errors`, the load's and each
+map file's. A change shows once the chunks reading its cells are built again: until then they draw as they were, so a
+moved object can show in both places, or in neither, for a few frames. After a change, wait for its revision to show
+in `status.placed`, then for `control.py wait-ready`, which waits for those builds as for any other; capture after
+it, not after the reply. A scene's `land` base, switched by a save, rebuilds every chunk of its map the same way.
 
 ## Free camera poses
 

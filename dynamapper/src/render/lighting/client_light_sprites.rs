@@ -167,8 +167,8 @@ struct ClientLightSpriteScanKey {
     z_cut: ZViewCut,
     show_hidden_multi_parts: bool,
     art_source: Option<ClientTextureSource>,
-    /// `StaticsStore::item_routes_revision`.
-    item_routes_revision: u64,
+    /// `LazyStaticsStore::statics_revision`.
+    statics_revision: u64,
     /// Whether the Classic art (`tex_art_cc.uddp`) and the multi definitions the scan reads are loaded: one leaving
     /// is no change of the other.
     packages_present: [bool; 2],
@@ -797,7 +797,7 @@ pub fn sys_collect_client_light_sprites(
             z_cut,
             show_hidden_multi_parts,
             art_source: art_source.active_source,
-            item_routes_revision: statics_store.item_routes_revision(),
+            statics_revision: statics_store.statics_revision(),
             packages_present: [tex_art_cc_res.is_some(), multis.0.is_some()],
         },
         visible_chunk_keys,

@@ -37,7 +37,8 @@ pub struct MobileCeilingCache {
     found: Option<FoundCeiling>,
 }
 
-/// What a mobile's ceiling was found from: the map, the cell the mobile is ordered from and its z.
+/// What a mobile's ceiling was found from: the map, the cell the mobile is ordered from and its z, the hidden multi
+/// parts shown and what the map's statics store gives (`LazyStaticsStore::statics_revision`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MobileCeilingInputs {
     map_id: u32,
@@ -45,6 +46,7 @@ struct MobileCeilingInputs {
     y: i32,
     z: i32,
     show_hidden_multi_parts: bool,
+    statics_revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +93,7 @@ pub fn sys_update_mobile_ceilings(
         || multis.0.as_ref().is_some_and(|definitions| definitions.is_changed()) || multis.1.is_changed();
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
     let placed = &multis.2.0;
+    let statics_revision = statics_res.statics_revision(map_id);
     for (transform, mut cache, on_map) in &mut mobiles_q {
         // A mobile of another map is not drawn: its ceiling is found once back on its map.
         if !MobileOnMap::on(on_map, map_id) {
@@ -98,7 +101,8 @@ pub fn sys_update_mobile_ceilings(
         }
         let (x, y) = mobile_depth_cell(transform.translation.x, transform.translation.z);
         let inputs = MobileCeilingInputs { map_id, x: x as i32, y: y as i32,
-            z: scale_bevy_units_to_uo_z(transform.translation.y).round() as i32, show_hidden_multi_parts };
+            z: scale_bevy_units_to_uo_z(transform.translation.y).round() as i32, show_hidden_multi_parts,
+            statics_revision };
         // The revisions of one map's log alone compare: a change of map changes the inputs.
         let placed_changed = cache.placed_revision != placed.revision() && placed.changed_after(map_id,
             cache.placed_revision, region_cells((inputs.x, inputs.y), Z_VIEW_REGION_RADIUS));

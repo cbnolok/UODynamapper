@@ -1,0 +1,484 @@
+//! A scene's map file, `map0.kdl` to `map5.kdl` in a scene folder (`world::scene_folder`): the items a scene places on
+//! one map and the base they stand on. The file is hand-written KDL read strictly (`uot_kdl::strict`): every error
+//! names its line and column, and the objects are checked against the maps as every source's are (`PlacedContext`),
+//! with the same messages. The format for users is docs/scene_files.md.
+
+use color_eyre::eyre;
+use uot_kdl::ast::{Node, SpannedNode, Value};
+use uot_kdl::span::LineSpan;
+use uot_kdl::strict;
+use uocf::classic::map::MapSizeCells;
+
+use crate::content::MAX_MAP_INDEX;
+use crate::world::placed::{ObjectFlags, PlacedContext, PlacedError, PlacedKind, PlacedMapBounds, PlacedObject,
+    PlacedSource};
+
+/// The most cells one `fill` covers: a 64 x 64 floor.
+pub const MAX_FILL_CELLS: u32 = 4096;
+/// The most tiles one `stack` makes.
+pub const MAX_STACK_TILES: u32 = 256;
+/// The most objects one map file places, after expansion: a guard against a run of mistyped fills.
+pub const MAX_SCENE_OBJECTS_PER_MAP: usize = 65_536;
+/// The most map files a scene holds: map0.kdl to map<MAX_MAP_INDEX>.kdl.
+pub const SCENE_MAP_FILE_COUNT: usize = MAX_MAP_INDEX as usize + 1;
+
+const BASE_NODE: &str = "base";
+const ITEMS_NODE: &str = "items";
+/// The top-level nodes, each at most once. The later phases add `lights`, `multis` and `mobiles`.
+const SECTIONS: [&str; 2] = [BASE_NODE, ITEMS_NODE];
+const ROW_NODE: &str = "-";
+const FILL_NODE: &str = "fill";
+const STACK_NODE: &str = "stack";
+const AT_NODE: &str = "at";
+const ITEM_ROWS: [&str; 4] = [ROW_NODE, FILL_NODE, STACK_NODE, AT_NODE];
+const AT_ROWS: [&str; 3] = [ROW_NODE, FILL_NODE, STACK_NODE];
+
+/// The values a row may leave off from its end: the hue, then the flags.
+const ROW_OPTIONAL_VALUES: usize = 2;
+/// The values before them: `-` id x y z, `fill` id x1 y1 x2 y2 z, `stack` id x y z1 z2 step.
+const ROW_VALUES: usize = 4;
+const FILL_VALUES: usize = 6;
+const STACK_VALUES: usize = 6;
+/// An `at`'s corner: x y z.
+const AT_VALUES: usize = 3;
+
+/// What a scene's objects stand on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SceneBase {
+    /// The land, the map's statics and the scene.
+    #[default]
+    World,
+    /// The land and the scene: the map's statics are hidden from every reader (`LazyStaticsStore::set_statics_shown`).
+    Land,
+}
+
+impl SceneBase {
+    const WORLD: &str = "world";
+    const LAND: &str = "land";
+    /// Reserved for a later base without the map's land.
+    const FLAT: &str = "flat";
+
+    /// Its name in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            SceneBase::World => Self::WORLD,
+            SceneBase::Land => Self::LAND,
+        }
+    }
+}
+
+/// A map file decoded: its base and its objects, in file order (`PlacedSource::Scene`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneMap {
+    pub base: SceneBase,
+    pub objects: Vec<PlacedObject>,
+}
+
+/// Decodes the map file `source_name` of the map `map_id`, its objects checked against `context`: the first error,
+/// with the file, the line and the column of the value at fault (the node's name when no value is).
+pub fn decode(source_name: &str, text: &str, map_id: u8, context: &PlacedContext) -> eyre::Result<SceneMap> {
+    let document = uot_kdl::parse_ast_line_span(source_name, text)
+        .map_err(|error| strict::in_file(source_name, strict::describe_error(text, &error)))?;
+    let bounds = *context.map_bounds(map_id).map_err(|error| strict::in_file(source_name, eyre::eyre!("{error}")))?;
+    let mut decoder = Decoder { map_id, bounds, item_count: context.item_count, scene: SceneMap::default() };
+    decoder.sections(&document.nodes).map_err(|error| strict::in_file(source_name, error))?;
+    Ok(decoder.scene)
+}
+
+/// The corner an `at` block's rows count from, and the line it is on, for the errors.
+struct Corner {
+    x: i64,
+    y: i64,
+    z: i64,
+    line: usize,
+}
+
+struct Decoder {
+    map_id: u8,
+    bounds: PlacedMapBounds,
+    item_count: u32,
+    scene: SceneMap,
+}
+
+/// The 1-based line of `node`.
+fn line_of(node: &Node<LineSpan>) -> usize {
+    node.node_name.span().0.line + 1
+}
+
+/// Refuses type annotations and properties on `node`.
+fn plain(node: &Node<LineSpan>) -> eyre::Result<()> {
+    let arguments = node.arguments.iter().filter_map(|value| value.type_name.as_ref());
+    let mut annotations = node.type_name.iter().chain(arguments);
+    if let Some(type_name) = annotations.next() {
+        return Err(strict::error_at(type_name.span(), "type annotations are not read"));
+    }
+    strict::check_properties(node, &[])
+}
+
+/// The base a `base` node names.
+fn base(node: &Node<LineSpan>) -> eyre::Result<SceneBase> {
+    strict::reject_children(node)?;
+    let [value] = strict::arguments::<1>(node)?;
+    let span = value.literal.span();
+    match strict::value_string(value, BASE_NODE)?.as_str() {
+        SceneBase::WORLD => Ok(SceneBase::World),
+        SceneBase::LAND => Ok(SceneBase::Land),
+        SceneBase::FLAT => Err(strict::error_at(span, format!(
+            "`base \"{}\"` is not available yet; use \"{}\" or \"{}\"",
+            SceneBase::FLAT, SceneBase::WORLD, SceneBase::LAND))),
+        other => Err(strict::error_at(span, format!("base: expected \"{}\" or \"{}\", found \"{other}\"",
+            SceneBase::WORLD, SceneBase::LAND))),
+    }
+}
+
+/// How `offset` reads after an `at`'s corner: "plus 4" or "minus 4".
+fn signed_offset(offset: i64) -> String {
+    if offset < 0 { format!("minus {}", -offset) } else { format!("plus {offset}") }
+}
+
+impl Decoder {
+    fn sections(&mut self, nodes: &[SpannedNode<LineSpan>]) -> eyre::Result<()> {
+        let mut given: Vec<(&str, usize)> = Vec::new();
+        for node in nodes {
+            let name: &str = &node.node_name;
+            let Some(&section) = SECTIONS.iter().find(|section| **section == name) else {
+                return Err(strict::unknown_node(node, None, &SECTIONS));
+            };
+            if let Some((_, line)) = given.iter().find(|(earlier, _)| *earlier == section) {
+                return Err(strict::error_at(node.node_name.span(),
+                    format!("`{section}` is given already, on line {line}")));
+            }
+            given.push((section, line_of(node)));
+            plain(node)?;
+            if section == BASE_NODE {
+                self.scene.base = base(node)?;
+            } else {
+                self.items(node)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn items(&mut self, section: &Node<LineSpan>) -> eyre::Result<()> {
+        strict::arguments::<0>(section)?;
+        for row in section.children() {
+            let name: &str = &row.node_name;
+            if !ITEM_ROWS.contains(&name) {
+                return Err(strict::unknown_node(row, Some(ITEMS_NODE), &ITEM_ROWS));
+            }
+            plain(row)?;
+            if name == AT_NODE {
+                self.at(row)?;
+            } else {
+                strict::reject_children(row)?;
+                self.item_row(row, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// An `at` block: its corner lies inside the map and its z band, and its rows count from it.
+    fn at(&mut self, node: &Node<LineSpan>) -> eyre::Result<()> {
+        let [x, y, z] = strict::arguments::<AT_VALUES>(node)?;
+        let (corner_x, corner_y) = self.cell(x, y, None)?;
+        let corner_z = self.z(z, None)?;
+        let corner = Corner { x: i64::from(corner_x), y: i64::from(corner_y), z: i64::from(corner_z),
+            line: line_of(node) };
+        for row in node.children() {
+            let name: &str = &row.node_name;
+            if name == AT_NODE {
+                return Err(strict::error_at(row.node_name.span(), "`at` blocks do not nest"));
+            }
+            if !AT_ROWS.contains(&name) {
+                return Err(strict::unknown_node(row, Some(AT_NODE), &AT_ROWS));
+            }
+            plain(row)?;
+            strict::reject_children(row)?;
+            self.item_row(row, Some(&corner))?;
+        }
+        Ok(())
+    }
+
+    /// A `-`, `fill` or `stack` row, its positions counted from `corner` inside an `at`, expanded into its objects.
+    fn item_row(&mut self, node: &Node<LineSpan>, corner: Option<&Corner>) -> eyre::Result<()> {
+        let name: &str = &node.node_name;
+        let values = match name {
+            ROW_NODE => ROW_VALUES,
+            FILL_NODE => FILL_VALUES,
+            _ => STACK_VALUES,
+        };
+        let arguments = strict::arguments_between(node, values, values + ROW_OPTIONAL_VALUES)?;
+        let graphic = self.graphic(&arguments[0])?;
+        let optional = &arguments[values..];
+        let hue = optional.first().map_or(Ok(0), |value| strict::value_u16(value, "hue"))?;
+        let flags = optional.get(1).map_or(Ok(0), |value| strict::value_u8(value, "flags"))?;
+        let object = |x, y, z| PlacedObject { source: PlacedSource::Scene, map_id: self.map_id, x, y, z, hue,
+            flags: ObjectFlags(flags), kind: PlacedKind::Item { graphic } };
+        let objects: Vec<PlacedObject> = match name {
+            ROW_NODE => {
+                let (x, y) = self.cell(&arguments[1], &arguments[2], corner)?;
+                vec![object(x, y, self.z(&arguments[3], corner)?)]
+            }
+            FILL_NODE => {
+                let (x1, y1) = self.cell(&arguments[1], &arguments[2], corner)?;
+                let (x2, y2) = self.cell(&arguments[3], &arguments[4], corner)?;
+                let z = self.z(&arguments[5], corner)?;
+                for (axis, first, last, value) in [("x", x1, x2, &arguments[3]), ("y", y1, y2, &arguments[4])] {
+                    if last < first {
+                        return Err(strict::error_at(value.literal.span(), format!(
+                            "`fill` runs from {axis} {first} back to {last}: write the smaller corner first")));
+                    }
+                }
+                let cells = (u32::from(x2 - x1) + 1) * (u32::from(y2 - y1) + 1);
+                if cells > MAX_FILL_CELLS {
+                    return Err(strict::error_at(node.node_name.span(),
+                        format!("`fill` covers {cells} cells; the most is {MAX_FILL_CELLS}")));
+                }
+                (y1..=y2).flat_map(|y| (x1..=x2).map(move |x| (x, y))).map(|(x, y)| object(x, y, z)).collect()
+            }
+            _ => {
+                let (x, y) = self.cell(&arguments[1], &arguments[2], corner)?;
+                let (z1, z2) = (self.z(&arguments[3], corner)?, self.z(&arguments[4], corner)?);
+                let step = strict::value_i32(&arguments[5], "step")?;
+                if step < 1 {
+                    return Err(strict::error_at(arguments[5].literal.span(),
+                        format!("`stack` takes a step of 1 or more, found {step}")));
+                }
+                if z2 < z1 {
+                    return Err(strict::error_at(arguments[4].literal.span(),
+                        format!("`stack` runs from z {z1} back to {z2}: write the lower z first")));
+                }
+                let tiles = (i32::from(z2) - i32::from(z1)) / step + 1;
+                if tiles as u32 > MAX_STACK_TILES {
+                    return Err(strict::error_at(node.node_name.span(),
+                        format!("`stack` makes {tiles} tiles; the most is {MAX_STACK_TILES}")));
+                }
+                (0..tiles).map(|tile| object(x, y, (i32::from(z1) + tile * step) as i16)).collect()
+            }
+        };
+        self.make_room(node, objects.len())?;
+        self.scene.objects.extend(objects);
+        Ok(())
+    }
+
+    /// Refuses a row whose `count` objects would take the file past `MAX_SCENE_OBJECTS_PER_MAP`.
+    fn make_room(&self, node: &Node<LineSpan>, count: usize) -> eyre::Result<()> {
+        if self.scene.objects.len() + count > MAX_SCENE_OBJECTS_PER_MAP {
+            return Err(strict::error_at(node.node_name.span(),
+                format!("the file places more than {MAX_SCENE_OBJECTS_PER_MAP} objects, the most a map file may")));
+        }
+        Ok(())
+    }
+
+    /// An item id of the tile data.
+    fn graphic(&self, value: &Value<LineSpan>) -> eyre::Result<u16> {
+        let graphic = strict::value_u16(value, "id")?;
+        if u32::from(graphic) >= self.item_count {
+            let error = PlacedError::UnknownGraphic { graphic, item_count: self.item_count };
+            return Err(strict::error_at(value.literal.span(), error));
+        }
+        Ok(graphic)
+    }
+
+    /// The cell `x`, `y`, counted from `corner` inside an `at`: it must lie inside the map.
+    fn cell(&self, x: &Value<LineSpan>, y: &Value<LineSpan>, corner: Option<&Corner>) -> eyre::Result<(u16, u16)> {
+        let given = (strict::value_i32(x, "x")?, strict::value_i32(y, "y")?);
+        let MapSizeCells { width, height } = self.bounds.size;
+        let (from_x, from_y) = corner.map_or((0, 0), |corner| (corner.x, corner.y));
+        let (cell_x, cell_y) = (from_x + i64::from(given.0), from_y + i64::from(given.1));
+        let axes =
+            [("x", x, cell_x, given.0, width, "width", "column"), ("y", y, cell_y, given.1, height, "height", "row")];
+        for (axis, value, cell, offset, limit, side, first) in axes {
+            if (0..i64::from(limit)).contains(&cell) {
+                continue;
+            }
+            let message = match corner {
+                None => PlacedError::OutsideMap { x: given.0, y: given.1, width, height }.to_string(),
+                Some(corner) => {
+                    let place = if cell < 0 { format!("before the map's first {first}") }
+                        else { format!("past the map's {side} {limit}") };
+                    format!("{axis} lands on {cell} (the `at` on line {} {}), {place}", corner.line,
+                        signed_offset(i64::from(offset)))
+                }
+            };
+            return Err(strict::error_at(value.literal.span(), message));
+        }
+        Ok((cell_x as u16, cell_y as u16))
+    }
+
+    /// The z `value`, counted from `corner` inside an `at`: it must lie inside the map's z band.
+    fn z(&self, value: &Value<LineSpan>, corner: Option<&Corner>) -> eyre::Result<i16> {
+        let given = strict::value_i32(value, "z")?;
+        let z = corner.map_or(0, |corner| corner.z) + i64::from(given);
+        let band = self.bounds.z_band;
+        if (i64::from(band.min)..=i64::from(band.max)).contains(&z) {
+            return Ok(z as i16);
+        }
+        let message = match corner {
+            None => PlacedError::ZOutsideBand { z: given, map_id: self.map_id, band }.to_string(),
+            Some(corner) => format!("z lands on {z} (the `at` on line {} {}), outside map {}'s {}..={}", corner.line,
+                signed_offset(i64::from(given)), self.map_id, band.min, band.max),
+        };
+        Err(strict::error_at(value.literal.span(), message))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::placed::{PlacedMapSlot, HIDDEN_ITEM_HUE};
+    use udd_assets::map_metadata::MapZBounds;
+
+    const MAP_WIDTH: u32 = 6144;
+    const MAP_HEIGHT: u32 = 4096;
+    const ITEM_COUNT: u32 = 0x4000;
+    /// A map whose z band reaches past the client files' (a 10-bit map).
+    const WIDE_MAP: u8 = 3;
+    const WIDE_BAND: MapZBounds = MapZBounds { min: -400, max: 511 };
+    const FILE: &str = "scene/map0.kdl";
+    /// The client files' z band, as the messages give it.
+    const BAND: &str = "map 0's -128..=127";
+
+    fn open(z_band: MapZBounds) -> PlacedMapSlot {
+        PlacedMapSlot::Open(PlacedMapBounds { size: MapSizeCells { width: MAP_WIDTH, height: MAP_HEIGHT }, z_band })
+    }
+
+    /// Map 0 of the client files' band, map 1 without its statics, map 3 of a wide band.
+    fn context() -> PlacedContext {
+        let mut maps = vec![PlacedMapSlot::NoMap; SCENE_MAP_FILE_COUNT];
+        maps[0] = open(MapZBounds::CLIENT_FILES);
+        maps[1] = PlacedMapSlot::NoStatics;
+        maps[usize::from(WIDE_MAP)] = open(WIDE_BAND);
+        PlacedContext { maps, item_count: ITEM_COUNT }
+    }
+
+    fn scene(text: &str) -> eyre::Result<SceneMap> {
+        decode(FILE, text, 0, &context())
+    }
+
+    fn error(text: &str) -> String {
+        format!("{:#}", scene(text).expect_err("an error"))
+    }
+
+    /// Asserts that map 0's file `text` fails with `message` at the 1-based `line` and `column`.
+    #[track_caller]
+    fn fails(text: &str, (line, column): (usize, usize), message: &str) {
+        assert_eq!(error(text), format!("{FILE}: line {line}, column {column}: {message}"));
+    }
+
+    /// The items' graphic, cell and z, in order.
+    fn items(text: &str) -> Vec<(u16, u16, u16, i16)> {
+        scene(text).unwrap_or_else(|error| panic!("{error:#}")).objects.iter()
+            .map(|object| match object.kind { PlacedKind::Item { graphic } => (graphic, object.x, object.y, object.z) })
+            .collect()
+    }
+
+    #[test]
+    fn a_row_takes_its_id_cell_and_z_and_may_leave_off_its_hue_and_flags() {
+        let decoded = scene("items {\n    - 0x0EED 10 20 0\n    - 1 2 3 4 0x21\n    - 1 2 3 4 0x21 0x80\n}\n").unwrap();
+        let object = |x, y, z, hue, flags| PlacedObject { source: PlacedSource::Scene, map_id: 0, x, y, z, hue,
+            flags: ObjectFlags(flags), kind: PlacedKind::Item { graphic: 1 } };
+        assert_eq!(decoded.base, SceneBase::World);
+        let coins = PlacedObject { kind: PlacedKind::Item { graphic: 0x0EED }, ..object(10, 20, 0, 0, 0) };
+        assert_eq!(decoded.objects[0], coins);
+        assert_eq!(decoded.objects[1..], [object(2, 3, 4, 0x21, 0), object(2, 3, 4, 0x21, 0x80)]);
+        assert_ne!(decoded.objects[2].hue, HIDDEN_ITEM_HUE, "the file keeps the hue; the store draws a hidden one");
+        fails("items {\n    - 1 2 3\n}\n", (2, 5), "`-` takes 4 to 6 arguments, found 3");
+        fails("items {\n    - 1 2 3 4 5 6 7\n}\n", (2, 19), "`-` takes 4 to 6 arguments, found 7");
+        assert_eq!(items("items {\n    - 0x10 0o10 0b10 -0x8\n}\n"), [(16, 8, 2, -8)]);
+    }
+
+    #[test]
+    fn the_world_checks_name_the_value_at_fault() {
+        fails("items {\n    - 1 2 3 300\n}\n", (2, 13), &format!("z 300 is outside {BAND}"));
+        fails("items {\n    - 1 6144 3 0\n}\n", (2, 9), "cell 6144,3 is outside the map's 6144x4096 cells");
+        fails("items {\n    - 1 2 -3 0\n}\n", (2, 11), "cell 2,-3 is outside the map's 6144x4096 cells");
+        fails("items {\n    - 0x4000 2 3 0\n}\n", (2, 7), "item 0x4000 is past tiledata's 0x4000 items");
+        assert_eq!(error("items {\n    - 0x10000 2 3 0\n}\n").split(": ").nth(1), Some("line 2, column 7"));
+        assert_eq!(format!("{:#}", decode(FILE, "", 1, &context()).unwrap_err()),
+            format!("{FILE}: map 1 has no statics package, so placed objects cannot be drawn there"));
+        // A negative z where the map's band allows it.
+        let wide = decode(FILE, "items {\n    - 1 2 3 -300\n    - 1 2 3 400\n}\n", WIDE_MAP, &context()).unwrap();
+        assert_eq!(wide.objects.iter().map(|object| object.z).collect::<Vec<_>>(), [-300, 400]);
+    }
+
+    #[test]
+    fn a_fill_covers_its_corners_row_by_row() {
+        assert_eq!(items("items {\n    fill 7 10 20 12 21 5\n}\n"),
+            [(7, 10, 20, 5), (7, 11, 20, 5), (7, 12, 20, 5), (7, 10, 21, 5), (7, 11, 21, 5), (7, 12, 21, 5)]);
+        fails("items {\n    fill 7 1405 20 1400 21 0\n}\n", (2, 20),
+            "`fill` runs from x 1405 back to 1400: write the smaller corner first");
+        fails("items {\n    fill 7 0 0 64 64 0\n}\n", (2, 5), "`fill` covers 4225 cells; the most is 4096");
+        assert_eq!(items("items {\n    fill 7 0 0 63 63 0\n}\n").len(), MAX_FILL_CELLS as usize);
+    }
+
+    #[test]
+    fn a_stack_rises_by_its_step_up_to_its_top() {
+        assert_eq!(items("items {\n    stack 9 1 2 0 9 3 0x21\n}\n"),
+            [(9, 1, 2, 0), (9, 1, 2, 3), (9, 1, 2, 6), (9, 1, 2, 9)]);
+        fails("items {\n    stack 9 1 2 0 9 0\n}\n", (2, 21), "`stack` takes a step of 1 or more, found 0");
+        fails("items {\n    stack 9 1 2 9 0 3\n}\n", (2, 19),
+            "`stack` runs from z 9 back to 0: write the lower z first");
+        let tall = decode(FILE, "items {\n    stack 9 1 2 -300 300 1\n}\n", WIDE_MAP, &context()).unwrap_err();
+        assert_eq!(format!("{tall:#}"), format!("{FILE}: line 2, column 5: `stack` makes 601 tiles; the most is 256"));
+    }
+
+    #[test]
+    fn an_at_blocks_rows_count_from_its_corner() {
+        let text = "items {\n    at 100 200 10 {\n        - 1 -2 3 -4\n        fill 2 0 0 1 0 1\n        \
+            stack 3 0 0 0 4 2\n    }\n}\n";
+        assert_eq!(items(text), [(1, 98, 203, 6), (2, 100, 200, 11), (2, 101, 200, 11), (3, 100, 200, 10),
+            (3, 100, 200, 12), (3, 100, 200, 14)]);
+        assert_eq!(items("items {\n    at 1 2 3 {\n        /- - 1 0 0 0\n    }\n}\n"), []);
+        fails("items {\n    at 1 2 3 {\n        at 0 0 0 {\n        }\n    }\n}\n", (3, 9), "`at` blocks do not nest");
+        fails("items {\n    at 6000 2 3 {\n        - 1 145 0 0\n    }\n}\n", (3, 13),
+            "x lands on 6145 (the `at` on line 2 plus 145), past the map's width 6144");
+        fails("items {\n    at 1 2 3 {\n        - 1 0 -5 0\n    }\n}\n", (3, 15),
+            "y lands on -3 (the `at` on line 2 minus 5), before the map's first row");
+        fails("items {\n    at 1 2 120 {\n        - 1 0 0 10\n    }\n}\n", (3, 17),
+            &format!("z lands on 130 (the `at` on line 2 plus 10), outside {BAND}"));
+        fails("items {\n    at 1 2 200 {\n    }\n}\n", (2, 12), &format!("z 200 is outside {BAND}"));
+        fails("items {\n    fill 1 0 0 1 1 0 {\n        - 1 0 0 0\n    }\n}\n", (3, 9),
+            "`fill` takes no children, found `-`");
+    }
+
+    #[test]
+    fn the_shape_is_checked_with_the_names_allowed() {
+        fails("lights {\n}\n", (1, 1), "unknown node `lights` at the top level: expected `base` or `items`");
+        fails("items {\n}\nbase \"land\"\nitems {\n}\n", (4, 1), "`items` is given already, on line 1");
+        fails("items {\n    - 1 2 3 4 hue=5\n}\n", (2, 15), "`-` takes no properties, found `hue`");
+        fails("items {\n    - 1 2 3 (u8)4\n}\n", (2, 13), "type annotations are not read");
+        fails("items {\n    - 1 2 3 \"4\"\n}\n", (2, 13), "z: expected an integer");
+        fails("items {\n    pile 1 2 3 4\n}\n", (2, 5),
+            "unknown node `pile` in `items`: expected one of `-`, `fill`, `stack`, `at`");
+        assert_eq!(scene("base \"land\"\n").unwrap().base, SceneBase::Land);
+        assert_eq!(scene("/- base \"land\"\n").unwrap(), SceneMap::default());
+        fails("base \"flat\"\n", (1, 6), "`base \"flat\"` is not available yet; use \"world\" or \"land\"");
+    }
+
+    #[test]
+    fn a_file_places_at_most_its_share_of_objects() {
+        let fills = MAX_SCENE_OBJECTS_PER_MAP / MAX_FILL_CELLS as usize;
+        let mut text = String::from("items {\n");
+        for _ in 0..fills {
+            text.push_str("    fill 1 0 0 63 63 0\n");
+        }
+        assert_eq!(items(&format!("{text}}}\n")).len(), MAX_SCENE_OBJECTS_PER_MAP);
+        fails(&format!("{text}    - 1 0 0 0\n}}\n"), (fills + 2, 5),
+            &format!("the file places more than {MAX_SCENE_OBJECTS_PER_MAP} objects, the most a map file may"));
+    }
+
+    /// The example the user docs show (docs/scene_example/map0.kdl) decodes, so it cannot rot.
+    #[test]
+    fn the_shipped_example_decodes() {
+        const EXAMPLE: &str = include_str!("../../../docs/scene_example/map0.kdl");
+        const FLOOR: usize = 36;
+        const AT_FLOOR: usize = 25;
+        let decoded = scene(EXAMPLE).unwrap_or_else(|error| panic!("{error:#}"));
+        assert_eq!(decoded.base, SceneBase::World);
+        assert_eq!(decoded.objects.len(), 2 + FLOOR + 4 + 2 + AT_FLOOR);
+        assert_eq!((decoded.objects[1].hue, decoded.objects[1].flags), (0x0021, ObjectFlags(0x20)));
+        let last = decoded.objects.last().unwrap();
+        assert_eq!((last.x, last.y, last.z), (1502, 1602, 10));
+    }
+}

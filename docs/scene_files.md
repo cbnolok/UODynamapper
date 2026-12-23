@@ -1,0 +1,109 @@
+# Scene files
+
+A scene places items over the maps, from hand-written text files. It is a folder with up to six files, `map0.kdl` to
+`map5.kdl`: the file's name gives the map (0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas, 4 Tokuno, 5 Ter Mur). Other files
+in the folder are ignored, so a README can sit next to them.
+
+An example ships in [scene_example/map0.kdl](scene_example/map0.kdl).
+
+## Loading a scene
+
+- **At the start:** `dynamapper --scene <folder>` (or `--scene=<folder>`). A path that is not a folder stops the
+  program before its window opens; an error inside a file does not.
+- **In the program:** the World Scene window (F4) has a "Scene folder" section: write the folder's path, then Load,
+  Reload (every file read again) or Unload. It lists each map file with its objects and base, or its error.
+- **From a script:** the control channel's `load_scene` and `unload_scene`
+  ([agent_notes/renderer_control_channel.md](agent_notes/renderer_control_channel.md)).
+
+The folder last loaded is loaded again at the next start, unless `--scene` names another. Unload forgets it. A folder
+that is gone by then gives a warning and is forgotten. A webmap export (`DYNAMAPPER_EXPORT_JOB`) loads no scene: its
+tiles would hold objects that nothing records, so `--scene` stops it and `load_scene` is refused.
+
+Every file of the folder loads at once, so a teleport to another map shows its scene with no wait.
+
+## Editing while it runs
+
+The loaded folder is watched. A saved file is read again within a second:
+
+- an edited row changes only its object, and every other object stays as it was;
+- growing a `fill` adds only the new cells;
+- **an error keeps what the map showed:** the message goes to the game window, the World Scene window and the log, and
+  the next good save applies normally (a half-written save is caught the same way);
+- a deleted file removes its objects and shows its map's statics again;
+- each file stands alone: an error in one leaves the others loaded.
+
+An object moved through the control channel stays where it was moved until its row changes; one removed through the
+control channel comes back at the next save of its file. The file is the truth for its rows.
+
+## The format
+
+The files are [KDL](https://kdl.dev), read strictly: anything the format does not know is an error that names its line
+and column.
+
+```kdl
+// map0.kdl: placed on Felucca, around the Britain bank
+base "world"
+items {
+    - 0x0EED 1410 1600 0               // gold coins
+    - 0x09D0 1411 1600 0 0x0021 0x20   // an apple, hued, movable
+    fill 0x0519 1400 1590 1405 1595 0  // a floor: 36 tiles
+    stack 0x0E3D 1420 1600 0 9 3       // crates at z 0, 3, 6 and 9
+    at 1500 1600 10 {
+        - 0x0E3D 0 0 0                 // at 1500,1600,10
+        - 0x09D0 0 0 6                 // at 1500,1600,16
+        fill 0x0519 -2 -2 2 2 0        // 1498..1502 x 1598..1602, z 10
+        /- - 0x0EED 1 1 0              // switched off
+    }
+}
+```
+
+`//` starts a comment, `/* */` encloses one, and `/-` before a row switches it off. Numbers are decimal, hexadecimal
+(`0x0EED`), octal (`0o17`) or binary (`0b101`), and may be negative. Each section is given at most once.
+
+### `base`
+
+What the scene stands on:
+
+- `base "world"` (the default): the land, the map's statics and the scene;
+- `base "land"`: the land and the scene; the map's statics are hidden, and the caves drawn over the map with them.
+
+`base "flat"` is reserved and refused for now. Removing the file or unloading the scene shows the statics again.
+
+### `items`
+
+One row per item, or per group of items:
+
+| Row | Values | Places |
+|---|---|---|
+| `-` | `id x y z [hue [flags]]` | one item |
+| `fill` | `id x1 y1 x2 y2 z [hue [flags]]` | one item on every cell from `x1,y1` to `x2,y2`, row by row; the smaller corner first; at most 4096 cells |
+| `stack` | `id x y z1 z2 step [hue [flags]]` | items at `z1`, `z1 + step`, ... up to `z2`; `step` 1 or more, `z1` not above `z2`; at most 256 items |
+| `at` | `x y z { rows }` | the rows inside, their cells and z counted from `x y z` |
+
+- `id` is the item's graphic, as tiledata numbers it.
+- `hue` is 0 for none.
+- `flags` is the protocol's flags byte, 0 when left out. 0x80 (hidden) draws the item in the hidden hue 0x038E; the
+  other bits are kept for later.
+- `at` blocks do not nest. Their corner lies inside the map, and every cell and z inside them is checked where it
+  lands: "x lands on 6145 (the `at` on line 9 plus 4646), past the map's width 6144".
+
+### Checks
+
+A file is refused, and the map keeps what it showed, when:
+
+- its map is not open, or has no statics package;
+- a cell lies outside the map;
+- a z lies outside the map's band, -128 to 127 for the client files ("z 128 is outside map 0's -128..=127");
+- an `id` lies past tiledata's items;
+- it places more than 65,536 items.
+
+The control channel's commands make the same checks, with the same messages.
+
+## How placed items draw
+
+Placed items draw as the map's statics do, after the statics of their cell. Walking, the floor cut ("Show Only the
+Player's Floor"), the light cover, the lights and the mobiles' shadows see them, and the cursor inspector lists them as
+`placed #<id> scene flags 0x<byte>`. Of equal items on one cell and z, the one placed last draws on top, so an edited
+row draws on top of its cell's equals until the scene is loaded again.
+
+Not yet: multis, mobiles and lights in a scene file; caves that a placed roof makes.

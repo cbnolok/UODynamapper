@@ -1,0 +1,14 @@
+// map0.kdl: placed on Felucca, around the Britain bank
+base "world"
+items {
+    - 0x0EED 1410 1600 0               // gold coins
+    - 0x09D0 1411 1600 0 0x0021 0x20   // an apple, hued, movable
+    fill 0x0519 1400 1590 1405 1595 0  // a floor: 36 tiles
+    stack 0x0E3D 1420 1600 0 9 3       // crates at z 0, 3, 6 and 9
+    at 1500 1600 10 {
+        - 0x0E3D 0 0 0                 // at 1500,1600,10
+        - 0x09D0 0 0 6                 // at 1500,1600,16
+        fill 0x0519 -2 -2 2 2 0        // 1498..1502 x 1598..1602, z 10
+        /- - 0x0EED 1 1 0              // switched off
+    }
+}

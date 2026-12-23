@@ -277,8 +277,8 @@ pub struct StaticLightScanKey {
     visible_chunk_keys: Vec<StaticChunkBatchKey>,
     z_cut: ZViewCut,
     // The caves are not here: their change rescans only when a light's cell changed (`StaticLightScan::lit_blocks`).
-    /// `StaticsStore::item_routes_revision`: the graphics the store's statics are routed to.
-    item_routes_revision: Option<u64>,
+    /// `LazyStaticsStore::statics_revision`: what the store's blocks give.
+    statics_revision: Option<u64>,
     /// Which of the optional packages the scan reads are loaded: one leaving is no change of the others.
     packages_present: [bool; 5],
 }
@@ -434,11 +434,11 @@ pub fn sys_collect_visible_static_lights(
         map_id,
         visible_chunk_keys,
         z_cut: z_view.0,
-        item_routes_revision: statics_res
+        statics_revision: statics_res
             .0
             .get(map_id as usize)
             .and_then(|store| store.as_ref())
-            .map(|store| store.lock().item_routes_revision()),
+            .map(|store| store.lock().statics_revision()),
         packages_present: [
             tilemeta_res.is_some(),
             world_lights_res.is_some(),

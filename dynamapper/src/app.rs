@@ -6,6 +6,7 @@ mod gpu_backends;
 mod span_trace;
 pub mod paths;
 mod serial_schedules;
+pub mod start_options;
 pub mod system_sets;
 
 use crate::{
@@ -265,7 +266,8 @@ fn resilient_asset_source_builder(file_path: &Path) -> bevy::asset::io::AssetSou
     )
 }
 
-pub fn run_bevy_app() -> ExitCode {
+/// Runs the app with the program's arguments `options`.
+pub fn run_bevy_app(options: start_options::StartOptions) -> ExitCode {
     let cwd = std::env::current_dir().unwrap();
     let assets_folder = paths::valid_asset_dir();
 
@@ -292,6 +294,12 @@ pub fn run_bevy_app() -> ExitCode {
             return ExitCode::from(settings::STARTUP_CONFIG_ERROR_EXIT_CODE);
         }
     };
+    let checked = start_options::refuse_scene_in_export(&options, export_job.is_some())
+        .and_then(|()| start_options::check_scene_folder(&options));
+    if let Err(error) = checked {
+        settings::report_startup_config_error(&color_eyre::eyre::eyre!(error));
+        return ExitCode::from(settings::STARTUP_CONFIG_ERROR_EXIT_CODE);
+    }
     let mut settings_data = match settings::load_from_files() {
         Ok(settings_data) => settings_data,
         Err(error) => {
@@ -332,6 +340,7 @@ pub fn run_bevy_app() -> ExitCode {
     };
 
     let mut app = App::new();
+    app.insert_resource(crate::world::scene_folder::SceneFolderRes::new(options.scene, export_job.is_some()));
     let mut asset_source_builders = bevy::asset::io::AssetSourceBuilders::default();
     asset_source_builders.insert(
         bevy::asset::io::AssetSourceId::Default,
