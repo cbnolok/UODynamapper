@@ -74,8 +74,10 @@ The window size in brackets is the real one: check it, since a request the compo
 - `{...}`: frames over 33, 66 and 100 ms during the sample. Then the busiest threads, CPU ms a frame each (the main
   thread carries the binary's file name, here `dev-fog`).
 
-Rows append to the JSON (labels: lowercase letters, digits, `-`, `_`, `.`). Take one file per question: `report` keeps
-styles, scenes, cameras, windows, caps and walks apart, but not launches with and without `--no-diag` or an `--env`.
+Rows append to the JSON (labels: lowercase letters, digits, `-`, `_`, `.`). Never have two runs
+with a label in common at the same time: the second rewrites the launch folders of the first, even while it waits for
+the locks. Take one file per question: `report` keeps styles, scenes, cameras, windows, caps and walks apart, but not
+launches with and without `--no-diag` or an `--env`.
 Styles: `classic enhanced kr painterly` (default all four). Scenes (default `city-britain land-mountains
 zoomout-britain`; all on map 1; `-night` is the same view at night):
 
@@ -406,18 +408,24 @@ python3 -I -B skills/renderer-profiling/scripts/paired_timing.py report "$S/pair
 ```
 
 - `--variant LABEL BINARY TREE [PACKAGES]`: the package folder is optional, for two builds that read different packages.
-- `--view NAME:X,Y,Z:ZOOM,...` (repeatable): choose places that show what you changed. Give each place its own name.
-  `--map N` sets the map of all of them (default 1).
+- `--view NAME:X,Y,Z:ZOOM,...` (repeatable): choose places that show what you changed. Give each place its own name:
+  the report knows a view by its name and zoom. `--map N` sets the map of all of them (default 1).
 - `--style` (default all four), `--art cc|ec` and `--land cc|ec|kr` (default the style's own sources), `--time`,
   `--camera`, `--window`.
 - `--rounds N` (default 5): a round is one fresh launch of each build. `--cycles N` (default 2): the A B B A cycles a
   view gets in each round. For smaller intervals add rounds, not cycles: launches differ more than turns.
 - **Time:** about 20 s a view and style, and 20 s more a pair of launches, which has room for about 12 of them. The four
-  views above in four styles take about 6 minutes a round, half an hour for 5 rounds. Run it in the background and wait
-  for the line `every view has its N rounds` in its output.
+  views above in four styles take about 6 minutes a round, half an hour for 5 rounds. Run it in the background: end the
+  command with `> "$S/pair.log" 2>&1 & echo $!`, wait for that PID to end, with a time limit, and only then read the
+  last line of the log. `every view has its N rounds` is success. `incomplete rounds: ...` or `on battery ...` is not,
+  and with those the success line never comes.
 - **Stop and go on:** every view is saved as soon as it is timed. Give the same command again and it times only what the
-  file lacks. A higher `--rounds` adds rounds. A round that failed is named at the end, with exit status 1: give the
-  same command again.
+  file lacks. A higher `--rounds` adds rounds. A view that fails gets a `FAILED` line with the reason, and the others go
+  on; its round is named at the end, with exit status 1: give the same command again. If the same view fails again,
+  read the reason: a place without statics, for instance, never gets ready. Take that view out or choose another place.
+- **Launch folders** go under `$HP_SCRATCH/work/pt-LABEL`, about 10 MB a launch, by default in the folder that all
+  sessions share. Put `HP_SCRATCH="$S"` with a folder of your own in front of the command, and delete its `work` when
+  you are done.
 - **After a rebuild take a new file.** The script knows the builds by their labels only.
 - **To interrupt it,** press Ctrl+C once, or `kill PID` with the script's PID. It wakes and closes both apps and
   releases the locks, in about 10 s. Never `kill -9`: a stopped app then stays until the preview helper closes it, up
@@ -440,7 +448,8 @@ all views                2     3.728          +0.022 +-0.135            +0.007 +
 - **It is a result when `all views`, or every view that shows the change, has a `*`, and the difference is clearly
   larger than what the floor run shows in the same row.** One cell in twenty gets a `*` by chance, so a lone one in a
   single view or pass is not a result. Otherwise say "not distinguishable from zero" and give the interval.
-- With 2 rounds the intervals are too wide to judge by, as above. That only shows that the run works. Take 5.
+- With one round there is no interval and the cell shows `+-  ?`. With 2 the intervals are too wide to judge by, as
+  above. That only shows that the run works. Take 5.
 - A `WARNING` on static instances means that a binary does not match its tree: the figures are worthless.
 
 **Limits:**

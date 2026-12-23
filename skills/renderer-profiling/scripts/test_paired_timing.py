@@ -45,16 +45,49 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(paired.missing(rows, views, 3), list(enumerate(views)))
 
 
+class RunTests(unittest.TestCase):
+    def test_a_failed_view_is_tried_once_a_round_and_named_at_the_end(self):
+        views, tried = [(row(0, name, 1, 1), name) for name in ('near', 'far')], []
+        with tempfile.TemporaryDirectory() as folder, patch.object(paired, 'views_of', return_value=views), \
+                patch.object(paired.signal, 'signal'):
+            out = Path(folder) / 'out.json'
+
+            def time_views(args, todo, number):
+                """Times one view a launch; the far one fails in round 1."""
+                view = todo[0][1][0]
+                tried.append((number, view['view']))
+                if tried[-1] == (1, 'far'):
+                    return [view]
+                out.write_text(json.dumps(paired.read_rows(out) + [view | {'round': number}]))
+                return []
+
+            with patch.object(paired, 'time_views', time_views), \
+                    self.assertRaisesRegex(SystemExit, '^incomplete rounds: 1;'):
+                paired.run(argparse.Namespace(out=out, variant=[], rounds=2))
+        self.assertEqual(tried, [(1, 'near'), (1, 'far'), (2, 'near'), (2, 'far')])
+
+    def test_two_views_of_one_name_are_refused(self):
+        variants = [part for label in 'ab' for part in ('--variant', label, 'binary', 'tree')]
+        views = ['--view', 'city:1,2,3:1,5', '--view', 'city:4,5,6:5']
+        with patch.object(paired.sys, 'argv', ['paired_timing.py', 'run', 'out.json', *variants, *views]), \
+                patch.object(paired, 'run') as run, contextlib.redirect_stderr(io.StringIO()) as said, \
+                self.assertRaises(SystemExit):
+            paired.main()
+        self.assertIn('same name and zoom', said.getvalue())
+        run.assert_not_called()
+
+
 class CloseTests(unittest.TestCase):
     """time_views with two apps that only record what happens to them."""
 
     def times(self, age=0, **failing):
-        """Runs time_views on two views with apps started `age` seconds ago; `failing` names the method of the second
-        app that raises, and what."""
+        """The views that time_views says failed, of two, with apps started `age` seconds ago; `failing` names the
+        method of the second app that raises, and what."""
         self.events, apps = [], []
 
         def launch(ctx, name, captures, env, args):
             app = MagicMock(pid=len(apps) + 1, started=paired.time.monotonic() - age)
+            self.events.append(f'make {app.pid}')
             app.open.side_effect = lambda: self.events.append(f'open {app.pid}')
             app.close.side_effect = lambda: self.events.append(f'close {app.pid}')
             app.verify.return_value = []
@@ -84,13 +117,15 @@ class CloseTests(unittest.TestCase):
             args = argparse.Namespace(variants=variants, cycles=1, out=Path(folder) / 'out.json')
             views = [(index, (row(1, name, 1, 1), name)) for index, name in enumerate(('near', 'far'))]
             try:
-                paired.time_views(args, views, 1)
+                return [view['view'] for view in paired.time_views(args, views, 1)]
             finally:
                 self.appended = len(append.call_args_list)
 
     def test_one_app_runs_in_each_turn_and_each_view_is_kept(self):
-        self.times()
-        self.assertEqual(self.events, ['hold', 'hold', 'open 1', 'open 2', 'close 2', 'close 1', 'release', 'release'])
+        self.assertEqual(self.times(), [])
+        # A launch rewrites its folder when it is made: only under both locks, or it spoils another run's.
+        self.assertEqual(self.events, ['hold', 'hold', 'make 1', 'open 1', 'make 2', 'open 2', 'close 2', 'close 1',
+                                       'release', 'release'])
         self.assertEqual(self.appended, 2)
         both = [(1, signal.SIGCONT), (2, signal.SIGCONT)]
         first, second = [(1, signal.SIGCONT), (2, signal.SIGSTOP)], [(1, signal.SIGSTOP), (2, signal.SIGCONT)]
@@ -101,9 +136,14 @@ class CloseTests(unittest.TestCase):
         self.times(age=paired.vh.PREVIEW_SECONDS)
         self.assertEqual(self.appended, 1)
 
+    def test_a_view_that_fails_does_not_keep_the_next_from_being_timed(self):
+        turn = {'mhz': REF, 'passes': {'opaque': 1.0}}
+        self.assertEqual(self.times(turn=[RuntimeError, turn, turn]), ['near'])
+        self.assertEqual(self.appended, 1)
+
     def test_both_apps_close_before_the_locks_go_whatever_fails(self):
-        for failing in ({'open': RuntimeError}, {'turn': RuntimeError}, {'turn': SystemExit},
-                        {'wait_ready': KeyboardInterrupt}, {'close': RuntimeError}):
+        for failing in ({'open': RuntimeError}, {'turn': SystemExit}, {'wait_ready': KeyboardInterrupt},
+                        {'close': RuntimeError}):
             with self.subTest(failing), self.assertRaises(tuple(failing.values())):
                 self.times(**failing)
             self.assertEqual(self.events[-3:], ['close 1', 'release', 'release'])

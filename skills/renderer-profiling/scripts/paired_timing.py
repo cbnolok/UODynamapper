@@ -11,8 +11,8 @@ once, one stopped (SIGSTOP) while the other is timed, in turns of about two seco
 timing marker and the preview lock per pair of launches. In a view the builds A and B take turns A B B A, B A A B, ...,
 so the machine's drift falls on both alike. Each view is appended to OUT.json as soon as it is timed, and one the file
 already has in a round is not timed again: the same command goes on where a run stopped, and a higher --rounds adds
-rounds. It ends with status 1 if a launch failed or the machine went on battery, and it closes both apps and releases
-the locks however it ends.
+rounds. A view that fails is left out of its round, and the others go on. It ends with status 1 if a round lacks a view
+or the machine went on battery, and it closes both apps and releases the locks however it ends.
 
 `report` prints, per style, B minus A in GPU ms: the mean over the rounds and its 95 % interval, for every view and
 over all views, in total, for the costliest passes and for the others. Every turn's times are scaled to one GPU clock
@@ -137,20 +137,21 @@ def require_ac():
 
 
 def time_views(args, todo, number):
-    """One launch of each build: times the views of `todo`, as many as fit in a launch, and appends each to OUT.json."""
+    """One launch of each build: times the views of `todo`, as many as fit in a launch, and appends each to OUT.json.
+    Returns the views that failed."""
     order = args.variants if number % 2 else args.variants[::-1]
-    pair = [variant.label for variant in args.variants]
     captures = [capture for _, (_, capture) in todo]
-    apps = {}
-    for variant in order:
-        launch_args = hp.LaunchArgs(variant.app_binary, variant.tree)
-        launch_args.window, launch_args.packages = hp.WINDOW, variant.packages
-        apps[variant.label] = TurnLaunch(vh.Context(launch_args, f'pt-{variant.label}'), f'{variant.label}-r{number}',
-                                         captures, gp.DEFAULT_ENV, variant)
-    vh.log(f'round {number}: {" ".join(apps)}, {len(todo)} views to time')
+    apps, failed = {}, []
     # BENCHMARK_RUNNING outside, the preview lock inside (the shared-machine-runs skill); the apps close before both.
     with hp.benchmark_hold(True), sm.PreviewLock(vh.log), contextlib.ExitStack() as closing:
-        for app in apps.values():
+        vh.log(f'round {number}: {" ".join(variant.label for variant in order)}, {len(todo)} views to time')
+        for variant in order:
+            launch_args = hp.LaunchArgs(variant.app_binary, variant.tree)
+            launch_args.window, launch_args.packages = hp.WINDOW, variant.packages
+            # Only now, under both locks: it rewrites the launch's folder, which another run with the label may use.
+            app = TurnLaunch(vh.Context(launch_args, f'pt-{variant.label}'), f'{variant.label}-r{number}', captures,
+                             gp.DEFAULT_ENV, variant)
+            apps[variant.label] = app
             closing.callback(app.close)
             app.open()
         view_seconds = SWITCH_SECONDS + args.cycles * TURNS_A_CYCLE * (SETTLE_SECONDS + TURN_SECONDS)
@@ -158,31 +159,46 @@ def time_views(args, todo, number):
         for index, (view, capture) in todo:
             if capture is not captures[0] and time.monotonic() > last_start:
                 break
-            require_ac()
-            let_run(apps)
-            for app in apps.values():
-                app.switch(capture, app.state)
-            statics = {}
-            for label, app in apps.items():
-                status = app.wait_ready(capture)
-                if problems := app.verify(capture, status):
-                    raise vh.HarnessError(f'{label}, {view["view"]}: {"; ".join(problems)}')
-                statics[label] = status['art']['emitted_instances']
-            time.sleep(READY_SECONDS)
-            turns = []
-            for cycle in range(args.cycles):
-                for label in turn_order(pair, number + index + cycle):
-                    let_run(apps, label)
-                    turns.append({'label': label} | apps[label].turn())
-            require_ac()
-            row = view | {'round': number, 'first': order[0].label, 'statics': statics, 'turns': turns,
-                          'builds': {v.label: [str(v.app_binary), str(v.tree), str(v.packages)] for v in order}}
-            gp.append_rows(args.out, [row])
-            memory = [int((GPU / f'mem_info_{kind}_used').read_text()) // MIB for kind in ('vram', 'gtt')]
-            vh.log(f"  {view['style']:9} {view['view']:{VIEW_WIDTH}} {pair[0]} {side(row, pair[0], gpu_ms):6.3f} ms, "
-                   f"{pair[1]} - {pair[0]} {difference(row, gpu_ms):+.3f} at {REFERENCE_MHZ} MHz | clock "
-                   f"{statistics.mean(turn['mhz'] for turn in turns):.0f} MHz, statics "
-                   f"{' '.join(map(str, statics.values()))}, VRAM {memory[0]} MiB, GTT {memory[1]} MiB")
+            try:
+                time_view(args, apps, view, capture, number, index)
+            except Exception as error:  # noqa: BLE001 - one failed view must not lose the others
+                vh.log(f'  FAILED round {number}, {view["style"]} {view["view"]}: {error!r}')
+                failed.append(view)
+    return failed
+
+
+def time_view(args, apps, view, capture, number, index):
+    """Times one view, the one at `index` of all, with both apps open, and appends it to OUT.json."""
+    pair = [variant.label for variant in args.variants]
+    require_ac()
+    let_run(apps)
+    for app in apps.values():
+        app.switch(capture, app.state)
+    statics = {}
+    for label, app in apps.items():
+        status = app.wait_ready(capture)
+        if problems := app.verify(capture, status):
+            raise vh.HarnessError(f'{label}: {"; ".join(problems)}')
+        statics[label] = status['art']['emitted_instances']
+    time.sleep(READY_SECONDS)
+    turns = []
+    for cycle in range(args.cycles):
+        for label in turn_order(pair, number + index + cycle):
+            let_run(apps, label)
+            turns.append({'label': label} | apps[label].turn())
+    require_ac()
+    row = view | {'round': number, 'first': next(iter(apps)), 'statics': statics, 'turns': turns,
+                  'builds': {v.label: [str(v.app_binary), str(v.tree), str(v.packages)] for v in args.variants}}
+    gp.append_rows(args.out, [row])
+    memory = [int((GPU / f'mem_info_{kind}_used').read_text()) // MIB for kind in ('vram', 'gtt')]
+    vh.log(f"  {view['style']:9} {view['view']:{VIEW_WIDTH}} {pair[0]} {side(row, pair[0], gpu_ms):6.3f} ms, "
+           f"{pair[1]} - {pair[0]} {difference(row, gpu_ms):+.3f} at {REFERENCE_MHZ} MHz | clock "
+           f"{statistics.mean(turn['mhz'] for turn in turns):.0f} MHz, statics "
+           f"{' '.join(map(str, statics.values()))}, VRAM {memory[0]} MiB, GTT {memory[1]} MiB")
+
+
+def scene_name(name, zoom):
+    return f'{name}-z{zoom:g}'
 
 
 def views_of(args):
@@ -193,7 +209,7 @@ def views_of(args):
         art, land = (chosen or usual for chosen, usual in zip((args.art, args.land), fb.STYLE_SOURCES[style]))
         for name, place, zooms in args.view:
             for zoom in zooms:
-                scene = (f'{name}-z{zoom:g}', args.map, *place, zoom, args.time, {})
+                scene = (scene_name(name, zoom), args.map, *place, zoom, args.time, {})
                 view = {'pair': pair, 'style': style, 'art': art, 'land': land, 'time': args.time,
                         'camera': args.camera, 'window': args.window, 'view': scene[0], 'place': [*place, args.map]}
                 found.append((view, vh.Capture(gp.fixture(scene, args.camera), style, args.time, art, land)))
@@ -206,7 +222,10 @@ def run(args):
         variant = argparse.Namespace(**vars(args) | {
             'label': label, 'binary': Path(binary), 'tree': Path(tree).resolve(), 'perf': None, 'perf_stat': False,
             'packages': Path(*packages or [vh.DEFAULT_PACKAGES]).resolve()})
-        fp.prepare(variant)
+        try:
+            fp.prepare(variant)
+        except vh.HarnessError as error:
+            sys.exit(str(error))
         if not variant.packages.is_dir():
             sys.exit(f'{label}: no {variant.packages}')
         args.variants.append(variant)
@@ -220,16 +239,19 @@ def run(args):
 
     for number in STOP_SIGNALS:
         signal.signal(number, interrupted)
-    failed = []
+    incomplete = []
     for number in range(1, args.rounds + 1):
+        failed = []
         try:
-            while todo := missing(read_rows(args.out), views, number):
-                time_views(args, todo, number)
+            while todo := [(index, found) for index, found in missing(read_rows(args.out), views, number)
+                           if found[0] not in failed]:
+                failed += time_views(args, todo, number)
         except Exception as error:  # noqa: BLE001 - one failed launch must not lose the other rounds
             vh.log(f'  FAILED round {number}: {error!r}')
-            failed.append(str(number))
-    if failed:
-        sys.exit(f'incomplete rounds: {" ".join(failed)}; the same command times what they lack')
+        if missing(read_rows(args.out), views, number):
+            incomplete.append(str(number))
+    if incomplete:
+        sys.exit(f'incomplete rounds: {" ".join(incomplete)}; the same command times what they lack')
     vh.log(f'{args.out}: every view has its {args.rounds} rounds')
 
 
@@ -342,6 +364,9 @@ def main():
         return report(args)
     if [len(variant) in (3, 4) for variant in args.variant] != [True, True] or args.variant[0][0] == args.variant[1][0]:
         parser.error('run needs two --variant LABEL BINARY TREE [PACKAGES], each with a label of its own')
+    names = [scene_name(name, zoom) for name, _, zooms in args.view for zoom in zooms]
+    if len(set(names)) < len(names):
+        parser.error('two views have the same name and zoom, which the report would take for one: rename one')
     run(args)
 
 
