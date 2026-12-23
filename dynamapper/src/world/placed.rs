@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::num::NonZeroU64;
 
 use bevy::prelude::*;
 use udd_assets::map_metadata::MapZBounds;
@@ -18,9 +19,25 @@ use crate::world::block_change_log::BlockChangeLog;
 use crate::world::statics::StaticsStoreRes;
 
 /// A placed object's identity. Local sources take ids from `LOCAL_ID_BASE` up; the range below it is kept for server
-/// serials (a u32), which the network phase will use as they are, so local and server objects never clash.
+/// serials (a u32, never 0), which the network phase will use as they are, so local and server objects never clash.
+/// No id is 0, so an `Option<PlacedId>` (a pick tile's owner, for every static drawn) takes no more room than an id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PlacedId(pub u64);
+pub struct PlacedId(NonZeroU64);
+
+impl PlacedId {
+    /// The id numbered `raw`; none for 0, which no object has.
+    pub const fn new(raw: u64) -> Option<Self> {
+        match NonZeroU64::new(raw) {
+            Some(raw) => Some(Self(raw)),
+            None => None,
+        }
+    }
+
+    /// Its number, as the control channel's replies give it.
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+}
 
 /// The first local id: above every server serial (a u32).
 pub const LOCAL_ID_BASE: u64 = 1 << u32::BITS;
@@ -163,8 +180,10 @@ impl PlacedContext {
     /// map's z band, and its graphic is one of the tile data's items. The flags may be any byte.
     pub fn check(&self, object: &PlacedObject) -> Result<(), PlacedError> {
         let map_id = object.map_id;
-        let slot = (u32::from(map_id) <= MAX_MAP_INDEX).then(|| self.maps.get(usize::from(map_id))).flatten();
-        let bounds = match slot {
+        if u32::from(map_id) > MAX_MAP_INDEX {
+            return Err(PlacedError::NoSuchMap(map_id));
+        }
+        let bounds = match self.maps.get(usize::from(map_id)) {
             Some(PlacedMapSlot::Open(bounds)) => bounds,
             Some(PlacedMapSlot::NoStatics) => return Err(PlacedError::NoStatics(map_id)),
             Some(PlacedMapSlot::NoMap) | None => return Err(PlacedError::MapNotOpen(map_id)),
@@ -191,13 +210,15 @@ impl PlacedContext {
 pub enum PlacedError {
     /// No context yet (`PlacedObjects::set_context`).
     NotReady,
+    /// A map id past `MAX_MAP_INDEX`.
+    NoSuchMap(u8),
     MapNotOpen(u8),
     NoStatics(u8),
     OutsideMap { x: u16, y: u16, width: u32, height: u32 },
     ZOutsideBand { z: i32, map_id: u8, band: MapZBounds },
     UnknownGraphic { graphic: u16, item_count: u32 },
-    /// Also an id removed earlier in the same batch.
-    UnknownId(PlacedId),
+    /// The number as the caller gave it, 0 included; also an id removed earlier in the same batch.
+    UnknownId(u64),
     IdsExhausted,
 }
 
@@ -205,6 +226,7 @@ impl fmt::Display for PlacedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             PlacedError::NotReady => write!(f, "the map data is still loading"),
+            PlacedError::NoSuchMap(map) => write!(f, "map {map} does not exist: map ids run from 0 to {MAX_MAP_INDEX}"),
             PlacedError::MapNotOpen(map) => write!(f, "map {map} is not open: its map package is missing"),
             PlacedError::NoStatics(map) =>
                 write!(f, "map {map} has no statics package, so placed objects cannot be drawn there"),
@@ -214,7 +236,7 @@ impl fmt::Display for PlacedError {
                 write!(f, "z {z} is outside map {map_id}'s {}..={}", band.min, band.max),
             PlacedError::UnknownGraphic { graphic, item_count } =>
                 write!(f, "item {graphic:#06X} is past tiledata's {item_count:#06X} items"),
-            PlacedError::UnknownId(id) => write!(f, "no placed object has the id {}", id.0),
+            PlacedError::UnknownId(id) => write!(f, "no placed object has the id {id}"),
             PlacedError::IdsExhausted => write!(f, "no local ids are left for placed objects"),
         }
     }
@@ -378,7 +400,7 @@ impl PlacedObjects {
 
     /// The object `id`, unless the batch checked so far removed it (`removed`).
     fn held(&self, id: PlacedId, removed: &HashSet<PlacedId>) -> Result<&PlacedObject, PlacedError> {
-        self.objects.get(&id).filter(|_| !removed.contains(&id)).ok_or(PlacedError::UnknownId(id))
+        self.objects.get(&id).filter(|_| !removed.contains(&id)).ok_or(PlacedError::UnknownId(id.get()))
     }
 
     fn check_object(&self, object: &PlacedObject) -> Result<(), PlacedError> {
@@ -423,7 +445,7 @@ impl PlacedObjects {
         for change in changes {
             match change {
                 PlacedChange::Place(object) => {
-                    let id = PlacedId(self.next_local);
+                    let id = PlacedId::new(self.next_local).expect("local ids start above 0");
                     self.next_local += 1;
                     self.insert(id, object, &mut touched);
                     placed.push(id);
@@ -552,10 +574,26 @@ mod tests {
         let mut store = store();
         let first = store.place(item(0, 10, 10, 0, 1)).unwrap();
         let second = store.place(item(0, 10, 10, 0, 1)).unwrap();
-        assert_eq!((first, second), (PlacedId(LOCAL_ID_BASE), PlacedId(LOCAL_ID_BASE + 1)));
+        assert_eq!((first.get(), second.get()), (LOCAL_ID_BASE, LOCAL_ID_BASE + 1));
         store.remove(second).unwrap();
-        assert_eq!(store.place(item(0, 10, 10, 0, 1)).unwrap(), PlacedId(LOCAL_ID_BASE + 2), "never reused");
-        assert!(LOCAL_ID_BASE > u64::from(u32::MAX) && MAX_PLACED_ID == (1 << 53) - 1);
+        assert_eq!(store.place(item(0, 10, 10, 0, 1)).unwrap().get(), LOCAL_ID_BASE + 2, "never reused");
+        assert_eq!(size_of::<Option<PlacedId>>(), size_of::<u64>(), "no id is 0");
+    }
+
+    /// A batch that runs out of local ids part way fails at the first place past the last id, and changes nothing.
+    #[test]
+    fn a_batch_past_the_last_local_id_changes_nothing() {
+        let mut store = store();
+        store.next_local = MAX_PLACED_ID - 1;
+        let before = state(&store);
+        let changes = (0..3).map(|x| PlacedChange::Place(item(0, 10 + x, 10, 0, 1))).collect::<Vec<_>>();
+        assert_eq!(store.apply(changes.clone()),
+            Err(PlacedBatchError { index: 2, error: PlacedError::IdsExhausted }));
+        assert_eq!(state(&store), before);
+        assert_eq!(store.cell_tiles(0, 10, 10).count(), 0);
+        let ids = store.apply(changes[..2].to_vec()).unwrap();
+        assert_eq!(ids.iter().map(|id| id.get()).collect::<Vec<_>>(), [MAX_PLACED_ID - 1, MAX_PLACED_ID]);
+        assert_eq!(store.place(item(0, 20, 10, 0, 1)), Err(PlacedError::IdsExhausted));
     }
 
     #[test]
@@ -569,7 +607,8 @@ mod tests {
         let before = state(&store);
         for (object, error, message) in [
             (item(1, 10, 10, 0, 1), PlacedError::MapNotOpen(1), "map 1 is not open: its map package is missing"),
-            (item(9, 10, 10, 0, 1), PlacedError::MapNotOpen(9), "map 9 is not open: its map package is missing"),
+            (item(6, 10, 10, 0, 1), PlacedError::NoSuchMap(6), "map 6 does not exist: map ids run from 0 to 5"),
+            (item(4, 10, 10, 0, 1), PlacedError::MapNotOpen(4), "map 4 is not open: its map package is missing"),
             (item(2, 10, 10, 0, 1), PlacedError::NoStatics(2),
                 "map 2 has no statics package, so placed objects cannot be drawn there"),
             (item(0, 6144, 10, 0, 1), PlacedError::OutsideMap { x: 6144, y: 10, width: MAP_WIDTH, height: MAP_HEIGHT },
@@ -639,12 +678,12 @@ mod tests {
         // Removing an id twice, or moving one the batch removed.
         for second in [PlacedChange::Remove(kept), PlacedChange::MoveTo { id: kept, map_id: 0, x: 1, y: 1, z: 0 }] {
             let failed = store.apply(vec![PlacedChange::Remove(kept), second]).unwrap_err();
-            assert_eq!(failed, PlacedBatchError { index: 1, error: PlacedError::UnknownId(kept) });
+            assert_eq!(failed, PlacedBatchError { index: 1, error: PlacedError::UnknownId(kept.get()) });
             assert_eq!(state(&store), before);
         }
         store.remove(kept).unwrap();
-        assert_eq!(store.remove(kept), Err(PlacedError::UnknownId(kept)));
-        assert_eq!(store.move_to(kept, 0, 1, 1, 0), Err(PlacedError::UnknownId(kept)));
+        assert_eq!(store.remove(kept), Err(PlacedError::UnknownId(kept.get())));
+        assert_eq!(store.move_to(kept, 0, 1, 1, 0), Err(PlacedError::UnknownId(kept.get())));
         // A move is checked as a place is.
         let moved = store.place(item(0, 10, 10, 0, 1)).unwrap();
         assert_eq!(store.move_to(moved, 1, 10, 10, 0), Err(PlacedError::MapNotOpen(1)));

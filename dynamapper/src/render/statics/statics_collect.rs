@@ -57,9 +57,9 @@ use super::static_batches::{
     SpriteInstanceBits, StaticRenderTile, cave_instance_flags, static_hue_payload, static_sprite_opacity,
 };
 use super::static_chunk_cache::{
-    CachedStaticChunk, CachedStaticChunkStats, StaticAssembly, StaticCut, StaticAtlasRetrySignature, StaticChunkCacheConfig,
-    StaticChunkRenderCache, aggregate_cached_visible_static_stats, should_skip_unchanged_incomplete_static_retry,
-    static_atlas_retry_signature,
+    CachedStaticChunk, CachedStaticChunkStats, PlacedReadCells, StaticAssembly, StaticCut, StaticAtlasRetrySignature,
+    StaticChunkCacheConfig, StaticChunkRenderCache, aggregate_cached_visible_static_stats,
+    should_skip_unchanged_incomplete_static_retry, static_atlas_retry_signature,
 };
 use super::static_cover::{chunk_covers, covered_land_cells, covered_statics};
 
@@ -518,7 +518,7 @@ struct StaticChunkBuildState {
     /// caves rebuilds the chunk.
     cave_cells: Option<AtlasCells>,
     /// The cells whose placed tiles the chunk read (`chunk_placed_cells`), so a change of them rebuilds the chunk.
-    placed_cells: Option<AtlasCells>,
+    placed_cells: PlacedReadCells,
 }
 
 /// The `layer` of an instance on no art page (dot mode), which assembling keeps as layer 0.
@@ -816,7 +816,7 @@ pub(super) fn build_static_chunk(
 ) -> CachedStaticChunk {
     let resources = shared_resources(shared, land);
     let (sprite_atlas, ground_atlas) = (&shared.art_pages.0, &shared.art_pages.1);
-    let mut build = StaticChunkBuildState { own_land, placed_cells: Some(chunk_placed_cells(chunk_key)), ..default() };
+    let mut build = StaticChunkBuildState { own_land, placed_cells: chunk_placed_cells(chunk_key), ..default() };
     // The placed tiles by block, each block's in arrival order.
     let mut placed_blocks: HashMap<(u32, u32), Vec<&PlacedTile>> = HashMap::new();
     for tile in placed {
@@ -938,12 +938,23 @@ pub(super) fn build_static_chunk(
 /// The cells along each side of a chunk of scale 1.
 const CHUNK_CELLS_DIM: u32 = CHUNK_STORAGE_BLOCKS_DIM * MAP_STORAGE_BLOCK_TILE_DIM;
 
-/// The cells whose placed tiles the chunk `key` reads (`PlacedObjects::tiles_in`): its own, and one block west and
-/// north of them, whose Surface and Bridge tops the statics on its edges stand on (`build_static_chunk`).
-fn chunk_placed_cells(key: StaticChunkBatchKey) -> AtlasCells {
-    let first = UVec2::new(key.gx, key.gy);
-    AtlasCells::new((first * CHUNK_CELLS_DIM).saturating_sub(UVec2::splat(MAP_STORAGE_BLOCK_TILE_DIM)),
-        (first + key.scale) * CHUNK_CELLS_DIM - UVec2::ONE)
+/// The cells whose placed tiles the chunk `key` reads (`PlacedObjects::tiles_in`): its own with the strip one block
+/// wide west of them, and the strip north of its own, whose Surface and Bridge tops the statics on its edges stand on
+/// (`build_static_chunk`). Two sets, since nothing reads the block diagonally north-west of the chunk: a change there
+/// rebuilds only the chunks that read it.
+fn chunk_placed_cells(key: StaticChunkBatchKey) -> PlacedReadCells {
+    let first = UVec2::new(key.gx, key.gy) * CHUNK_CELLS_DIM;
+    let last = (UVec2::new(key.gx, key.gy) + key.scale) * CHUNK_CELLS_DIM - UVec2::ONE;
+    let own_and_west =
+        AtlasCells::new(UVec2::new(first.x.saturating_sub(MAP_STORAGE_BLOCK_TILE_DIM), first.y), last);
+    let north = first.y.checked_sub(MAP_STORAGE_BLOCK_TILE_DIM)
+        .map(|north_y| AtlasCells::new(UVec2::new(first.x, north_y), UVec2::new(last.x, first.y - 1)));
+    [Some(own_and_west), north]
+}
+
+/// Copies of the placed tiles the chunk `key` reads (`chunk_placed_cells`), each block's in arrival order.
+fn chunk_placed_tiles(placed: &PlacedObjects, key: StaticChunkBatchKey) -> Vec<PlacedTile> {
+    chunk_placed_cells(key).into_iter().flatten().flat_map(|cells| placed.tiles_in(key.map_id, cells)).collect()
 }
 
 /// The build of the chunk `key` for the cache's `generation`, with copies of the cells of `tile_atlas` it reads, its
@@ -982,7 +993,7 @@ fn static_chunk_job(
         shared: shared.clone(),
         land: LandSnapshot::new(tile_atlas, cells),
         multis,
-        placed: placed.tiles_in(key.map_id, chunk_placed_cells(key)),
+        placed: chunk_placed_tiles(placed, key),
         placed_revision: placed.revision(),
         own_land: PackageLand::opened(map_planes, key.map_id),
         store: None,
@@ -4590,10 +4601,10 @@ mod tests {
         let first = placed.place(placed_item(CELL.0, CELL.1, 1)).unwrap();
         let second = placed.place(placed_item(CELL.0, CELL.1, 2)).unwrap();
         let key = StaticChunkBatchKey { map_id: 0, gx: 0, gy: 0, scale: 1 };
-        let cells = chunk_placed_cells(key);
+        let cells = chunk_placed_cells(key)[0].unwrap();
         let land = LandSnapshot::new(&TileAtlas::new(Default::default(), 0), cells);
         let chunk = build_static_chunk(key, frame_config(ClientTextureSource::Cc), &shared, &land,
-            (&Vec::new(), &placed.tiles_in(0, cells)), PackageLand::default(),
+            (&Vec::new(), &chunk_placed_tiles(&placed, key)), PackageLand::default(),
             &mut crate::world::statics::tests::store_of_chunks(1), &mut Default::default());
 
         let blocks = CHUNK_STORAGE_BLOCKS_DIM * CHUNK_STORAGE_BLOCKS_DIM;
@@ -4608,8 +4619,8 @@ mod tests {
     }
 
     /// The chunks that read the placed tiles of changed cells are stale: a chunk reads its own cells and the block west
-    /// and north of them (`chunk_placed_cells`), on its own map. A chunk built from the store before a change arrives
-    /// stale.
+    /// and north of them, but not the block diagonally north-west (`chunk_placed_cells`), on its own map. A chunk built
+    /// from the store before a change arrives stale.
     #[test]
     fn static_chunk_cache_rebuilds_only_the_chunks_that_read_changed_placed_cells() {
         let atlas = TileAtlas::new(Default::default(), 0);
@@ -4617,10 +4628,10 @@ mod tests {
         let caves = CavesRes::default();
         let mut placed = placed_store();
         let key = |map_id, gx| StaticChunkBatchKey { map_id, gx, gy: 0, scale: 1 };
-        let read = |key| CachedStaticChunk { placed_cells: Some(chunk_placed_cells(key)), ..Default::default() };
+        let read = |key| CachedStaticChunk { placed_cells: chunk_placed_cells(key), ..Default::default() };
         let stale = |cache: &StaticChunkRenderCache| {
-            let mut stale = cache.chunks.iter().filter(|(_, chunk)| chunk.stale).map(|(key, _)| (key.map_id, key.gx))
-                .collect::<Vec<_>>();
+            let mut stale = cache.chunks.iter().filter(|(_, chunk)| chunk.stale)
+                .map(|(key, _)| (key.map_id, key.gx, key.gy)).collect::<Vec<_>>();
             stale.sort();
             stale
         };
@@ -4636,19 +4647,34 @@ mod tests {
         // An item on the block at x 40..47: only map 0's second chunk read it.
         let item = placed.place(placed_item(40, 0, 0)).unwrap();
         assert_eq!(cache.invalidate_changed_placed(&placed), 1);
-        assert_eq!(stale(&cache), [(0, 1)]);
+        assert_eq!(stale(&cache), [(0, 1, 0)]);
         // Nothing changed: nothing more.
         assert_eq!(cache.invalidate_changed_placed(&placed), 0);
         // Built from the store before that change, it arrives stale; built from it after, it is current.
         cache.insert_built(key(0, 1), read(key(0, 1)), (land_revision, 0, built_at), (&atlas, &caves, &placed), 1);
-        assert_eq!(stale(&cache), [(0, 1)]);
+        assert_eq!(stale(&cache), [(0, 1, 0)]);
         cache.insert_built(key(0, 1), read(key(0, 1)), (land_revision, 0, placed.revision()), (&atlas, &caves, &placed),
             1);
         assert!(stale(&cache).is_empty());
         // Moved to the block at x 56..63, the second chunk's last and west of the third: both read it.
         placed.move_to(item, 0, 60, 0, 0).unwrap();
         assert_eq!(cache.invalidate_changed_placed(&placed), 2);
-        assert_eq!(stale(&cache), [(0, 1), (0, 2)]);
+        assert_eq!(stale(&cache), [(0, 1, 0), (0, 2, 0)]);
+
+        // A row of chunks south of the first: an item on the first chunk's last block, at x and y 24..31, is read by
+        // its own chunk, the chunk east of it (the west strip) and the chunk south of it (the north strip), but not by
+        // the chunk south-east, whose diagonal it is.
+        let south = |gx| StaticChunkBatchKey { gy: 1, ..key(0, gx) };
+        let revision = placed.revision();
+        for key in [key(0, 0), key(0, 1), key(0, 2), south(0), south(1)] {
+            cache.insert_built(key, read(key), (land_revision, 0, revision), (&atlas, &caves, &placed), 1);
+        }
+        assert_eq!(cache.invalidate_changed_placed(&placed), 0);
+        placed.place(placed_item(28, 28, 0)).unwrap();
+        assert_eq!(cache.invalidate_changed_placed(&placed), 3);
+        assert_eq!(stale(&cache), [(0, 0, 0), (0, 0, 1), (0, 1, 0)]);
+        // The first row has no north strip.
+        assert_eq!(chunk_placed_cells(key(0, 1))[1], None);
     }
 
     /// The chunks that read the caves of changed cells are stale: they draw until built again. A chunk built from caves

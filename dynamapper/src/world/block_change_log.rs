@@ -1,6 +1,6 @@
 //! A bounded log of the 8x8 map blocks whose contents changed, each with the revision it changed at, so a cache built
-//! from those contents rebuilds only what read the cells that changed (`BlockChangeLog::changed_after`). The owner keeps
-//! the revision counter: the caves keep their own, and the placed objects keep one for all their maps.
+//! from those contents rebuilds only what read the cells that changed (`BlockChangeLog::changed_after`). The owner
+//! keeps the revision counter: the caves keep their own, and the placed objects keep one for all their maps.
 
 use std::collections::{HashSet, VecDeque};
 

@@ -490,9 +490,10 @@ fn describe_hovered_object(
         HoveredStaticKind::Ground => "ground",
     };
     let owner = best_match.owner.map_or_else(String::new, |owner| placed_object_label(placed, owner));
+    let own_hue = placed_object_hue(placed, best_match.owner);
     format!(
         "Object: {}{}\n  at {},{} {}\n  {}",
-        describe_static_tile_line(tilemeta_res, best_match.tile, Some(best_match.route), picking.art_source()),
+        describe_static_tile_line(tilemeta_res, best_match.tile, own_hue, Some(best_match.route), picking.art_source()),
         owner,
         best_match.global_x,
         best_match.global_y,
@@ -551,9 +552,14 @@ fn describe_land_tile(
 /// ` placed #<id> <source> flags 0x<byte>`, what the inspector adds to the line of a tile of the placed object `owner`.
 fn placed_object_label(placed: &PlacedObjects, owner: PlacedId) -> String {
     match placed.get(owner) {
-        Some(object) => format!(" placed #{} {} flags {:#04X}", owner.0, object.source, object.flags.0),
-        None => format!(" placed #{} (gone)", owner.0),
+        Some(object) => format!(" placed #{} {} flags {:#04X}", owner.get(), object.source, object.flags.0),
+        None => format!(" placed #{} (gone)", owner.get()),
     }
+}
+
+/// The own hue of the placed object `owner`, which its tiles are drawn in unless it is hidden (`HIDDEN_ITEM_HUE`).
+fn placed_object_hue(placed: &PlacedObjects, owner: Option<PlacedId>) -> Option<u16> {
+    owner.and_then(|owner| placed.get(owner)).map(|object| object.hue)
 }
 
 fn describe_static_tiles(
@@ -581,15 +587,14 @@ fn describe_static_tiles(
         return "Statics: [read error]".to_string();
     };
 
-    // The map statics, then the placed tiles in arrival order, each with its object's own hue.
+    // The map statics, then the placed tiles in arrival order, each in the hue it is drawn in.
     let mut matches = block_tiles
         .iter()
         .copied()
         .filter(|tile| tile.x_offset() == local_x && tile.y_offset() == local_y)
         .map(|tile| (tile, None))
         .chain(placed.cell_tiles(u32::from(map_id), x, y).map(|tile| {
-            let hue = placed.get(tile.owner).map_or(tile.hue, |object| object.hue);
-            (PackedStaticTile::new(tile.graphic, local_x, local_y, tile.z, hue), Some(tile.owner))
+            (PackedStaticTile::new(tile.graphic, local_x, local_y, tile.z, tile.hue), Some(tile.owner))
         }))
         .collect::<Vec<_>>();
 
@@ -597,6 +602,8 @@ fn describe_static_tiles(
         return "Statics: none".to_string();
     }
 
+    // Top first: by z, and of equal z the later first, since of equals the one drawn later draws on top.
+    matches.reverse();
     matches.sort_by_key(|(tile, _)| std::cmp::Reverse(tile.z()));
 
     let summary = matches
@@ -604,8 +611,10 @@ fn describe_static_tiles(
         .take(CURSOR_INSPECT_MAX_STATICS)
         .map(|(tile, owner)| {
             let route = picking.resolve(tile.graphic, f32::from(x), f32::from(y), tile.z()).map(|geometry| geometry.route);
+            let own_hue = placed_object_hue(placed, *owner);
             let owner = owner.map_or_else(String::new, |owner| placed_object_label(placed, owner));
-            format!("  {}{}", describe_static_tile_line(tilemeta_res, *tile, route, picking.art_source()), owner)
+            let line = describe_static_tile_line(tilemeta_res, *tile, own_hue, route, picking.art_source());
+            format!("  {line}{owner}")
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -618,10 +627,12 @@ fn describe_static_tiles(
     }
 }
 
-/// One line per tile: what it is and how it is drawn.
+/// One line per tile: what it is and how it is drawn. `tile` has the hue it is drawn in; `own_hue` is its placed
+/// object's own, when it has one.
 fn describe_static_tile_line(
     tilemeta_res: Option<&TileMetaPackageRes>,
     tile: uocf::classic::statics::PackedStaticTile,
+    own_hue: Option<u16>,
     route: Option<StaticArtRoute>,
     art_source: Option<crate::settings::ClientTextureSource>,
 ) -> String {
@@ -648,24 +659,28 @@ fn describe_static_tile_line(
     format_static_tile_line(
         graphic,
         tile.z(),
-        tile.hue,
+        (own_hue.unwrap_or(tile.hue), tile.hue),
         name,
         static_tile_is_surface_like(meta, renders_wet),
         route,
     )
 }
 
+/// `hue` is the tile's own hue and the hue it is drawn in, which differ for a hidden placed object.
 fn format_static_tile_line(
     graphic: u16,
     z: i16,
-    hue: u16,
+    (hue, drawn_hue): (u16, u16),
     name: &str,
     is_surface_like: bool,
     route: Option<StaticArtRoute>,
 ) -> String {
     let mut line = format!("{} z{} {}", graphic, z, shorten_tile_name(name));
-    if hue != 0 {
+    if hue != 0 || drawn_hue != hue {
         line.push_str(&format!(" hue {}", hue));
+    }
+    if drawn_hue != hue {
+        line.push_str(&format!(" (drawn {})", drawn_hue));
     }
     if is_surface_like {
         line.push_str(" surface");
@@ -741,14 +756,19 @@ mod tests {
     #[test]
     fn a_static_line_names_only_what_applies() {
         assert_eq!(
-            format_static_tile_line(1826, 7, 0, "stone wall", false, Some(StaticArtRoute::CcArt(18210))),
+            format_static_tile_line(1826, 7, (0, 0), "stone wall", false, Some(StaticArtRoute::CcArt(18210))),
             "1826 z7 stone wall: cc art 18210",
         );
         assert_eq!(
-            format_static_tile_line(6039, -5, 33, "water", true, Some(StaticArtRoute::EcLand(12))),
+            format_static_tile_line(6039, -5, (33, 33), "water", true, Some(StaticArtRoute::EcLand(12))),
             "6039 z-5 water hue 33 surface: ec land 12",
         );
-        assert_eq!(format_static_tile_line(1, 0, 0, "x", false, None), "1 z0 x: not drawn");
+        assert_eq!(format_static_tile_line(1, 0, (0, 0), "x", false, None), "1 z0 x: not drawn");
+        // A hidden placed object: its own hue, and the hue it is drawn in.
+        assert_eq!(format_static_tile_line(2512, 0, (33, 910), "apple", false, None),
+            "2512 z0 apple hue 33 (drawn 910): not drawn");
+        assert_eq!(format_static_tile_line(2512, 0, (0, 910), "apple", false, None),
+            "2512 z0 apple hue 0 (drawn 910): not drawn");
     }
 
     #[test]

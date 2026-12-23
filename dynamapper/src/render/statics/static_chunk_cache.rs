@@ -139,7 +139,7 @@ pub(super) struct CachedStaticChunk {
     /// The cells whose caves the chunk read (`StaticChunkBuildState::cave_cells`).
     pub(super) cave_cells: Option<AtlasCells>,
     /// The cells whose placed tiles the chunk read (`StaticChunkBuildState::placed_cells`).
-    pub(super) placed_cells: Option<AtlasCells>,
+    pub(super) placed_cells: PlacedReadCells,
     /// The cache's generation the chunk was built for (`StaticChunkRenderCache::generation`).
     pub(super) generation: u64,
     /// Whether the land, the caves or the placed objects the chunk read changed since
@@ -190,10 +190,13 @@ fn caves_changed_after(caves: &CavesRes, revision: u64, read: Option<AtlasCells>
     read.is_some_and(|read| caves.changed_after(revision, read))
 }
 
+/// The cells whose placed tiles a chunk read, as up to two sets (`statics_collect::chunk_placed_cells`).
+pub(super) type PlacedReadCells = [Option<AtlasCells>; 2];
+
 /// Whether the placed tiles of the cells a chunk of the map `map_id` read (`CachedStaticChunk::placed_cells`) changed
 /// after `PlacedObjects::revision` was `revision` (`PlacedObjects::changed_after`).
-fn placed_changed_after(placed: &PlacedObjects, map_id: u32, revision: u64, read: Option<AtlasCells>) -> bool {
-    read.is_some_and(|read| placed.changed_after(map_id, revision, read))
+fn placed_changed_after(placed: &PlacedObjects, map_id: u32, revision: u64, read: &PlacedReadCells) -> bool {
+    read.iter().flatten().any(|&read| placed.changed_after(map_id, revision, read))
 }
 
 impl StaticChunkRenderCache {
@@ -266,7 +269,7 @@ impl StaticChunkRenderCache {
         chunk.generation = self.generation;
         chunk.stale = land_changed_after(atlas, land_revision, chunk.land_cells)
             || caves_changed_after(caves, caves_revision, chunk.cave_cells)
-            || placed_changed_after(placed, key.map_id, placed_revision, chunk.placed_cells);
+            || placed_changed_after(placed, key.map_id, placed_revision, &chunk.placed_cells);
         chunk.last_visible_tick = visible_tick;
         self.chunks.insert(key, chunk);
         self.chunks_arrived = true;
@@ -308,7 +311,7 @@ impl StaticChunkRenderCache {
         if seen == placed.revision() {
             return 0;
         }
-        self.mark_stale(|key, chunk| placed_changed_after(placed, key.map_id, seen, chunk.placed_cells))
+        self.mark_stale(|key, chunk| placed_changed_after(placed, key.map_id, seen, &chunk.placed_cells))
     }
 
     /// Marks stale the chunks not stale yet for which `changed` holds; returns how many.

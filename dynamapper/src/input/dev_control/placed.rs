@@ -4,8 +4,8 @@
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use serde_json::{Value, json};
-use crate::world::placed::{ObjectFlags, PlacedId, PlacedKind, PlacedObject, PlacedObjects, PlacedObjectsRes,
-    PlacedSource};
+use crate::world::placed::{ObjectFlags, PlacedError, PlacedId, PlacedKind, PlacedObject, PlacedObjects,
+    PlacedObjectsRes, PlacedSource};
 
 #[derive(SystemParam)]
 pub(super) struct ControlPlaced<'w> {
@@ -33,14 +33,14 @@ pub(super) fn control_item(graphic: u16, (x, y, z, map): (u16, u16, i16, u8), hu
 /// Places `object`; the reply gives its id.
 pub(super) fn place_item(placed: &mut PlacedObjects, object: PlacedObject) -> Result<Value, String> {
     let id = placed.place(object).map_err(|error| error.to_string())?;
-    Ok(json!({"ok": true, "id": id.0}))
+    Ok(json!({"ok": true, "id": id.get()}))
 }
 
 /// Moves the object `id`, of any kind and source, to `x`, `y`, `z` of the map `map`, its own when `None`: it goes on
 /// top of its cell's equals, even where it was.
 pub(super) fn move_object(placed: &mut PlacedObjects, id: u64, (x, y, z, map): (u16, u16, i16, Option<u8>))
     -> Result<Value, String> {
-    let id = PlacedId(id);
+    let id = placed_id(id)?;
     // An unknown id keeps no map: the store refuses it as unknown.
     let map = map.or_else(|| placed.get(id).map(|object| object.map_id)).unwrap_or_default();
     placed.move_to(id, map, x, y, z).map_err(|error| error.to_string())?;
@@ -49,8 +49,13 @@ pub(super) fn move_object(placed: &mut PlacedObjects, id: u64, (x, y, z, map): (
 
 /// Removes the object `id`, of any kind and source.
 pub(super) fn remove(placed: &mut PlacedObjects, id: u64) -> Result<Value, String> {
-    placed.remove(PlacedId(id)).map_err(|error| error.to_string())?;
+    placed.remove(placed_id(id)?).map_err(|error| error.to_string())?;
     Ok(json!({"ok": true}))
+}
+
+/// The id numbered `id`; 0, which no object has, is refused as any unknown id is.
+fn placed_id(id: u64) -> Result<PlacedId, String> {
+    PlacedId::new(id).ok_or_else(|| PlacedError::UnknownId(id).to_string())
 }
 
 /// Removes every object the control channel placed, in one batch; the reply says how many.
@@ -94,10 +99,11 @@ mod tests {
         let unknown = format!("no placed object has the id {LOCAL_ID_BASE}");
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 0, None)), Err(unknown.clone()));
         assert_eq!(remove(&mut placed, LOCAL_ID_BASE), Err(unknown));
+        assert_eq!(remove(&mut placed, 0), Err("no placed object has the id 0".to_string()));
         place_item(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0, 0)).unwrap();
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 3, None)), Ok(json!({"ok": true})));
-        assert_eq!(placed.get(PlacedId(LOCAL_ID_BASE)).map(|object| (object.map_id, object.x, object.y, object.z)),
-            Some((0, 1, 2, 3)));
+        let id = PlacedId::new(LOCAL_ID_BASE).unwrap();
+        assert_eq!(placed.get(id).map(|object| (object.map_id, object.x, object.y, object.z)), Some((0, 1, 2, 3)));
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 3, Some(1))),
             Err("map 1 is not open: its map package is missing".to_string()));
         assert_eq!(remove(&mut placed, LOCAL_ID_BASE), Ok(json!({"ok": true})));
