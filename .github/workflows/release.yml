@@ -673,25 +673,6 @@ jobs:
             : > release-notes.md
           fi
 
-      # The release action creates a missing tag at target_commitish but leaves an existing one where it was: a
-      # snapshot's tag (main-latest, or a dispatch's prerelease tag) is moved to the commit its packages were built
-      # from, so that the page's source archives match them. A version tag is the pushed ref itself.
-      - name: Move the snapshot's tag to this commit
-        if: github.event_name == 'workflow_dispatch' || github.ref_type != 'tag'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.tag_info.outputs.tag }}
-        run: |
-          if ! current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2> tag-error.txt)"; then
-            grep -q "HTTP 404" tag-error.txt || { cat tag-error.txt; exit 1; }
-            echo "No tag $TAG yet: the release creates it at $GITHUB_SHA"
-          elif [ "$current" != "$GITHUB_SHA" ]; then
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
-              -f sha="$GITHUB_SHA" -F force=true --silent
-            echo "Tag $TAG moved from $current to $GITHUB_SHA"
-          fi
-
       - name: Create or update Release
         uses: softprops/action-gh-release@v2
         with:
@@ -705,3 +686,41 @@ jobs:
           overwrite_files: true
           generate_release_notes: ${{ steps.tag_info.outputs.is_prerelease == 'false' }}
           body_path: release-notes.md
+
+      # The release action creates a missing tag at target_commitish but leaves an existing one where it was, so a
+      # snapshot's tag (main-latest, or a dispatch's prerelease tag) is moved here to the commit its packages were
+      # built from, for the page's source archives. The workflow's token may not move a tag to a commit whose workflow
+      # files differ, but a release may create its tag: the tag is deleted and the release, published again, creates
+      # it at this commit. GitHub turns the release of a deleted tag into a draft some seconds later, which would undo
+      # a publish sent before then. A version tag is the pushed ref itself.
+      - name: Move the snapshot's tag to this commit
+        if: github.event_name == 'workflow_dispatch' || github.ref_type != 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag_info.outputs.tag }}
+          DRAFT_WAIT_SECONDS: 120
+          SETTLE_SECONDS: 15
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          current="$(gh api "$api/git/ref/tags/$TAG" --jq .object.sha)"
+          if [ "$current" != "$GITHUB_SHA" ]; then
+            release="$(gh api "$api/releases/tags/$TAG" --jq .id)"
+            gh api --method DELETE "$api/git/refs/tags/$TAG"
+            deleted_at=$SECONDS
+            while [ "$(gh api "$api/releases/$release" --jq .draft)" != true ] \
+              && [ $((SECONDS - deleted_at)) -lt "$DRAFT_WAIT_SECONDS" ]; do
+              sleep 1
+            done
+            drafted_after=$((SECONDS - deleted_at))
+            gh api --method PATCH "$api/releases/$release" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
+              -F draft=false --silent
+            sleep "$SETTLE_SECONDS"
+            draft="$(gh api "$api/releases/$release" --jq .draft)"
+            tag="$(gh api "$api/git/ref/tags/$TAG" --jq .object.sha)"
+            if [ "$draft" != false ] || [ "$tag" != "$GITHUB_SHA" ]; then
+              echo "::error::Release $release of $TAG ended as draft=$draft with the tag at $tag"
+              exit 1
+            fi
+            echo "Tag $TAG moved from $current to $GITHUB_SHA (the release turned draft after $drafted_after s)"
+          fi
