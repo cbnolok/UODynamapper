@@ -20,7 +20,8 @@ use crate::world::placed::PlacedKind;
 use crate::world::maps::WorldGeoData;
 use crate::world::mobile_motion::{MobileMotion, DIRECTION_COUNT};
 use crate::render::mobiles::{MobileClipChoice, MobileOnMap, ceiling::MobileCeilingCache, ground::MobileGroundCache,
-    draw::{MobileAppearance, MobileDrawProgress, MobileHeldClip, MobileShownLayers}, pace::MobileCycleClock};
+    draw::{MobileAppearance, MobileDrawProgress, MobileHeldClip, MobileShownLayers}, mirror::MobileMirror,
+    pace::MobileCycleClock};
 use crate::prelude::*;
 use bevy::{input::{InputSystems, keyboard::KeyCode}, prelude::*, render::view::screenshot::{Screenshot, save_to_disk}, window::PrimaryWindow};
 use bevy_egui::EguiPreUpdateSet;
@@ -272,10 +273,11 @@ fn poll_control(
         Option<Res<crate::world::caves::CavesRes>>,
         (Option<Res<crate::render::statics::static_batches::RenderStaticInstances>>,
             Option<Res<crate::render::statics::static_batches::RenderStaticLandInstances>>),
-        Option<Res<MobileDrawProgress>>, Option<Res<crate::render::assets::art::ArtSpriteLevels>>),
+        Option<Res<MobileDrawProgress>>, Option<Res<crate::render::assets::art::ArtSpriteLevels>>,
+        Option<Res<MobileMirror>>),
 ) {
     let (static_lights, art_stats, sprite_atlas, ground_atlas, picking, terrain_cursor, light_sprites, z_view,
-        caves, static_instances, mobiles, art_levels) = render_state;
+        caves, static_instances, mobiles, art_levels, mobile_mirror) = render_state;
     let (windows, inspect_text, land_chunks, land_meshes, chunk_sync, land_cache) = view;
     let (mut capture_pending, mut switch, mut digests) = locals;
     if static_instances.0.as_ref().is_none_or(|sprites| sprites.is_changed())
@@ -427,7 +429,8 @@ fn poll_control(
                         "player_cave": caves.as_ref().and_then(|caves| caves.player()).map(|cave| json!({
                             "floor_z": cave.floor_z(), "cells": cave.inside_cells()})),
                         "mobiles": mobiles.as_ref().map(|progress| json!({"mobiles": progress.mobiles,
-                            "instances": progress.instances, "waiting_layers": progress.waiting_layers})),
+                            "instances": progress.instances, "waiting_layers": progress.waiting_layers,
+                            "mirrored": mobile_mirror.as_ref().map_or(0, |mirror| mirror.len())})),
                         "input": {"queued_frames": input.queued_frames(), "context_focus_override": input.focused,
                             "pointer": pointer.0.map(|position| [position.x, position.y])},
                         "cursor_inspect": inspect_text.single().ok().map(|text| &text.0),

@@ -1,6 +1,6 @@
-//! The mobiles: animated bodies drawn as the clients draw them, with the statics' art sprite shader. The player is
-//! the one mobile so far: the body and mount the settings name, standing, walking or running as it moves (and, for
-//! tests, the standing mobiles the control channel spawns).
+//! The mobiles: animated bodies drawn as the clients draw them, with the statics' art sprite shader. The player's
+//! has the body and mount the settings name, standing, walking or running as it moves; the others stand, mirrored
+//! near the view from the placed objects' store, whatever placed them (`mirror`).
 
 pub mod bc7_encoding;
 pub mod ceiling;
@@ -11,6 +11,7 @@ pub mod draw;
 pub mod frame_atlas;
 pub mod ground;
 pub mod in_between;
+pub mod mirror;
 pub mod pace;
 pub mod placement;
 pub mod rife_in_betweens;
@@ -111,12 +112,13 @@ impl MobileOnMap {
     }
 }
 
-/// Despawns the mobiles of the world out of view for `IDLE_WORLD_DATA_TIMEOUT`, on every map: in view, a mobile's
-/// cell lies in the land in view on its map (`VisibleLandChunkTargets::covers_cell`).
+/// Despawns the mobiles of the world out of view for `IDLE_WORLD_DATA_TIMEOUT`, on every map, but those the mirror
+/// keeps (`mirror::PlacedMobile`): in view, a mobile's cell lies in the land in view on its map
+/// (`VisibleLandChunkTargets::covers_cell`).
 fn sys_despawn_mobiles_out_of_view(
     mut commands: Commands,
     visible_land: Res<VisibleLandChunkTargets>,
-    mut mobiles_q: Query<(Entity, &Transform, &mut MobileOnMap)>,
+    mut mobiles_q: Query<(Entity, &Transform, &mut MobileOnMap), Without<mirror::PlacedMobile>>,
 ) {
     let now = Instant::now();
     let mut despawned = 0;
@@ -151,12 +153,14 @@ impl Plugin for MobileSpritesPlugin {
         app.init_resource::<MobileClips>()
             .init_resource::<MobileAnimPackages>()
             .init_resource::<draw::MobileDrawProgress>()
+            .init_resource::<mirror::MobileMirror>()
             .init_resource::<rife_in_betweens::MobileInBetweens>()
             .insert_resource(upscales::MobileUpscales::new(upscales::spec::MobileUpscaleSpec::load()))
             .init_resource::<upscales::MobileUpscaleGate>()
             .insert_resource(MobileStrides::load())
             .insert_resource(sharpening::MobileSharpening::load())
             .add_systems(Update, (
+                mirror::sys_mirror_placed_mobiles,
                 sys_sync_player_appearance,
                 pace::sys_watch_curated_strides,
                 sharpening::sys_watch_mobile_sharpening,
