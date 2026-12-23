@@ -1,0 +1,4 @@
+interface:
+  display_name: "Image Comparisons"
+  short_description: "Make aligned image sheets and timed comparison loops"
+  default_prompt: "Use $image-comparisons to present aligned panels as a labelled image and, when there is motion, a synchronized loop."
