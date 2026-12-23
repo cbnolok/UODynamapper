@@ -25,6 +25,32 @@ Findings: [results/classic_item_animation.md](results/classic_item_animation.md)
 [results/uosa_uokr_item_animation.md](results/uosa_uokr_item_animation.md). Each is marked **confirmed** (read in
 the code) or **probable** (inferred). No client was run, so nothing here was compared with a picture of one.
 
+## Pictures no record names
+
+143 items have an effect and a record whose WorldArt block names the blank texture 5703 (`00005703_blank.tga`), so
+these clients show them by the effect alone. `Texture.uop` nevertheless holds pictures numbered like some of these
+items or their frames, which no tileart record names: 68 (436,244 texels) in Kingdom Reborn 2.58.0.6, and the same 68
+and 13371 (0x343B) in both Enhanced clients at hand. With the pictures the records of the other frames do name, they
+give a picture for each frame of 38 items:
+
+| Items | Unnamed pictures | |
+|---|---|---|
+| lava falls 0x1A19-0x1A71 (17) | the first frame of each | the records of the later frames name theirs |
+| lava bubbles 0x1A75, 0x3459, swamp bubbles 0x322C | the first frame of 0x1A75 and 0x322C | 0x3459 borrows six of its eight frames from 0x1A75; one has a named picture of its own, the first none |
+| lava 0x1A4D-0x1A50, 0x1A7C, liquid 0x352D | the first or only frame | on none of the six maps |
+| waterfalls 0x34F3-0x3523 (8), stills 0x34ED, 0x3505, 0x3513 | most frames | the other 9 are named, and are only a faded backing for the effect: 0x34F4, 0x34F7, 0x34FA, 0x3500, 0x350E, 0x3512, 0x3518, 0x351E, 0x3524 |
+| swamp ripples 0x3213 | all six | the records of 0x3214-0x3218 name the land texture 2000700 |
+
+The records' windows fit the lava and the bubbles, but not ten of the waterfalls and stills, whose records have the
+window of the blank texture. All these pictures are drawn at a scale of 1, as each record that names one says; the
+records of 0x1A75, 0x1A7C, 0x3213-0x3218 and 0x3459 have a scale of 5 instead, beside the window and offset of the
+picture at scale 1. The other 105 items have no complete set. A texture is not always one picture: 595 world
+textures are named through more than one window, by 3,083 ids (texture 2 by the items 0x2 and 0x3), so only a record's
+own window tells an item's part. None of these pictures is such a sheet; the bubbles 6774-6779 are shared whole, by two
+ids each. In `LegacyTexture.uop` the first frame of an animated item can be a sheet of all its frames (13555 is
+512x128), cut by the record's window. `tex_art_ec.uddp` packs these pictures as stand-ins
+(`lib/udd-conv/src/textures/effect_stand_ins.rs`).
+
 ## Programs
 
 | Ghidra program | Source | PE FileVersion | SHA-256 |
