@@ -1118,6 +1118,44 @@ fn validate_atlas_slot_rows(
     Ok(())
 }
 
+/// The columns of a terrain provenance CSV, which a diff compares too.
+const TERRAIN_PROVENANCE_COLUMNS: [&str; 13] = [
+    "material_id",
+    "material_name_id",
+    "alias_count_index",
+    "alias_slot_id",
+    "alias_tile_flags",
+    "selected_texture_id",
+    "canonical_slot_id",
+    "selected_layer_index",
+    "selected_texture_repetition",
+    "primary_texture_id",
+    "primary_layer_index",
+    "layer_class",
+    "selected_layer_role",
+];
+
+/// The values of `record` in `TERRAIN_PROVENANCE_COLUMNS`.
+fn terrain_provenance_values(
+    record: &TexLandEcTerrainProvenanceRecord,
+) -> [String; TERRAIN_PROVENANCE_COLUMNS.len()] {
+    [
+        record.material_id.to_string(),
+        record.material_name_id.to_string(),
+        record.alias_count_index.to_string(),
+        record.alias_slot_id.to_string(),
+        record.alias_tile_flags.to_string(),
+        optional_u32_string(record.selected_texture_id, MISSING_TEXTURE_ID),
+        optional_u32_string(record.canonical_slot_id, MISSING_SLOT_ID),
+        optional_u32_string(record.selected_layer_index, MISSING_TERRAIN_LAYER_INDEX),
+        record.selected_texture_repetition.to_string(),
+        optional_u32_string(record.primary_texture_id, MISSING_TEXTURE_ID),
+        optional_u32_string(record.primary_layer_index, MISSING_TERRAIN_LAYER_INDEX),
+        record.layer_class.as_str().to_string(),
+        record.selected_layer_role.map_or_else(String::new, |role| role.as_str().to_string()),
+    ]
+}
+
 fn write_tex_land_ec_terrain_provenance_csv(
     path: &Path,
     records: &[TexLandEcTerrainProvenanceRecord],
@@ -1130,37 +1168,9 @@ fn write_tex_land_ec_terrain_provenance_csv(
         .has_headers(true)
         .from_path(path)
         .wrap_err_with(|| format!("write {}", path.display()))?;
-    writer.write_record([
-        "material_id",
-        "material_name_id",
-        "alias_count_index",
-        "alias_slot_id",
-        "alias_tile_flags",
-        "selected_texture_id",
-        "canonical_slot_id",
-        "selected_layer_index",
-        "selected_texture_repetition",
-        "primary_texture_id",
-        "primary_layer_index",
-        "layer_class",
-        "selected_layer_role",
-    ])?;
+    writer.write_record(TERRAIN_PROVENANCE_COLUMNS)?;
     for record in records {
-        writer.write_record([
-            record.material_id.to_string(),
-            record.material_name_id.to_string(),
-            record.alias_count_index.to_string(),
-            record.alias_slot_id.to_string(),
-            record.alias_tile_flags.to_string(),
-            optional_u32_string(record.selected_texture_id, MISSING_TEXTURE_ID),
-            optional_u32_string(record.canonical_slot_id, MISSING_SLOT_ID),
-            optional_u32_string(record.selected_layer_index, MISSING_TERRAIN_LAYER_INDEX),
-            record.selected_texture_repetition.to_string(),
-            optional_u32_string(record.primary_texture_id, MISSING_TEXTURE_ID),
-            optional_u32_string(record.primary_layer_index, MISSING_TERRAIN_LAYER_INDEX),
-            record.layer_class.as_str().to_string(),
-            record.selected_layer_role.map_or_else(String::new, |role| role.as_str().to_string()),
-        ])?;
+        writer.write_record(terrain_provenance_values(record))?;
     }
     writer.flush()?;
     Ok(())
@@ -1390,16 +1400,9 @@ fn fingerprint_bytes(bytes: &[u8]) -> u64 {
 }
 
 fn terrain_record_key(record: TexLandEcTerrainProvenanceRecord) -> String {
-    format!(
-        "material_id={}|material_name_id={}|alias_count_index={}|alias_slot_id={}|alias_tile_flags={}|selected_texture_id={}|canonical_slot_id={}",
-        record.material_id,
-        record.material_name_id,
-        record.alias_count_index,
-        record.alias_slot_id,
-        record.alias_tile_flags,
-        optional_u32_string(record.selected_texture_id, MISSING_TEXTURE_ID),
-        optional_u32_string(record.canonical_slot_id, MISSING_SLOT_ID),
-    )
+    let values = terrain_provenance_values(&record);
+    let fields = TERRAIN_PROVENANCE_COLUMNS.iter().zip(values).map(|(column, value)| format!("{column}={value}"));
+    fields.collect::<Vec<_>>().join("|")
 }
 
 fn slot_row_key(row: AtlasSlotCsvRow) -> String {
@@ -1745,6 +1748,21 @@ mod tests {
         ] {
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn a_terrain_provenance_diff_compares_every_column() {
+        let row = TexLandEcTerrainProvenanceRecord { selected_texture_repetition: 1.0, ..Default::default() };
+        let edited = TexLandEcTerrainProvenanceRecord { selected_texture_repetition: 2.0, ..row };
+        let (left, right) = (temp_csv_path("left_provenance"), temp_csv_path("right_provenance"));
+        write_tex_land_ec_terrain_provenance_csv(&left, &[row]).expect("write left csv");
+        write_tex_land_ec_terrain_provenance_csv(&right, &[edited]).expect("write right csv");
+        let report = diff_paths_report(&left, &right, DiffKind::Auto).expect("diff provenance");
+        std::fs::remove_file(&left).ok();
+        std::fs::remove_file(&right).ok();
+
+        assert!(report.contains("terrain provenance rows: left_only=1, right_only=1"), "{report}");
+        assert!(report.contains("|selected_texture_repetition=2|"), "{report}");
     }
 
     #[test]
