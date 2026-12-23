@@ -2,6 +2,7 @@ pub mod allocator;
 pub mod app_states;
 pub mod background;
 mod bevy_log_filter;
+mod gpu_backends;
 mod span_trace;
 pub mod paths;
 mod serial_schedules;
@@ -22,7 +23,7 @@ use bevy::{
     pbr::wireframe::{WireframeConfig, WireframePlugin},
     prelude::*,
     render::error_handler::{RenderError, RenderErrorHandler, RenderErrorPolicy},
-    render::settings::{Dx12Compiler, RenderCreation, WgpuFeatures, WgpuSettings},
+    render::settings::{Backends, RenderCreation, WgpuFeatures, WgpuSettings},
     window::{PresentMode, WindowResolution},
     winit::{UpdateMode, WinitSettings},
 };
@@ -146,28 +147,13 @@ fn custom_wireframe_config(enabled: bool) -> WireframeConfig {
     }
 }
 
-/// The library of Microsoft's DirectX shader compiler (DXC), which the Windows packages of releases put beside the app.
-const DXC_LIBRARY: &str = "dxcompiler.dll";
-
-/// The DirectX 12 shader compiler: the one `WGPU_DX12_COMPILER` names, else DXC where its library lies beside the app,
-/// else FXC, which comes with Windows. DXC compiles the larger shaders in seconds where FXC takes minutes. Bevy's own
-/// choice looks in the working directory instead, which a shortcut or a terminal can set anywhere.
-fn dx12_shader_compiler() -> Dx12Compiler {
-    Dx12Compiler::from_env().unwrap_or_else(|| {
-        let app_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-        dx12_shader_compiler_in(app_dir.as_deref())
-    })
-}
-
-/// DXC from `dir` when it holds DXC's library, else FXC.
-fn dx12_shader_compiler_in(dir: Option<&Path>) -> Dx12Compiler {
-    dir.map(|dir| dir.join(DXC_LIBRARY))
-        .filter(|library| library.is_file())
-        .and_then(|library| library.into_os_string().into_string().ok())
-        .map_or(Dx12Compiler::Fxc, |dxc_path| Dx12Compiler::DynamicDxc { dxc_path })
-}
-
-fn custom_render_plugin_settings(enable_wireframe: bool) -> bevy::render::RenderPlugin {
+/// `backends` from [`gpu_backends::choose_backends`], `None` to leave Bevy's own choice (`WGPU_BACKEND`, else every
+/// backend). DirectX 12 compiles its shaders with DXC from `dxc`.
+fn custom_render_plugin_settings(
+    enable_wireframe: bool,
+    backends: Option<Backends>,
+    dxc: &gpu_backends::DxcLibrary,
+) -> bevy::render::RenderPlugin {
     // Features field is a must-enable set, not a “disable everything else” set.
     #[allow(unused_mut)]
     let mut features = WgpuFeatures::empty();
@@ -180,13 +166,14 @@ fn custom_render_plugin_settings(enable_wireframe: bool) -> bevy::render::Render
         features |= WgpuFeatures::TIMESTAMP_QUERY_INSIDE_PASSES;
     }
 
+    let defaults = WgpuSettings::default();
     bevy::render::RenderPlugin {
         render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
-            //backends: Some(Backends::VULKAN),
+            backends: backends.or(defaults.backends),
             features,
             memory_hints: bevy::render::settings::MemoryHints::MemoryUsage,
-            dx12_shader_compiler: dx12_shader_compiler(),
-            ..Default::default()
+            dx12_shader_compiler: dxc.compiler(),
+            ..defaults
         })),
         ..Default::default()
     }
@@ -337,6 +324,13 @@ pub fn run_bevy_app() -> ExitCode {
 
     init_bevy_logging();
 
+    // Before the app is built: a start where no backend finds a GPU ends here, with an error that says why, instead of
+    // Bevy's panic.
+    let dxc_library = gpu_backends::DxcLibrary::beside_app();
+    let Ok(backends) = gpu_backends::choose_backends(&dxc_library) else {
+        return ExitCode::from(gpu_backends::NO_GPU_EXIT_CODE);
+    };
+
     let mut app = App::new();
     let mut asset_source_builders = bevy::asset::io::AssetSourceBuilders::default();
     asset_source_builders.insert(
@@ -363,7 +357,7 @@ pub fn run_bevy_app() -> ExitCode {
                 export_job.is_none(),
             ))
             .set(custom_threadpool_settings())
-            .set(custom_render_plugin_settings(wireframe_enabled))
+            .set(custom_render_plugin_settings(wireframe_enabled, backends, &dxc_library))
             .set(custom_pbr_plugin_settings())
             // Bloom, depth of field, motion blur and the effect stack (chromatic aberration, lens distortion,
             // vignette): none is used. MSAA's writeback, which this plugin also adds, is added back below.
@@ -511,26 +505,4 @@ fn sys_advance_state_after_init_core() {
 fn sys_advance_state_after_scene_setup_stage_2(mut next_state: ResMut<NextState<AppState>>) {
     log_appstate_change("InGame");
     next_state.set(AppState::InGame);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dxc_is_chosen_only_where_its_library_lies() {
-        let dir = std::env::temp_dir().join(format!("dynamapper-dxc-choice-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(matches!(dx12_shader_compiler_in(None), Dx12Compiler::Fxc));
-        assert!(matches!(dx12_shader_compiler_in(Some(&dir)), Dx12Compiler::Fxc));
-
-        let library = dir.join(DXC_LIBRARY);
-        std::fs::write(&library, b"").unwrap();
-        let chosen = dx12_shader_compiler_in(Some(&dir));
-        std::fs::remove_dir_all(&dir).unwrap();
-        match chosen {
-            Dx12Compiler::DynamicDxc { dxc_path } => assert_eq!(Path::new(&dxc_path), library),
-            other => panic!("expected DXC from {}, got {other:?}", library.display()),
-        }
-    }
 }

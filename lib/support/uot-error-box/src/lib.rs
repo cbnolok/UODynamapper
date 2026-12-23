@@ -3,8 +3,9 @@
 //! On Windows the app and the GUI tools are built for the GUI subsystem (`#![windows_subsystem = "windows"]`), so
 //! Windows opens no console window beside them. What they print then goes nowhere, unless a terminal started them,
 //! whose console [`attach_parent_console`] joins, or a program that passed its own handles down (a pipe, a file). An
-//! error that stops the program is shown in a message box only when there is nowhere to print it: [`show_error`], and
-//! panics through [`install_panic_hook`]. Elsewhere these functions do nothing.
+//! error that stops the program, or a warning to read before it goes on, is shown in a message box only when there is
+//! nowhere to print it: errors with [`show_error`] and panics through [`install_panic_hook`], warnings with
+//! [`show_warning`]. Elsewhere these functions do nothing.
 
 use std::any::Any;
 use std::panic::{self, Location};
@@ -27,6 +28,12 @@ pub fn attach_parent_console() {
 /// second panic can't end the process before the first error is read; later calls show nothing.
 pub fn show_error(title: &str, message: &str) {
     platform::show_error(title, &cut(message));
+}
+
+/// Shows `message` in a warning box titled `title` when the program has nowhere to print it; print the warning first.
+/// Returns once the box is closed. Each call shows its box, and a later [`show_error`] still shows its own.
+pub fn show_warning(title: &str, message: &str) {
+    platform::show_warning(title, &cut(message));
 }
 
 /// Installs a panic hook that runs the hook installed before it, which prints the panic, then shows the panic with
@@ -76,7 +83,9 @@ mod platform {
     use windows_sys::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MESSAGEBOX_STYLE, MessageBoxW,
+    };
 
     static SHOWN: Once = Once::new();
 
@@ -98,31 +107,40 @@ mod platform {
         if has_handle(STD_ERROR_HANDLE) {
             return;
         }
-        SHOWN.call_once(|| {
-            let (title, message) = (wide(title), wide(message));
-            // On a thread of its own: the box runs a message loop, which on the thread of the program's window could
-            // call into that window's code while it is failing.
-            let thread = std::thread::Builder::new().name("error box".to_string()).spawn({
-                let (title, message) = (title.clone(), message.clone());
-                move || message_box(&title, &message)
-            });
-            match thread {
-                Ok(thread) => {
-                    let _ = thread.join();
-                }
-                Err(_) => message_box(&title, &message),
-            }
-        });
+        SHOWN.call_once(|| show_box(title, message, MB_ICONERROR));
     }
 
-    fn message_box(title: &[u16], message: &[u16]) {
+    pub(super) fn show_warning(title: &str, message: &str) {
+        if !has_handle(STD_ERROR_HANDLE) {
+            show_box(title, message, MB_ICONWARNING);
+        }
+    }
+
+    /// Shows a box with `icon` and waits until it is closed.
+    fn show_box(title: &str, message: &str, icon: MESSAGEBOX_STYLE) {
+        let (title, message) = (wide(title), wide(message));
+        // On a thread of its own: the box runs a message loop, which on the thread of the program's window could call
+        // into that window's code while it is failing.
+        let thread = std::thread::Builder::new().name("message box".to_string()).spawn({
+            let (title, message) = (title.clone(), message.clone());
+            move || message_box(&title, &message, icon)
+        });
+        match thread {
+            Ok(thread) => {
+                let _ = thread.join();
+            }
+            Err(_) => message_box(&title, &message, icon),
+        }
+    }
+
+    fn message_box(title: &[u16], message: &[u16], icon: MESSAGEBOX_STYLE) {
         // SAFETY: both strings end with a NUL; no owner window.
         unsafe {
             MessageBoxW(
                 std::ptr::null_mut(),
                 message.as_ptr(),
                 title.as_ptr(),
-                MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+                MB_OK | icon | MB_SETFOREGROUND | MB_TOPMOST,
             )
         };
     }
@@ -137,6 +155,8 @@ mod platform {
     pub(super) fn attach_parent_console() {}
 
     pub(super) fn show_error(_title: &str, _message: &str) {}
+
+    pub(super) fn show_warning(_title: &str, _message: &str) {}
 }
 
 #[cfg(test)]
