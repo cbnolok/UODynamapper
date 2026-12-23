@@ -1465,7 +1465,7 @@ On the large bodies, over their opaque texels, with hues 0x21, 0x35, 0x480, 0x45
 | Unhued PSNR | 34.37 dB | 30.28 dB | 29.73 dB |
 | Full hue, keyed by red as the client keys it | 38.04 dB | 34.05 dB | 33.54 dB |
 | Partial hue | 23.26 dB | 22.43 dB | 22.37 dB |
-| Full hue, keyed by luma (the renderer's static path) | 42.81 dB | 36.75 dB | 36.09 dB |
+| Full hue, keyed by luma (the renderer keyed so then) | 42.81 dB | 36.75 dB | 36.09 dB |
 
 The sample has 13.8 % grey texels and the same picture. BC1 at 5 bits loses 40.8 % of them, against 20.9 % for BC7.
 
@@ -1473,8 +1473,8 @@ What the hue table shows:
 
 - **Full hue holds up.** The hue table quantises the key to 32 steps, so a full hue is 4 dB better than the unhued
   frame. BC1's 565 endpoints and four colours change the red key on twice as many texels as BC7 does, by one step on
-  average. The hued BC1 frame keeps BC1's 4 dB deficit to BC7 and nothing more. The luma key the renderer's static path
-  uses is gentler still.
+  average. The hued BC1 frame keeps BC1's 4 dB deficit to BC7 and nothing more. Keyed by luma, as the renderer's
+  static path was when this was measured, it is gentler still; that path goes by red now, as the client does.
 - **Partial hue breaks on both formats.** The grey test decides which texels take the hue at all. A texel that switches
   goes from its colour to the hue's, which is why partial hue scores 22 to 23 dB on both.
   - BC1 loses more grey texels than BC7 (43 against 28 %).

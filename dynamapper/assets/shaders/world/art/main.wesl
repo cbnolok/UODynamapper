@@ -59,7 +59,10 @@ import package::shaders::world::art::mobile_inner_edges::{MobileInnerLineSum, mo
     MOBILE_INNER_LINE_TAPS};
 import package::shaders::world::art::client_grunge::{client_grunges, client_grunge_fades, client_grunge_uv,
     apply_client_grunge};
-import package::shaders::world::art::hue::{apply_static_hue, apply_ec_sprite_hue, STATIC_HUE_FLAG_APPLY, STATIC_HUE_FLAG_EC_SPRITE};
+import package::shaders::world::art::hue::{apply_static_hue, apply_ec_sprite_hue, HUE_WHOLE, STATIC_HUE_FLAG_APPLY,
+    STATIC_HUE_FLAG_EC_SPRITE};
+import package::shaders::world::art::grey_filter::{GreySprite, GreyedColor, greyed_client_filtered,
+    greyed_pixel_art_box};
 import package::shaders::world::art::shading::{apply_art_surface_shading, art_local_light_at_corner, STATIC_FLAG_FLAT_ART,
     static_takes_land_grade, art_sun_share,
     ART_FLAT_SHADING_UV};
@@ -75,7 +78,7 @@ import package::shaders::world::art::mobile_ground::mobile_ground_hit;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
 import package::shaders::world::art::art_stats::{art_stats, art_stats_cutout, art_stats_dot_card, art_level_color,
-    art_levels_color, ART_STATS_NONE, ART_FIRST_LEVEL, ART_LAST_LEVEL};
+    art_levels_color, art_grey_mask, art_grey_mask_texel, ArtGreyMask, ART_STATS_NONE, ART_FIRST_LEVEL, ART_LAST_LEVEL};
 
 // What the fragment shader takes from the vertex. The rest of the instance (its colour, page, depth class and wetness)
 // it reads from the instance itself, which it loads anyway: handed on, they cost the vertex stage two more attribute
@@ -393,6 +396,15 @@ fn sprite_page_client_filtered(page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, 
     }
     return art_page_client_filtered(art_atlas, art_atlas_enhanced, page, uv, uv_min, uv_max, wrap, uv_dx, uv_dy,
         client_view_scale);
+}
+
+// The grey mask of the static `inst` where its hue takes the grey of its colour alone (art/hue.wesl apply_static_hue):
+// that of a hued sprite with one (art/art_stats.wesl), else none.
+fn static_hue_mask(inst: SpriteInstance) -> ArtGreyMask {
+    if (sprite_params.hue_enabled == 0u || sprite_hue_id(inst) == 0u || inst.art_stats == ART_STATS_NONE) {
+        return ArtGreyMask();
+    }
+    return art_grey_mask(inst.art_stats);
 }
 
 // The sprite's alpha around `uv` for a projected shadow, blurred over `radius` (in atlas uv) within its rectangle.
@@ -838,10 +850,21 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     let alpha_cutoff = select(sprite_params.alpha_cutoff, 0.9999,
         surface_header.x != 0u || blend_surface || filter_wide_water
             || inst.color_rgba.a < OPAQUE_INSTANCE_MIN_ALPHA);
+    // What the hue takes of the colour (art/hue.wesl apply_static_hue): all of it, or for a hued sprite with a grey
+    // mask the grey in it, which comes with the colour from whatever gives that: a filter of the texels
+    // (art/grey_filter.wesl) or the art's levels. A flat Wet one from zoom 20 (filter_wide_water) is hued whole.
+    var hue_grey = HUE_WHOLE;
+    var hue_mask = ArtGreyMask();
+    @if(!MOBILE_FRAMES && !STATIC_PICK) {
+        hue_mask = static_hue_mask(inst);
+    }
+    let hue_takes_grey = hue_mask.start != 0u;
     var color: vec4<f32>;
     if (as_dot) {
         let stats = art_stats(inst.art_stats);
-        color = vec4<f32>(art_level_color(stats, ART_LAST_LEVEL, in.uv * vec2<f32>(stats.size)), 1.0);
+        // A dot has no hue (statics_collect::emit_art_radar_dot), so no grey to take.
+        let level = art_level_color(stats, ART_LAST_LEVEL, in.uv * vec2<f32>(stats.size), false);
+        color = vec4<f32>(level.color, 1.0);
     } else if (use_ec_item_water) {
         let energy = global_light.ambient_strength
             + global_light.land_diffuse_strength * water_flat_wrapped_lambert(scene.light_direction);
@@ -866,30 +889,50 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         }
         color = vec4<f32>(sum.rgb / max(sum.a, 0.0001), sum.a / (taps * taps));
     } else {
+        // Grey masks are the Classic sprites', whose pages the first atlas holds.
+        let grey_sprite = GreySprite(page.layer, vec2<i32>(round(inst.uv_min * atlas_size)), hue_mask);
         if (effects.art_texture_filter == TEXTURE_FILTER_CLIENT_BILINEAR) {
-            color = sprite_page_client_filtered(page, uv, inst.uv_min, inst.uv_max,
-                surface_repeats, sprite_uv_dx, sprite_uv_dy, scene_frame.client_view_scale, in.instance_index);
+            if (hue_takes_grey) {
+                let filtered = greyed_client_filtered(art_atlas, grey_sprite, (uv - inst.uv_min) * atlas_size,
+                    sprite_uv_dx * atlas_size, sprite_uv_dy * atlas_size, scene_frame.client_view_scale);
+                color = filtered.color;
+                hue_grey = filtered.grey;
+            } else {
+                color = sprite_page_client_filtered(page, uv, inst.uv_min, inst.uv_max,
+                    surface_repeats, sprite_uv_dx, sprite_uv_dy, scene_frame.client_view_scale, in.instance_index);
+            }
         } else {
             color = sprite_page_tap(page, sample_uv, in.instance_index);
+            if (hue_takes_grey) {
+                hue_grey = art_grey_mask_texel(hue_mask, vec2<i32>((sample_uv - inst.uv_min) * atlas_size))
+                    * vec2<f32>(color.r, 1.0);
+            }
             // Short of ART_LEVELS_START_ZOOM, where an upright art takes its levels' colour (below), once a screen pixel
             // spans two of its texels or more its colour is the box of nearest texels over the pixel
-            // (art_page_pixel_art_box, pixel_art_filters.wesl): its alpha stays its texel's, and the colour is hued as
-            // the levels' is. The client's filter has a box of its own (client_filter.wesl). The box is taken here,
-            // before the alpha test, where few values are live: taken after it, the box raised the registers of the
-            // art's pixel shader in every style (KR-like's, which never draws it, included) and of the KR client
-            // shadow's. The transparent pass draws the opaque pass's instances again and keeps only the texels under
-            // the cutoff, so there the box skips the texels the alpha test discards (their alpha is the texel's and
-            // only blend_surface lowers it after the sampling), which otherwise took the box in both passes.
+            // (art_page_pixel_art_box, pixel_art_filters.wesl): its alpha stays its texel's. The client's filter has a
+            // box of its own (client_filter.wesl). The box is taken here, before the alpha test, where few values are
+            // live: taken after it, the box raised the registers of the art's pixel shader in every style (KR-like's,
+            // which never draws it, included) and of the KR client shadow's. The transparent pass draws the opaque
+            // pass's instances again and keeps only the texels under the cutoff, so there the box skips the texels the
+            // alpha test discards (their alpha is the texel's and only blend_surface lowers it after the sampling),
+            // which otherwise took the box in both passes.
             @if(!MOBILE_FRAMES && !STATIC_PICK) {
                 if (color.a > 0.0 && scene_frame.render_zoom < ART_LEVELS_START_ZOOM && sprite_flat_quad(inst) == 0u
                     && !is_wet && (sprite_params.pass_mode == PASS_MODE_OPAQUE || blend_surface
                         || color.a * inst.color_rgba.a < alpha_cutoff)
                     && pixel_art_box_applies(sprite_uv_dx * atlas_size, sprite_uv_dy * atlas_size)) {
-                    let box = art_page_pixel_art_box(art_atlas, art_atlas_enhanced, art_atlas_sampler, page, uv,
-                        inst.uv_min, inst.uv_max, sprite_uv_dx, sprite_uv_dy, atlas_size);
+                    var box = GreyedColor(vec4<f32>(0.0), hue_grey);
+                    if (hue_takes_grey) {
+                        box = greyed_pixel_art_box(art_atlas, grey_sprite, uv, inst.uv_min, inst.uv_max, sprite_uv_dx,
+                            sprite_uv_dy, atlas_size);
+                    } else {
+                        box.color = art_page_pixel_art_box(art_atlas, art_atlas_enhanced, art_atlas_sampler, page, uv,
+                            inst.uv_min, inst.uv_max, sprite_uv_dx, sprite_uv_dy, atlas_size);
+                    }
                     // Where no tap of the box has alpha (a lone texel), the texel's own colour.
-                    if (box.a > 0.0) {
-                        color = vec4<f32>(box.rgb, color.a);
+                    if (box.color.a > 0.0) {
+                        color = vec4<f32>(box.color.rgb, color.a);
+                        hue_grey = box.grey;
                     }
                 }
             }
@@ -985,9 +1028,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     // an upright art's colour is its levels' (art/art_stats.wesl), each texel the mean of the opaque texels of its
     // block, at the level whose texels span about a pixel, between the nearest texels of the two levels about it. Its
     // coverage keeps its texel's. The item surfaces, flat diamonds and liquids keep their texels. A level's colour is
-    // hued as the texel it stands for (by its luma, hue.wesl; Enhanced art through that texel's hue mask), which is
-    // not the mean of the hued texels; the statics' hue does not model PartialHue (its clients hue only an art's grey
-    // texels), nor does the levels'.
+    // hued by its red, or by the red of the grey in it for a sprite with a grey mask; under the Enhanced art's hue mask
+    // it is hued as the texel the pixel lies on.
     // Nearer in, under the pixel-art filter, an upright art's colour is a box of its nearest texels (above).
     @if(!MOBILE_FRAMES) {
         if (scene_frame.render_zoom >= ART_LEVELS_START_ZOOM && sprite_flat_quad(inst) == 0u && !is_wet && !as_dot
@@ -995,13 +1037,18 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             let stats = art_stats(inst.art_stats);
             if (stats.coverage > 0.0) {
                 let lod = clamp(log2(scene_frame.render_zoom), f32(ART_FIRST_LEVEL), f32(ART_LAST_LEVEL + 1u));
-                color = vec4<f32>(art_levels_color(stats, uv_in_tile_for_shading * vec2<f32>(stats.size), lod),
-                    color.a);
+                let level = art_levels_color(stats, uv_in_tile_for_shading * vec2<f32>(stats.size), lod,
+                    hue_takes_grey);
+                color = vec4<f32>(level.color, color.a);
+                if (hue_takes_grey) {
+                    hue_grey = level.grey;
+                }
             }
         }
     }
 
-    // A dot's colour is its art's, not tinted by its radar colour.
+    // A dot's colour is its art's, not tinted by its radar colour. The tint of every other hued static is white, so the
+    // grey its hue takes is still that of its colour.
     var shaded = color * select(inst.color_rgba, vec4<f32>(1.0), as_dot);
     var sprite_hue = vec4<u32>(0u);
     let ec_hue_flags = STATIC_HUE_FLAG_APPLY | STATIC_HUE_FLAG_EC_SPRITE;
@@ -1019,6 +1066,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             sprite_hue_id(inst),
             sprite_hue_flags(inst),
             sprite_params.hue_enabled,
+            hue_grey,
             hue_texture,
             hue_sampler,
         );

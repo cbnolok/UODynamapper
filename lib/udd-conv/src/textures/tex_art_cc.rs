@@ -8,6 +8,8 @@
 //!   the pixel format used for each page.
 //! - `metadata/slots.bin`: sparse slot table with one record per `art_id`, including
 //!   empty slots from `artidx.mul`.
+//! - `masks/{page_index}.bin`: the grey masks of the page's slots, the texels a hue recolours of an item whose hue
+//!   leaves the others their colour (tiledata's PartialHue); no entry for a page without one.
 //!
 //! This module has two layers:
 //! - build-time conversion code that reads classic client art, decodes only the
@@ -60,9 +62,10 @@ use uocf::utils::path::find_file_ignoring_case;
 use crate::upscale::{apply_upscale_passes, UpscaleFilter, UpscalePass};
 
 use udd_assets::tex_art_cc::{
-    page_entry_path, TexArtCcPageRecord, TexArtCcSlotRecord, PagePixelFormat, MISSING_PAGE_INDEX,
-    MISSING_PAGE_TILE_INDEX, PAGE_MANIFEST_ENTRY_PATH, SLOT_FLAG_LAND, SLOT_FLAG_PRESENT,
-    SLOT_FLAG_STATIC, SLOT_MANIFEST_ENTRY_PATH, PAGE_MANIFEST_MAGIC, SLOT_MANIFEST_MAGIC, TEX_ART_CC_METADATA_VERSION,
+    grey_mask_entry_path, grey_mask_words, page_entry_path, TexArtCcPageRecord, TexArtCcSlotRecord, PagePixelFormat,
+    GREY_MASK_WORD_TEXELS, MISSING_PAGE_INDEX, MISSING_PAGE_TILE_INDEX, PAGE_MANIFEST_ENTRY_PATH, SLOT_FLAG_GREY_MASK,
+    SLOT_FLAG_LAND, SLOT_FLAG_PRESENT, SLOT_FLAG_STATIC, SLOT_MANIFEST_ENTRY_PATH, PAGE_MANIFEST_MAGIC,
+    SLOT_MANIFEST_MAGIC, TEX_ART_CC_METADATA_VERSION,
 };
 use udd_container::{
     AddFileRequest, AddOwnedFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder,
@@ -181,6 +184,8 @@ pub struct DecodedArtTile {
     pub draw_offset_x: i16,
     pub draw_offset_y: i16,
     pub rgba: Vec<u8>,
+    /// The tile's grey mask (`static_grey_mask`), empty without one.
+    pub grey_mask: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +201,14 @@ pub struct PlacedTile {
     pub upscale_algorithm: u16,
     pub draw_offset_x: i16,
     pub draw_offset_y: i16,
+    /// As `DecodedArtTile::grey_mask`.
+    pub grey_mask: Vec<u32>,
+}
+
+impl PlacedTile {
+    fn slot_flags(&self) -> u16 {
+        self.kind.slot_flags() | if self.grey_mask.is_empty() { 0 } else { SLOT_FLAG_GREY_MASK }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -205,6 +218,15 @@ pub struct BuiltPage {
     /// Encoded to the final format (RGBA or BC7) at pack time.
     pub pixels: Vec<u8>,
     pub placed_tiles: Vec<PlacedTile>,
+}
+
+impl BuiltPage {
+    /// The page's `grey_mask_entry_path` entry: its tiles' masks in the slot table's order, by art id.
+    fn grey_masks(&self) -> Vec<u8> {
+        let mut tiles: Vec<_> = self.placed_tiles.iter().collect();
+        tiles.sort_unstable_by_key(|tile| tile.art_id);
+        tiles.iter().flat_map(|tile| &tile.grey_mask).flat_map(|word| word.to_le_bytes()).collect()
+    }
 }
 
 pub(crate) fn upscale_algorithm_code(filter: UpscaleFilter) -> u16 {
@@ -394,6 +416,22 @@ pub fn convert_art_mul_to_tex_art_cc_uddp_from_sources_with_patches_and_progress
         id: None,
         data: &slot_manifest,
     })?;
+    for page in &pages {
+        let grey_masks = page.grey_masks();
+        if grey_masks.is_empty() {
+            continue;
+        }
+        package.add_file(AddFileRequest {
+            data_type: DataType::Metadata as u8,
+            compression: CompressionFlag::ZstdNoDict,
+            width: 0,
+            height: 0,
+            virtual_path: Some(&grey_mask_entry_path(page.record.page_index)),
+            path_hash64: None,
+            id: None,
+            data: &grey_masks,
+        })?;
+    }
 
     // Determine the final pixel format and encoding for atlas pages.
     let use_bc7 = options.pixel_format == PagePixelFormat::Bc7;
@@ -699,6 +737,7 @@ fn decode_present_tiles(
                                 draw_offset_x: 0,
                                 draw_offset_y: 0,
                                 rgba,
+                                grey_mask: Vec::new(),
                             })
                         }
                         Err(error) => DecodeOutcome::SkippedLand(format!("{art_id} ({error})")),
@@ -719,8 +758,14 @@ fn decode_present_tiles(
                                     UpscaleImageType::ArtItems,
                                     art_id,
                                 );
+                                let source = rgba;
                                 let (w, h, rgba, upscale_factor, upscale_filter) =
-                                    apply_upscale_passes(width as u32, height as u32, &rgba, &upscale_passes);
+                                    apply_upscale_passes(width as u32, height as u32, &source, &upscale_passes);
+                                let grey_mask = if takes_partial_hue(art_id, tiledata) {
+                                    static_grey_mask(&source, [width, height], [w as u16, h as u16])
+                                } else {
+                                    Vec::new()
+                                };
                                 DecodeOutcome::Decoded(DecodedArtTile {
                                     art_id,
                                     kind,
@@ -731,6 +776,7 @@ fn decode_present_tiles(
                                     draw_offset_x,
                                     draw_offset_y,
                                     rgba,
+                                    grey_mask,
                                 })
                             }
                             Err(sample) => DecodeOutcome::FailedStatic(sample),
@@ -852,6 +898,41 @@ fn classic_static_draw_offset(
     ))
 }
 
+/// Whether a hue recolours only the grey texels of the static: PartialHue in the Classic client's own tile data, the
+/// one its art is drawn by (the item flags of `tilemeta.uddp` add the Enhanced Client's).
+fn takes_partial_hue(art_id: u32, tiledata: &TileData) -> bool {
+    art_id.checked_sub(CLASSIC_STATIC_ART_ID_OFFSET as u32)
+        .and_then(|item_id| tiledata.item_tiles().get(item_id as usize))
+        .is_some_and(|item| item.flags.partialhue())
+}
+
+/// The grey mask (`grey_mask_entry_path`) of a static upscaled to `size` from the decoded texels `rgba`, `source_size`
+/// of them: a texel has the bit of the source texel it lies over, as an upscaler blends the greys away. Empty where
+/// every opaque texel is grey, since a hue then takes them all.
+fn static_grey_mask(rgba: &[u8], source_size: [u16; 2], size: [u16; 2]) -> Vec<u32> {
+    let texels = rgba.as_chunks::<4>().0;
+    let opaque = |[.., alpha]: [u8; 4]| alpha != 0;
+    let grey = |[red, green, blue, _]: [u8; 4]| {
+        // The client compares the 5 bits its art stores.
+        const STORED_SHIFT: u32 = 3;
+        red >> STORED_SHIFT == green >> STORED_SHIFT && red >> STORED_SHIFT == blue >> STORED_SHIFT
+    };
+    if texels.iter().all(|&texel| !opaque(texel) || grey(texel)) {
+        return Vec::new();
+    }
+    let [source_width, source_height] = source_size.map(usize::from);
+    let [width, height] = size.map(usize::from);
+    let mut mask = vec![0u32; grey_mask_words(size[0], size[1]) as usize];
+    let word_texels = GREY_MASK_WORD_TEXELS as usize;
+    for (y, row) in mask.chunks_exact_mut(width.div_ceil(word_texels)).enumerate() {
+        for x in 0..width {
+            let texel = texels[y * source_height / height * source_width + x * source_width / width];
+            row[x / word_texels] |= u32::from(opaque(texel) && grey(texel)) << (x % word_texels);
+        }
+    }
+    mask
+}
+
 pub fn pack_tiles_into_pages(
     tiles: Vec<DecodedArtTile>,
     slot_count: u32,
@@ -901,7 +982,7 @@ pub fn pack_tiles_into_pages(
                 art_id: placed.art_id,
                 page_index,
                 page_tile_index: placed.page_tile_index,
-                flags: placed.kind.slot_flags(),
+                flags: placed.slot_flags(),
                 x: placed.x,
                 y: placed.y,
                 width: placed.width,
@@ -1166,6 +1247,7 @@ fn build_page(
                 upscale_algorithm: tile.upscale_algorithm,
                 draw_offset_x: tile.draw_offset_x,
                 draw_offset_y: tile.draw_offset_y,
+                grey_mask: tile.grey_mask,
             });
         } else {
             leftovers.push(tile);
@@ -1342,6 +1424,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+    use uocf::classic::art_write::ArtColors;
 
     fn temp_source_dir(test_name: &str) -> PathBuf {
         let stamp = SystemTime::now()
@@ -1368,6 +1451,7 @@ mod tests {
             draw_offset_x: 0,
             draw_offset_y: 0,
             rgba: vec![255; width as usize * height as usize * 4],
+            grey_mask: Vec::new(),
         }
     }
 
@@ -1453,6 +1537,78 @@ mod tests {
         assert_eq!(page.record.used_height % 4, 0);
         assert_eq!(placed.width, 3);
         assert_eq!(placed.height, 3);
+    }
+
+    /// A Classic client folder with the items' art and their tiledata flags, in the layouts before High Seas.
+    fn write_classic_items(dir: &Path, items: &[(u32, ArtColors)]) {
+        const LAND_TILEDATA_BYTES: usize = 512 * (4 + 32 * 26);
+        const ITEM_BLOCKS: usize = 512;
+        const ITEM_BYTES: usize = 37;
+        const ITEM_BLOCK_BYTES: usize = 4 + 32 * ITEM_BYTES;
+        const NO_ART: [u32; 3] = [u32::MAX; 3];
+        let mut tiledata = vec![0u8; LAND_TILEDATA_BYTES + ITEM_BLOCKS * ITEM_BLOCK_BYTES];
+        let mut index = vec![NO_ART; CLASSIC_STATIC_ART_ID_OFFSET as usize];
+        let mut art = Vec::new();
+        for (item, (flags, colors)) in items.iter().enumerate() {
+            let at = LAND_TILEDATA_BYTES + 4 + item * ITEM_BYTES;
+            tiledata[at..at + 4].copy_from_slice(&flags.to_le_bytes());
+            let record = colors.encode().unwrap();
+            index.push([art.len() as u32, record.len() as u32, 0]);
+            art.extend(record);
+        }
+        fs::write(dir.join("tiledata.mul"), tiledata).unwrap();
+        fs::write(dir.join("art.mul"), art).unwrap();
+        let index: Vec<u8> = index.concat().into_iter().flat_map(u32::to_le_bytes).collect();
+        fs::write(dir.join("artidx.mul"), index).unwrap();
+    }
+
+    /// The masks of a package: a PartialHue item's of greys and colours has its greys, one without a grey is empty,
+    /// and one of greys alone has none, as an item without the flag. An upscaled texel has its source texel's bit,
+    /// though the upscaler blends the greys away.
+    #[test]
+    fn a_package_holds_the_grey_masks_of_its_partial_hue_items() {
+        const PARTIAL_HUE: u32 = 0x40000;
+        const NO_COLOR: u16 = 0;
+        const GREY: u16 = 0x8000 | 12 << 10 | 12 << 5 | 12;
+        const NEARLY_GREY: u16 = 0x8000 | 12 << 10 | 13 << 5 | 12;
+        /// More than a mask's word.
+        const WIDTH: u16 = 35;
+        const HEIGHT: u16 = 3;
+        const MIXED: [u16; 4] = [GREY, NEARLY_GREY, NO_COLOR, GREY];
+        // The colours of an item's texels, by x + y.
+        let items = [(PARTIAL_HUE, MIXED), (PARTIAL_HUE, [GREY, GREY, NO_COLOR, GREY]),
+            (PARTIAL_HUE, [NEARLY_GREY, NO_COLOR, NEARLY_GREY, NEARLY_GREY]), (0, MIXED)];
+        let color = |colors: [u16; 4], x: u16, y: u16| colors[usize::from(x + y) % colors.len()];
+        let dir = temp_source_dir("a_package_holds_the_grey_masks_of_its_partial_hue_items");
+        write_classic_items(&dir, &items.map(|(flags, colors)| (flags, ArtColors::Static { width: WIDTH, height: HEIGHT,
+            colors: (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| color(colors, x, y))).collect() })));
+
+        for (upscale, scale) in [(UpscaleFilter::None, 1), (UpscaleFilter::Bilinear2x, 2)] {
+            let out_file = dir.join(format!("{scale}.uddp"));
+            let options = TexArtCcAtlasOptions { upscale, pixel_format: PagePixelFormat::Rgba8888,
+                source_preference: SourceFormatPreference::Mul, ..Default::default() };
+            convert_art_mul_to_tex_art_cc_uddp_from_sources(&[dir.clone()], &out_file, &options).unwrap();
+            let package = udd_assets::tex_art_cc::TexArtCcPackage::load(&out_file).unwrap();
+            let masks = package.read_page_grey_masks(0).unwrap();
+            let mut next = 0;
+            for (item, (_, colors)) in items.into_iter().enumerate() {
+                let slot = package.present_slot(u32::from(CLASSIC_STATIC_ART_ID_OFFSET) + item as u32).unwrap();
+                assert_eq!((slot.width, slot.height, slot.page_index), (WIDTH * scale, HEIGHT * scale, 0));
+                let mask = &masks[next..next + slot.grey_mask_words() as usize];
+                next += mask.len();
+                assert_eq!(mask.is_empty(), [1, 3].contains(&item), "item {item}, {upscale:?}");
+                let row_words = usize::from(slot.width).div_ceil(GREY_MASK_WORD_TEXELS as usize);
+                for (row, y) in mask.chunks(row_words).zip(0..) {
+                    for x in 0..slot.width {
+                        let bit = row[usize::from(x) / 32] >> (x % 32) & 1 == 1;
+                        assert_eq!(bit, color(colors, x / scale, y / scale) == GREY,
+                            "item {item} {x},{y}, {upscale:?}");
+                    }
+                }
+            }
+            assert_eq!(next, masks.len());
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

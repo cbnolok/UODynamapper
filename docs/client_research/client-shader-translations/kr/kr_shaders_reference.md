@@ -23,7 +23,7 @@ While Kingdom Reborn (KR) and Enhanced Client (EC) share a similar rendering pip
 - **Identical Logic:** The KR bloom pipeline (`F0`) is byte-for-byte identical to the EC bloom pipeline (`F6`). Both use the same 9 techniques for downscaling, Gaussian blurring, tonemapping, and bright-pass extraction.
 
 ### 2. Sprite Hue Calculation
-- **EC (Enhanced Client):** Uses a Rec.709 dot product to calculate luminance for hue palette lookups: `luma = dot(rgb, vec3(0.2125, 0.7154, 0.0721))`.
+- **EC (Enhanced Client):** Statics and items (`UOSprite.psh`) look their hue up by the texel's red; the effects' shader alone uses a Rec.709 luminance, `luma = dot(rgb, vec3(0.2125, 0.7154, 0.0721))` ([EC reference](../ec/ec_shaders_reference.md)).
 - **KR (Kingdom Reborn):** Uses a simple average of the RGB channels: `luma = (r + g + b) / 3.0`.
 
 ### 3. Sprite Ethereal Effect

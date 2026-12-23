@@ -14,6 +14,10 @@ pub const SLOT_MANIFEST_ENTRY_PATH: &str = "metadata/slots.bin";
 pub const SLOT_FLAG_PRESENT: u16 = 1 << 0;
 pub const SLOT_FLAG_LAND: u16 = 1 << 1;
 pub const SLOT_FLAG_STATIC: u16 = 1 << 2;
+/// The slot has a mask of the texels a hue recolours (`grey_mask_entry_path`); a hue takes a slot without one whole.
+pub const SLOT_FLAG_GREY_MASK: u16 = 1 << 3;
+/// The texels of a grey mask's word, the first in the lowest bit.
+pub const GREY_MASK_WORD_TEXELS: u32 = u32::BITS;
 pub const MISSING_PAGE_INDEX: u32 = u32::MAX;
 pub const MISSING_PAGE_TILE_INDEX: u16 = u16::MAX;
 
@@ -118,6 +122,11 @@ impl TexArtCcSlotRecord {
         (self.flags & SLOT_FLAG_STATIC) != 0
     }
 
+    /// The words of the slot's grey mask in its page's (`TexArtCcPackage::read_page_grey_masks`), 0 without one.
+    pub fn grey_mask_words(self) -> u32 {
+        if (self.flags & SLOT_FLAG_GREY_MASK) != 0 { grey_mask_words(self.width, self.height) } else { 0 }
+    }
+
     pub fn logical_width(self) -> f32 {
         self.width as f32 / f32::from(self.upscale_factor.max(1))
     }
@@ -129,6 +138,11 @@ impl TexArtCcSlotRecord {
     pub fn upscale_algorithm_name(self) -> &'static str {
         upscale_algorithm_name(self.upscale_algorithm)
     }
+}
+
+/// The words of the grey mask of an art of `width` x `height` texels: rows of whole words, the top row first.
+pub fn grey_mask_words(width: u16, height: u16) -> u32 {
+    u32::from(width).div_ceil(GREY_MASK_WORD_TEXELS) * u32::from(height)
 }
 
 pub fn upscale_algorithm_name(code: u16) -> &'static str {
@@ -312,6 +326,24 @@ impl TexArtCcPackage {
         )
     }
 
+    /// The grey masks of the slots on a page, one after another in the slot table's order, each its slot's
+    /// `grey_mask_words`; empty when no slot there has one.
+    pub fn read_page_grey_masks(&self, page_index: u32) -> eyre::Result<Vec<u32>> {
+        let words: u32 = self.slots.iter()
+            .filter(|slot| slot.is_present() && slot.page_index == page_index)
+            .map(|slot| slot.grey_mask_words())
+            .sum();
+        if words == 0 {
+            return Ok(Vec::new());
+        }
+        let path = grey_mask_entry_path(page_index);
+        let bytes = read_path_entry(&self.package, &path).wrap_err_with(|| format!("unpack {path}"))?;
+        if bytes.len() != words as usize * size_of::<u32>() {
+            eyre::bail!("{path} holds {} bytes, its slots {words} words", bytes.len());
+        }
+        Ok(bytes.as_chunks().0.iter().map(|word| u32::from_le_bytes(*word)).collect())
+    }
+
     pub fn present_slot(&self, art_id: u32) -> Option<&TexArtCcSlotRecord> {
         self.slots
             .get(art_id as usize)
@@ -445,9 +477,18 @@ pub fn page_entry_path(page_index: u32, fmt: PagePixelFormat) -> String {
     format!("pages/{page_index:05}.{}", fmt.extension())
 }
 
+/// The grey masks of the page's slots that have one (`TexArtCcPackage::read_page_grey_masks`), little-endian words. The
+/// client hues an item of tiledata's PartialHue only where its art is grey (equal 5-bit red, green and blue), a test
+/// the page's BC7 texels no longer pass, so the packer stores it: a bit per texel of the slot, set where the texel is
+/// opaque and grey.
+pub fn grey_mask_entry_path(page_index: u32) -> String {
+    format!("masks/{page_index:05}.bin")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use udd_container::{AddFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder};
 
     /// A pixel format byte this reader doesn't know is an error, not a panic.
     #[test]
@@ -465,5 +506,61 @@ mod tests {
 
         let error = parse_page_manifest(&bytes).unwrap_err();
         assert!(error.to_string().contains("pixel format"), "{error}");
+    }
+
+    /// A package of the slots, on an atlas without page payloads, with the mask words of its page 0, if any.
+    fn package(slots: &[TexArtCcSlotRecord], page_masks: Option<&[u32]>) -> TexArtCcPackage {
+        const ATLAS_SIDE: u32 = 256;
+        const GUTTER: u32 = 0;
+        const NO_PAGES: u32 = 0;
+        let header = |magic: [u8; 4]| {
+            let words = [TEX_ART_CC_METADATA_VERSION, ATLAS_SIDE, ATLAS_SIDE, GUTTER];
+            magic.into_iter().chain(words.into_iter().flat_map(u32::to_le_bytes)).collect::<Vec<u8>>()
+        };
+        let mut pages = header(PAGE_MANIFEST_MAGIC);
+        pages.extend([PagePixelFormat::Bc7 as u8, AtlasPackingMode::Bc7Oriented as u8]);
+        pages.extend(NO_PAGES.to_le_bytes());
+        let mut table = header(SLOT_MANIFEST_MAGIC);
+        table.push(AtlasPackingMode::Bc7Oriented as u8);
+        table.extend((slots.len() as u32).to_le_bytes());
+        for slot in slots {
+            table.extend([slot.art_id, slot.page_index].into_iter().flat_map(u32::to_le_bytes));
+            table.extend([slot.page_tile_index, slot.flags, slot.x, slot.y, slot.width, slot.height,
+                slot.upscale_factor, slot.upscale_algorithm].into_iter().flat_map(u16::to_le_bytes));
+            table.extend([slot.draw_offset_x, slot.draw_offset_y].into_iter().flat_map(i16::to_le_bytes));
+        }
+        let masks: Option<Vec<u8>> = page_masks.map(|words| words.iter().copied().flat_map(u32::to_le_bytes).collect());
+
+        let mut builder = UddpBuilder::new(LookupMode::VirtualPathHash);
+        let entries = [(PAGE_MANIFEST_ENTRY_PATH.to_string(), pages), (SLOT_MANIFEST_ENTRY_PATH.to_string(), table)];
+        for (path, data) in entries.into_iter().chain(masks.map(|masks| (grey_mask_entry_path(0), masks))) {
+            builder.add_file(AddFileRequest {
+                data_type: DataType::Metadata as u8, compression: CompressionFlag::None, width: 0, height: 0,
+                virtual_path: Some(&path), path_hash64: None, id: None, data: &data,
+            }).unwrap();
+        }
+        TexArtCcPackage::from_uddp_package(UddpReader::open(builder.build().unwrap()).unwrap()).unwrap()
+    }
+
+    /// Only the slots with the flag have mask words, as many as their rows of whole words take; a page without such a
+    /// slot, as every one of a package without masks, needs no entry, and an entry of another size is an error.
+    #[test]
+    fn a_page_holds_the_grey_masks_of_its_flagged_slots() {
+        let slot = |art_id, page_index, width, masked: bool| TexArtCcSlotRecord {
+            page_index, page_tile_index: 0, width, height: 2,
+            flags: SLOT_FLAG_PRESENT | SLOT_FLAG_STATIC | if masked { SLOT_FLAG_GREY_MASK } else { 0 },
+            ..TexArtCcSlotRecord::absent(art_id)
+        };
+        let slots = [slot(0, 0, 32, true), slot(1, 0, 40, false), slot(2, 0, 33, true), slot(3, 1, 8, false),
+            TexArtCcSlotRecord::absent(4)];
+        assert_eq!(slots.map(TexArtCcSlotRecord::grey_mask_words), [2, 0, 4, 0, 0]);
+
+        let words = [1, 2, 3, 4, 5, 6];
+        let masked = package(&slots, Some(&words));
+        assert_eq!(masked.read_page_grey_masks(0).unwrap(), words);
+        assert!(masked.read_page_grey_masks(1).unwrap().is_empty());
+        assert!(package(&slots, Some(&words[1..])).read_page_grey_masks(0).is_err());
+        assert!(package(&slots, None).read_page_grey_masks(0).is_err());
+        assert!(package(&slots[1..2], None).read_page_grey_masks(0).unwrap().is_empty());
     }
 }

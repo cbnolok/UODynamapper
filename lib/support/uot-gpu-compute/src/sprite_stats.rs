@@ -2,7 +2,9 @@
 //! least the pass's `min_alpha`), their alpha-weighted mean colour, their bounding box, and the share of that box they
 //! cover; whether the sprite is a cutout, its every texel opaque or of alpha 0; and the sprite's levels, its copies
 //! shrunk by 2^`SPRITE_FIRST_LEVEL` to 2^`SPRITE_LAST_LEVEL`, each texel the mean of its block of the sprite's own
-//! texels by the same rule, so that no neighbour on the atlas leaks in.
+//! texels by the same rule, so that no neighbour on the atlas leaks in. A sprite may have a mask of its grey texels,
+//! which the caller keeps in the levels buffer: its record names it, and its levels come with the grey in each of their
+//! texels.
 //! Dynamapper keeps a record per art sprite and the levels of each page's sprites, computed as each atlas page is
 //! uploaded: its art shader draws the far-zoom art from the levels and sizes the radar dots by the box and the
 //! coverage. The records and levels stay on the GPU; the shaders that read them decode the layouts
@@ -31,7 +33,15 @@ pub fn sprite_level_texels(width: u32, height: u32) -> u32 {
     (SPRITE_FIRST_LEVEL..=SPRITE_LAST_LEVEL).map(|level| width.div_ceil(1 << level) * height.div_ceil(1 << level)).sum()
 }
 
-/// A sprite to measure: where it lies in the atlas, the record its statistics go to, and where its levels go.
+/// The words, of a level texel's size, that the levels of a sprite of `width` x `height` take: their texels, and for a
+/// sprite with a mask the grey in each of them and in the whole sprite.
+pub fn sprite_level_words(width: u32, height: u32, masked: bool) -> u32 {
+    let texels = sprite_level_texels(width, height);
+    if masked { 2 * texels + 1 } else { texels }
+}
+
+/// A sprite to measure: where it lies in the atlas, the record its statistics go to, where its levels go, and the
+/// mask of its grey texels.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SpriteStatsJob {
@@ -42,29 +52,42 @@ pub struct SpriteStatsJob {
     height: u32,
     record: u32,
     levels: u32,
+    mask: u32,
     flags: u32,
 }
 
+/// `SpriteStatsJob::mask` and the record's word: the sprite has no mask.
+const NO_MASK: u32 = 0;
+
 impl SpriteStatsJob {
-    /// The job of `sprite`, its statistics into `record` and its levels (`sprite_level_texels`) from texel `levels`.
+    /// The job of `sprite`, its statistics into `record` and its levels (`sprite_level_words`) from word `levels`.
     pub fn new(sprite: SourceRect, record: u32, levels: u32) -> Self {
         let SourceRect { layer, x, y, width, height } = sprite;
-        Self { layer, x, y, width, height, record, levels, flags: JOB_WRITES_LEVELS }
+        Self { layer, x, y, width, height, record, levels, mask: NO_MASK, flags: JOB_WRITES_LEVELS }
     }
 
-    /// The job, its levels written by another job of the same rectangle: its record points at them.
+    /// The job, its levels written by another job of the same rectangle, with a mask if it has one: its record points
+    /// at them.
     pub fn sharing_levels(self) -> Self {
         Self { flags: self.flags & !JOB_WRITES_LEVELS, ..self }
     }
 
-    /// The job, its levels `base` texels farther.
-    pub fn with_levels_base(self, base: u32) -> Self {
-        Self { levels: self.levels + base, ..self }
+    /// The job of a sprite with a mask of its grey texels, written before the pass from word `mask` of the levels
+    /// buffer, past 0: a bit a texel, in rows of whole words from each word's lowest bit.
+    pub fn with_mask(self, mask: u32) -> Self {
+        assert_ne!(mask, NO_MASK, "a mask at the word that stands for none");
+        Self { mask, ..self }
     }
 
-    /// Where the job's levels end, in texels.
+    /// The job, its levels and its mask `base` words farther.
+    pub fn with_levels_base(self, base: u32) -> Self {
+        let mask = if self.mask == NO_MASK { NO_MASK } else { self.mask + base };
+        Self { levels: self.levels + base, mask, ..self }
+    }
+
+    /// Where the job's levels end, in words.
     pub fn levels_end(&self) -> u32 {
-        self.levels + sprite_level_texels(self.width, self.height)
+        self.levels + sprite_level_words(self.width, self.height, self.mask != NO_MASK)
     }
 }
 
@@ -116,7 +139,8 @@ impl SpriteStats {
 
     /// Records the statistics of the sprites of `jobs` in `atlas` (a 2D array view of a float format) into their
     /// records of `records` (a storage buffer of `SPRITE_STATS_RECORD_BYTES` records), and their levels into `levels`
-    /// (a storage buffer of `SPRITE_LEVEL_TEXEL_BYTES` texels, reaching past every job's `levels_end`).
+    /// (a storage buffer of `SPRITE_LEVEL_TEXEL_BYTES` words, reaching past every job's `levels_end`), which holds the
+    /// jobs' masks already.
     pub fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, atlas: &wgpu::TextureView,
         jobs: &[SpriteStatsJob], records: &wgpu::Buffer, levels: &wgpu::Buffer) {
         let Ok(count) = u32::try_from(jobs.len()) else {
@@ -172,6 +196,8 @@ mod tests {
     /// A level texel's colour bytes, sRGB-encoded from a linear mean of decoded texels: within a step of the
     /// formula's.
     const LEVEL_BYTE_TOLERANCE: i32 = 1;
+    /// The grey share of a level texel, a unorm16 of a ratio of sums of exact alphas.
+    const GREY_SHARE_TOLERANCE: f32 = 1e-4;
 
     fn gpu() -> Option<crate::Gpu> {
         crate::own_device().ok().map(|(gpu, _)| gpu)
@@ -190,7 +216,7 @@ mod tests {
 
     /// Whether a sprite's record has it for a cutout.
     fn cutout(record: &[u32]) -> bool {
-        assert!(record[6] <= 1 && record[7] == 0, "{record:?}");
+        assert!(record[6] <= 1, "{record:?}");
         record[6] == 1
     }
 
@@ -210,6 +236,21 @@ mod tests {
             _ => (1.0 + f32::from(mantissa) / 1024.0) * 2f32.powi(i32::from(exponent) - 15),
         };
         if sign == 1 { -magnitude } else { magnitude }
+    }
+
+    /// A word of two unorm16.
+    fn unorm_pair(word: u32) -> [f32; 2] {
+        [word & 0xffff, word >> 16].map(|half| half as f32 / f32::from(u16::MAX))
+    }
+
+    /// The words of the mask of a sprite of `width` x `height`, set where `grey` is.
+    fn mask_words(width: u32, height: u32, grey: impl Fn(u32, u32) -> bool) -> Vec<u32> {
+        (0..height).flat_map(|y| {
+            let grey = &grey;
+            (0..width.div_ceil(u32::BITS)).map(move |word| (0..u32::BITS)
+                .filter(|bit| word * u32::BITS + bit < width && grey(word * u32::BITS + bit, y))
+                .fold(0, |bits, bit| bits | 1 << bit))
+        }).collect()
     }
 
     fn close(actual: f32, expected: f32) -> bool {
@@ -256,6 +297,46 @@ mod tests {
             }
             (count > 0).then(|| (sum.map(|channel| channel / alpha), (count * 255).div_ceil(area)))
         }
+
+        /// The grey in the block of the sprite `rect` of `side` texels a side at `at`, as the shader documents it: the
+        /// red of its opaque texels that are `grey` by their weight in the block's mean, and that weight; zeros
+        /// without an opaque texel.
+        fn grey_in(&self, [x, y, width, height]: [u32; 4], side: u32, at: [u32; 2], grey: impl Fn(u32, u32) -> bool)
+            -> [f32; 2] {
+            let (mut red, mut grey_alpha, mut alpha) = (0.0f32, 0.0f32, 0.0f32);
+            for ty in (at[1] * side..(at[1] + 1) * side).filter(|&ty| ty < height) {
+                for tx in (at[0] * side..(at[0] + 1) * side).filter(|&tx| tx < width) {
+                    let texel = self.get(x + tx, y + ty);
+                    let a = f32::from(texel[3]) / 255.0;
+                    if a >= OPAQUE {
+                        alpha += a;
+                        if grey(tx, ty) {
+                            red += srgb_to_linear(texel[0]) * a;
+                            grey_alpha += a;
+                        }
+                    }
+                }
+            }
+            if alpha > 0.0 { [red / alpha, grey_alpha / alpha] } else { [0.0; 2] }
+        }
+    }
+
+    /// The grey of the levels of the sprite `rect`, whose words follow its levels' texels from `start` in `levels`,
+    /// checked against `Layer::grey_in`, and that of the whole sprite after them.
+    fn check_level_greys(layer: &Layer, levels: &[u32], start: u32, rect: [u32; 4], grey: impl Fn(u32, u32) -> bool) {
+        let [_, _, width, height] = rect;
+        let blocks = (SPRITE_FIRST_LEVEL..=SPRITE_LAST_LEVEL).flat_map(|level| {
+            let side = 1 << level;
+            (0..height.div_ceil(side)).flat_map(move |y| (0..width.div_ceil(side)).map(move |x| (side, [x, y])))
+        });
+        let whole_sprite = std::iter::once((width.max(height), [0, 0]));
+        let words = &levels[(start + sprite_level_texels(width, height)) as usize..];
+        for ((side, at), &word) in blocks.chain(whole_sprite).zip(words) {
+            let ([red, share], expected) = (unorm_pair(word), layer.grey_in(rect, side, at, &grey));
+            assert!((red - expected[0]).abs() <= SRGB_DECODE_TOLERANCE
+                && (share - expected[1]).abs() <= GREY_SHARE_TOLERANCE,
+                "the block of {side} texels at {at:?} of {rect:?}: {red} {share}, expected {expected:?}");
+        }
     }
 
     /// The texels of the levels of the sprite `rect` starting at `start` in `levels`, checked against
@@ -289,7 +370,8 @@ mod tests {
 
     /// Sprites on the second layer of an sRGB atlas: a few opaque texels and one below the cut, one without an opaque
     /// texel, one larger than a workgroup's lanes, all opaque, one of two colours across two tiles of the last level
-    /// with a hole, and the same rectangle as the first measured for another record, sharing its levels.
+    /// with a hole, and the same rectangle as the first measured for another record, sharing its levels. The first, the
+    /// one of two colours and the last have a mask of grey texels, which halves each block of the two colours.
     #[test]
     fn measures_the_opaque_texels_of_each_sprite() {
         let Some(gpu) = gpu() else {
@@ -330,24 +412,41 @@ mod tests {
         });
         let rect = |[x, y, width, height]: [u32; 4]| SourceRect { layer: 1, x, y, width, height };
         let sprites = [[8, 4, 8, 8], [0, 0, 4, 4], [20, 30, 40, 30], [0, 16, 37, 6]];
+        // Sprite 0's red texel and its two texels under the cut are grey, sprite 3's a chequerboard.
+        let first_grey = |x: u32, y: u32| [(2, 1), (7, 7), (0, 0)].contains(&(x, y));
+        let chequered = |x: u32, y: u32| (x + y) % 2 == 0;
+        let masks = [mask_words(8, 8, first_grey), vec![], vec![], mask_words(37, 6, chequered)];
         // Each sprite's levels after the one before's, past a gap; the jobs' levels count from a base.
         const LEVELS_GAP: u32 = 3;
         const LEVELS_BASE: u32 = 5;
         let mut starts = Vec::new();
         let mut next = 0;
-        for [_, _, width, height] in sprites {
+        for ([_, _, width, height], mask) in sprites.into_iter().zip(&masks) {
             starts.push(next);
-            next += sprite_level_texels(width, height) + LEVELS_GAP;
+            next += sprite_level_words(width, height, !mask.is_empty()) + LEVELS_GAP;
         }
-        let records_of = [2, 0, 1, 3];
-        let mut jobs: Vec<SpriteStatsJob> = sprites.iter().zip(&starts).zip(records_of)
-            .map(|((&sprite, &start), record)| SpriteStatsJob::new(rect(sprite), record, start)
-                .with_levels_base(LEVELS_BASE))
-            .collect();
         // Record 4: sprite 0's rectangle again, pointing at its levels, which it does not write.
         let shared_start = next;
-        jobs.push(SpriteStatsJob::new(rect(sprites[0]), 4, shared_start).sharing_levels()
-            .with_levels_base(LEVELS_BASE));
+        next += sprite_level_words(8, 8, true);
+        // The masks after the levels. The buffer starts with them, every other word `UNWRITTEN`.
+        let mut initial_words = [UNWRITTEN; LEVEL_TEXELS];
+        let mut mask_starts = [NO_MASK; 4];
+        for (mask_start, mask) in mask_starts.iter_mut().zip(&masks).filter(|(_, mask)| !mask.is_empty()) {
+            *mask_start = next;
+            let at = (LEVELS_BASE + next) as usize;
+            initial_words[at..at + mask.len()].copy_from_slice(mask);
+            next += mask.len() as u32;
+        }
+        let records_of = [2, 0, 1, 3];
+        let job = |sprite: usize, record, start| {
+            let job = SpriteStatsJob::new(rect(sprites[sprite]), record, start);
+            let mask = mask_starts[sprite];
+            if mask == NO_MASK { job } else { job.with_mask(mask) }.with_levels_base(LEVELS_BASE)
+        };
+        let mut jobs: Vec<SpriteStatsJob> = (0..sprites.len())
+            .map(|sprite| job(sprite, records_of[sprite], starts[sprite]))
+            .collect();
+        jobs.push(job(0, 4, shared_start).sharing_levels());
         assert!(jobs.iter().all(|job| job.levels_end() as usize <= LEVEL_TEXELS));
         // The records and levels start dirty, so the empty sprite's zeros are written.
         let records = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -355,7 +454,7 @@ mod tests {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
         let levels = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None, contents: bytemuck::cast_slice(&[UNWRITTEN; LEVEL_TEXELS]),
+            label: None, contents: bytemuck::cast_slice(&initial_words),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
         let readback = |buffer: &wgpu::Buffer| gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -399,6 +498,10 @@ mod tests {
         // the cut.
         assert_eq!([2, 4, 1, 3].map(|index| cutout(record(index))), [false, false, true, true]);
 
+        let named_masks = [2, 1, 3, 4].map(|index| record(index)[7]);
+        assert_eq!(named_masks, [mask_starts[0] + LEVELS_BASE, NO_MASK, mask_starts[3] + LEVELS_BASE,
+            mask_starts[0] + LEVELS_BASE]);
+
         let shared = decode(record(4));
         assert_eq!(&record(4)[..4], &record(2)[..4], "the same rectangle has the same statistics");
         assert_eq!((shared.4, shared.5), (shared_start + LEVELS_BASE, [8, 8]));
@@ -406,13 +509,15 @@ mod tests {
         for (&sprite, &start) in sprites.iter().zip(&starts) {
             check_levels(&layer, &level_words, start + LEVELS_BASE, sprite);
         }
+        check_level_greys(&layer, &level_words, starts[0] + LEVELS_BASE, sprites[0], first_grey);
+        check_level_greys(&layer, &level_words, starts[3] + LEVELS_BASE, sprites[3], chequered);
         // The gaps and what the sharing job points at stay unwritten.
-        for (&[_, _, width, height], &start) in sprites.iter().zip(&starts) {
-            let end = (LEVELS_BASE + start + sprite_level_texels(width, height)) as usize;
+        for ((&[_, _, width, height], &start), mask) in sprites.iter().zip(&starts).zip(&masks) {
+            let end = (LEVELS_BASE + start + sprite_level_words(width, height, !mask.is_empty())) as usize;
             assert!(level_words[end..end + LEVELS_GAP as usize].iter().all(|&texel| texel == UNWRITTEN));
         }
         let shared_levels = (LEVELS_BASE + shared_start) as usize;
-        assert!(level_words[shared_levels..shared_levels + sprite_level_texels(8, 8) as usize].iter()
+        assert!(level_words[shared_levels..shared_levels + sprite_level_words(8, 8, true) as usize].iter()
             .all(|&texel| texel == UNWRITTEN));
     }
 }

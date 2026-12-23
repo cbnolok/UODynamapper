@@ -599,6 +599,7 @@ mod tests {
             draw_offset_x: 0,
             draw_offset_y: 0,
             rgba: vec![u8::MAX; usize::from(TILE_SIDE) * usize::from(TILE_SIDE) * RGBA_BYTES],
+            grey_mask: Vec::new(),
         };
         let (pages, slots) = pack_tiles_into_pages(vec![tile], 1, &options, &|_| {}).unwrap();
         let extent = ImageExtent::new(ATLAS_SIDE, ATLAS_SIDE).unwrap();

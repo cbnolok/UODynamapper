@@ -1,6 +1,14 @@
 use bevy::asset::{uuid::Uuid, AssetId};
 use bevy::shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource};
 
+/// The samples of the Enhanced sprites' hue, then those of a static's: each of Classic's 32 reds, without grey for its
+/// hue to take, hued whole and all grey.
+const EC_SPRITE_SAMPLES: usize = 8;
+const CLASSIC_REDS: usize = 32;
+const CLASSIC_GREYS: usize = 3;
+const SAMPLES: usize = EC_SPRITE_SAMPLES + CLASSIC_GREYS * CLASSIC_REDS;
+const RESULT_BYTES: u64 = (SAMPLES * size_of::<[f32; 4]>()) as u64;
+
 #[test]
 #[ignore = "requires a Vulkan adapter; run explicitly for sprite hue changes"]
 fn original_hue_uses_encoded_red_mask_alpha_and_native_block_seams() {
@@ -26,7 +34,7 @@ fn original_hue_uses_encoded_red_mask_alpha_and_native_block_seams() {
             shaders.set_shader(id(index as u128 + 1), Shader::from_wesl(source, path));
         }
         shaders.set_shader(id(0), Shader::from_wesl(r#"
-import package::shaders::world::art::hue::apply_ec_sprite_hue;
+import package::shaders::world::art::hue::{apply_ec_sprite_hue, apply_static_hue, HUE_WHOLE, STATIC_HUE_FLAG_APPLY};
 import package::shaders::world::texture_data::texture_color_rgb;
 @group(0) @binding(0) var masks: texture_2d_array<f32>;
 @group(0) @binding(1) var palette: texture_2d<f32>;
@@ -50,6 +58,14 @@ fn main() {
     result[5] = sample(vec2<f32>(255.99 / 300.0, 0.5), header, false);
     result[6] = sample(vec2<f32>(0.5), vec4<u32>(0u, 256u, 0u, 0u), true);
     result[7] = sample(vec2<f32>(0.5), masked, true);
+    for (var red = 0u; red < 32u; red++) {
+        let color = vec4<f32>(texture_color_rgb(vec3<f32>(f32(red * 8u) / 255.0, 0.7, 0.4)), 0.8);
+        var greys = array<vec2<f32>, 3>(vec2<f32>(0.0), HUE_WHOLE, vec2<f32>(color.r, 1.0));
+        for (var grey = 0u; grey < 3u; grey++) {
+            result[8u + red * 3u + grey] =
+                apply_static_hue(color, 1u, STATIC_HUE_FLAG_APPLY, 1u, greys[grey], palette, filtering);
+        }
+    }
 }
 "#, "shaders/test/sprite_hue.wesl"));
         let wgsl = shaders.get(0, id(0), &[]).unwrap();
@@ -94,11 +110,11 @@ fn main() {
             mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
         });
         let output = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 8 * 16, mapped_at_creation: false,
+            label: None, size: RESULT_BYTES, mapped_at_creation: false,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 8 * 16, mapped_at_creation: false,
+            label: None, size: RESULT_BYTES, mapped_at_creation: false,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -117,7 +133,7 @@ fn main() {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 8 * 16);
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, RESULT_BYTES);
         queue.submit([encoder.finish()]);
         let (sender, receiver) = std::sync::mpsc::channel();
         readback.slice(..).map_async(wgpu::MapMode::Read, move |value| sender.send(value).unwrap());
@@ -133,6 +149,20 @@ fn main() {
                 let expected = base[channel] * (1.0 - weight) + hued[channel] * weight;
                 assert!((actual[sample][channel] - expected).abs() < 0.001,
                     "hue sample {sample} channel {channel}: {} != {expected}", actual[sample][channel]);
+            }
+        }
+        // The palette's entry i is (i, 255, 0): a hued texel takes the entry 8 times its stored red, whatever its
+        // brightness, and one the hue leaves keeps its colour. Compared in the palette's 8-bit levels, half of one
+        // apart at most, as a GPU filters sRGB texels with fewer bits than a float's.
+        let encode = |v: f32| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        for red in 0..CLASSIC_REDS {
+            let red_level = (red * 8) as f32;
+            let (kept, hued) = ([red_level, 0.7 * 255.0, 0.4 * 255.0], [red_level, 255.0, 0.0]);
+            for (grey, expected) in [kept, hued, hued].into_iter().enumerate() {
+                let found = actual[EC_SPRITE_SAMPLES + red * CLASSIC_GREYS + grey];
+                let levels = [0, 1, 2].map(|channel| encode(found[channel]) * 255.0);
+                assert!(levels.iter().zip(expected).all(|(level, expected)| (level - expected).abs() < 0.5),
+                    "red {red} grey {grey}: {levels:?} != {expected:?}");
             }
         }
     });

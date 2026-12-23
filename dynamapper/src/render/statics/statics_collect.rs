@@ -3942,6 +3942,8 @@ mod tests {
     fn static_hue_payload_encodes_nonzero_hues() {
         assert_eq!(static_hue_payload(1), (1, STATIC_HUE_FLAG_APPLY));
         assert_eq!(static_hue_payload(0), (0, 0));
+        assert_eq!(static_hue_payload(0x8001), (1, STATIC_HUE_FLAG_APPLY));
+        assert_eq!(static_hue_payload(0x8000), (0, 0));
     }
 
     #[test]

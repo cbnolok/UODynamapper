@@ -80,7 +80,8 @@ const STORED_DIRECTIONS: u8 = 5;
 const PERCENT: f64 = 100.0;
 /// The Classic frames' channels are 5 bits widened as `c << 3` (uocf `rgba8888_word_from_bgra5551`).
 const CLASSIC_CHANNEL_SHIFT: u32 = 3;
-/// The Rec. 709 luma weights the renderer's static hue keys its strip with (hue.wesl `apply_static_hue`).
+/// The Rec. 709 luma weights, for a hue keyed by brightness, beside the red the client and the renderer (hue.wesl
+/// `apply_static_hue`) key it by.
 const LUMA_WEIGHTS: [f64; 3] = [0.2125, 0.7154, 0.0721];
 const HUE_TABLE_ENTRIES: usize = 256;
 /// The hues of the hue measurements: dark and bright, saturated and grey-ish, among the common server hues.
@@ -462,8 +463,8 @@ struct HueStats {
     key_changed: usize,
     key_steps: usize,
     /// Squared RGB error of the hued frame against the lossless frame hued, summed over [`HUES`]: full hue keyed by
-    /// red as the client keys it, partial hue (grey texels hued, the rest as they are), and full hue keyed by luma as
-    /// the renderer's static path keys its strip; and the unhued error over the same texels.
+    /// red as the client keys it, partial hue (grey texels hued, the rest as they are), and full hue keyed by luma; and
+    /// the unhued error over the same texels.
     full: f64,
     partial: f64,
     luma: f64,
