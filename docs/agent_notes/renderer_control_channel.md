@@ -9,7 +9,8 @@ main ECS thread in `MovementActions`.
 Commands include `teleport`, `status`, `frame_times`, `capture` and app-only
 keyboard/pointer input (`key`, `text`, `pointer`, `click`, `scroll`, `reset_input`),
 and the typed runtime switches `preset`, `sources` and `set`, the `reload_land`
-check, the test mobiles `spawn_mobile` and `clear_mobiles` and the free camera's
+check, the test mobiles `spawn_mobile` and `clear_mobiles`, the placed objects
+`place_item`, `move`, `remove` and `clear_placed` and the free camera's
 `free_camera_pose` (see below). There is no shell/code
 execution or generic settings setter. The owner-only socket refuses occupied
 paths; normal resource cleanup only removes the bound inode. Forced termination
@@ -53,7 +54,9 @@ because tile atlas cells they read changed (the cost of land arriving after the
 statics; a full flush shows as every cached chunk at once), and
 `caves_invalidated_chunks` those rebuilt because the caves of cells they read
 changed (a cave found or dropped over the map, the player's cave changing; the
-player entering or leaving a cave counts every cached chunk with statics). A terrain-only wait captured an empty bridge
+player entering or leaving a cave counts every cached chunk with statics), and
+`placed_invalidated_chunks` those rebuilt because the placed objects of cells
+they read changed (see Placed objects below). A terrain-only wait captured an empty bridge
 while its sprite pages were still loading. `control.py wait-ready` now requires
 position agreement, submitted metadata and settled art over three stable
 snapshots. It has a bounded timeout, whose error names what the scene still waited
@@ -278,6 +281,33 @@ in-between sequence is still to come, or that want 2x frames not shown yet).
 fingerprint. The status can be a frame old: after a spawn, wait for
 `total_frames` to move on and for `mobiles` to count the spawned ones, then
 discard the first capture, as the regression harness does (`place_mobiles`).
+
+## Placed objects
+
+Items placed over the map (`world::placed`, 2026-12-23) draw as statics do: each chunk that reads their cells is built
+again, in the background, with them after the map's statics of their block, and the cursor inspector lists them as
+`placed #<id> <source> flags 0x<byte>`. The commands go through the same store as every other source, so they are
+checked the same way and refused with the same messages:
+
+- `{"command":"place_item","graphic":3821,"x":2111,"y":790,"z":0}`: places the item `graphic` at that cell and z.
+  Optional `hue` (0 for none), `flags` (the protocol's byte, 0 when left out; 0x80 hidden draws it in the hidden hue
+  0x038E) and `map` (the player's when left out). The reply is `{"ok":true,"id":N}`; ids count up from 2^32, past
+  the ids a server gives.
+- `{"command":"move","id":N,"x":2112,"y":790,"z":0}`: moves the object `id`, of any kind and source; optional `map`
+  (its own when left out). It goes on top of its cell's equals, even where it was. The reply is `{"ok":true}`.
+- `{"command":"remove","id":N}`: removes the object `id`, of any kind and source. The reply is `{"ok":true}`.
+- `{"command":"clear_placed"}`: removes every object the control channel placed, in one change. The reply is
+  `{"ok":true,"removed":N}`.
+
+A change that cannot be drawn changes nothing and replies `{"ok":false,"error":"..."}`: the map data still loading, a
+map not open or without statics, a cell outside the map, a z outside the map's band (`z 128 is outside map 0's
+-128..=127`), a graphic past tiledata's items, an unknown id. Of equal tiles on one cell and z, the one placed or
+moved last draws on top.
+
+`status.placed` gives `objects`, how many are placed, and `revision`, which each change moves on. A change shows once
+the chunks reading its cells are built again: until then they draw as they were, so a moved object can show in both
+places, or in neither, for a few frames. `control.py wait-ready` waits for those builds as for any other; capture
+after it, not after the reply.
 
 ## Free camera poses
 

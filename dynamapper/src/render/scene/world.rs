@@ -24,6 +24,7 @@ impl Plugin for WorldPlugin
             .init_resource::<z_view::ZViewLimit>()
             .init_resource::<caves::CavesRes>()
             .init_resource::<crate::world::multis::PlacedMultisRes>()
+            .init_resource::<crate::world::placed::PlacedObjectsRes>()
             .add_systems(
                 Startup,
                 sys_populate_world_geo_data
@@ -38,6 +39,12 @@ impl Plugin for WorldPlugin
                     .before(crate::render::lighting::static_lights::sys_collect_visible_static_lights)
                     .before(crate::render::lighting::client_light_sprites::sys_collect_client_light_sprites)
                     .before(terrain::sys_update_shared_land_material)
+                    .run_if(in_state(AppState::InGame)),
+            )
+            .add_systems(
+                Update,
+                crate::world::placed::sys_sync_placed_context
+                    .before(MovementSystems::MovementActions)
                     .run_if(in_state(AppState::InGame)),
             )
             .add_systems(

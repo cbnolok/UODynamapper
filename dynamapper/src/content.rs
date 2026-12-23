@@ -20,7 +20,7 @@ use udd_assets::tilemeta::TileMetaPackage;
 use udd_container::{UddpReader, UddpReaderOptions};
 use uocf::classic::map::MapSizeCells;
 
-const MAX_MAP_INDEX: u32 = 5; // inclusive max, so map0..=map5
+pub(crate) const MAX_MAP_INDEX: u32 = 5; // inclusive max, so map0..=map5
 
 /// Arc is not yet needed (no cross-thread sharing), but kept for consistency
 /// with other UO data resources and future background-thread access.

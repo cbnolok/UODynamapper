@@ -18,6 +18,7 @@ use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::render::terrain::coverage::{EcTerrainBases, EcTerrainParams};
 use crate::world::caves::{CaveMap, CavesRes, PlayerCave};
 use crate::world::multis::{MultiPart, PlacedMulti};
+use crate::world::placed::{PlacedObjects, PlacedTile};
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 use crate::world::IDLE_WORLD_DATA_TIMEOUT;
 use crate::world::z_view::PackageLand;
@@ -65,6 +66,10 @@ pub(super) struct StaticChunkJob {
     /// The cells of the tile atlas the build reads.
     pub(super) land: LandSnapshot,
     pub(super) multis: ChunkMultis,
+    /// The placed tiles the build reads (`statics_collect::chunk_placed_cells`), and the `PlacedObjects::revision` they
+    /// were copied at.
+    pub(super) placed: Vec<PlacedTile>,
+    pub(super) placed_revision: u64,
     /// The map package's land of the chunk's map.
     pub(super) own_land: PackageLand,
     /// The statics store of the chunk's map, when the builder's is of another map or other item routes.
@@ -77,6 +82,8 @@ struct StaticChunkBuilt {
     land_revision: u64,
     /// The `CavesRes::revision` of the caves the chunk was built from (`StaticCollectFrameConfig::caves_revision`).
     caves_revision: u64,
+    /// The `PlacedObjects::revision` of the placed tiles the chunk was built from (`StaticChunkJob::placed_revision`).
+    placed_revision: u64,
     chunk: CachedStaticChunk,
 }
 
@@ -92,7 +99,9 @@ struct StaticChunkWorker {
 
 impl StaticChunkWorker {
     fn build(&mut self, job: StaticChunkJob) -> StaticChunkBuilt {
-        let StaticChunkJob { key, generation, land_revision, frame, shared, land, multis, own_land, store } = job;
+        let StaticChunkJob {
+            key, generation, land_revision, frame, shared, land, multis, placed, placed_revision, own_land, store,
+        } = job;
         if let Some(store) = store {
             self.stores.insert(key.map_id, store);
         }
@@ -101,9 +110,10 @@ impl StaticChunkWorker {
             self.generation = generation;
         }
         let store = self.stores.get_mut(&key.map_id).expect("the first build of a map's chunks brings its store");
-        let chunk = build_static_chunk(key, frame, &shared, &land, &multis, own_land, store,
+        let chunk = build_static_chunk(key, frame, &shared, &land, (&multis, &placed), own_land, store,
             &mut self.surface_resolution_cache);
-        StaticChunkBuilt { key, generation, land_revision, caves_revision: frame.caves_revision, chunk }
+        let caves_revision = frame.caves_revision;
+        StaticChunkBuilt { key, generation, land_revision, caves_revision, placed_revision, chunk }
     }
 
     /// Drops the package chunks its stores hold idle past `timeout`, but those of the blocks in view (`view`, on the
@@ -307,13 +317,13 @@ impl StaticChunkBuilder {
     }
 
     /// Takes the chunks built into `cache`, but those built for an earlier generation (`StaticChunkRenderCache::insert_built`).
-    pub(super) fn receive(&mut self, cache: &mut StaticChunkRenderCache, atlas: &TileAtlas, caves: &CavesRes,
-        visible_tick: u64) {
+    pub(super) fn receive(&mut self, cache: &mut StaticChunkRenderCache,
+        sources: (&TileAtlas, &CavesRes, &PlacedObjects), visible_tick: u64) {
         let mut take = |built: StaticChunkBuilt| {
             self.in_flight.remove(&built.key);
             if built.generation == cache.generation() {
-                cache.insert_built(built.key, built.chunk, (built.land_revision, built.caves_revision), (atlas, caves),
-                    visible_tick);
+                cache.insert_built(built.key, built.chunk,
+                    (built.land_revision, built.caves_revision, built.placed_revision), sources, visible_tick);
             }
         };
         match &mut self.runner {

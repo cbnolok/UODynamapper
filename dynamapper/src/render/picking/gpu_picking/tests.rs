@@ -7,7 +7,8 @@ fn signature() -> PickSignature {
         item_frames: 0, map: 0 }
 }
 fn tile(graphic: u16) -> StaticPickTile {
-    StaticPickTile { tile: StaticRenderTile { graphic, world_x: 500.0, world_z: 769.0, z: -5, hue: 33 }, is_wet: false }
+    StaticPickTile { tile: StaticRenderTile { graphic, world_x: 500.0, world_z: 769.0, z: -5, hue: 33 }, is_wet: false,
+        owner: None }
 }
 fn targets() -> [Vec<StaticPickTile>; 2] { [vec![tile(18910)], vec![tile(6044)]] }
 

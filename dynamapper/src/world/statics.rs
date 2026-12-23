@@ -312,7 +312,7 @@ fn route_static_graphic(item_routes: Option<&AreaRoutes<Vec<u16>>>, areas: &MapR
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn routes_of(text: &str, profile: &str) -> AreaRoutes<Vec<u16>> {
@@ -322,7 +322,7 @@ mod tests {
 
     /// A store of `side` x `side` package chunks, each with a static on every block (its first cell) whose graphic is
     /// the chunk's index.
-    fn store_of_chunks(side: u32) -> LazyStaticsStore {
+    pub(crate) fn store_of_chunks(side: u32) -> LazyStaticsStore {
         store_of_chunks_but(side, None)
     }
 

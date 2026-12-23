@@ -7,6 +7,7 @@ use crate::input::{InjectedPointer, effective_cursor_position};
 use crate::render::statics::static_batches::StaticPickTile;
 use crate::render::view::camera::PlayerCamera;
 use crate::settings::Settings;
+use crate::world::placed::PlacedId;
 use crate::world::player::Player;
 use bevy::{prelude::*, window::PrimaryWindow};
 use uocf::classic::statics::PackedStaticTile;
@@ -27,6 +28,8 @@ pub(crate) struct HoveredStatic {
     pub global_x: u16,
     pub global_y: u16,
     pub route: StaticArtRoute,
+    /// The placed object it is a tile of (`world::placed`); `None` for a map static.
+    pub owner: Option<PlacedId>,
 }
 
 pub(crate) fn install(app: &mut App) {
@@ -76,6 +79,7 @@ fn hovered_static_of(
         global_x: world_x as u16,
         global_y: world_z as u16,
         route: geometry.route,
+        owner: candidate.owner,
     })
 }
 

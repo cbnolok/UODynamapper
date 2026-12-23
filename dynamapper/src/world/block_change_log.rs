@@ -56,6 +56,12 @@ impl BlockChangeLog {
             self.changes.push_back((revision, map_block_cells(block_x, block_y)));
         }
     }
+
+    /// How many changes it holds.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.changes.len()
+    }
 }
 
 /// The cells of the 8x8 map block (`block_x`, `block_y`).

@@ -7,6 +7,7 @@ use crate::render::statics::static_source::{static_tile_is_surface_like, static_
 use crate::render::picking::cursor_map_id;
 use crate::render::picking::hovered_static::{HoveredStaticKind, hovered_static};
 use crate::render::picking::static_geometry::{StaticArtRoute, StaticPickingResources};
+use crate::world::placed::{PlacedId, PlacedObjects, PlacedObjectsRes};
 use crate::world::player::Player;
 use crate::render::picking::terrain_cursor::{TerrainCursor, TerrainCursorSystems};
 use crate::render::view::camera::PlayerCamera;
@@ -21,6 +22,7 @@ use bevy::prelude::*;
 use bevy::text::{FontSmoothing, LineHeight};
 use bevy::window::PrimaryWindow;
 use uocf::classic::map::{MapCell, MapCellCoords};
+use uocf::classic::statics::PackedStaticTile;
 
 const FONT_SIZE: f32 = 13.0;
 const CLASSIC_STATIC_ART_ID_OFFSET: u16 = 0x4000;
@@ -66,6 +68,7 @@ pub struct CursorInspectResources<'w> {
     tex_art_ec_res: Option<Res<'w, TexArtEcPackageRes>>,
     tex_land_ec_res: Option<Res<'w, TexLandEcPackageRes>>,
     tilemeta_res: Option<Res<'w, TileMetaPackageRes>>,
+    placed: Res<'w, PlacedObjectsRes>,
 }
 
 #[derive(SystemParam)]
@@ -357,7 +360,8 @@ pub(crate) fn update_cursor_inspect_text(
         || resources.inspect_state.is_changed()
         || resources.settings.is_changed()
         || picking.is_changed()
-        || resources.terrain.is_changed();
+        || resources.terrain.is_changed()
+        || resources.placed.is_changed();
 
     if !show_inspect || !needs_rebuild {
         return;
@@ -371,7 +375,7 @@ pub(crate) fn update_cursor_inspect_text(
         &resources.settings,
         &resources.terrain,
         &resources.map_planes_r,
-        &resources.statics_res,
+        (&resources.statics_res, &resources.placed.0),
         resources.tex_art_cc_res.as_deref(),
         resources.tex_art_ec_res.as_deref(),
         resources.tex_land_ec_res.as_deref(),
@@ -410,7 +414,7 @@ fn build_cursor_inspect_label(
     settings: &crate::settings::Settings,
     terrain: &TerrainCursor,
     map_planes_r: &MapPlanesRes,
-    statics_res: &StaticsStoreRes,
+    (statics_res, placed): (&StaticsStoreRes, &PlacedObjects),
     tex_art_cc_res: Option<&TexArtCcPackageRes>,
     tex_art_ec_res: Option<&TexArtEcPackageRes>,
     tex_land_ec_res: Option<&TexLandEcPackageRes>,
@@ -422,6 +426,7 @@ fn build_cursor_inspect_label(
 
     let hovered_object_line = describe_hovered_object(
         picking,
+        placed,
         cursor_pos,
         camera,
         settings,
@@ -438,7 +443,7 @@ fn build_cursor_inspect_label(
     let land_line = describe_land_tile(map_planes_r, tilemeta_res, map_id, cursor_x, cursor_y);
     let statics_line = describe_static_tiles(
         picking,
-        statics_res,
+        (statics_res, placed),
         tilemeta_res,
         map_id,
         cursor_x,
@@ -459,6 +464,7 @@ fn build_cursor_inspect_label(
 
 fn describe_hovered_object(
     picking: &mut StaticPickingResources,
+    placed: &PlacedObjects,
     cursor_pos: Option<Vec2>,
     camera: Option<(&Camera, &GlobalTransform)>,
     settings: &crate::settings::Settings,
@@ -483,9 +489,11 @@ fn describe_hovered_object(
         HoveredStaticKind::Sprite => "sprite",
         HoveredStaticKind::Ground => "ground",
     };
+    let owner = best_match.owner.map_or_else(String::new, |owner| placed_object_label(placed, owner));
     format!(
-        "Object: {}\n  at {},{} {}\n  {}",
+        "Object: {}{}\n  at {},{} {}\n  {}",
         describe_static_tile_line(tilemeta_res, best_match.tile, Some(best_match.route), picking.art_source()),
+        owner,
         best_match.global_x,
         best_match.global_y,
         kind,
@@ -540,9 +548,17 @@ fn describe_land_tile(
     format!("Land: {} z{} tex {} {}", cell.id, cell.z, texture_id, shorten_tile_name(name))
 }
 
+/// ` placed #<id> <source> flags 0x<byte>`, what the inspector adds to the line of a tile of the placed object `owner`.
+fn placed_object_label(placed: &PlacedObjects, owner: PlacedId) -> String {
+    match placed.get(owner) {
+        Some(object) => format!(" placed #{} {} flags {:#04X}", owner.0, object.source, object.flags.0),
+        None => format!(" placed #{} (gone)", owner.0),
+    }
+}
+
 fn describe_static_tiles(
     picking: &mut StaticPickingResources,
-    statics_res: &StaticsStoreRes,
+    (statics_res, placed): (&StaticsStoreRes, &PlacedObjects),
     tilemeta_res: Option<&TileMetaPackageRes>,
     map_id: u8,
     x: u16,
@@ -565,24 +581,31 @@ fn describe_static_tiles(
         return "Statics: [read error]".to_string();
     };
 
+    // The map statics, then the placed tiles in arrival order, each with its object's own hue.
     let mut matches = block_tiles
         .iter()
         .copied()
         .filter(|tile| tile.x_offset() == local_x && tile.y_offset() == local_y)
+        .map(|tile| (tile, None))
+        .chain(placed.cell_tiles(u32::from(map_id), x, y).map(|tile| {
+            let hue = placed.get(tile.owner).map_or(tile.hue, |object| object.hue);
+            (PackedStaticTile::new(tile.graphic, local_x, local_y, tile.z, hue), Some(tile.owner))
+        }))
         .collect::<Vec<_>>();
 
     if matches.is_empty() {
         return "Statics: none".to_string();
     }
 
-    matches.sort_unstable_by_key(|tile| std::cmp::Reverse(tile.z()));
+    matches.sort_by_key(|(tile, _)| std::cmp::Reverse(tile.z()));
 
     let summary = matches
         .iter()
         .take(CURSOR_INSPECT_MAX_STATICS)
-        .map(|tile| {
+        .map(|(tile, owner)| {
             let route = picking.resolve(tile.graphic, f32::from(x), f32::from(y), tile.z()).map(|geometry| geometry.route);
-            format!("  {}", describe_static_tile_line(tilemeta_res, *tile, route, picking.art_source()))
+            let owner = owner.map_or_else(String::new, |owner| placed_object_label(placed, owner));
+            format!("  {}{}", describe_static_tile_line(tilemeta_res, *tile, route, picking.art_source()), owner)
         })
         .collect::<Vec<_>>()
         .join("\n");

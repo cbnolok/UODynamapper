@@ -3,8 +3,10 @@
 use crate::world::teleport::teleport_player;
 use super::InjectedPointer;
 mod input;
+mod placed;
 mod settings;
 use input::{ControlInput, InputState, PointerButton, inject_control_input, focus_control_context};
+use placed::ControlPlaced;
 use settings::{ControlSetting, ControlSettings};
 use crate::settings::{ClientTextureSource, LandTextureSource};
 use crate::render::terrain::{LCMesh, draw_mesh::{LandMeshHandles, PendingTextureBake, settled_land_mesh}};
@@ -65,6 +67,18 @@ enum ControlCommand {
     /// the mobiles of the world are (`MobileOnMap`); `clear_mobiles` removes them all.
     SpawnMobile { x: u16, y: u16, z: i16, body: u16, mount: u16, facing: u8, clip_secs: Option<f32> },
     ClearMobiles {},
+    /// An item placed (`world::placed`): `graphic` at the cell `x`, `y` and `z`, hued `hue` (0 for none), with the
+    /// protocol's `flags` byte (0 when left out; 0x80 hidden draws it in `HIDDEN_ITEM_HUE`), on the map `map` (the
+    /// player's when left out). The reply gives its `id`.
+    PlaceItem { graphic: u16, x: u16, y: u16, z: i16, #[serde(default)] hue: u16, #[serde(default)] flags: u8,
+        map: Option<u8> },
+    /// The placed object `id`, of any kind and source, moved to the cell `x`, `y` and `z` of the map `map` (its own
+    /// when left out): it goes on top of its cell's equals, even where it was.
+    Move { id: u64, x: u16, y: u16, z: i16, map: Option<u8> },
+    /// The placed object `id` removed, of any kind and source.
+    Remove { id: u64 },
+    /// Every object the control channel placed removed; the reply says how many.
+    ClearPlaced {},
 }
 
 /// A mobile spawned through the control channel (`ControlCommand::SpawnMobile`).
@@ -225,7 +239,7 @@ fn poll_control(
     pointer: Res<InjectedPointer>,
     locals: (Local<Option<(PathBuf, f64)>>, Local<ControlSwitch>, Local<StatusDigests>),
     time: Res<Time<Real>>,
-    mut control_settings: ControlSettings,
+    (mut control_settings, mut control_placed): (ControlSettings, ControlPlaced),
     render_state: (
         Option<Res<crate::render::lighting::static_lights::RenderStaticLightInstances>>,
         Option<Res<crate::render::statics::statics_collect::StaticArtCollectDebugState>>,
@@ -327,10 +341,13 @@ fn poll_control(
                     // collection retries. Capture clients must wait for both.
                     let land_invalidated_chunks = art_stats.as_ref().map_or(0, |state| state.land_invalidated_chunks);
                     let caves_invalidated_chunks = art_stats.as_ref().map_or(0, |state| state.caves_invalidated_chunks);
+                    let placed_invalidated_chunks =
+                        art_stats.as_ref().map_or(0, |state| state.placed_invalidated_chunks);
                     let art = art_stats.as_ref().and_then(|state| state.last.as_ref()).map(|stats| json!({
                         "map_id": stats.map_id, "visible_chunks": stats.visible_chunks,
                         "land_invalidated_chunks": land_invalidated_chunks,
                         "caves_invalidated_chunks": caves_invalidated_chunks,
+                        "placed_invalidated_chunks": placed_invalidated_chunks,
                         "atlas_misses": stats.atlas_misses, "emitted_instances": stats.emitted_instances,
                         "pending_chunk_builds": stats.pending_chunk_builds,
                         "pending_pages": sprite_atlas.as_ref().map_or(0, |a| a.pending_page_count())
@@ -349,7 +366,7 @@ fn poll_control(
                             .zip(frame_rate.long_frames())
                             .map(|(threshold, count)| (format!("over_{}ms", threshold.as_millis()), json!(count)))
                             .collect::<serde_json::Map<_, _>>(),
-                        "terrain": terrain, "art": art,
+                        "terrain": terrain, "art": art, "placed": control_placed.status(),
                         "picking": picking.as_ref().map(|p| {
                             let (serial, pending, ready, pixel, render_seen, encoded) = p.status();
                             json!({"serial": serial, "pending": pending, "ready": ready, "pixel": pixel,
@@ -467,6 +484,19 @@ fn poll_control(
                     });
                     Ok(json!({"ok": true}))
                 }
+                ControlCommand::PlaceItem { graphic, x, y, z, hue, flags, map } => {
+                    let map = match map {
+                        Some(map) => map,
+                        None => player_query.single().map_err(|error| error.to_string())?.0.current_pos
+                            .ok_or("place_item needs a map or the player placed on one")?.m,
+                    };
+                    let object = placed::control_item(graphic, (x, y, z, map), hue, flags);
+                    placed::place_item(control_placed.objects(), object)
+                }
+                ControlCommand::Move { id, x, y, z, map } =>
+                    placed::move_object(control_placed.objects(), id, (x, y, z, map)),
+                ControlCommand::Remove { id } => placed::remove(control_placed.objects(), id),
+                ControlCommand::ClearPlaced {} => Ok(placed::clear_placed(control_placed.objects())),
                 command => {
                     let (entity, window) = windows.single().map_err(|error| error.to_string())?;
                     input.enqueue(command, entity, Vec2::new(window.width(), window.height()))?;
@@ -572,6 +602,34 @@ mod tests {
             assert!(free_camera_pose(EYE, turn, look_at).is_err(), "{turn:?} {look_at:?}");
         }
         assert!(serde_json::from_str::<ControlCommand>(r#"{"command":"free_camera_pose","turn":[0,0,0]}"#).is_err());
+    }
+
+    #[test]
+    fn placed_object_commands_are_typed_and_refuse_unknown_fields() {
+        for value in [r#"{"command":"place_item","graphic":3821,"x":1,"y":2}"#,
+            r#"{"command":"place_item","graphic":3821,"x":1,"y":2,"z":0,"amount":5}"#,
+            r#"{"command":"place_item","graphic":70000,"x":1,"y":2,"z":0}"#,
+            r#"{"command":"place_item","graphic":3821,"x":1,"y":2,"z":0,"flags":256}"#,
+            r#"{"command":"move","id":4294967296,"x":1,"y":2}"#, r#"{"command":"move","x":1,"y":2,"z":0}"#,
+            r#"{"command":"remove","id":-1}"#, r#"{"command":"remove","id":1,"all":true}"#,
+            r#"{"command":"clear_placed","source":"scene"}"#] {
+            assert!(serde_json::from_str::<ControlCommand>(value).is_err(), "{value}");
+        }
+        let ControlCommand::PlaceItem { graphic, x, y, z, hue, flags, map } = serde_json::from_str::<ControlCommand>(
+            r#"{"command":"place_item","graphic":3821,"x":2111,"y":790,"z":-5}"#).unwrap()
+        else { panic!("place_item") };
+        assert_eq!((graphic, x, y, z, hue, flags, map), (3821, 2111, 790, -5, 0, 0, None));
+        let ControlCommand::PlaceItem { hue, flags, map, .. } = serde_json::from_str::<ControlCommand>(
+            r#"{"command":"place_item","graphic":3821,"x":1,"y":2,"z":0,"hue":33,"flags":128,"map":1}"#).unwrap()
+        else { panic!("place_item") };
+        assert_eq!((hue, flags, map), (33, 128, Some(1)));
+        assert!(matches!(serde_json::from_str::<ControlCommand>(
+            r#"{"command":"move","id":4294967296,"x":1,"y":2,"z":3}"#).unwrap(),
+            ControlCommand::Move { id: 4294967296, x: 1, y: 2, z: 3, map: None }));
+        assert!(matches!(serde_json::from_str::<ControlCommand>(r#"{"command":"remove","id":4294967297}"#).unwrap(),
+            ControlCommand::Remove { id: 4294967297 }));
+        assert!(matches!(serde_json::from_str::<ControlCommand>(r#"{"command":"clear_placed"}"#).unwrap(),
+            ControlCommand::ClearPlaced {}));
     }
 
     /// The largest reply of frame times, each a hitch of 0.9999 s, fits what control.py reads.

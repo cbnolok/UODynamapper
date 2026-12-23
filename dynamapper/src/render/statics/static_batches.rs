@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bytemuck::{Pod, Zeroable};
 use crate::world::caves::CaveStatic;
+use crate::world::placed::PlacedId;
 
 // The KR client's static shadow (research P3.4; art/client_shadow.wesl). `SpriteInstance::client_shadow_flags` bits,
 // kept in sync with client_shadow.wesl.
@@ -60,6 +61,8 @@ pub(crate) struct StaticRenderTile {
 pub(crate) struct StaticPickTile {
     pub tile: StaticRenderTile,
     pub is_wet: bool,
+    /// The placed object the tile is of (`world::placed`); `None` for a map static.
+    pub owner: Option<PlacedId>,
 }
 
 pub(super) const STATIC_HUE_FLAG_APPLY: u32 = 1;

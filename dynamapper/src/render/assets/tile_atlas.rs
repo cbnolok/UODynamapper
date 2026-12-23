@@ -495,6 +495,11 @@ impl AtlasCells {
     pub fn intersects(&self, other: &Self) -> bool {
         self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
     }
+
+    /// Whether `cell` is one of these cells.
+    pub fn contains(&self, cell: UVec2) -> bool {
+        self.min.cmple(cell).all() && cell.cmple(self.max).all()
+    }
 }
 
 /// The drawn land's cells as the tile atlas holds them: the atlas itself, or a copy of some of its cells
