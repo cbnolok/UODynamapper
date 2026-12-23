@@ -52,8 +52,9 @@ impl ControlPlaced<'_> {
 
 /// `status.placed` of `placed`.
 fn placed_status(placed: &PlacedObjects) -> Value {
-    let PlacedCounts { items, multis } = placed.counts();
-    json!({"objects": placed.len(), "items": items, "multis": multis, "revision": placed.revision()})
+    let PlacedCounts { items, multis, mobiles } = placed.counts();
+    json!({"objects": placed.len(), "items": items, "multis": multis, "mobiles": mobiles,
+        "revision": placed.revision()})
 }
 
 /// Loads the scene folder `folder`; the reply gives each map file of it, with its objects and base, or its error.
@@ -168,7 +169,7 @@ mod tests {
             Ok(json!({"ok": true, "id": LOCAL_ID_BASE})));
         place(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0, 0)).unwrap();
         assert_eq!(placed_status(&placed),
-            json!({"objects": 2, "items": 1, "multis": 1, "revision": placed.revision()}));
+            json!({"objects": 2, "items": 1, "multis": 1, "mobiles": 0, "revision": placed.revision()}));
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (0, 2, 3, None)),
             Err("multi 0x0064 has a part on the cell -1,2, outside the map's 6144x4096 cells".to_string()));
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 3, None)), Ok(json!({"ok": true})));

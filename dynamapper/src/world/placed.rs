@@ -1,12 +1,15 @@
 //! The store of placed objects: what the sources put on the maps besides the map files' statics, whatever the source
 //! (the control socket and scene files now; the server's packets and the user's drag-and-drop with their steps).
 //! Every source changes the store through one API that checks each object the same way (`PlacedContext::check`), and
-//! every reader sees only the objects' tiles (`PlacedTile`): an item's one, a multi's one per part. They are kept by
-//! the 8x8 map block of their own cell, each block's in arrival order, with a change log per map (`BlockChangeLog`)
-//! so a cache rebuilds only what read the blocks changed.
+//! every static reader sees only the objects' tiles (`PlacedTile`): an item's one, a multi's one per part. They are
+//! kept by the 8x8 map block of their own cell, each block's in arrival order, with a change log per map
+//! (`BlockChangeLog`) so a cache rebuilds only what read the blocks changed. The objects of the kinds without tiles
+//! (`PlacedKind::has_tiles`; mobiles now, lights next) are kept by id in an index of their own by the same blocks
+//! (`PlacedObjects::tileless_in`), their changes recorded in the same log.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -19,6 +22,7 @@ use crate::content::{MapPlanesRes, TileMetaPackageRes, MAX_MAP_INDEX};
 use crate::render::assets::tile_atlas::AtlasCells;
 use crate::render::terrain::MAP_STORAGE_BLOCK_TILE_DIM;
 use crate::world::block_change_log::BlockChangeLog;
+use crate::world::mobile_motion::DIRECTION_COUNT;
 use crate::world::multis::{MultiDefinitions, MultiDefinitionsRes, MultiPart};
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 
@@ -51,7 +55,7 @@ pub const MAX_PLACED_ID: u64 = (1 << f64::MANTISSA_DIGITS) - 1;
 /// Who placed an object. It never changes. The server (packets) and the user (drag-and-drop) join with their phases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlacedSource {
-    /// The control socket's `place_item`.
+    /// The control socket's `place_item`, `place_multi` and `spawn_mobile`.
     Control,
     /// A scene folder's map files (`world::scene_folder`).
     Scene,
@@ -88,6 +92,54 @@ pub enum PlacedKind {
     /// A multi of the definitions (`PlacedContext::multis`), anchored on its cell and z: a tile per part, at the
     /// part's offsets from the anchor, every part in the multi's hue (a UOP part's `flag2` is not read).
     Multi { multi_id: u16 },
+    /// A mobile of the body `body` standing on its cell, facing `facing` (0 north to 7 north-west, as
+    /// `DIRECTION_COUNT` counts them), on the mount body `mount` (0 for none), held `clip_secs` into its standing
+    /// clip. It has no tiles, so no static reader sees it; the mobile mirror draws it (`render::mobiles::mirror`).
+    /// The object's hue is kept but not drawn yet: a mobile's appearance has no hue.
+    Mobile { body: u16, facing: u8, mount: u16, clip_secs: ClipSecs },
+}
+
+impl PlacedKind {
+    /// Whether it expands to tiles, which the static readers see. An object of a kind without (a mobile) is kept by
+    /// id in an index of its own, by the block of its cell (`PlacedObjects::tileless_in`).
+    pub fn has_tiles(self) -> bool {
+        !matches!(self, PlacedKind::Mobile { .. })
+    }
+}
+
+/// A point of a clip in seconds, compared and hashed by its bits so that a kind holding one stays a key (the scene
+/// reload's diff); -0 is kept as 0, the two being one point. `PlacedContext::check` refuses one that is not finite or
+/// below 0.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClipSecs(f32);
+
+impl ClipSecs {
+    pub fn new(secs: f32) -> Self {
+        // -0 + 0 is 0.
+        Self(secs + 0.0)
+    }
+
+    pub fn get(self) -> f32 {
+        self.0
+    }
+
+    fn valid(self) -> bool {
+        self.0.is_finite() && self.0 >= 0.0
+    }
+}
+
+impl PartialEq for ClipSecs {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for ClipSecs {}
+
+impl Hash for ClipSecs {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
 }
 
 /// The protocol's world-object flags byte (0x1A / 0xF3 / 0x78), as ClassicUO reads it (EntityFlags.cs): 0x20 Movable,
@@ -159,8 +211,8 @@ fn part_place(x: u16, y: u16, z: i16, part: &MultiPart) -> (i32, i32, i32) {
 
 impl PlacedObject {
     /// Its tiles under the id `owner`, a multi's expanded with the definitions `multis`: an item's one tile at its own
-    /// cell, a multi's parts each at its own (none for a multi `multis` lacks). A hidden object's tiles are drawn in
-    /// `HIDDEN_ITEM_HUE`, for every reader alike.
+    /// cell, a multi's parts each at its own (none for a multi `multis` lacks), none for a kind without tiles. A
+    /// hidden object's tiles are drawn in `HIDDEN_ITEM_HUE`, for every reader alike.
     fn tiles<'a>(&'a self, owner: PlacedId, multis: Option<&'a MultiDefinitions>)
         -> impl Iterator<Item = PlacedTile> + 'a {
         let hue = if self.flags.hidden() { HIDDEN_ITEM_HUE } else { self.hue };
@@ -169,6 +221,7 @@ impl PlacedObject {
             PlacedKind::Item { graphic } => (Some(tile(self.x, self.y, self.z, graphic, None)), &[][..]),
             PlacedKind::Multi { multi_id } =>
                 (None, multis.and_then(|multis| multis.parts(multi_id)).unwrap_or_default()),
+            PlacedKind::Mobile { .. } => (None, &[][..]),
         };
         // A part off the u16 cells or the i16 z, which `PlacedContext::check` refuses, is left out.
         item.into_iter().chain(parts.iter().filter_map(move |part| {
@@ -183,6 +236,7 @@ impl PlacedObject {
         match self.kind {
             PlacedKind::Item { .. } => 1,
             PlacedKind::Multi { multi_id } => multis.and_then(|multis| multis.parts(multi_id)).map_or(0, <[_]>::len),
+            PlacedKind::Mobile { .. } => 0,
         }
     }
 }
@@ -234,8 +288,9 @@ impl PlacedContext {
     }
 
     /// Whether `object` can be placed: its map is open with its statics; its cell lies inside the map and its z inside
-    /// the map's z band, and so does every part of a multi, hidden or not; and its graphic is one of the tile data's
-    /// items, its multi one of the definitions with parts. The flags may be any byte.
+    /// the map's z band, and so does every part of a multi, hidden or not; its graphic is one of the tile data's items,
+    /// its multi one of the definitions with parts; a mobile has a body, faces one of the `DIRECTION_COUNT` directions
+    /// and is held at a finite clip time, 0 or more. The flags may be any byte, a mobile's mount any body.
     pub fn check(&self, object: &PlacedObject) -> Result<(), PlacedError> {
         let map_id = object.map_id;
         let bounds = self.map_bounds(map_id)?;
@@ -267,6 +322,10 @@ impl PlacedContext {
                 }
                 Ok(())
             }
+            PlacedKind::Mobile { body: 0, .. } => Err(PlacedError::NoBody),
+            PlacedKind::Mobile { facing, .. } if facing >= DIRECTION_COUNT => Err(PlacedError::NotAFacing(facing)),
+            PlacedKind::Mobile { clip_secs, .. } if !clip_secs.valid() => Err(PlacedError::NotAClipTime(clip_secs)),
+            PlacedKind::Mobile { .. } => Ok(()),
         }
     }
 
@@ -303,6 +362,12 @@ pub enum PlacedError {
     /// A part of a multi on a cell outside the map: the anchor's plus the part's offsets.
     PartOutsideMap { multi_id: u16, x: i32, y: i32, width: u32, height: u32 },
     PartZOutsideBand { multi_id: u16, z: i32, map_id: u8, band: MapZBounds },
+    /// A mobile of body 0, which is none.
+    NoBody,
+    /// A mobile's facing at or past `DIRECTION_COUNT`.
+    NotAFacing(u8),
+    /// A mobile's clip time not finite or below 0.
+    NotAClipTime(ClipSecs),
     /// The map would hold more than `MAX_PLACED_TILES_PER_MAP` tiles.
     TooManyTiles(u8),
     /// The number as the caller gave it, 0 included; also an id removed earlier in the same batch.
@@ -331,6 +396,11 @@ impl fmt::Display for PlacedError {
                 "multi {multi_id:#06X} has a part on the cell {x},{y}, outside the map's {width}x{height} cells"),
             PlacedError::PartZOutsideBand { multi_id, z, map_id, band } => write!(f,
                 "multi {multi_id:#06X} has a part at z {z}, outside map {map_id}'s {}..={}", band.min, band.max),
+            PlacedError::NoBody => write!(f, "a mobile needs a body: body 0 is none"),
+            PlacedError::NotAFacing(facing) => write!(f, "facing {facing} is not a direction: facings run from 0 \
+                (north) to {} (north-west)", DIRECTION_COUNT - 1),
+            PlacedError::NotAClipTime(clip_secs) => write!(f, "clip time {} is not a time: it is a finite number of \
+                seconds, 0 or more", clip_secs.get()),
             PlacedError::TooManyTiles(map) => write!(f, "map {map} would hold more than {MAX_PLACED_TILES_PER_MAP} \
                 placed tiles, the most a map holds (an item is one tile, a multi one per part)"),
             PlacedError::UnknownId(id) => write!(f, "no placed object has the id {id}"),
@@ -362,7 +432,7 @@ impl fmt::Display for PlacedBatchError {
     }
 }
 
-/// The placed tiles of a map, by block, and the blocks changed.
+/// The placed tiles of a map, by block, the objects without tiles, by block too, and the blocks changed.
 #[derive(Default)]
 struct PlacedMap {
     /// By the 8x8 block of each tile's own cell; each list in arrival order: a place or a move appends, a remove keeps
@@ -370,14 +440,24 @@ struct PlacedMap {
     blocks: HashMap<(u32, u32), Vec<PlacedTile>>,
     /// How many tiles `blocks` holds: at most `MAX_PLACED_TILES_PER_MAP`.
     tiles: usize,
+    /// The ids of the objects without tiles (`PlacedKind::has_tiles`), by the 8x8 block of each one's cell, each
+    /// list in arrival order as `blocks`'s.
+    tileless: HashMap<(u32, u32), Vec<PlacedId>>,
+    /// The blocks of both changed.
     changes: BlockChangeLog,
 }
 
-/// Puts the tiles of the object `id`, `object` expanded with `multis`, last in their blocks of `maps`, which join
-/// `touched`.
-fn index_tiles(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, multis: Option<&MultiDefinitions>,
+/// Puts the object `id` last in its blocks of `maps`, which join `touched`: its tiles, `object` expanded with
+/// `multis`, or the id of an object without tiles.
+fn index_object(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, multis: Option<&MultiDefinitions>,
     touched: &mut [HashSet<(u32, u32)>]) {
     let map = usize::from(object.map_id);
+    if !object.kind.has_tiles() {
+        let block = cell_block(object.x, object.y);
+        maps[map].tileless.entry(block).or_default().push(id);
+        touched[map].insert(block);
+        return;
+    }
     for tile in object.tiles(id, multis) {
         maps[map].blocks.entry(tile.block()).or_default().push(tile);
         maps[map].tiles += 1;
@@ -385,12 +465,23 @@ fn index_tiles(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, mult
     }
 }
 
-/// Takes the tiles of the object `id`, `object` expanded with `multis`, out of their blocks of `maps`, which join
-/// `touched`; the other tiles keep their order.
-fn unindex_tiles(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, multis: Option<&MultiDefinitions>,
+/// Takes the object `id` out of its blocks of `maps`, which join `touched`: its tiles, `object` expanded with
+/// `multis`, or the id of an object without tiles; the others keep their order.
+fn unindex_object(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, multis: Option<&MultiDefinitions>,
     touched: &mut [HashSet<(u32, u32)>]) {
     let map = usize::from(object.map_id);
     let placed_map = &mut maps[map];
+    if !object.kind.has_tiles() {
+        let block = cell_block(object.x, object.y);
+        if let Some(ids) = placed_map.tileless.get_mut(&block) {
+            ids.retain(|kept| *kept != id);
+            if ids.is_empty() {
+                placed_map.tileless.remove(&block);
+            }
+        }
+        touched[map].insert(block);
+        return;
+    }
     for block in object.tiles(id, multis).map(|tile| tile.block()).collect::<HashSet<_>>() {
         if let Some(list) = placed_map.blocks.get_mut(&block) {
             let held = list.len();
@@ -409,6 +500,7 @@ fn unindex_tiles(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, mu
 pub struct PlacedCounts {
     pub items: usize,
     pub multis: usize,
+    pub mobiles: usize,
 }
 
 impl PlacedCounts {
@@ -416,6 +508,7 @@ impl PlacedCounts {
         match kind {
             PlacedKind::Item { .. } => &mut self.items,
             PlacedKind::Multi { .. } => &mut self.multis,
+            PlacedKind::Mobile { .. } => &mut self.mobiles,
         }
     }
 }
@@ -461,8 +554,8 @@ impl PlacedObjects {
         let mut touched = vec![HashSet::new(); self.maps.len()];
         for id in ids {
             let object = self.objects[&id];
-            unindex_tiles(&mut self.maps, id, &object, old.as_deref(), &mut touched);
-            index_tiles(&mut self.maps, id, &object, new.as_deref(), &mut touched);
+            unindex_object(&mut self.maps, id, &object, old.as_deref(), &mut touched);
+            index_object(&mut self.maps, id, &object, new.as_deref(), &mut touched);
         }
         self.record(&touched);
     }
@@ -501,8 +594,12 @@ impl PlacedObjects {
 
     /// Removes every object of `source` in one batch; returns how many.
     pub fn remove_source(&mut self, source: PlacedSource) -> usize {
-        let mut ids = self.objects.iter().filter(|(_, object)| object.source == source).map(|(id, _)| *id)
-            .collect::<Vec<_>>();
+        self.remove_matching(|object| object.source == source)
+    }
+
+    /// Removes every object `matches` picks, in one batch; returns how many.
+    pub fn remove_matching(&mut self, matches: impl Fn(&PlacedObject) -> bool) -> usize {
+        let mut ids = self.objects.iter().filter(|(_, object)| matches(object)).map(|(id, _)| *id).collect::<Vec<_>>();
         ids.sort_unstable();
         let removed = ids.len();
         self.commit(ids.into_iter().map(PlacedChange::Remove).collect());
@@ -542,8 +639,9 @@ impl PlacedObjects {
         self.revision
     }
 
-    /// Whether the placed tiles of any of the cells `read` of the map `map_id` may have changed after `revision`
-    /// (`BlockChangeLog::changed_after`, whose answers hold only for revisions read on the same map).
+    /// Whether the placed tiles or objects without tiles of any of the cells `read` of the map `map_id` may have
+    /// changed after `revision` (`BlockChangeLog::changed_after`, whose answers hold only for revisions read on the
+    /// same map).
     pub fn changed_after(&self, map_id: u32, revision: u64, read: AtlasCells) -> bool {
         self.map(map_id).is_some_and(|map| map.changes.changed_after(revision, read))
     }
@@ -565,27 +663,24 @@ impl PlacedObjects {
         let Some(map) = self.map(map_id) else {
             return Vec::new();
         };
-        let (min, max) = (cells.min / MAP_STORAGE_BLOCK_TILE_DIM, cells.max / MAP_STORAGE_BLOCK_TILE_DIM);
         let in_cells = |tile: &&PlacedTile| cells.contains(UVec2::new(u32::from(tile.x), u32::from(tile.y)));
         let mut tiles = Vec::new();
-        // The blocks of the cells or the blocks held, whichever are fewer: a far zoom's chunk covers thousands.
-        let blocks_in_cells = u64::from(max.x - min.x + 1) * u64::from(max.y - min.y + 1);
-        if blocks_in_cells <= map.blocks.len() as u64 {
-            for block_y in min.y..=max.y {
-                for block_x in min.x..=max.x {
-                    if let Some(list) = map.blocks.get(&(block_x, block_y)) {
-                        tiles.extend(list.iter().filter(in_cells));
-                    }
-                }
-            }
-        } else {
-            let held = |&(block, _): &(&(u32, u32), _)| (min.x..=max.x).contains(&block.0)
-                && (min.y..=max.y).contains(&block.1);
-            for (_, list) in map.blocks.iter().filter(held) {
-                tiles.extend(list.iter().filter(in_cells));
-            }
-        }
+        for_blocks_in(&map.blocks, cells, |list| tiles.extend(list.iter().filter(in_cells)));
         tiles
+    }
+
+    /// The objects without tiles (`PlacedKind::has_tiles`) on the `cells` of the map `map_id`, with their ids: block
+    /// by block, each block's in arrival order.
+    pub fn tileless_in(&self, map_id: u32, cells: AtlasCells) -> Vec<(PlacedId, &PlacedObject)> {
+        let Some(map) = self.map(map_id) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for_blocks_in(&map.tileless, cells, |ids| found.extend(ids.iter().filter_map(|id| {
+            let object = self.objects.get(id)?;
+            cells.contains(UVec2::new(u32::from(object.x), u32::from(object.y))).then_some((*id, object))
+        })));
+        found
     }
 
     fn map(&self, map_id: u32) -> Option<&PlacedMap> {
@@ -685,22 +780,42 @@ impl PlacedObjects {
         }
     }
 
-    /// Adds `object` under `id`, its tiles last in their blocks, which join `touched`.
+    /// Adds `object` under `id`, last in its blocks, which join `touched`.
     fn insert(&mut self, id: PlacedId, object: PlacedObject, touched: &mut [HashSet<(u32, u32)>]) {
         let multis = self.context.as_ref().and_then(|context| context.multis.as_deref());
-        index_tiles(&mut self.maps, id, &object, multis, touched);
+        index_object(&mut self.maps, id, &object, multis, touched);
         *self.counts.of(object.kind) += 1;
         self.objects.insert(id, object);
     }
 
-    /// Takes the object `id` out, and its tiles out of their blocks, which join `touched`; the other tiles keep their
-    /// order.
+    /// Takes the object `id` out, and out of its blocks, which join `touched`; the others there keep their order.
     fn take(&mut self, id: PlacedId, touched: &mut [HashSet<(u32, u32)>]) -> Option<PlacedObject> {
         let object = self.objects.remove(&id)?;
         let multis = self.context.as_ref().and_then(|context| context.multis.as_deref());
-        unindex_tiles(&mut self.maps, id, &object, multis, touched);
+        unindex_object(&mut self.maps, id, &object, multis, touched);
         *self.counts.of(object.kind) -= 1;
         Some(object)
+    }
+}
+
+/// Calls `each` with the lists of `blocks`, by 8x8 map block, whose blocks hold some of the `cells`: found from the
+/// cells' blocks, in their order, or from the blocks held, whichever are fewer (a far zoom's chunk covers thousands).
+fn for_blocks_in<T>(blocks: &HashMap<(u32, u32), Vec<T>>, cells: AtlasCells, mut each: impl FnMut(&[T])) {
+    let (min, max) = (cells.min / MAP_STORAGE_BLOCK_TILE_DIM, cells.max / MAP_STORAGE_BLOCK_TILE_DIM);
+    let blocks_in_cells = u64::from(max.x - min.x + 1) * u64::from(max.y - min.y + 1);
+    if blocks_in_cells <= blocks.len() as u64 {
+        for block_y in min.y..=max.y {
+            for block_x in min.x..=max.x {
+                if let Some(list) = blocks.get(&(block_x, block_y)) {
+                    each(list);
+                }
+            }
+        }
+    } else {
+        let held = |block: &(u32, u32)| (min.x..=max.x).contains(&block.0) && (min.y..=max.y).contains(&block.1);
+        for (_, list) in blocks.iter().filter(|(block, _)| held(block)) {
+            each(list);
+        }
     }
 }
 
@@ -843,6 +958,18 @@ pub(crate) mod tests {
         PlacedObject { kind: PlacedKind::Multi { multi_id }, ..item(map_id, x, y, z, 0) }
     }
 
+    /// The mobile `body` on the map `map_id` at (`x`, `y`, `z`), facing north, on foot, at the start of its clip,
+    /// unhued, from the control socket.
+    pub(crate) fn mobile(map_id: u8, x: u16, y: u16, z: i16, body: u16) -> PlacedObject {
+        let kind = PlacedKind::Mobile { body, facing: 0, mount: 0, clip_secs: ClipSecs::default() };
+        PlacedObject { kind, ..item(map_id, x, y, z, 0) }
+    }
+
+    /// The ids of the objects without tiles on the `cells` of the map `map_id`, as `tileless_in` gives them.
+    fn tileless_ids(store: &PlacedObjects, map_id: u32, cells: AtlasCells) -> Vec<PlacedId> {
+        store.tileless_in(map_id, cells).into_iter().map(|(id, _)| id).collect()
+    }
+
     fn cell(x: u16, y: u16) -> AtlasCells {
         let cell = UVec2::new(u32::from(x), u32::from(y));
         AtlasCells::new(cell, cell)
@@ -853,8 +980,9 @@ pub(crate) mod tests {
     }
 
     /// The store's state that a refused change must leave as it was.
-    fn state(store: &PlacedObjects) -> (usize, u64, u64, Vec<usize>, Vec<usize>) {
-        (store.len(), store.revision(), store.next_local, store.maps.iter().map(|map| map.blocks.len()).collect(),
+    fn state(store: &PlacedObjects) -> (usize, u64, u64, Vec<(usize, usize)>, Vec<usize>) {
+        (store.len(), store.revision(), store.next_local,
+            store.maps.iter().map(|map| (map.blocks.len(), map.tileless.len())).collect(),
             store.maps.iter().map(|map| map.changes.len()).collect())
     }
 
@@ -1124,7 +1252,7 @@ pub(crate) mod tests {
         assert_eq!(east.iter().map(|tile| tile.shown(false)).collect::<Vec<_>>(), [true, false]);
         assert!(east.iter().all(|tile| tile.shown(true)));
         assert_eq!(store.cell_tiles(0, 102, 199).copied().collect::<Vec<_>>(), [tile(102, 199, 30, WALL, false)]);
-        assert_eq!((store.maps[0].tiles, store.counts()), (4, PlacedCounts { items: 0, multis: 1 }));
+        assert_eq!((store.maps[0].tiles, store.counts()), (4, PlacedCounts { items: 0, multis: 1, mobiles: 0 }));
         // The wall's block north of the anchor's records the change.
         assert!(store.changed_after(0, 0, cell(102, 199)) && !store.changed_after(0, 0, cell(100, 210)));
         // A hidden multi's parts are all in the hidden hue; moved, its parts follow the anchor.
@@ -1198,7 +1326,122 @@ pub(crate) mod tests {
         let changes = vec![PlacedChange::Remove(kept), onto, there_and_back, house];
         assert!(store.apply(changes).is_ok());
         assert_eq!((store.maps[0].tiles, store.maps[usize::from(WIDE_MAP)].tiles), (MAX_PLACED_TILES_PER_MAP, 1));
-        assert_eq!(store.counts(), PlacedCounts { items: 1, multis: 1 });
+        assert_eq!(store.counts(), PlacedCounts { items: 1, multis: 1, mobiles: 0 });
+    }
+
+    /// A mobile is refused without a body, facing past north-west, held at a clip time that is not one, or where any
+    /// object is: off its map or out of its z band. The store is left as it was.
+    #[test]
+    fn place_refuses_a_mobile_it_cannot_draw() {
+        let mut store = store();
+        let before = state(&store);
+        let posed = |facing, clip_secs: f32| PlacedObject { kind: PlacedKind::Mobile { body: 400, facing, mount: 0,
+            clip_secs: ClipSecs::new(clip_secs) }, ..mobile(0, 10, 10, 0, 400) };
+        for (object, error, message) in [
+            (mobile(0, 10, 10, 0, 0), PlacedError::NoBody, "a mobile needs a body: body 0 is none".to_string()),
+            (posed(DIRECTION_COUNT, 0.0), PlacedError::NotAFacing(DIRECTION_COUNT),
+                "facing 8 is not a direction: facings run from 0 (north) to 7 (north-west)".to_string()),
+            (posed(0, -0.5), PlacedError::NotAClipTime(ClipSecs::new(-0.5)),
+                "clip time -0.5 is not a time: it is a finite number of seconds, 0 or more".to_string()),
+            (posed(0, f32::INFINITY), PlacedError::NotAClipTime(ClipSecs::new(f32::INFINITY)),
+                "clip time inf is not a time: it is a finite number of seconds, 0 or more".to_string()),
+            (mobile(0, 6144, 10, 0, 400), PlacedError::OutsideMap { x: 6144, y: 10, width: MAP_WIDTH,
+                height: MAP_HEIGHT }, "cell 6144,10 is outside the map's 6144x4096 cells".to_string()),
+            (mobile(0, 10, 10, 128, 400), PlacedError::ZOutsideBand { z: 128, map_id: 0,
+                band: MapZBounds::CLIENT_FILES }, "z 128 is outside map 0's -128..=127".to_string()),
+        ] {
+            assert_eq!(store.place(object), Err(error));
+            assert_eq!(error.to_string(), message);
+            assert_eq!(state(&store), before);
+        }
+        assert!(matches!(store.place(posed(0, f32::NAN)), Err(PlacedError::NotAClipTime(_))));
+        assert_eq!(state(&store), before);
+        // North-west on any mount, and -0 s, which is 0 s.
+        let ridden = PlacedObject { kind: PlacedKind::Mobile { body: 400, facing: DIRECTION_COUNT - 1, mount: u16::MAX,
+            clip_secs: ClipSecs::new(-0.0) }, ..mobile(0, 10, 10, 0, 400) };
+        let id = store.place(ridden).unwrap();
+        assert!(matches!(store.get(id).unwrap().kind,
+            PlacedKind::Mobile { clip_secs, .. } if clip_secs == ClipSecs::new(0.0)));
+    }
+
+    /// A mobile has no tiles, so no static reader sees it: the index of the objects without tiles holds it by its
+    /// cell's block, which the change log records, and the counts count it.
+    #[test]
+    fn a_mobile_has_no_tiles_and_is_indexed_by_its_block() {
+        let mut statics = crate::world::statics::tests::store_of_chunks(1);
+        let mut store = store();
+        let walker = store.place(mobile(0, 9, 10, 7, 400)).unwrap();
+        let chest = store.place(item(0, 9, 10, 7, 1)).unwrap();
+        assert_eq!(owners(&store, 0, 9, 10), [chest]);
+        assert_eq!(store.tiles_in(0, cell(9, 10)).iter().map(|tile| tile.owner).collect::<Vec<_>>(), [chest]);
+        assert_eq!(block_objects(&mut statics, &store, 0, (1, 1), true).filter(|object| object.z == 7).count(), 1);
+        assert_eq!(tileless_ids(&store, 0, cell(9, 10)), [walker]);
+        assert_eq!(store.tileless_in(0, cell(9, 10))[0].1, &mobile(0, 9, 10, 7, 400));
+        assert!(tileless_ids(&store, 0, cell(10, 10)).is_empty(), "the cell's own only");
+        assert!(tileless_ids(&store, 1, cell(9, 10)).is_empty(), "another map");
+        assert!(store.changed_after(0, 0, cell(9, 10)) && !store.changed_after(0, 0, cell(100, 100)));
+        assert_eq!((store.maps[0].tiles, store.counts()), (1, PlacedCounts { items: 1, multis: 0, mobiles: 1 }));
+    }
+
+    /// A move takes a mobile out of its block's index and last into its new one's, across maps too, recording both
+    /// blocks; a remove takes it out, an emptied block going, the others keeping their order.
+    #[test]
+    fn a_mobile_moves_and_goes_through_the_index() {
+        let mut store = store();
+        let [first, second] = [400, 401].map(|body| store.place(mobile(0, 10, 10, 0, body)).unwrap());
+        let placed_at = store.revision();
+        store.move_to(first, 0, 10, 10, 0).unwrap();
+        assert_eq!(tileless_ids(&store, 0, cell(10, 10)), [second, first]);
+        store.move_to(first, 0, 100, 200, 5).unwrap();
+        assert_eq!(tileless_ids(&store, 0, cell(10, 10)), [second]);
+        assert_eq!(tileless_ids(&store, 0, cell(100, 200)), [first]);
+        assert_eq!(store.get(first).map(|object| (object.x, object.y, object.z)), Some((100, 200, 5)));
+        assert!(store.changed_after(0, placed_at, cell(10, 10)) && store.changed_after(0, placed_at, cell(100, 200)));
+
+        let moved_at = store.revision();
+        store.move_to(first, WIDE_MAP, 300, 400, 300).unwrap();
+        assert!(tileless_ids(&store, 0, cell(100, 200)).is_empty() && store.maps[0].tileless.len() == 1);
+        assert_eq!(tileless_ids(&store, u32::from(WIDE_MAP), cell(300, 400)), [first]);
+        assert!(store.changed_after(0, moved_at, cell(100, 200)));
+        assert!(store.changed_after(u32::from(WIDE_MAP), moved_at, cell(300, 400)));
+
+        let removed_at = store.revision();
+        store.remove(second).unwrap();
+        assert!(store.maps[0].tileless.is_empty(), "an emptied block goes");
+        assert!(store.changed_after(0, removed_at, cell(10, 10)));
+        assert_eq!(store.counts().mobiles, 1);
+    }
+
+    /// The objects without tiles of some cells, found from the cells' blocks or from the blocks held.
+    #[test]
+    fn tileless_in_finds_the_cells_objects_from_their_blocks_or_the_blocks_held() {
+        let mut store = store();
+        let [a, b, c, far] = [(17, 17), (20, 18), (17, 17), (4000, 4000)]
+            .map(|(x, y)| store.place(mobile(0, x, y, 0, 400)).unwrap());
+        // Four blocks in the cells and two held: found from the blocks held.
+        let mut found = tileless_ids(&store, 0, AtlasCells::new(UVec2::new(16, 16), UVec2::new(31, 31)));
+        found.sort_unstable();
+        assert_eq!(found, [a, b, c]);
+        // One block in the cells: found from it, in arrival order; cells that cut a block take their objects alone.
+        assert_eq!(tileless_ids(&store, 0, AtlasCells::new(UVec2::new(16, 16), UVec2::new(23, 23))), [a, b, c]);
+        assert_eq!(tileless_ids(&store, 0, cell(17, 17)), [a, c]);
+        assert_eq!(tileless_ids(&store, 0, AtlasCells::new(UVec2::new(3990, 3990), UVec2::new(4010, 4010))), [far]);
+        assert!(store.tileless_in(u32::MAX, cell(17, 17)).is_empty());
+    }
+
+    /// `remove_matching` removes the objects it picks in one revision, of any kind.
+    #[test]
+    fn remove_matching_removes_what_it_picks_in_one_revision() {
+        let mut store = store();
+        let scene_mobile = PlacedObject { source: PlacedSource::Scene, ..mobile(0, 30, 30, 0, 400) };
+        let changes = [mobile(0, 10, 10, 0, 400), mobile(0, 20, 20, 0, 401), item(0, 10, 10, 0, 1), scene_mobile]
+            .map(PlacedChange::Place).to_vec();
+        let ids = store.apply(changes).unwrap();
+        let control_mobile =
+            |object: &PlacedObject| object.source == PlacedSource::Control && !object.kind.has_tiles();
+        assert_eq!(store.remove_matching(control_mobile), 2);
+        assert_eq!((store.revision(), store.counts()), (2, PlacedCounts { items: 1, multis: 0, mobiles: 1 }));
+        assert_eq!(tileless_ids(&store, 0, AtlasCells::new(UVec2::ZERO, UVec2::splat(63))), [ids[3]]);
     }
 
     /// Should the definitions change, every multi is expanded again with them in one revision, its blocks recorded.

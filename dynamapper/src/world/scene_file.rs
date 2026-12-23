@@ -450,7 +450,7 @@ mod tests {
         scene(text).unwrap_or_else(|error| panic!("{error:#}")).objects.iter()
             .map(|object| match object.kind {
                 PlacedKind::Item { graphic } => (graphic, object.x, object.y, object.z),
-                PlacedKind::Multi { .. } => panic!("a multi among the items"),
+                kind => panic!("{kind:?} among the items"),
             })
             .collect()
     }
@@ -460,7 +460,7 @@ mod tests {
         scene(text).unwrap_or_else(|error| panic!("{error:#}")).objects.iter()
             .filter_map(|object| match object.kind {
                 PlacedKind::Multi { multi_id } => Some((multi_id, (object.x, object.y, object.z), object.hue)),
-                PlacedKind::Item { .. } => None,
+                _ => None,
             })
             .collect()
     }

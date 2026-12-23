@@ -475,7 +475,7 @@ mod tests {
         let (mut scene, mut placed) = (SceneFolderRes::default(), store());
         let text = "items {\n    - 1 10 10 0\n}\nmultis {\n    - 0x64 20 20 0\n    - 0x64 30 20 0\n}\n";
         apply(&mut scene, &mut placed, text);
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 2 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 2, mobiles: 0 });
         let (before, revision) = (ids(&scene), placed.revision());
         apply(&mut scene, &mut placed, &text.replace("30 20 0", "30 20 0 0x21"));
         let after = ids(&scene);
@@ -487,7 +487,7 @@ mod tests {
         let hues = placed.cell_tiles(0, 31, 20).map(|tile| tile.hue).collect::<Vec<_>>();
         assert_eq!(hues, [0x21]);
         apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0 });
         assert_eq!(placed.cell_tiles(0, 21, 20).count(), 0);
     }
 
