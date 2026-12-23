@@ -8,7 +8,6 @@ use crate::render::lighting::light_scale::{ItemLightScales, NEUTRAL_LIGHT_SCALE}
 use crate::render::uniform_state::UniformState;
 use crate::settings::{ClientTextureSource, Settings};
 use crate::console_logger::{self, LogAbout, LogSev};
-use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
 use crate::world::placed::{block_objects, PlacedObjectsRes};
 use crate::render::terrain::mesh_material::{ClientLocalLights, ClientNightLighting};
 use crate::render::terrain::CHUNK_STORAGE_BLOCKS_DIM;
@@ -280,7 +279,7 @@ pub struct StaticLightScanKey {
     /// `LazyStaticsStore::statics_revision`: what the store's blocks give.
     statics_revision: Option<u64>,
     /// Which of the optional packages the scan reads are loaded: one leaving is no change of the others.
-    packages_present: [bool; 5],
+    packages_present: [bool; 4],
 }
 
 /// The last scan of `sys_collect_visible_static_lights`: what it collected its lights from.
@@ -394,7 +393,7 @@ pub fn sys_collect_visible_static_lights(
     world_lights_res: Option<Res<WorldLightsPackageRes>>,
     hues_package_res: Option<Res<HuesPackageRes>>,
     map_planes: Option<Res<MapPlanesRes>>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
+    placed: Res<PlacedObjectsRes>,
     settings: Res<Settings>,
     uniform_state: Res<UniformState>,
     client_light_sprites: Res<RenderClientLightSprites>,
@@ -423,7 +422,7 @@ pub fn sys_collect_visible_static_lights(
         (visible_blocks(&visible_chunk_keys, |key| key.gx), visible_blocks(&visible_chunk_keys, |key| key.gy));
 
     // The lights are scanned again only when what they are collected from changes: the scan reads every visible
-    // block's statics and placed items and the multis' cover parts.
+    // block's statics and placed tiles, multis' parts among them.
     let scan_key = StaticLightScanKey {
         enabled: settings.world_rendering.enable_static_lights,
         source: local_light_source(uniform_state.local_lights.as_ref()),
@@ -444,7 +443,6 @@ pub fn sys_collect_visible_static_lights(
             world_lights_res.is_some(),
             hues_package_res.is_some(),
             map_planes.is_some(),
-            multis.0.is_some(),
         ],
     };
     // Not the map planes' change: land drawing changes their loaded blocks, while the lights read the land z from the
@@ -454,12 +452,10 @@ pub fn sys_collect_visible_static_lights(
         || changed(tilemeta_res.as_ref().map(|res| res.is_changed()))
         || changed(world_lights_res.as_ref().map(|res| res.is_changed()))
         || changed(hues_package_res.as_ref().map(|res| res.is_changed()))
-        || changed(multis.0.as_ref().map(|res| res.is_changed()))
-        || multis.1.is_changed()
         || light_scales.is_changed()
         || client_light_sprites.is_changed();
     let caves_revision = caves.revision();
-    let placed = &multis.2.0;
+    let placed = &placed.0;
     if let Some(scan) = last_scan.as_mut().filter(|scan| !resources_changed && scan.key == scan_key) {
         let caves_changed = scan.caves_revision != caves_revision && scan.lit_blocks.iter()
             .any(|&(gx, gy)| caves.changed_after(scan.caves_revision, map_block_cells(gx, gy)));
@@ -497,8 +493,6 @@ pub fn sys_collect_visible_static_lights(
 
     let placed_cover = PlacedCover::read(
         tilemeta,
-        multis.0.as_deref(),
-        &multis.1,
         placed,
         settings.world_rendering.show_hidden_multi_parts,
         map_id,
@@ -1450,7 +1444,6 @@ mod tests {
             .init_resource::<StaticArtSourceState>()
             .init_resource::<ZViewLimit>()
             .init_resource::<CavesRes>()
-            .init_resource::<PlacedMultisRes>()
             .init_resource::<PlacedObjectsRes>()
             .init_resource::<StaticLightMaterialCache>()
             .init_resource::<RenderStaticLightInstances>()

@@ -23,7 +23,6 @@ impl Plugin for WorldPlugin
             .init_resource::<WorldGeoData>()
             .init_resource::<z_view::ZViewLimit>()
             .init_resource::<caves::CavesRes>()
-            .init_resource::<crate::world::multis::PlacedMultisRes>()
             .init_resource::<crate::world::placed::PlacedObjectsRes>()
             .init_resource::<scene_folder::SceneFolderRes>()
             .add_systems(

@@ -37,7 +37,6 @@ use crate::settings::{ClientTextureSource, Settings};
 use crate::world::caves::CavesRes;
 use crate::world::coords::{scale_bevy_units_to_uo_z, UO_Z_TO_WORLD_SCALE};
 use crate::world::mobile_motion::DIRECTION_COUNT;
-use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
 use crate::world::placed::PlacedObjectsRes;
 use crate::world::statics::StaticsStoreRes;
 use crate::world::z_view::{average_land_z, visit_region_statics, PackageLand, ZViewLimit};
@@ -374,7 +373,7 @@ pub fn sys_update_mobile_grounds(
     scene_state: Res<SceneStateData>,
     statics_res: Res<StaticsStoreRes>,
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
+    placed: Res<PlacedObjectsRes>,
     map_planes: Option<Res<MapPlanesRes>>,
     (caves, z_view, art_source): (Res<CavesRes>, Res<ZViewLimit>, Option<Res<StaticArtSourceState>>),
     packages: Res<MobileAnimPackages>,
@@ -390,12 +389,11 @@ pub fn sys_update_mobile_grounds(
         reaches.0.clear();
     }
     land.begin_frame(visible_land.package_chunks(map_id), mobiles_q.iter().count());
-    let data_changed = statics_res.is_changed() || tilemeta.is_changed()
-        || multis.0.as_ref().is_some_and(|definitions| definitions.is_changed()) || multis.1.is_changed();
+    let data_changed = statics_res.is_changed() || tilemeta.is_changed();
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
     let floors_overhang = art_source.is_some_and(|state| state.active_source == Some(ClientTextureSource::Ec));
     let land_max_z = z_view.0.land_max_z();
-    let placed = &multis.2.0;
+    let placed = &placed.0;
     let statics_revision = statics_res.statics_revision(map_id);
     for (transform, appearance, choice, mut cache, on_map) in &mut mobiles_q {
         // A mobile of another map is not drawn: its ground is read once back on its map.
@@ -424,8 +422,8 @@ pub fn sys_update_mobile_grounds(
         // The region about the window's centre covers it, a cell more along each side when it is even.
         let half = window.dim / 2;
         let center = (inputs.x + window.first + half, inputs.y + window.first + half);
-        visit_region_statics(&mut statics_store.lock(), multis.0.as_deref(), &multis.1, placed,
-            show_hidden_multi_parts, map_id, center, half, |x, y, graphic, z| {
+        visit_region_statics(&mut statics_store.lock(), placed, show_hidden_multi_parts, map_id, center, half,
+            |x, y, graphic, z| {
                 let Some(meta) = tilemeta.item_tile(u32::from(graphic)) else { return };
                 if meta.flags & NEVER_DRAWN_FLAGS != 0 {
                     return;
@@ -436,7 +434,7 @@ pub fn sys_update_mobile_grounds(
                     standing.push(StandingStatic { x, y, priority_z: resolve_priority_z_units(z, Some(meta)) as i32,
                         top_z: i32::from(z) + i32::from(meta.height) });
                 }
-            }, |_| {});
+            });
         let active_caves = caves.active();
         let land_z = |cell_x: i32, cell_y: i32| {
             let cave_floor = active_caves.zip(u32::try_from(cell_x).ok().zip(u32::try_from(cell_y).ok()))

@@ -44,7 +44,6 @@ use crate::settings::{ClientTextureSource, Settings};
 use super::light_scale::ItemLightScales;
 use super::light_sprite_draw::LightTextures;
 use crate::console_logger::{self, LogAbout, LogSev};
-use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
 use crate::world::placed::{block_objects, PlacedObjectsRes};
 use crate::render::terrain::{LCMesh, CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM};
 use crate::render::scene::SceneStateData;
@@ -169,9 +168,8 @@ struct ClientLightSpriteScanKey {
     art_source: Option<ClientTextureSource>,
     /// `LazyStaticsStore::statics_revision`.
     statics_revision: u64,
-    /// Whether the Classic art (`tex_art_cc.uddp`) and the multi definitions the scan reads are loaded: one leaving
-    /// is no change of the other.
-    packages_present: [bool; 2],
+    /// Whether the Classic art (`tex_art_cc.uddp`) the scan reads is loaded.
+    tex_art_cc_present: bool,
 }
 
 /// The light sprites of the statics in and around the visible chunks.
@@ -728,7 +726,7 @@ pub fn sys_collect_client_light_sprites(
     tex_aux_res: Option<Res<TexAuxEcPackageRes>>,
     tex_art_cc_res: Option<Res<TexArtCcPackageRes>>,
     map_planes: Option<Res<MapPlanesRes>>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
+    placed: Res<PlacedObjectsRes>,
     settings: Res<Settings>,
     uniform_state: Res<UniformState>,
     light_scales: Res<ItemLightScales>,
@@ -750,10 +748,7 @@ pub fn sys_collect_client_light_sprites(
     if sources_changed {
         *cache = ClientLightSpriteCache::default();
     }
-    let resources_changed = sources_changed
-        || statics_res.is_changed()
-        || changed(multis.0.as_ref().map(|res| res.is_changed()))
-        || multis.1.is_changed();
+    let resources_changed = sources_changed || statics_res.is_changed();
 
     let drawn = settings.world_rendering.enable_static_lights
         && StaticLightTarget::for_uniform_state(&uniform_state) == StaticLightTarget::ClientLightBuffer;
@@ -798,11 +793,11 @@ pub fn sys_collect_client_light_sprites(
             show_hidden_multi_parts,
             art_source: art_source.active_source,
             statics_revision: statics_store.statics_revision(),
-            packages_present: [tex_art_cc_res.is_some(), multis.0.is_some()],
+            tex_art_cc_present: tex_art_cc_res.is_some(),
         },
         visible_chunk_keys,
     );
-    let placed = &multis.2.0;
+    let placed = &placed.0;
     let revisions = (caves.revision(), placed.revision());
     let revisions_seen = (output.caves_revision, output.placed_revision) == revisions;
     if !resources_changed && output.last_scan.as_ref() == Some(&scan) && revisions_seen {
@@ -858,8 +853,6 @@ pub fn sys_collect_client_light_sprites(
         let (blocks_x, blocks_y) = (block_range(|&(_, gx)| gx), block_range(|&(gy, _)| gy));
         let placed_cover = PlacedCover::read(
             tilemeta,
-            multis.0.as_deref(),
-            &multis.1,
             placed,
             show_hidden_multi_parts,
             map_id,

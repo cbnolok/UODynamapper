@@ -17,7 +17,6 @@ use crate::render::assets::tile_atlas::{LandSnapshot, TileAtlas};
 use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::render::terrain::coverage::{EcTerrainBases, EcTerrainParams};
 use crate::world::caves::{CaveMap, CavesRes, PlayerCave};
-use crate::world::multis::{MultiPart, PlacedMulti};
 use crate::world::placed::{PlacedObjects, PlacedTile};
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 use crate::world::IDLE_WORLD_DATA_TIMEOUT;
@@ -32,7 +31,7 @@ use super::statics_collect::{StaticCollectFrameConfig, build_static_chunk};
 /// nearest the view's centre first, so few builds are spent on chunks the view has left.
 const MAX_STATIC_CHUNK_BUILDS_IN_FLIGHT: usize = 8;
 
-/// What the builds read besides each chunk's statics, land and multis, shared by the builds sent together.
+/// What the builds read besides each chunk's statics, land and placed tiles, shared by the builds sent together.
 pub(super) struct StaticBuildShared {
     pub(super) tex_art_cc: Option<TexArtCcPackageRes>,
     pub(super) tex_art_ec: Option<TexArtEcPackageRes>,
@@ -51,9 +50,6 @@ pub(super) struct StaticBuildShared {
     pub(super) art_pages: (ArtPageGeometry, ArtPageGeometry),
 }
 
-/// The multis placed in a chunk, with the parts drawn.
-pub(super) type ChunkMultis = Vec<(PlacedMulti, Vec<MultiPart>)>;
-
 /// The build of a chunk, with copies of what it reads.
 pub(super) struct StaticChunkJob {
     pub(super) key: StaticChunkBatchKey,
@@ -65,7 +61,6 @@ pub(super) struct StaticChunkJob {
     pub(super) shared: Arc<StaticBuildShared>,
     /// The cells of the tile atlas the build reads.
     pub(super) land: LandSnapshot,
-    pub(super) multis: ChunkMultis,
     /// The placed tiles the build reads (`statics_collect::chunk_placed_cells`), and the `PlacedObjects::revision` they
     /// were copied at.
     pub(super) placed: Vec<PlacedTile>,
@@ -100,7 +95,7 @@ struct StaticChunkWorker {
 impl StaticChunkWorker {
     fn build(&mut self, job: StaticChunkJob) -> StaticChunkBuilt {
         let StaticChunkJob {
-            key, generation, land_revision, frame, shared, land, multis, placed, placed_revision, own_land, store,
+            key, generation, land_revision, frame, shared, land, placed, placed_revision, own_land, store,
         } = job;
         if let Some(store) = store {
             self.stores.insert(key.map_id, store);
@@ -110,7 +105,7 @@ impl StaticChunkWorker {
             self.generation = generation;
         }
         let store = self.stores.get_mut(&key.map_id).expect("the first build of a map's chunks brings its store");
-        let chunk = build_static_chunk(key, frame, &shared, &land, (&multis, &placed), own_land, store,
+        let chunk = build_static_chunk(key, frame, &shared, &land, &placed, own_land, store,
             &mut self.surface_resolution_cache);
         let caves_revision = frame.caves_revision;
         StaticChunkBuilt { key, generation, land_revision, caves_revision, placed_revision, chunk }

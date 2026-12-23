@@ -513,6 +513,22 @@ impl PlacedObjects {
         self.objects.get(&id)
     }
 
+    /// The bounds of the cells of the parts of the placed multi `id` the readers show (`PlacedTile::shown`): a
+    /// building's footprint. None for an item, an id not held, or a multi none of whose parts show.
+    pub fn multi_footprint(&self, id: PlacedId, show_hidden_parts: bool) -> Option<IRect> {
+        let object = self.objects.get(&id)?;
+        let PlacedKind::Multi { multi_id } = object.kind else {
+            return None;
+        };
+        self.multis()?.shown_parts(multi_id, show_hidden_parts)
+            .map(|part| {
+                let (x, y, _) = part_place(object.x, object.y, object.z, part);
+                IVec2::new(x, y)
+            })
+            .fold(None, |bounds: Option<IRect>, cell| Some(bounds.map_or(IRect::from_corners(cell, cell),
+                |bounds| bounds.union_point(cell))))
+    }
+
     pub fn len(&self) -> usize {
         self.objects.len()
     }

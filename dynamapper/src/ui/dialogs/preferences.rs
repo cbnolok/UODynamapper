@@ -61,9 +61,10 @@ const GUMPS_AND_PAPERDOLL_HOVER: &str = "Which client's gumps and paperdoll the 
     land sources, the shader preset doesn't change it.";
 /// Hover text of "Show Hidden Multi Parts" while multis are placed.
 const HIDDEN_MULTI_PARTS_HOVER: &str = "Also draw the multi parts the client never draws.";
-/// Hover text of "Show Hidden Multi Parts" while no multi is placed (`PlacedMultisRes`): it then changes nothing.
+/// Hover text of "Show Hidden Multi Parts" while no multi is placed (`PlacedObjects::counts`): it then changes nothing.
 const HIDDEN_MULTI_PARTS_UNAVAILABLE_HOVER: &str = "No multis are placed: the map statics are plain items, never \
-    multis. Multis appear only once a server feed or a placement file provides them, and this option then applies.";
+    multis. Multis appear only once a scene file, the control socket or a server places them, and this option then \
+    applies.";
 /// The range of the UI scale and the overlay scale sliders.
 const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
@@ -127,12 +128,12 @@ fn sys_preferences_close(
 }
 
 /// What the dialog shows besides the settings, each absent until loaded: the land sources' packages, the route file's
-/// profiles and the placed multis.
+/// profiles and the placed objects.
 #[derive(Clone, Copy, Default)]
 struct PreferencesEnv<'a> {
     land_textures: Option<&'a crate::render::assets::land::cache::LandTextureCache>,
     route_file: Option<&'a crate::render::assets::land::route_file::RouteFileRes>,
-    placed_multis: Option<&'a crate::world::multis::PlacedMultisRes>,
+    placed: Option<&'a crate::world::placed::PlacedObjects>,
 }
 
 /// Renders the preferences dialog window with two tabs: Graphics and UI.
@@ -147,7 +148,7 @@ pub fn sys_render_preferences_dialog(
     mut windows_q: Query<&mut Window>,
     land_textures: Option<Res<crate::render::assets::land::cache::LandTextureCache>>,
     mut route_file: Option<ResMut<crate::render::assets::land::route_file::RouteFileRes>>,
-    placed_multis: Option<Res<crate::world::multis::PlacedMultisRes>>,
+    placed: Option<Res<crate::world::placed::PlacedObjectsRes>>,
 ) {
     if !state.open {
         return;
@@ -163,7 +164,7 @@ pub fn sys_render_preferences_dialog(
     let env = PreferencesEnv {
         land_textures: land_textures.as_deref(),
         route_file: route_file.as_deref(),
-        placed_multis: placed_multis.as_deref(),
+        placed: placed.as_deref().map(|placed| &placed.0),
     };
     let reload_route_file = preferences_window(ctx, &mut window_open, &mut selected_tab, &mut draft, env);
 
@@ -573,7 +574,7 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
             });
             ui.checkbox(&mut draft.world_rendering.enable_static_lights, "Render Static Light Decals");
             // Greyed out while nothing places a multi; enabled again as soon as a source places one.
-            let multis_placed = env.placed_multis.is_some_and(|placed| !placed.is_empty());
+            let multis_placed = env.placed.is_some_and(|placed| placed.counts().multis > 0);
             ui.add_enabled(multis_placed,
                 egui::Checkbox::new(&mut draft.world_rendering.show_hidden_multi_parts, "Show Hidden Multi Parts"))
                 .on_hover_text(HIDDEN_MULTI_PARTS_HOVER)

@@ -1,6 +1,6 @@
-//! Multis: their definitions (`multis.uddp`, packed from `MultiCollection.uop` or `multi.mul`), and the multis placed
-//! in the world by their multi id (`PlacedMultisRes`), which the renderer, the z-view limit and the light cover expand
-//! into parts.
+//! Multis: their definitions (`multis.uddp`, packed from `MultiCollection.uop` or `multi.mul`), which the store of
+//! placed objects expands each placed multi with (`PlacedKind::Multi`): a tile per part, which every reader sees as it
+//! sees a placed item's.
 //!
 //! Map statics are never multis, whatever their graphic. `statics*.mul` (and the converted statics packages) hold
 //! plain items, and since the High Seas and Stygian Abyss tiledata item ids run up to 0xFFFF, so the maps hold
@@ -12,13 +12,11 @@
 //! `PacketHandlers.UpdateItem`: `if (graphic >= 0x4000) type = 2`); the 0xF3 packet that ServUO and ModernUO send
 //! instead carries a type byte, 2 for a multi. Dynamapper supports neither that convention nor the 0x1A packet, now or
 //! later: 0x4000 divides nothing between items and multis here. A multi is drawn only from a source that names it as
-//! one, through `PlacedMultisRes`.
+//! one, through the placed store (`world::placed`).
 
 use bevy::prelude::*;
-use std::ops::Range;
 use std::sync::Arc;
 use udd_assets::multis::MultiDefinition;
-use uocf::world_z::clamp_world_z;
 
 /// A part of a multi definition, at its offset from the multi's anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,77 +84,10 @@ impl MultiDefinitions {
 #[derive(Resource, Clone, Debug, Default)]
 pub struct MultiDefinitionsRes(pub Arc<MultiDefinitions>);
 
-/// A multi placed in the world by its multi id, anchored on the cell (`x`, `y`) at `z`: its parts lie at their offsets
-/// from the anchor, their z added to the anchor's (`expanded_multi_part_z`), all with the multi's hue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlacedMulti {
-    pub multi_id: u16,
-    pub x: u32,
-    pub y: u32,
-    pub z: i16,
-    pub hue: u16,
-}
-
-/// The multis placed in the world, by map. Only a source that names its objects as multis may fill it, such as a
-/// server's 0xF3 objects of type 2 or a placement file, never the map statics (see the module comment). None does
-/// yet, so it stays empty and no multi is drawn. A source that changes it must also invalidate what was built from
-/// it: the static chunk cache, the z-view limit and the light scans.
-#[derive(Resource, Default)]
-pub struct PlacedMultisRes {
-    maps: Vec<Vec<PlacedMulti>>,
-}
-
-impl PlacedMultisRes {
-    /// The multis placed on `map_id` whose anchors lie in the cells `x` × `y`.
-    pub fn anchored_in(&self, map_id: u32, x: Range<u32>, y: Range<u32>) -> impl Iterator<Item = &PlacedMulti> {
-        self.maps
-            .get(map_id as usize)
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .filter(move |multi| x.contains(&multi.x) && y.contains(&multi.y))
-    }
-
-    /// Whether no map has a multi placed: Preferences then greys out "Show Hidden Multi Parts".
-    pub fn is_empty(&self) -> bool {
-        self.maps.iter().all(Vec::is_empty)
-    }
-
-    #[cfg(test)]
-    pub fn from_maps(maps: Vec<Vec<PlacedMulti>>) -> Self {
-        Self { maps }
-    }
-}
-
-/// A part's z: the anchor's plus the part's offset, clamped to the world's range as a static's z.
-pub fn expanded_multi_part_z(base_z: i16, part_z: i16) -> i16 {
-    clamp_world_z(i32::from(base_z) + i32::from(part_z))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use udd_assets::multis::{MultiDefinitionPart, MULTI_PART_VISIBLE_FLAG};
-    use uocf::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
-
-    #[test]
-    fn placed_multis_are_found_by_map_and_anchor() {
-        let multi = |multi_id, x, y| PlacedMulti { multi_id, x, y, z: 0, hue: 0 };
-        let placed = PlacedMultisRes::from_maps(vec![Vec::new(), vec![multi(1, 10, 10), multi(2, 20, 10)]]);
-        let ids = |map_id, x, y| placed.anchored_in(map_id, x, y).map(|multi| multi.multi_id).collect::<Vec<_>>();
-        assert_eq!(ids(1, 0..15, 0..15), [1]);
-        assert_eq!(ids(1, 0..21, 10..11), [1, 2]);
-        assert!(ids(0, 0..21, 0..21).is_empty());
-        assert!(ids(5, 0..21, 0..21).is_empty());
-        assert!(PlacedMultisRes::default().anchored_in(0, 0..u32::MAX, 0..u32::MAX).next().is_none());
-    }
-
-    #[test]
-    fn placed_multis_are_empty_until_a_map_has_one() {
-        assert!(PlacedMultisRes::default().is_empty());
-        assert!(PlacedMultisRes::from_maps(vec![Vec::new(), Vec::new()]).is_empty());
-        let multi = PlacedMulti { multi_id: 1, x: 10, y: 10, z: 0, hue: 0 };
-        assert!(!PlacedMultisRes::from_maps(vec![Vec::new(), vec![multi]]).is_empty());
-    }
 
     #[test]
     fn definitions_mark_the_parts_the_client_draws() {
@@ -179,13 +110,5 @@ mod tests {
         assert_eq!(definitions.shown_parts(4, true).count(), 0);
         assert_eq!(definitions.drawn_count(), 1, "multi 5 has no part the client draws");
         assert_eq!(MultiDefinitions::from_definitions(&[]).drawn_count(), 0);
-    }
-
-    #[test]
-    fn expanded_z_clamps_to_static_tile_range() {
-        assert_eq!(expanded_multi_part_z(120, 20), 140);
-        assert_eq!(expanded_multi_part_z(WORLD_Z_MAX - 10, 20), WORLD_Z_MAX);
-        assert_eq!(expanded_multi_part_z(WORLD_Z_MIN + 10, -20), WORLD_Z_MIN);
-        assert_eq!(expanded_multi_part_z(10, -3), 7);
     }
 }

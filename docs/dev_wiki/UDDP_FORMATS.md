@@ -555,8 +555,8 @@ it, it logs that multis cannot be placed until the package is packed.
 
 The Classic and Enhanced `MultiCollection.uop` of the clients here (2026-12) are the same: 862 multis, 178,808 parts,
 4,026 of them not drawn, 1,359 with a nonzero `flag2`, 3,914 string ids. The largest multi is 5250 (4,354 parts); the
-farthest part lies 26 cells from its anchor (multi 5000), within `MULTI_PART_MAX_REACH` (32), the reach the z-view and
-the light cover search for multi parts. `udd-cli tool validate` checks that reach, and with a `tilemeta.uddp` beside
+farthest part lies 26 cells from its anchor (multi 5000), within `MULTI_PART_MAX_REACH` (32), the most a definition may
+reach. `udd-cli tool validate` checks that reach, and with a `tilemeta.uddp` beside
 the package that every part's item id is an item tile. The Classic `multi.mul` of the same install is older: 800 multis
 with parts, 62,177 parts, 540 multis unlike their UOP definitions (62 of them only in the UOP).
 

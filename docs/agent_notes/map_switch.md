@@ -53,9 +53,8 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
   and a job in flight for the old map finishes before the new map's starts.
 - **Z view, mobiles' ground and ceiling**: their inputs hold the map; `z_view::PackageLand` reopens on another map.
 - **Picking and the terrain cursor**: filter the land chunks by the player's map.
-- **Multis** (`PlacedMultisRes`): placed per map (`anchored_in(map_id, ..)`), read by the statics collection and the
-  light cover with the chunk's map. None are placed yet (the resource has no source), so the idle eviction has none
-  to drop; the definitions are by multi id, not by place.
+- **Multis**: objects of the placed store (`world::placed`) as the items are, by map; their parts are placed tiles of
+  their map's blocks, which every reader asks for with its map. The definitions are by multi id, not by place.
 - **Export readiness** (`export/readiness.rs`): counts only the land chunks and the static art of the job's facet,
   which is also its startup map (`export/job.rs`).
 - **Land ids in use**: none are read. Until 2026-12-11 a scan of every open map at startup (`used_land_ids`, about

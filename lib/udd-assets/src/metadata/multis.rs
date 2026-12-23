@@ -26,8 +26,8 @@ pub const MULTIS_FORMAT_VERSION: u32 = 1;
 /// The `multi.mul` flags bit of a part the client draws; the parts without it (`not_drawn` in a UOP) are never
 /// drawn.
 pub const MULTI_PART_VISIBLE_FLAG: u32 = 0x1;
-/// How far a multi's parts may lie from its anchor, in cells along x or y, so the readers that look for the multis
-/// around a region (the z-view, the light cover) find them. `udd-cli tool validate` measures a package against it.
+/// How far a multi's parts may lie from its anchor, in cells along x or y: a bound of sane definitions, which the
+/// clients' definitions keep well within (26 cells at most, 2026-12). `udd-cli tool validate` measures a package against it.
 pub const MULTI_PART_MAX_REACH: i32 = 32;
 
 /// Bytes of the manifest before its multis: magic, version, source and multi count.

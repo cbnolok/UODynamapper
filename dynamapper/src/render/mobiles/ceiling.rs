@@ -14,7 +14,6 @@ use crate::content::{MapPlanesRes, TileMetaPackageRes};
 use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::settings::Settings;
 use crate::world::coords::scale_bevy_units_to_uo_z;
-use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
 use crate::world::placed::PlacedObjectsRes;
 use crate::world::statics::StaticsStoreRes;
 use crate::world::z_view::{ceiling_over, region_cells, Ceiling, PackageLand, ZViewCells, ZViewCut, ZViewRegion,
@@ -79,7 +78,7 @@ pub fn sys_update_mobile_ceilings(
     scene_state: Res<SceneStateData>,
     statics_res: Res<StaticsStoreRes>,
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
+    placed: Res<PlacedObjectsRes>,
     map_planes: Option<Res<MapPlanesRes>>,
     mut mobiles_q: Query<(&Transform, &mut MobileCeilingCache, Option<&MobileOnMap>)>,
     visible_land: Res<VisibleLandChunkTargets>,
@@ -89,10 +88,9 @@ pub fn sys_update_mobile_ceilings(
     let map_id = scene_state.map_id;
     let Some(statics_store) = statics_res.0.get(map_id as usize).and_then(Option::as_ref) else { return };
     land.begin_frame(visible_land.package_chunks(map_id), mobiles_q.iter().count());
-    let data_changed = statics_res.is_changed() || tilemeta.is_changed()
-        || multis.0.as_ref().is_some_and(|definitions| definitions.is_changed()) || multis.1.is_changed();
+    let data_changed = statics_res.is_changed() || tilemeta.is_changed();
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
-    let placed = &multis.2.0;
+    let placed = &placed.0;
     let statics_revision = statics_res.statics_revision(map_id);
     for (transform, mut cache, on_map) in &mut mobiles_q {
         // A mobile of another map is not drawn: its ceiling is found once back on its map.
@@ -113,7 +111,7 @@ pub fn sys_update_mobile_ceilings(
             continue;
         }
         let read = |radius| ZViewRegion::read(&mut statics_store.lock(), tilemeta.for_world_analyses(),
-            multis.0.as_deref(), &multis.1, placed, show_hidden_multi_parts, map_id, (inputs.x, inputs.y), radius);
+            placed, show_hidden_multi_parts, map_id, (inputs.x, inputs.y), radius);
         let mut found = mobile_ceiling(inputs.x, inputs.y, inputs.z, &read(MOBILE_CEILING_PROBE_RADIUS));
         if found.is_some_and(|(ceiling, _)| (ceiling.x, ceiling.y) != (inputs.x, inputs.y)) {
             found = mobile_ceiling(inputs.x, inputs.y, inputs.z, &read(Z_VIEW_REGION_RADIUS));

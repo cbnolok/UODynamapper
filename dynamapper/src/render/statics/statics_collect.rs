@@ -7,15 +7,12 @@ use crate::render::terrain::{
 use crate::render::assets::tile_atlas::{
     AtlasCells, LandCells, LandSnapshot, TERRAIN_SHADER_FLAG_REVIEWED_LIQUID, TileAtlas,
 };
-use crate::world::multis::{
-    expanded_multi_part_z, MultiDefinitionsRes, MultiPart, PlacedMulti, PlacedMultisRes,
-};
 use crate::world::caves::{is_buried_floor, CaveMap, CaveStatic, CavesRes, PlayerCave};
 use crate::world::placed::{PlacedId, PlacedObjects, PlacedObjectsRes, PlacedTile};
 use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
 use crate::render::scene::SceneStateData;
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
-use super::static_chunk_builder::{ChunkMultis, StaticBuildShared, StaticChunkBuilder, StaticChunkJob};
+use super::static_chunk_builder::{StaticBuildShared, StaticChunkBuilder, StaticChunkJob};
 use crate::render::assets::art::{
     ART_LAYER_MASK, ART_STATS_NONE, ArtPageAtlasSet, GroundArtPageAtlas, ResolvedArtSprite, SpriteArtPageAtlas,
 };
@@ -90,17 +87,6 @@ const RADAR_DOT_ROOF_STEP_Z: f32 = 3.0;
 /// How far, in z, drawn liquid may lie from a tile of Classic liquid and still be what the tile lies on
 /// (`lies_on_drawn_liquid`): on the clients' maps the liquid land under such a tile is at most this far off it.
 const DRAWN_LIQUID_REACH_Z: i32 = 1;
-/// The parts `parts` of the multi `multi` as the renderer draws them, around its anchor, with its hue.
-fn collect_multi_render_tiles(multi: &PlacedMulti, parts: &[MultiPart], output: &mut Vec<StaticRenderTile>) {
-    output.clear();
-    output.extend(parts.iter().map(|part| StaticRenderTile {
-        graphic: part.item_id,
-        world_x: (i64::from(multi.x) + i64::from(part.x)) as f32,
-        world_z: (i64::from(multi.y) + i64::from(part.y)) as f32,
-        z: expanded_multi_part_z(multi.z, part.z),
-        hue: multi.hue,
-    }));
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StaticArtCollectPath {
@@ -516,7 +502,6 @@ struct StaticChunkBuildState {
     /// The animated items met so far, by record; `None` for one whose statics stay still (`resolve_animated_item`).
     animated_items: BTreeMap<u32, Option<Arc<AnimatedItem>>>,
     stats: CachedStaticChunkStats,
-    render_tiles: Vec<StaticRenderTile>,
     /// The land the roofs under KR's cut are counted from (`ZViewCut::roof_layer`), and the client shadow's ground: the
     /// map package's, which every cell has whether or not its land is loaded.
     own_land: PackageLand,
@@ -812,13 +797,14 @@ fn collect_visible_static_chunks_slow(
 }
 
 /// Builds the chunk `chunk_key` off the main thread (`StaticChunkJob`): from its statics in `statics_store`, the placed
-/// tiles `placed` (`chunk_placed_cells`), the drawn land `land`, its `multis` and its map's land `own_land`.
+/// tiles `placed` (`chunk_placed_cells`), its multis' parts among them, the drawn land `land` and its map's land
+/// `own_land`.
 pub(super) fn build_static_chunk(
     chunk_key: StaticChunkBatchKey,
     frame: StaticCollectFrameConfig,
     shared: &StaticBuildShared,
     land: &LandSnapshot,
-    (multis, placed): (&ChunkMultis, &[PlacedTile]),
+    placed: &[PlacedTile],
     own_land: PackageLand,
     statics_store: &mut LazyStaticsStore,
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
@@ -893,33 +879,6 @@ pub(super) fn build_static_chunk(
                     &mut build,
                 );
             }
-
-            // The multis placed in the block draw as their parts.
-            let mut render_tiles = std::mem::take(&mut build.render_tiles);
-            let block_cells = |block: u32| block * MAP_STORAGE_BLOCK_TILE_DIM..(block + 1) * MAP_STORAGE_BLOCK_TILE_DIM;
-            let (block_x, block_y) = (block_cells(gx), block_cells(gy));
-            for (placed_multi, parts) in multis.iter()
-                .filter(|(multi, _)| block_x.contains(&multi.x) && block_y.contains(&multi.y)) {
-                collect_multi_render_tiles(placed_multi, parts, &mut render_tiles);
-                // A multi's own parts are the surfaces under its parts; a plain static sits on the block's statics.
-                let multi_surface_tops =
-                    client_shadow_surface_tops(render_tiles.iter().copied(),
-                        resources.tilemeta_package_for_art(frame.art_source));
-                for render_tile in &render_tiles {
-                    emit_static_render_tile_on_surfaces(
-                        *render_tile,
-                        None,
-                        &[&block_surface_tops, &neighbour_surface_tops, &multi_surface_tops],
-                        frame,
-                        resources,
-                        sprite_atlas,
-                        ground_atlas,
-                        surface_resolution_cache,
-                        &mut build,
-                    );
-                }
-            }
-            build.render_tiles = render_tiles;
         }
     }
 
@@ -969,37 +928,21 @@ fn chunk_placed_tiles(placed: &PlacedObjects, key: StaticChunkBatchKey, show_hid
 }
 
 /// The build of the chunk `key` for the cache's `generation`, with copies of the cells of `tile_atlas` it reads, its
-/// multis (`definitions`, `placed_multis`), its placed tiles (`placed`) and the land of its map (`map_planes`).
+/// placed tiles (`placed`) and the land of its map (`map_planes`).
 fn static_chunk_job(
     key: StaticChunkBatchKey,
     generation: u64,
     frame: StaticCollectFrameConfig,
     shared: &std::sync::Arc<StaticBuildShared>,
     tile_atlas: &TileAtlas,
-    (definitions, placed_multis, placed): (Option<&MultiDefinitionsRes>, &PlacedMultisRes, &PlacedObjects),
+    placed: &PlacedObjects,
     map_planes: Option<&MapPlanesRes>,
 ) -> StaticChunkJob {
     let (xs, ys) = (key.gx * CHUNK_CELLS_DIM..(key.gx + key.scale) * CHUNK_CELLS_DIM,
         key.gy * CHUNK_CELLS_DIM..(key.gy + key.scale) * CHUNK_CELLS_DIM);
-    let multis: ChunkMultis = placed_multis.anchored_in(key.map_id, xs.clone(), ys.clone())
-        .filter_map(|multi| {
-            let parts = definitions?.0.shown_parts(multi.multi_id, frame.show_hidden_multi_parts).copied()
-                .collect::<Vec<_>>();
-            (!parts.is_empty()).then_some((*multi, parts))
-        })
-        .collect();
-    let mut cells = AtlasCells::new(UVec2::new(xs.start, ys.start), UVec2::new(xs.end - 1, ys.end - 1));
-    for (multi, parts) in &multis {
-        for part in parts {
-            let cell = (i64::from(multi.x) + i64::from(part.x), i64::from(multi.y) + i64::from(part.y));
-            if let (Ok(x), Ok(y)) = (u32::try_from(cell.0), u32::try_from(cell.1)) {
-                cells = cells.union(AtlasCells::new(UVec2::new(x, y), UVec2::new(x, y)));
-            }
-        }
-    }
-    // And the cells around them: a ground patch reads its neighbours' land (`apply_boundary_coverage`), a Classic dry
-    // diamond the cells east and south (`cc_static_uses_flat_geometry`).
-    let cells = AtlasCells::new(cells.min.saturating_sub(UVec2::ONE), cells.max + UVec2::ONE);
+    // Its cells and the cells around them: a ground patch reads its neighbours' land (`apply_boundary_coverage`), a
+    // Classic dry diamond the cells east and south (`cc_static_uses_flat_geometry`).
+    let cells = AtlasCells::new(UVec2::new(xs.start, ys.start).saturating_sub(UVec2::ONE), UVec2::new(xs.end, ys.end));
     StaticChunkJob {
         key,
         generation,
@@ -1007,7 +950,6 @@ fn static_chunk_job(
         frame,
         shared: shared.clone(),
         land: LandSnapshot::new(tile_atlas, cells),
-        multis,
         placed: chunk_placed_tiles(placed, key, frame.show_hidden_multi_parts),
         placed_revision: placed.revision(),
         own_land: PackageLand::opened(map_planes, key.map_id),
@@ -2292,7 +2234,7 @@ pub fn sys_collect_visible_statics(
     scene_state: Res<SceneStateData>,
     view_cuts: (Res<ZViewLimit>, Res<CavesRes>),
     zoom: Res<RenderZoom>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
+    placed: Res<PlacedObjectsRes>,
     map_planes: Option<Res<MapPlanesRes>>,
     mut outputs: (
         ResMut<RenderStaticInstances>,
@@ -2315,7 +2257,6 @@ pub fn sys_collect_visible_statics(
     let (tex_art_cc_res, tex_art_ec_res, tex_land_ec_res, tilemeta_res, tex_aux_ec_res, kr_packages) = packages;
     let (chunks_q, tile_atlas, terrain_bases) = terrain;
     let (z_view, caves) = view_cuts;
-    let (multis_res, placed_multis, placed) = multis;
     if !settings.world_rendering.enable_statics {
         let (sprite_output, ground_output, batches, cache, _, land_cover) = &mut outputs;
         // Cleared once: clearing them on every frame would flag them changed, and upload them, on every frame.
@@ -2397,8 +2338,7 @@ pub fn sys_collect_visible_statics(
     if let Some(statics_store) = statics_store {
         let generation = cache.generation();
         builder.send(cache, &visible_chunk_keys, statics_store, frame.statics_revision, |key| static_chunk_job(
-            key, generation, frame, &shared, &tile_atlas, (multis_res.as_deref(), &placed_multis, &placed.0),
-            map_planes.as_deref()));
+            key, generation, frame, &shared, &tile_atlas, &placed.0, map_planes.as_deref()));
     }
     builder.receive(cache, (&tile_atlas, &caves, &placed.0), visible_tick);
 
@@ -3011,7 +2951,7 @@ pub(crate) mod tests {
             land.cpu_mirror[layer as usize] = Some(vec![Rg16u::pack(LAND_ID, POOL_Z, LAND_SOURCE_EC_ATLAS as u16,
                 false, land_flags); POOL_MAP_CELLS.element_product() as usize]);
             let land = LandSnapshot::new(&land, AtlasCells::new(UVec2::ZERO, POOL_MAP_CELLS - UVec2::ONE));
-            let chunk = build_static_chunk(POOL_CHUNK, enhanced, &shared, &land, (&Vec::new(), &[]),
+            let chunk = build_static_chunk(POOL_CHUNK, enhanced, &shared, &land, &[],
                 PackageLand::default(), &mut statics, &mut Default::default());
             assert_eq!(chunk.sprite_instances.len(), chunk.sprite_pick_indices.len());
             let is_pool = |tile: &&StaticPickTile| EFFECT_LIQUID_TILES.contains(&tile.tile.graphic);
@@ -3908,7 +3848,6 @@ pub(crate) mod tests {
         world.insert_resource(SceneStateData { map_id: 0 });
         world.init_resource::<ZViewLimit>();
         world.init_resource::<CavesRes>();
-        world.init_resource::<PlacedMultisRes>();
         world.init_resource::<PlacedObjectsRes>();
         world.insert_resource(TileAtlas::new(Default::default(), 0));
         world.insert_resource(RenderZoom::default());
@@ -3968,55 +3907,6 @@ pub(crate) mod tests {
                 },
             );
         }
-    }
-
-    #[test]
-    fn placed_multi_expands_hidden_parts_only_on_request() {
-        let definitions = crate::world::multis::MultiDefinitions::from_parts([(0, vec![
-            MultiPart { item_id: 10, x: 0, y: 0, z: 0, drawn: true },
-            MultiPart { item_id: 11, x: 0, y: 0, z: 0, drawn: false },
-        ])]);
-        let multi = PlacedMulti { multi_id: 0, x: 0, y: 0, z: 0, hue: 0 };
-        let mut output = Vec::new();
-        let parts = |show_hidden| definitions.shown_parts(multi.multi_id, show_hidden).copied().collect::<Vec<_>>();
-
-        collect_multi_render_tiles(&multi, &parts(false), &mut output);
-        let graphics: Vec<u16> = output.iter().map(|tile| tile.graphic).collect();
-        assert_eq!(graphics, vec![10]);
-
-        collect_multi_render_tiles(&multi, &parts(true), &mut output);
-        let graphics: Vec<u16> = output.iter().map(|tile| tile.graphic).collect();
-        assert_eq!(graphics, vec![10, 11]);
-    }
-
-    #[test]
-    fn placed_multi_expands_visible_parts_at_world_offsets() {
-        let parts = [MultiPart { item_id: 10, x: -1, y: 2, z: 3, drawn: true },
-            MultiPart { item_id: 11, x: 9, y: -4, z: -2, drawn: true }];
-        let multi = PlacedMulti { multi_id: 0, x: 19, y: 28, z: 5, hue: 9 };
-        let mut output = Vec::new();
-
-        collect_multi_render_tiles(&multi, &parts, &mut output);
-
-        assert_eq!(
-            output,
-            vec![
-                StaticRenderTile {
-                    graphic: 10,
-                    world_x: 18.0,
-                    world_z: 30.0,
-                    z: 8,
-                    hue: 9,
-                },
-                StaticRenderTile {
-                    graphic: 11,
-                    world_x: 28.0,
-                    world_z: 24.0,
-                    z: 3,
-                    hue: 9,
-                },
-            ],
-        );
     }
 
     #[test]
@@ -4866,7 +4756,7 @@ pub(crate) mod tests {
         let cells = chunk_placed_cells(key)[0].unwrap();
         let land = LandSnapshot::new(&TileAtlas::new(Default::default(), 0), cells);
         let chunk = build_static_chunk(key, frame_config(ClientTextureSource::Cc), &shared, &land,
-            (&Vec::new(), &chunk_placed_tiles(&placed, key, false)), PackageLand::default(),
+            &chunk_placed_tiles(&placed, key, false), PackageLand::default(),
             &mut crate::world::statics::tests::store_of_chunks(1), &mut Default::default());
 
         let blocks = CHUNK_STORAGE_BLOCKS_DIM * CHUNK_STORAGE_BLOCKS_DIM;
@@ -4885,6 +4775,7 @@ pub(crate) mod tests {
     /// the mobiles take (render/mobiles/draw.rs). A part the client does not draw is left out unless asked for.
     #[test]
     fn a_multis_part_draws_behind_its_cells_statics_and_a_placed_item_in_front() {
+        use crate::world::multis::MultiPart;
         use crate::world::placed::tests::{definitions, multi, store_of_map_with, HOUSE};
         // The test store's statics: the item 0 at z 0 on the first cell of each block (`store_of_chunks`).
         const CELL: (u16, u16) = (8, 8);
@@ -4908,7 +4799,7 @@ pub(crate) mod tests {
         let build = |show_hidden| {
             let frame = StaticCollectFrameConfig { show_hidden_multi_parts: show_hidden,
                 ..frame_config(ClientTextureSource::Cc) };
-            build_static_chunk(key, frame, &shared, &land, (&Vec::new(), &chunk_placed_tiles(&placed, key, show_hidden)),
+            build_static_chunk(key, frame, &shared, &land, &chunk_placed_tiles(&placed, key, show_hidden),
                 PackageLand::default(), &mut crate::world::statics::tests::store_of_chunks(1), &mut Default::default())
         };
         let on_cell = |tile: &StaticPickTile| (tile.tile.world_x, tile.tile.world_z) == (8.0, 8.0);
