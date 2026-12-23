@@ -1,5 +1,4 @@
 use bevy::prelude::*;
-use bytemuck::try_cast_slice;
 use color_eyre::eyre;
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -235,16 +234,9 @@ impl LazyStaticsStore {
         let chunk_tile_y = (block_y / PACKAGE_CHUNK_BLOCK_DIM) * u32::from(PACKAGE_CHUNK_TILE_DIM);
         let package_chunk_index = self.package_chunk_index(block_x, block_y);
 
-        let raw_bytes = self
-            .package
-            .read_file_by_dense_id(package_chunk_index)
-            .map_err(|error| eyre::eyre!("{error}"))?;
-        let static_tiles: &[StaticTile] = try_cast_slice(&raw_bytes)
-            .map_err(|_| eyre::eyre!("invalid statics chunk size {}", raw_bytes.len()))?;
-
         let mut per_block_tiles: [Vec<PackedStaticTile>; PACKAGE_CHUNK_BLOCKS] = Default::default();
 
-        for tile in statics_within_world_z(package_chunk_index, static_tiles.iter().copied()) {
+        for tile in read_package_chunk_statics(&self.package, package_chunk_index)? {
             if tile.x_offset >= PACKAGE_CHUNK_TILE_DIM || tile.y_offset >= PACKAGE_CHUNK_TILE_DIM {
                 return Err(eyre::eyre!(
                     "invalid statics chunk local offset ({}, {})",
@@ -326,11 +318,9 @@ pub(crate) mod tests {
         store_of_chunks_but(side, None)
     }
 
-    /// `store_of_chunks`, but with the chunk `damaged` holding bytes that are no statics.
-    fn store_of_chunks_but(side: u32, damaged: Option<u32>) -> LazyStaticsStore {
+    /// `store_of_chunks`, but with the bytes of one chunk (its index first) replaced.
+    fn store_of_chunks_but(side: u32, replaced: Option<(u32, &[u8])>) -> LazyStaticsStore {
         use udd_container::{AddFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder};
-        // Shorter than a static.
-        const DAMAGED_BYTES: [u8; 3] = [1, 2, 3];
         let mut builder = UddpBuilder::new(LookupMode::DenseId);
         let block_cells = PACKAGE_CHUNK_TILE_DIM / PACKAGE_CHUNK_BLOCK_DIM as u8;
         for chunk in 0..side * side {
@@ -338,7 +328,10 @@ pub(crate) mod tests {
                 StaticTile { graphic: chunk as u16, x_offset: x * block_cells, y_offset: y * block_cells, z: 0,
                     hue: 0 }))
                 .collect::<Vec<_>>();
-            let data = if damaged == Some(chunk) { DAMAGED_BYTES.as_slice() } else { bytemuck::cast_slice(&tiles) };
+            let data = match replaced {
+                Some((index, bytes)) if index == chunk => bytes,
+                _ => bytemuck::cast_slice(&tiles),
+            };
             builder.add_file(AddFileRequest {
                 data_type: DataType::Static as u8, compression: CompressionFlag::None, width: 0, height: 0,
                 virtual_path: None, path_hash64: None, id: None, data,
@@ -358,7 +351,9 @@ pub(crate) mod tests {
     #[test]
     fn an_unreadable_statics_chunk_is_remembered() {
         const DAMAGED: u32 = 1;
-        let mut store = store_of_chunks_but(2, Some(DAMAGED));
+        // Shorter than a static.
+        const DAMAGED_BYTES: [u8; 3] = [1, 2, 3];
+        let mut store = store_of_chunks_but(2, Some((DAMAGED, &DAMAGED_BYTES)));
         // Chunk 1 is the second of the first column of chunks.
         let damaged_block = (0, PACKAGE_CHUNK_BLOCK_DIM);
         assert!(store.block_tiles(damaged_block.0, damaged_block.1).is_err());
@@ -368,6 +363,17 @@ pub(crate) mod tests {
         assert!(fork.block_tiles(damaged_block.0, damaged_block.1).is_err());
         assert_eq!(fork.unreadable_chunks.lock().keys().copied().collect::<Vec<_>>(), [DAMAGED]);
         assert_eq!((graphics(&mut store, 0, 0), graphics(&mut fork, PACKAGE_CHUNK_BLOCK_DIM, 0)), (vec![0], vec![2]));
+    }
+
+    /// A package chunk without statics is an empty entry of the package: its blocks have none, which is no error.
+    #[test]
+    fn a_package_chunk_without_statics_is_empty() {
+        const EMPTY: u32 = 1;
+        let mut store = store_of_chunks_but(2, Some((EMPTY, &[])));
+        // Chunk 1 is the second of the first column of chunks.
+        assert!(graphics(&mut store, 0, PACKAGE_CHUNK_BLOCK_DIM).is_empty());
+        assert!(store.unreadable_chunks.lock().is_empty());
+        assert_eq!(graphics(&mut store, 0, 0), [0]);
     }
 
     fn graphics(store: &mut LazyStaticsStore, block_x: u32, block_y: u32) -> Vec<u16> {
