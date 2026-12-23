@@ -2895,6 +2895,7 @@ dependencies = [
  "uot-error-box",
  "uot-gpu-compute",
  "uot-kdl",
+ "uot-wgpu-backends",
  "wgpu",
  "wgpu-profiler",
  "windows",
@@ -7559,6 +7560,7 @@ dependencies = [
  "serde_json",
  "udd-assets",
  "uot-texture-codecs",
+ "uot-wgpu-backends",
  "wgpu",
  "workspace-hack",
 ]
@@ -7572,6 +7574,7 @@ dependencies = [
  "rfd",
  "serde",
  "uot-error-box",
+ "uot-wgpu-backends",
  "workspace-hack",
 ]
 
@@ -7647,6 +7650,14 @@ dependencies = [
  "libloading",
  "log",
  "uot-error-box",
+ "workspace-hack",
+]
+
+[[package]]
+name = "uot-wgpu-backends"
+version = "0.1.0"
+dependencies = [
+ "wgpu",
  "workspace-hack",
 ]
 

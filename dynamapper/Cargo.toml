@@ -75,6 +75,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
 # RIFE, the SPAN upscaler and the BC1/BC7 encoders on the render device, warmed at startup.
 uot-gpu-compute = { path = "../lib/support/uot-gpu-compute" }
 uot-error-box = { path = "../lib/support/uot-error-box" }
+uot-wgpu-backends = { path = "../lib/support/uot-wgpu-backends" }
 wgpu.workspace = true
 wgpu-profiler = { workspace = true, optional = true }
 workspace-hack.workspace = true

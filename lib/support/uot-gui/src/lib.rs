@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eframe::egui;
+use eframe::{egui, egui_wgpu, wgpu};
+use uot_wgpu_backends::{backend_options, decide_backends, preferred_adapter, DxcLibrary, NoticeLevel};
 
 pub mod image_background;
 mod log_view;
@@ -44,8 +45,57 @@ pub fn native_options(window: NativeWindow) -> eframe::NativeOptions {
             .with_inner_size([window.width, window.height])
             .with_min_inner_size([window.min_width, window.min_height])
             .with_title(window.title),
+        wgpu_options: wgpu_options(window.title),
         ..Default::default()
     }
+}
+
+/// egui's wgpu setup, with the backends, the DirectX 12 compiler and the adapter of the app's rule
+/// (`uot_wgpu_backends`): on Windows DirectX 12 compiles only with DXC beside the tool, and is off without it; the
+/// adapter is the kind of device egui asks for (`WGPU_POWER_PREF`, else high performance), Vulkan first for the same
+/// kind, among those that can draw in the window. When `WGPU_BACKEND` asks for DirectX 12 alone and DXC is missing,
+/// a warning says so and the tool uses Vulkan.
+fn wgpu_options(title: &str) -> egui_wgpu::WgpuConfiguration {
+    let dxc = DxcLibrary::beside_app();
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    let choice = decide_backends(cfg!(target_os = "windows"), wgpu::Backends::from_env(), &dxc, || true);
+    if let Some(backends) = choice.backends {
+        setup.instance_descriptor.backends = backends;
+    }
+    if let Some(off) = choice.dx12_off.filter(|off| off.level == NoticeLevel::Warning) {
+        let message = format!(
+            "WGPU_BACKEND asks for DirectX 12, but DirectX 12 can't be enabled because {}.\n\n{title} uses Vulkan \
+             instead.",
+            off.reason
+        );
+        eprintln!("{title}: {message}");
+        uot_error_box::show_warning(title, &message);
+    }
+    setup.instance_descriptor.backend_options = backend_options(&dxc);
+    let power_preference = setup.power_preference;
+    let select = move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+        preferred_adapter(adapters, power_preference, |adapter| {
+            surface.is_none_or(|surface| adapter.is_surface_supported(surface))
+        })
+        .ok_or_else(|| no_adapter_error(adapters))
+    };
+    setup.native_adapter_selector = Some(Arc::new(select));
+    egui_wgpu::WgpuConfiguration { wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup), ..Default::default() }
+}
+
+/// Why no adapter of `adapters` (those of the backends tried) can draw in the window.
+fn no_adapter_error(adapters: &[wgpu::Adapter]) -> String {
+    if adapters.is_empty() {
+        return "no GPU was found; installing or updating the GPU's driver may help".to_string();
+    }
+    let names: Vec<String> = adapters
+        .iter()
+        .map(|adapter| {
+            let info = adapter.get_info();
+            format!("{} ({:?})", info.name, info.backend)
+        })
+        .collect();
+    format!("no GPU found can draw in the window: {}", names.join(", "))
 }
 
 pub fn run_native_with_setup<F>(
@@ -242,6 +292,17 @@ mod tests {
             let (zoom, scroll) = wheel_pass(egui::Modifiers::NONE, delta);
             assert_eq!((zoom, scroll), (NO_ZOOM, delta));
         }
+    }
+
+    #[test]
+    fn the_wgpu_setup_compiles_directx_12_with_dxc_and_picks_the_adapter_itself() {
+        let egui_wgpu::WgpuSetup::CreateNew(setup) = wgpu_options("uot-gui test").wgpu_setup else {
+            panic!("the GUI tools create their wgpu setup");
+        };
+        let compiler = &setup.instance_descriptor.backend_options.dx12.shader_compiler;
+        assert!(matches!(compiler, wgpu::Dx12Compiler::DynamicDxc { .. }), "{compiler:?}");
+        let select = setup.native_adapter_selector.expect("an adapter selector");
+        assert!(select(&[], None).is_err_and(|error| error.contains("no GPU was found")));
     }
 
     #[test]

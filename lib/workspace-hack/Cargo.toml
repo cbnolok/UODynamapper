@@ -61,7 +61,7 @@ toml_writer = { version = "1", default-features = false, features = ["std"] }
 tracing = { version = "0.1" }
 tracing-log = { version = "0.2" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-uuid = { version = "1", features = ["serde", "v4"] }
+uuid = { version = "1", default-features = false, features = ["serde", "std", "v4"] }
 wesl = { version = "0.6", default-features = false, features = ["naga-ext"] }
 wgpu = { version = "30", default-features = false, features = ["dx12", "fragile-send-sync-non-atomic-wasm", "metal", "vulkan", "wgsl"] }
 wgpu-types = { version = "30", features = ["fragile-send-sync-non-atomic-wasm", "serde"] }

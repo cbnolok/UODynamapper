@@ -558,9 +558,10 @@ jobs:
 
       - name: Fetch DXC
         # DirectX 12's only shader compiler, as the Windows packages carry it, for the rest of the job. On PATH, outside
-        # target/ (which the cache keeps), wgpu's default setting, which the GPU tests use, finds it; the test that
-        # compiles every entry shader uses Bevy's default settings, which pick DXC only from WGPU_DX12_COMPILER or from
-        # the working directory.
+        # target/ (which the cache keeps), wgpu's default setting finds it, which the GPU tests with an instance of their
+        # own use; uot-gpu-compute's own device (own_device) takes it only from beside the test binary, where the step
+        # after the cache puts it; the test that compiles every entry shader uses Bevy's default settings, which pick DXC
+        # only from WGPU_DX12_COMPILER or from the working directory.
         if: runner.os == 'Windows'
         run: |
           just fetch-dxc "$env:RUNNER_TEMP/dxc" x64
@@ -573,6 +574,18 @@ jobs:
         with:
           workspaces: "."
           key: "test-${{ matrix.os }}"
+
+      - name: Put DXC beside the test binaries
+        # uot-gpu-compute's own device, which sprite_stats' and tile_levels' GPU tests use, takes DirectX 12 only with
+        # dxcompiler.dll beside the running program: for a test, cargo's test binaries in <target>/debug/deps. Without it
+        # WARP is not listed, no adapter is left, and those tests pass without running.
+        if: runner.os == 'Windows'
+        run: |
+          $metadata = cargo metadata --format-version 1 --no-deps
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $deps = Join-Path ($metadata | ConvertFrom-Json).target_directory 'debug\deps'
+          New-Item -ItemType Directory -Force -Path $deps | Out-Null
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\dxc\dxcompiler.dll" -Destination $deps
 
       - name: Run the tests
         # Every crate's tests, whichever fail: one run names every failure.

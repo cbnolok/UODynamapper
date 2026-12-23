@@ -18,6 +18,7 @@ egui_extras.workspace = true
 rfd.workspace = true
 serde.workspace = true
 uot-error-box = { path = "../uot-error-box" }
+uot-wgpu-backends = { path = "../uot-wgpu-backends" }
 workspace-hack.workspace = true
 
 #[lib]

@@ -23,6 +23,9 @@ serde.workspace = true
 serde_json.workspace = true
 # The BC7 RDO's price model, error scales and partition tables (bc7_rdo.rs), the CPU RDO's.
 uot-texture-codecs = { path = "../uot-texture-codecs", features = ["bc7-encode"] }
+# The backends, the DirectX 12 compiler (DXC only) and the adapter of the device of its own, as the app and the GUI tools
+# choose them.
+uot-wgpu-backends = { path = "../uot-wgpu-backends" }
 wgpu.workspace = true
 workspace-hack.workspace = true
 

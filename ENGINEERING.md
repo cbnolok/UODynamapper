@@ -19,7 +19,7 @@ UODynamapper is a 2D client/dynamic map renderer for Ultima Online, emulating Cl
 - `dynamapper/` — Main Bevy application (rendering, UI, controls)
 - `lib/uocf/` — Ultima Online client file readers
 - `lib/udd-assets/`, `lib/udd-container/` — UODynamapper asset packaging and runtime readers
-- `lib/support/` — shared tooling plumbing: `uot-texture-codecs` (BC1/BC7 and KTX2 texture codecs), `uot-image-postprocess` (upscalers and filters), `uot-kdl` (strict KDL decoding), `uot-logging` (terminal logging for the tools), `uot-gui` (eframe helpers for the GUI tools), `uot-error-box` (on Windows, where the app and the GUI tools have no console: the parent terminal's console, and a box for an error that stops them)
+- `lib/support/` — shared tooling plumbing: `uot-texture-codecs` (BC1/BC7 and KTX2 texture codecs), `uot-image-postprocess` (upscalers and filters), `uot-kdl` (strict KDL decoding), `uot-logging` (terminal logging for the tools), `uot-gui` (eframe helpers for the GUI tools), `uot-wgpu-backends` (the GPU backends and DirectX 12's compiler (DXC only) for the app and the tools, and the tools' adapter choice), `uot-error-box` (on Windows, where the app and the GUI tools have no console: the parent terminal's console, and a box for an error that stops them)
 - `tools/udd-conv-cli/` — CLI for building/inspecting converted packages (binary: `udd-cli tool|pack`)
 - `tools/uoppackage-cli/` — Content-agnostic UOP package operations (binary: `uoppackage-cli`)
 - `tools/uocf-cli/` — UO client file content operations: anim-patch, sound, multimap, MUL↔UOP (binary: `uocf-cli`)

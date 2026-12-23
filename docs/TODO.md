@@ -75,7 +75,12 @@ Builds, releases and platforms:
   through DXC only. Without `dxcompiler.dll` DirectX 12 is off and the app uses Vulkan, and when DirectX 12 was asked
   for, it says why in a box, or in the terminal that started it (not yet seen on Windows). Before, Direct3D 12
   compiled with FXC, which comes with Windows, unless DXC lay beside the app or `WGPU_DX12_COMPILER` named a compiler.
-  The measurements that led there: FXC inlines every function at each of its calls, and some shaders take minutes
+  The GUI tools and the tools' own compute device (uot-gpu-compute) follow the same rule since 2026-12-23
+  (`lib/support/uot-wgpu-backends`): DirectX 12 only with the `dxcompiler.dll` beside the tool launchers, and of the
+  adapters the kind of device wgpu would take, Vulkan first for the same kind. Before, they let wgpu choose: Direct3D 12
+  compiled with a DXC that wgpu found on the DLL search path (in the GUI tools, the compiler `WGPU_DX12_COMPILER`
+  named came first), and with FXC where none was found.
+  Why FXC was dropped, measured: it inlines every function at each of its calls, and some shaders take minutes
   (under Wine, 2026-12-21): art/main's fragment with MOBILE_FRAMES about 9, with STATIC_PICK too about 4, land/main's
   fragment 1.5 to 2, all 273 entry points about 18 on 8 threads. The cost is `sprite_page_client_filtered`
   (art/main.wesl), inlined at every tap.

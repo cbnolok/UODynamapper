@@ -24,6 +24,8 @@ Welcome to UODynamapper! This guide is designed to help you resolve common issue
   started it) and uses Vulkan. When Vulkan finds no GPU either, it says that no GPU can be used, and why, and stops.
 - **Fix**: Put back `dxcompiler.dll` from the release package beside `dynamapper.exe`, update the GPU driver, or unset
   `WGPU_BACKEND`.
+- **The tools**: the GUI tools, and the tools that encode on the GPU, need `dxcompiler.dll` for DirectX 12 too: the one
+  in the `bin/` folder of the tools package, beside the tool launchers. Without it they use Vulkan.
 
 ---
 

@@ -152,7 +152,7 @@ fn custom_wireframe_config(enabled: bool) -> WireframeConfig {
 fn custom_render_plugin_settings(
     enable_wireframe: bool,
     backends: Option<Backends>,
-    dxc: &gpu_backends::DxcLibrary,
+    dxc: &uot_wgpu_backends::DxcLibrary,
 ) -> bevy::render::RenderPlugin {
     // Features field is a must-enable set, not a “disable everything else” set.
     #[allow(unused_mut)]
@@ -326,7 +326,7 @@ pub fn run_bevy_app() -> ExitCode {
 
     // Before the app is built: a start where no backend finds a GPU ends here, with an error that says why, instead of
     // Bevy's panic.
-    let dxc_library = gpu_backends::DxcLibrary::beside_app();
+    let dxc_library = uot_wgpu_backends::DxcLibrary::beside_app();
     let Ok(backends) = gpu_backends::choose_backends(&dxc_library) else {
         return ExitCode::from(gpu_backends::NO_GPU_EXIT_CODE);
     };

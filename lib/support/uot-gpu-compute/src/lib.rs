@@ -25,6 +25,7 @@ pub mod warm_up;
 pub use warm_up::{warm_up, warm_up_compiles, PipelineCompile, WarmPipelines};
 
 use color_eyre::eyre::{self, WrapErr};
+use uot_wgpu_backends::{backend_options, decide_backends, preferred_adapter, DxcLibrary};
 
 /// A device of a tool's own, and its queue.
 pub(crate) struct Gpu {
@@ -32,19 +33,30 @@ pub(crate) struct Gpu {
     pub(crate) queue: wgpu::Queue,
 }
 
-/// A device of the most powerful adapter, and the adapter's description.
+/// A device of the preferred adapter ([`own_device_and_units`]), and the adapter's description.
 pub(crate) fn own_device() -> eyre::Result<(Gpu, String)> {
     own_device_and_units().map(|(gpu, adapter, _)| (gpu, adapter))
 }
 
-/// A device of the most powerful adapter, with the matrix units' features when it has them, the adapter's description,
-/// and where the networks' convolutions run on it.
+/// A device of the preferred adapter, with the matrix units' features when it has them, the adapter's description,
+/// and where the networks' convolutions run on it. The adapter is the most powerful kind of device, Vulkan first for
+/// the same kind ([`preferred_adapter`]); on Windows DirectX 12 compiles only with DXC beside the program, and is off
+/// without it ([`decide_backends`], with no box: this runs in the CLIs and the GUIs alike).
 pub(crate) fn own_device_and_units() -> eyre::Result<(Gpu, String, ConvUnits)> {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
-        }).await.wrap_err("no GPU adapter")?;
+        let dxc = DxcLibrary::beside_app();
+        let backends = decide_backends(cfg!(target_os = "windows"), wgpu::Backends::from_env(), &dxc, || true)
+            .backends
+            .or_else(wgpu::Backends::from_env)
+            .unwrap_or(wgpu::Backends::all());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            backend_options: backend_options(&dxc),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapters = instance.enumerate_adapters(backends).await;
+        let adapter = preferred_adapter(&adapters, wgpu::PowerPreference::HighPerformance, |_| true)
+            .ok_or_else(|| eyre::eyre!("no GPU adapter"))?;
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?}, {})", info.name, info.backend, info.driver_info);
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
