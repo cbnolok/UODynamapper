@@ -23,8 +23,10 @@ const HUE_STRIP_WIDTH: u32 = 256;
 /// rounding for a filter, and the level texels' for a level.
 const FILTER_TOLERANCE: f32 = 1.0;
 const LEVEL_TOLERANCE: f32 = 2.0;
-/// How far the filters' colour may lie from that of the filters they stand for, linear.
+/// How far the filters' colour may lie from that of the filters they stand for, linear, and the channels it shares
+/// with theirs whatever the greys' cast: the red and the alpha.
 const COLOUR_TOLERANCE: f32 = 1e-4;
+const SHARED_CHANNELS: [usize; 2] = [0, 3];
 
 fn decode(byte: u8) -> f32 {
     let value = f32::from(byte) / 255.0;
@@ -36,13 +38,17 @@ fn encode(value: f32) -> f32 {
     255.0 * if value <= 0.0031308 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 }
 }
 
+/// What the block compression of an atlas page takes off the green and the blue of a grey beside the trim.
+const CAST: [u8; 2] = [15, 35];
+
 /// The stored texel of the sprite, sRGB, and whether its mask has it grey.
 fn stored(texel: IVec2) -> ([u8; 4], bool) {
     if texel.x < CLOTH_START {
         ([0; 4], false)
     } else if texel.x < TRIM_START {
         let grey = 100 + 12 * ((texel.x * 3 + texel.y * 5) % 7) as u8;
-        ([grey, grey, grey, 255], true)
+        let [green, blue] = if texel.x == TRIM_START - 1 { CAST } else { [0; 2] };
+        ([grey, grey - green, grey - blue, 255], true)
     } else {
         (if texel.y % 2 == 0 { [200, 150, 40, 255] } else { [170, 110, 60, 255] }, false)
     }
@@ -89,14 +95,14 @@ fn block(px: Vec2, side: i32) -> Taps {
     }
 }
 
-/// The mean of `taps`, linear, by the weight and alpha of each: its grey texels hued by `TINT` or left as stored, the
-/// red of those by their share of the mean, and that share.
+/// The mean of `taps`, linear, by the weight and alpha of each: its grey texels their red in every channel, hued by
+/// `TINT` or not, the red of those by their share of the mean, and that share.
 fn mean(taps: &Taps, hued: bool) -> (Vec3, Vec2) {
     let (mut sum, mut grey_sum, mut total) = (Vec3::ZERO, Vec2::ZERO, 0.0);
     for &(texel, weight) in taps {
         let ([red, green, blue, alpha], grey) = stored(texel.clamp(IVec2::ZERO, IVec2::new(WIDTH, HEIGHT) - 1));
         let weight = weight * f32::from(alpha) / 255.0;
-        let color = Vec3::new(decode(red), decode(green), decode(blue));
+        let color = if grey { Vec3::splat(decode(red)) } else { Vec3::new(decode(red), decode(green), decode(blue)) };
         sum += weight * if grey && hued { color * TINT } else { color };
         if grey {
             grey_sum += weight * Vec2::new(color.x, 1.0);
@@ -293,7 +299,7 @@ fn gpu_a_pixel_is_the_mean_of_its_texels_the_grey_ones_hued_first() {
             assert!((hued - expected).abs() <= tolerance,
                 "{filter:?} at {px}, channel {channel}: {hued}, expected {expected}");
         }
-        for channel in 0..4 {
+        for channel in SHARED_CHANNELS {
             assert!((found[1][channel] - found[2][channel]).abs() <= COLOUR_TOLERANCE,
                 "{filter:?} at {px}: the colour {:?} is not the plain filter's {:?}", found[1], found[2]);
         }

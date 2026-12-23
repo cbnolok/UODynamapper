@@ -1213,7 +1213,9 @@ name = "tent-roofs-partial-hue-levels-zoom-5"
 guards = """The dyed tents of tent-roofs-partial-hue-keep-trim at zoom 5, Classic art, coloured by the art's levels: a \
 level texel over cloth and trim averages the dyed cloth and the trim. Dyed or left whole, it turned the trim a \
 neutral grey in all four styles, and KR-like and UOD-Painterly drew the pale lines of zoom 2.5 as well \
-(art/art_stats.wesl ArtLevelColor, sprite_stats.wgsl write_level_texel, fixed 2026-12-23)."""
+(art/art_stats.wesl ArtLevelColor, sprite_stats.wgsl write_level_texel, fixed 2026-12-23). The trim came out too \
+orange and dark while the cast that block compression gives the greys beside it was taken off its colour \
+(sprite_stats.wgsl sprite_stats, art/grey_filter.wesl greyed_add, fixed 2026-12-23)."""
 tier = "quick"
 tags = ["hues", "partial-hue", "classic-art", "zoom"]
 map = 0

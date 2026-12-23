@@ -2,7 +2,8 @@
 // least MIN_ALPHA (the opaque ones): their alpha-weighted mean colour, their bounding box, and the share of the box
 // they cover; whether the sprite is a cutout; and the sprite's levels, its shrunk copies, each texel the mean of a
 // square block of the sprite's own texels by the same rule; and for a sprite with a mask of its grey texels, the grey
-// in each of those means. The texels are read as stored, so an sRGB atlas gives a linear mean.
+// in each of those means. The texels are read as stored, so an sRGB atlas gives a linear mean; a grey one counts as its
+// red in every channel, since a block-compressed atlas gives the greys beside a coloured texel a cast of its colour.
 
 struct Job {
     layer: u32,
@@ -206,10 +207,13 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
                     if (all(texel_at < size)) {
                         let texel = textureLoad(atlas, vec2<u32>(job.x, job.y) + texel_at, job.layer, 0);
                         if (texel.a >= MIN_ALPHA) {
-                            block_colour += vec4<f32>(texel.rgb * texel.a, texel.a);
+                            var colour = texel.rgb;
                             if (job.mask != NO_MASK) {
-                                block_grey += mask_texel(job, texel_at) * vec2<f32>(texel.r * texel.a, texel.a);
+                                let grey = mask_texel(job, texel_at);
+                                colour = mix(colour, vec3<f32>(texel.r), grey);
+                                block_grey += grey * vec2<f32>(texel.r * texel.a, texel.a);
                             }
+                            block_colour += vec4<f32>(colour * texel.a, texel.a);
                             block_count += 1u;
                             low = min(low, texel_at);
                             high = max(high, texel_at);
