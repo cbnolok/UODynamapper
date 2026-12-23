@@ -16,12 +16,25 @@ use super::static_batches::STATIC_FLAG_LAND_GRADE;
 use uocf::enhanced::tileart::TaeFlag;
 
 pub(super) const CLASSIC_STATIC_ART_ID_OFFSET: u32 = 0x4000;
+
+/// The items that keep their Classic art although `tex_art_ec.uddp` holds painted pictures that stand in for their
+/// effect (`TexArtEcPackage::effect_stand_in`): the whole policy. A line taken out gives its items their pictures.
+const STAND_INS_KEPT_CLASSIC: &[std::ops::RangeInclusive<u16>] = &[
+    // The waterfalls: each tile of the painted ones shows, and a few frames are only the faded backing of the effect.
+    0x34ED..=0x3528,
+    // The swamp's ripples: the painted ones are paler than the Enhanced and Kingdom Reborn swamp land.
+    0x3213..=0x3213,
+];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum StaticVisualKind {
     CcRegular { art_id: u32, fallback_art_id: u32 },
     EcRegular { art_id: u32 },
     EcSurface { art_id: u32 },
     TexLandEc { resolution: SurfaceLikeTexLandEcResolution },
+    /// The painted picture that stands in for the effect the Enhanced Client shows an item by, in the slot `slot` of
+    /// `tex_art_ec.uddp`: an upright sprite as `EcRegular`.
+    EffectStandIn { slot: u32 },
     Missing,
 }
 
@@ -274,9 +287,10 @@ pub(super) fn present_classic_static_visual_kind(
 }
 
 /// What a static of `graphic` is drawn as from the art of `art_source` over the land of `land_style`, for all that draw
-/// or pick statics: Kingdom Reborn's (`kr`) where it continues that land, and with `effect_items_as_sprites` its
-/// Classic art where the Enhanced art leaves it to an effect (`StaticSurfaceLikeResolutionCache::effect_shows_item`),
-/// as for an item Enhanced art has no image of.
+/// or pick statics: Kingdom Reborn's (`kr`) where it continues that land, and with `effect_items_as_sprites`, where the
+/// Enhanced art leaves it to an effect (`StaticSurfaceLikeResolutionCache::effect_shows_item`), the painted picture
+/// that stands in for the effect (`effect_stand_in_visual_kind`), or else its Classic art, as for an item Enhanced art
+/// has no image of.
 pub(crate) fn static_visual_kind(
     art_source: ClientTextureSource,
     land_style: StaticLandStyle,
@@ -295,10 +309,23 @@ pub(crate) fn static_visual_kind(
     let kind = kr.and_then(|kr| kingdom_reborn_static_visual_kind(graphic, tilemeta_package, tilemeta, tex_art_ec,
         tex_land_ec, kr, cache)).unwrap_or(kind);
     if effect_items_as_sprites && cache.effect_shows_item(kind, graphic, tilemeta_package, tex_art_ec) {
-        present_classic_static_visual_kind(graphic, tilemeta, tex_art_cc).unwrap_or(kind)
+        effect_stand_in_visual_kind(graphic, tex_art_ec)
+            .or_else(|| present_classic_static_visual_kind(graphic, tilemeta, tex_art_cc))
+            .unwrap_or(kind)
     } else {
         kind
     }
+}
+
+/// The painted picture that stands in for the effect of the item `graphic`, when the package has one for each of its
+/// frames and `STAND_INS_KEPT_CLASSIC` lets it be drawn.
+fn effect_stand_in_visual_kind(
+    graphic: u16,
+    tex_art_ec: Option<&udd_assets::tex_art_ec::TexArtEcPackage>,
+) -> Option<StaticVisualKind> {
+    let slot = tex_art_ec?.effect_stand_in(u32::from(graphic))?;
+    let kept_classic = STAND_INS_KEPT_CLASSIC.iter().any(|items| items.contains(&graphic));
+    (!kept_classic).then_some(StaticVisualKind::EffectStandIn { slot })
 }
 
 /// Whether the Enhanced Client shows the item `graphic` by an effect alone: its Enhanced art is blank
@@ -391,7 +418,7 @@ impl StaticVisualKind {
             Self::TexLandEc { resolution } => Self::TexLandEc {
                 resolution: SurfaceLikeTexLandEcResolution { kingdom_reborn: true, ..resolution },
             },
-            kind @ (Self::CcRegular { .. } | Self::Missing) => kind,
+            kind @ (Self::CcRegular { .. } | Self::EffectStandIn { .. } | Self::Missing) => kind,
         }
     }
 
@@ -399,7 +426,7 @@ impl StaticVisualKind {
         match self {
             Self::EcRegular { art_id } | Self::EcSurface { art_id } => art_id >= KR_ITEM_RECORD_BASE,
             Self::TexLandEc { resolution } => resolution.kingdom_reborn,
-            Self::CcRegular { .. } | Self::Missing => false,
+            Self::CcRegular { .. } | Self::EffectStandIn { .. } | Self::Missing => false,
         }
     }
 
@@ -491,7 +518,8 @@ pub(super) fn static_continues_land(
     match enhanced {
         StaticVisualKind::TexLandEc { resolution } if resolution.liquid_payload.is_some() => true,
         StaticVisualKind::TexLandEc { .. } | StaticVisualKind::EcSurface { .. } => terrain_texture && !built_floor,
-        StaticVisualKind::CcRegular { .. } | StaticVisualKind::EcRegular { .. } | StaticVisualKind::Missing => false,
+        StaticVisualKind::CcRegular { .. } | StaticVisualKind::EcRegular { .. }
+        | StaticVisualKind::EffectStandIn { .. } | StaticVisualKind::Missing => false,
     }
 }
 

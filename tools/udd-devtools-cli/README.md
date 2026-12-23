@@ -64,8 +64,12 @@ using `MOBILE_ANIM_CODEC_DUMP_DIR`. Preserve original dumps with old results; th
 research format has no compatibility guarantee.
 
 Synthetic layouts measure sampling, hue lookup, branching and upload costs on
-the selected Vulkan adapter. `real` compiles the current art WESL and labelled
-text-rewrite experiments; it does not draw that shader. Timings do not predict
+the selected Vulkan adapter. `real` compiles the current art WESL, as the
+statics' pass has it (every `@if` off), and labelled text-rewrite experiments; it
+does not draw that shader. A variant whose text the shader no longer has is
+refused, and `cargo test -p udd-devtools-cli --features dev-tool-tests,gpu-bench
+--bin udd-gpu-cost` checks every variant without a GPU: run it after editing the art
+shader's bindings or imports. Timings do not predict
 performance on other hardware. The [animation codec research](../../docs/agent_notes/proposals/2026-11-01-mobile-anim-codec.md)
 records the original methodology and limits.
 

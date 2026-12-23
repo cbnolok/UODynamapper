@@ -185,7 +185,7 @@ pub(crate) fn surface_like_static_world_anchor(
         StaticVisualKind::CcRegular { .. } | StaticVisualKind::Missing => {
             apply_cc_static_world_anchor_translation(world_x, world_z)
         }
-        StaticVisualKind::EcRegular { .. } => {
+        StaticVisualKind::EcRegular { .. } | StaticVisualKind::EffectStandIn { .. } => {
             apply_static_world_anchor_translation(world_x, world_z)
         }
     }

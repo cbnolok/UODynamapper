@@ -1,0 +1,259 @@
+# The storage format of the Enhanced Client's particle effects: keep it
+
+Status: **proposal, 2026-12-23, waits for the user's word**. The study changed no code. Question (the user, 2026-12-23):
+"We can leave particle effects support for later, we have to understand if we'd better change the format those are
+stored as." Figures are **measured** unless marked *calculated*, *inferred* or *unknown*.
+
+## 1. Answer
+
+**Keep `effects_ec.uddp` as it is. No record, field or version changes, and no repack is needed to draw the effects.**
+
+- It already holds what a renderer cannot work out: which tile plays which system and with what scale, offset,
+  duration and loop flag; the compiled systems; the textures, ready for upload.
+- What looked missing (extent on screen, warm-up time, sprite count, whether an effect draws nothing) comes
+  out of one step the renderer needs anyway: running each effect for 7 simulated seconds before it is first shown, so
+  that a fountain does not start empty. That takes 0.4 ms in the median and 11 ms at worst, in a background job.
+- Storing those facts would not remove that step, and they would go wrong without a warning whenever the simulator is
+  corrected (section 4, option B).
+- The other formats considered solve a cost that is not there. The densest view at zoom 5 has 975 drawn effects and
+  needs 0.3 to 0.4 ms of one thread per frame when copies of the same effect share simulations.
+
+Section 7 names the three findings that would reopen the question, and one that could need a repack in this same format.
+
+## 2. What the renderer needs, and where it comes from
+
+| Need | Source | Stored today |
+|---|---|---|
+| Tile to systems, scale, offsets, duration, loop, attach mode | `tileart.bin`, `def_*.bin` | yes |
+| Emitters, forces, curves, meshes, blend, depth and sort state | `systems/*.chaos`, `*.nif` | yes |
+| Texture pixels, size, format, mip levels | `textures.bin`, `textures/*.tex` | yes |
+| Which textures a system uses | `deps.bin` | yes |
+| Systems the client lacks | `SystemRecord.flags` | yes |
+| A running effect at first sight | 7 s of simulation before the first frame | no, derived |
+| Extent on screen, for culling | the box of each simulated frame | no, derived |
+| Whether it ends | the loop flag of the tile's node (`NODE_FLAG_LOOPING`) | yes |
+| Whether it draws nothing | the frames of the 7 s | no, derived |
+| Sprite buffer size | the count each frame; the buffer grows | no, derived |
+| Whether all copies look the same | a NIF without particle systems draws no random numbers | no, derived |
+| Placed effects that never play (projectile nodes, missing systems) | one walk over the 331 tiles at load | no, derived |
+| Texture arrays by size and format | `textures.bin` at load: 18 classes of size, format and mip count (14 without the mip count), 121 textures, 2.38 MB, mostly BC7 | no, derived |
+| Hue on the few hued cases | the existing hue table | no, not this package's |
+
+## 3. Evidence
+
+### 3.1 Demand (first investigation, six maps)
+
+| Figure | Value |
+|---|---|
+| Placed statics whose tile names an effect | 35,139 |
+| ... on which at least one effect plays | at most 17,693 |
+| ... on which none does: chiefly rocks whose node is for projectiles only (attach mode 2) | 17,446 |
+| Effect-only items (no picture of their own) | 143 items, 78 placed, 9,767 statics |
+| **Placed effects** (one static can play several at once: a waterfall has up to three) | 21,142 |
+| ... that show something (the first investigation had 17,910; 11 of them draw nothing, 3.2) | 17,899 |
+| ... drawing sprites only / meshes only / both / neither | 14,425 / 5,542 / 1,146 / 29 |
+| Variants among them (a system with one scale, duration and loop flag) | 139 |
+
+The first investigation's summary called the 21,142 statics; its program counts effects (`effects_study.rs`, `placed`).
+95 % of the views at zoom 1 hold no effect.
+
+### 3.2 Deriving the facts instead of storing them (probe of this study)
+
+One thread, laptop on mains power, CPU capped at 2.0 GHz, 16 ms steps, 7 s for each seed. The oldest particle of any
+variant is 6.7 s old, so 7 s reaches the steady state of all 443 variants. Two runs; the table has the second, on a
+quieter machine. The first was up to 8 % slower for the placed variants and 30 % for the others (worst one 11.1 ms).
+
+| | 139 placed variants | 304 other variants |
+|---|---|---|
+| Decode and prepare: median / worst / all | 0.09 / 0.33 / 13 ms | 0.08 / 1.2 / 31 ms |
+| 7 s, one seed: median / worst / all | 0.43 / 9.0 / 118 ms | 0.36 / 6.2 / 230 ms |
+| 7 s, eight seeds (one if all copies are the same): all | 904 ms | 1,730 ms |
+
+- Every placed variant can be ready 0.14 s after start-up on one background thread, or on demand per chunk.
+- The densest view at zoom 1, 2.5 and 5 is ready from nothing in at most 6, 16 and 18 ms with one seed, and in 36, 78
+  and 98 ms with up to eight. One seed can show at once and the others join when they are done.
+- Extents: over the next 60 s a frame left the box found in the 7 s in 0.13 % of the frames (median variant; worst
+  placed variant 4.5 %), by up to 105 px. So the 7 s box is a loading margin, not a culling box. For culling, the box
+  of the current frame is exact and costs 0.03 ms for the densest view at zoom 5, culling of the copies included.
+- Endings: 7 placed variants (68 placed effects) end. The stored loop flag says so without any run: in `out/facts.csv` all
+  235 variants that end have it clear, and none of the 208 with it set ends within 60 s. The state after 7 s agrees for the
+  placed variants, but misses two packet effects that end later (`00001006_fireworks06.nif` at 8 s,
+  `00001010_smokepillar.nif` at 48 s), so use the flag.
+- The 7 s are for effects that stand on a tile. An effect played by a packet has to start at time zero.
+- Drawing nothing: 5 variants (3,243 placed effects): `torchflame.ems` twice, `torchflame02.ems`, `arrow.ems` and
+  `smoke02.ems` at scale 0.25. The rule reads only the simulator's output: blend state, sprite colour, and whether a glow
+  or colour-replacing map is on the batch. My first version forgot the glow maps and lost three visible sparkles.
+
+### 3.3 Cost per frame with shared simulations (probe; the first investigation had calculated it)
+
+Copies of a variant share up to 1 or 8 simulations with different seeds; each copy is a translation. Update, sprite
+output, boxes, culling, and flattening to an 80-byte sprite with a texture number, all on one thread, mean of 600
+frames, two runs (quiet and busier machine). Copies were laid at random over the view.
+
+| View (1920x1080) | Copies / variants | 1 seed | up to 8 seeds | Sprite upload, 8 seeds | One simulation per copy |
+|---|---|---|---|---|---|
+| zoom 1, map 5 (1190,2675) | 313 / 8 | 0.02-0.03 ms | 0.11-0.16 ms | 138 KB | 0.94 ms |
+| zoom 2.5, map 5 (1167,1053) | 504 / 21 | 0.05-0.06 ms | 0.23-0.30 ms | 274 KB | 0.90 ms |
+| zoom 5, map 5 (1111,1078) | 975 / 24 | 0.06-0.07 ms | 0.30-0.40 ms | 346 KB | 2.09 ms |
+| zoom 20, map 5 (741,1385) | 3,448 / 33 | 0.08-0.12 ms | 0.41-0.56 ms | 419 KB | 7.77 ms |
+| zoom 20, map 2 (907,1037) | 967 / 60 | 0.19-0.25 ms | 0.84-1.14 ms | 703 KB | not measured |
+
+From zoom 20 statics are radar dots (`RADAR_DOT_MIN_ZOOM`, `statics_collect.rs:2351`), so effects are off there. The
+last column is the first investigation's, for all playable copies. The GPU cost is *unknown*: no effect has been drawn.
+
+### 3.4 What the code already guarantees
+
+- `EffectsEcPackage` checks versions, magics, record sizes and every index at open (`lib/udd-assets/src/effects_ec.rs`,
+  `from_reader`, `validate`), and the packer decodes every system again after encoding (`udd-conv/src/effects_ec.rs`).
+- The simulator runs without the Chaos and NIF compilers: `udd-assets` takes `particle-sim` with
+  `default-features = false`, and the probe ran every packed system that way.
+- Sprite batches name their texture; `texture_by_name` gives the number. The lookup is part of the times above.
+
+## 4. Options considered
+
+| Option | Verdict | Reason |
+|---|---|---|
+| A. Keep the format | **chosen** | every need is stored or derived in under 0.5 ms per variant (median) |
+| B. Keep and add computed facts | rejected | saves less than 0.5 ms per variant, once; can go stale; details below |
+| C. Baked pictures instead of systems | rejected | 128 variants at zoom 1: 523 MB of BC7, 54 MB stored, against 3.77 MB today; blurred closer in, wrong in perspective and the free camera, no variation; about a dozen loops jump at the seam (the count depends on the threshold); most variants are exact, but the worst, a fire, is 60 (grey-green ground) or 105 (snow) of 255 off in 0.1 % of its pixels |
+| D. Tables for a simulation on the GPU | rejected | mirrors about 4,900 lines of Rust (without tests) in shaders to save at most 0.4 ms of CPU per frame up to zoom 5, and 1.1 ms in the densest view just below zoom 20 (3.3) |
+| E. Pack the textures as an atlas or arrays | rejected | 39 us per texture today; the 18 arrays are built once at load; an atlas breaks wrap addressing and mips |
+| F. Move the tile table to `tilemeta.uddp` | rejected | system numbers are only valid within this package; two packages would have to match |
+| G. Split tile effects from packet effects | rejected | the whole package is 3.77 MB, and systems load one by one |
+| H. Read the client's `.ems` and `.nif` at run time | rejected | brings the compilers and their errors into the app |
+
+**Option B in full**, so that it need not be designed again:
+
+- `metadata/variant_facts.bin`, magic `EFVF`, sorted by system, scale, duration and loop flag. `VariantFactsRecord`: `u32 system,
+  f32 scale, f32 duration, u32 flags` (looping, ends, draws nothing, same for every seed), `f32 min[3], f32 max[3],
+  u32 warm_up_ms, u32 max_sprites` = 48 bytes. 443 records and the header are 21,280 bytes.
+- Facts belong to a variant, not to a system: the same system is placed with several scales and durations. They
+  cannot be added to `SystemRecord`.
+- `PackageRecord` would need a fourth number, a simulator version: today's three cover the blobs' layout, not what the
+  simulator does with them. Somebody would have to raise it by hand at each simulator fix.
+- Packing would take 0.4 s (one seed) to 2.6 s (eight seeds) more of CPU time for all 443 variants, by the times of 3.2. The
+  53 s of the first investigation were for eight seeds of 60 s each and a search for loop periods. Packing time is therefore
+  no reason against B; the other points are.
+- Gain: a warm-up shorter than 7 s for quick effects, so part of 0.43 ms per variant in a background job.
+
+The second investigation recommended B. It had no figure for deriving the facts, and this study measured that.
+
+## 5. Proposal
+
+### 5.1 The package: no change
+
+`effects_ec.uddp` stays at metadata version 1. `udd_conv::effects_ec`, `udd_assets::effects_ec` and the installed
+package stay as they are. When the user accepts this, these texts change, without a repack:
+
+- `docs/TODO.md:487-491`: replace "Before drawing any, find out whether the format ... should change" by the outcome
+  and a link to this study.
+- `lib/udd-assets/README.md`, section `effects_ec.uddp`: a paragraph "What the package leaves to the reader", with the
+  derived rows of section 2. In the same section, "RGBA8 is the default. With `--bc7` ..." is out of date: the packer
+  writes BC7 unless `--raw` is given (`EffectsEcPackOptions`, `lib/udd-conv/src/effects_ec.rs:163-176`), and 223 of the
+  239 installed textures are BC7. Item 26 of `lib/ec-effects/particle-sim/README.md` says the same outdated thing.
+
+### 5.2 What the renderer builds at run time (for the later work)
+
+In a new module `dynamapper/src/render/effects/`:
+
+- `EffectVariantKey { system: u32, scale_bits: u32, duration_bits: u32, looping: bool, hued: bool }`: what copies may share.
+  `scale_bits` is the absolute scale, as `ParticleEffectParams::node_scale` takes it. `hued` is the node's flag on an object
+  with a hue, for NIF systems only: these run at half speed (`HUED_EFFECT_TIME_SCALE`), so they cannot share a simulation
+  with an undyed copy. No placed effect is hued today; scene files could place one.
+- `TileEffect { variant: u32, offset_x: f32, offset_y: f32, camera_offset: f32 }`: one particle node of a tile, from
+  `tileart_roots` and `node`. Left out: attach mode 2, no system, a system without payload. PropertyFlag branches are
+  chosen by the static's hue when its chunk is built. One tile (0x36D4, not placed) has a Lod node: take the highest level,
+  3, the client's default setting.
+- `EffectSimulation { play: Box<dyn ParticleSystemInstance>, frame: RenderFrame, bounds: Option<(Vec3, Vec3)> }`: at most
+  `MAX_SEEDS_PER_VARIANT` (8) per variant, one when nothing in it is random. A copy picks its seed from its map cell,
+  so the same static always looks the same.
+- `EffectSpriteInstance`: 80 bytes, plain (the 17 numbers of `SpriteInstance`, texture layer, state, simulation), in a
+  storage buffer as the light sprites (`light_sprite_draw.rs`). `state` points to a table of batch states: blend, alpha
+  test, and up to three texture stages (base, dark, detail, decal, glow), as `BatchState` in `render.rs` has them. `EffectPlacement`: 32 bytes per visible copy.
+- Work goes through the app's pool: preparing and the 7 s (`WARM_UP_MS`) as `Priority::Ahead` jobs, the frame update as
+  a `Lane` job that hands over the finished frame (`app/background.rs`).
+
+### 5.3 Tests
+
+- Kept: `record_sizes_match_the_layout`, `manifest_round_trips`, `package_opens_only_with_its_own_versions_and_magics`,
+  and the ignored `effects_ec_package_client.rs`.
+- New, with phase 1: over the installed package (ignored without it), every texture a system names resolves, and the 331
+  tiles give the expected variants.
+- New, with phase 2: no variant has a particle older than `WARM_UP_MS`, so a repack that breaks the assumption fails a
+  test and not a picture; the five variants of 3.2 are the only placed ones that draw nothing.
+
+## 6. The later rendering work
+
+| Phase | Work | Check |
+|---|---|---|
+| 1. Load | `content.rs` opens the optional package; tile table; one `texture_2d_array` per size and format class | unit tests above; start-up time and memory before and after |
+| 2. Simulate | variants, seeds, 7 s warm-up, boxes, culling over the anchors of all loaded chunks | same seed gives the same frame; at most 0.4 ms per frame at map 5 (1111,1078) zoom 5; nothing runs when no effect is near |
+| 3. Sprites | storage-buffer quads, colour write only (the frame's alpha is KR-like's shadow buffer, `client_night.rs:42`), blend states, the texture stages of sprites (section 7), order; decide depth (section 7) | one variant on flat ground against `raster::Canvas::draw_group`; Enhanced Client screenshots; GPU time of the pass |
+| 4. Meshes | static vertex buffers, their texture stages, scrolling and morphs. Waterfalls and lava falls are here | same comparison; a waterfall, a lava fall and a moongate against client screenshots |
+| 5. Rules | setting beside `effect_items_as_sprites`; an effect-only item loses its Classic picture only where its effect draws and lasts; off from zoom 20; hue cases | captures in Classic, Enhanced, KR-like and UOD-Painterly, day and night, setting on and off; off is pixel-identical to before |
+| 6. Close | CPU and GPU timing, state stress run, DXC shader check, documentation | the profiling, state-stress and DirectX skills; frame targets of `docs/TODO.md` hold |
+
+Of the 17,899 placed effects that show something, phase 3 completes 11,211 and phase 4 the other 6,688. (14,425 have sprites
+only, but 3,214 of these draw nothing: `torchflame.ems`, `torchflame02.ems` and `smoke02.ems` at 0.25.) Each phase can be merged
+alone: the setting that turns effects on is off until phase 5 is done.
+
+## 7. What is not known
+
+**What would reopen the format question:**
+
+1. The warm-up shows on a slower machine (effects visibly late after a teleport). First remedy: one seed first, the
+   others after. Only then option B's `warm_up_ms`.
+2. The GPU cost of blended sprites is too high at zoom 2.5 to 5. Then fewer or simpler sprites, or pictures for the
+   heaviest variants. Pictures would be an added entry kind, not another format for all.
+3. Another program must know an effect's extent without the simulator. None does today: `uddp-inspector-gui` runs it.
+
+**What could need a repack, in the same format:** 15 of the 121 textures have one mip level only, as in the client; 6,550
+placed effects use one, 3,318 of them visible (crystal sparkles 2,228, coals 999). Zoomed out they are sampled without mips and
+may shimmer (*inferred*). If they do, the packer can store a full chain: `mip_count` is already in the texture record.
+
+**Open for the rendering, not for the format:**
+
+- **Depth.** Effects reach far from their static: 6,866 placed effects reach more than 88 px (four rows) below it, and
+  four falls up to 1,835 px at zoom 1. Dynamapper orders by row first (`art/depth.wesl`), so with its static's depth
+  alone a fall would be hidden by the land in front of it (*inferred*). A depth per sprite and per mesh vertex is the
+  likely answer; phase 3 tries it on the sprites of a lava fall, phase 4 on a waterfall.
+- **The client's clipping.** Its camera keeps depths 8 to 12 and stands 10 units away (confirmed in `uosa_effects.md`), so
+  sprites more than about 2 units nearer or farther should be cut (*inferred*). Yet every sprite of the four
+  `crystal_sparkle` scripts (2,228 placed effects) lies 2.0 to 3.6 units nearer. Either they never show in the client or the
+  reading is incomplete. A client screenshot of the crystals 0x2206 to 0x2216 decides it. It also decides how wide the
+  swamp and lava bubbles really are. The `particle-sim` README does not list this point.
+- **Blending.** The client adds and blends 8-bit values, our main pass linear light: two additive layers of 0.5 give 1.0
+  there and about 0.69 here (*calculated*). Whether that matters is for the eye, on a clip.
+- **Black squares** of `00014154_sparkle` (6 placed effects): no packing loss. The core sprites blend SrcAlpha / InvSrcAlpha and
+  have a detail and a glow map but no base map, and in the client only the base map gives alpha (confirmed rule,
+  `uosa_effects.md:899-915`). So the texture's alpha, which is stored, is not used, and its dark surround covers the ground.
+  That the client shows the squares follows from the rule (*inferred*, no screenshot). Whether to copy them is for the eye.
+- **Texture stages on sprites.** 41 placed NIF systems (3,463 placed effects) draw sprites with two or three stages, 24 of them
+  (2,934) without any mesh, so phase 3 needs the stages. At most 115 placed effects use two different textures on a sprite.
+- **Destination alpha.** Three placed systems (184 effects) blend with it. The client's back buffer reads 1 there (confirmed),
+  but our frame alpha is the shadow buffer: use One for DestAlpha and Zero for InvDestAlpha.
+- **Night.** No day or night level enters the client's effect materials (`uosa_effects.md:738`). In our main pass the night
+  composite would darken them. Whether the client's own lighting pass darkens its effects afterwards is *unknown*.
+- **Camera.** NIF sprites are turned to the camera by the simulator (`set_camera`), so a shared simulation fits one view
+  direction. In perspective and the free camera the copies share the direction of the view's centre, or the shader turns them.
+- **Copies in step.** All seeds run the same 7 s, so effects driven by controllers pulse together, for example the 603 swamp
+  bubbles (`00012865_bubble_swamp`, 3 s cycle). A different warm-up length for each seed avoids it.
+
+## 8. For the user to decide
+
+1. **The format**: accept "no change"? Recommended: yes. Then the texts of 5.1 change.
+2. **Effects that end** (7 variants, 68 placed effects): the client plays them once and then shows nothing. Recommended:
+   draw none of them, and keep the Classic picture of the two items that have no other (0x11A6 gas trap, 9 placed; 0x3818
+   energy arrow, 28 placed). Needed by phase 5.
+
+Blending is a choice for later, from a clip in phase 3: in the main pass (recommended first, simplest), or exactly as the
+client in an 8-bit buffer of its own, which needs one more full-screen pass.
+
+## 9. How it was measured
+
+Three throwaway programs over the installed packages and the client's map files, none of them in the repository: one read
+the real package with the real simulator and counted the placed statics (`effects_study.rs`), one timed the 7 s and the
+shared simulations without the Chaos and NIF compilers, and a few Python scripts counted texture classes, mip levels, texture
+stages and blend factors. The `out/*.csv` files named above are theirs. The sources and the tables lie in the scratch
+folder of the machine they ran on, under `notes/effects-storage-format`. The timings ran with the skill
+`shared-machine-runs`, on mains power.

@@ -402,9 +402,8 @@ file).
 
   It is a truncating 2x2 box (`(a + b + c + d) >> 2`, or `(a + b) >> 1` once a side is 1) down to 1x1
   (`GenerateMipmapLevels`, `:1108-1290`). Authored levels are kept as they are.
-- RGBA8 is the default. With `--bc7`, RGBA8 textures whose size is a multiple of 4 are encoded to BC7,
-  every level included. BC1 and BC3 sources stay as they are. Sizes that are not a multiple of 4 stay
-  RGBA8.
+- RGBA8 textures whose size is a multiple of 4 are encoded to BC7, every level included, unless the packer is
+  given `--raw`. BC1 and BC3 sources stay as they are. Sizes that are not a multiple of 4 stay RGBA8.
 
 ### Compression and the packer report
 

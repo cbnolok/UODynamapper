@@ -1014,9 +1014,10 @@ fn collected_visual_kind(
         resources.tex_land_ec_package(), resources.kingdom_reborn, surface_resolution_cache))
 }
 
-/// Whether a static of `graphic` is a whole tile of liquid that stands in for an effect: the Classic art of an item the
-/// Enhanced Client shows by an effect alone (`effect_items_as_sprites`), Wet and of a tile's size. The other effect
-/// items (a lone bubble, a waterfall) leave the liquid below them in view.
+/// Whether a static of `graphic` is a whole tile of liquid that stands in for an effect: an item the Enhanced Client
+/// shows by an effect alone (`effect_items_as_sprites`) whose Classic art is Wet and of a tile's size, also where an
+/// Enhanced picture is drawn for it. The other effect items (a lone bubble, a waterfall) leave the liquid below them in
+/// view.
 fn is_effect_liquid_tile(
     graphic: u16,
     frame: StaticCollectFrameConfig,
@@ -1028,17 +1029,18 @@ fn is_effect_liquid_tile(
     if !frame.effect_items_as_sprites || !cc_static_tile_renders_flat(classic_tile) {
         return false;
     }
-    let drawn = collected_visual_kind(frame, graphic, resources, surface_resolution_cache);
-    let Some(StaticVisualKind::CcRegular { art_id, .. }) = drawn else {
+    let StaticVisualKind::CcRegular { art_id, .. } = classic_static_visual_kind(graphic, classic_tile) else {
         return false;
     };
     let tile_sized = resources.tex_art_cc_package().and_then(|art| art.present_slot(art_id)).is_some_and(|slot|
         slot.logical_width() == CC_TILE_PIXEL_WIDTH && slot.logical_height() == CC_TILE_PIXEL_WIDTH);
+    let drawn = collected_visual_kind(frame, graphic, resources, surface_resolution_cache);
     tile_sized && stands_in_for_effect(graphic, drawn, frame, resources, surface_resolution_cache)
 }
 
-/// Whether `drawn`, how a static of `graphic` is drawn, is the Classic art that stands in for the effect the Enhanced
-/// Client shows alone (`effect_items_as_sprites`): without that setting the static is drawn another way.
+/// Whether `drawn`, how a static of `graphic` is drawn, is the picture that stands in for the effect the Enhanced
+/// Client shows alone (`effect_items_as_sprites`), an Enhanced one or the Classic art: without that setting the static
+/// is drawn another way.
 fn stands_in_for_effect(
     graphic: u16,
     drawn: Option<StaticVisualKind>,
@@ -1047,7 +1049,8 @@ fn stands_in_for_effect(
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
 ) -> bool {
     let own_art = StaticCollectFrameConfig { effect_items_as_sprites: false, ..frame };
-    frame.effect_items_as_sprites && matches!(drawn, Some(StaticVisualKind::CcRegular { .. }))
+    frame.effect_items_as_sprites
+        && matches!(drawn, Some(StaticVisualKind::CcRegular { .. } | StaticVisualKind::EffectStandIn { .. }))
         && collected_visual_kind(own_art, graphic, resources, surface_resolution_cache) != drawn
 }
 
@@ -1103,6 +1106,8 @@ fn emit_static_render_tile(
                 resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc)), resources.kingdom_reborn);
             static_visual_renders_wet(*kind, meta, package, graphic)
         }
+        // The picture itself renders dry; its Classic art would stay too.
+        StaticVisualKind::EffectStandIn { .. } => true,
         _ => false,
     };
     let radar_dot = if frame.is_dot_mode && !visual_kind.as_ref().is_some_and(liquid) {
@@ -1594,23 +1599,29 @@ fn resolve_animated_item(
     ground_atlas: &ArtPageGeometry,
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
 ) -> Option<AnimatedItem> {
-    let classic = matches!(visual_kind, StaticVisualKind::CcRegular { .. });
-    let enhanced_art = resources.tex_art_ec_package().filter(|_| !classic);
-    let geometry = |item: u32| enhanced_art.and_then(|art| art.sprite_geometry(item));
-    let window = |item: u32| geometry(item).map(|geometry| geometry.descriptor.world_window);
-    let blank = |item: u32| enhanced_art.is_some_and(|art| enhanced_art_is_blank(art, item));
+    let enhanced_art = resources.tex_art_ec_package();
+    // The slot of a frame's Enhanced picture.
+    let slot = |item: u32| match visual_kind {
+        StaticVisualKind::CcRegular { .. } => None,
+        StaticVisualKind::EffectStandIn { .. } => enhanced_art?.effect_stand_in(item),
+        _ => Some(item),
+    };
+    let window = |item: u32| Some(enhanced_art?.sprite_geometry(slot(item)?)?.descriptor.world_window);
+    let blank = |item: u32| enhanced_art.zip(slot(item)).is_some_and(|(art, slot)| enhanced_art_is_blank(art, slot));
     if shown_by_effect_alone(animation.item, animation.frames, blank) {
         return None;
     }
     let frames = animation.frames.iter().map(|&item| {
         let graphic = u16::try_from(item).ok()?;
-        let kind = if classic {
-            let package = resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc));
-            classic_static_visual_kind(graphic, package.and_then(|package| package.item_tile(item)))
-        } else {
+        let kind = match visual_kind {
+            StaticVisualKind::CcRegular { .. } => {
+                let package = resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc));
+                classic_static_visual_kind(graphic, package.and_then(|package| package.item_tile(item)))
+            }
+            StaticVisualKind::EffectStandIn { .. } => StaticVisualKind::EffectStandIn { slot: slot(item)? },
             // The item plays the Enhanced art of its frames, also of one that is an effect item where it is placed.
-            collected_visual_kind(StaticCollectFrameConfig { effect_items_as_sprites: false, ..frame }, graphic,
-                resources, surface_resolution_cache)?
+            _ => collected_visual_kind(StaticCollectFrameConfig { effect_items_as_sprites: false, ..frame }, graphic,
+                resources, surface_resolution_cache)?,
         };
         if std::mem::discriminant(&kind) != std::mem::discriminant(&visual_kind) || kind.is_kingdom_reborn() {
             return None;
@@ -1711,6 +1722,10 @@ fn resolve_art_static_sprite(
                 0.0
             };
             Some((ClientTextureSource::Ec, sprite_atlas.sprite_ec_pages(tex_art_ec, art_id, page_key), texture_stretch))
+        }
+        StaticVisualKind::EffectStandIn { slot } => {
+            let tex_art_ec = &resources.tex_art_ec?.0;
+            Some((ClientTextureSource::Ec, sprite_atlas.sprite_ec_pages(tex_art_ec, slot, ArtPageKey::Enhanced), 0.0))
         }
         StaticVisualKind::Missing => {
             Some((ClientTextureSource::Ec, sprite_atlas.sprite_missing(&resources.tex_aux_ec?.0), 0.0))
@@ -2428,18 +2443,26 @@ pub(crate) mod tests {
     /// A tilemeta package of `items`, with no light, and the tilemeta overrides `record` when given.
     pub(crate) fn tilemeta_package(items: &[udd_assets::tilemeta::TileMetaItemTile],
         record: Option<&udd_assets::tilemeta::TileMetaOverridesRecord>) -> udd_assets::tilemeta::TileMetaPackage {
-        animated_tilemeta_package(items, record, &Default::default())
+        animated_tilemeta_package(items, record, &Default::default(), &[])
     }
 
-    /// `tilemeta_package`, with the `animations` of its items.
+    /// `tilemeta_package`, with the `animations` of its items and the tileart records of those with an effect.
     fn animated_tilemeta_package(items: &[udd_assets::tilemeta::TileMetaItemTile],
         record: Option<&udd_assets::tilemeta::TileMetaOverridesRecord>,
-        animations: &udd_assets::tilemeta::TileMetaItemAnimations) -> udd_assets::tilemeta::TileMetaPackage {
+        animations: &udd_assets::tilemeta::TileMetaItemAnimations, effect_items: &[u16])
+        -> udd_assets::tilemeta::TileMetaPackage {
+        use uocf::enhanced::effect_definition::{EffectDefinition, SoundEffect};
+        use uocf::enhanced::tileart::{TILEART_RECORD_VERSION, TILEART_SHADER_BLOCK_COUNT, TileArtEntry};
         use udd_assets::tilemeta::*;
         let refs = encode_item_texture_refs(&[]);
         let lights = encode_item_lights(&[]);
         let definitions = TileMetaItemDefinitions::default().to_bytes().unwrap();
-        let tileart = TileMetaTileArtRecords::default().to_bytes();
+        let effect = EffectDefinition::Sound(SoundEffect { sound_id: 1, value_08: 1.0 });
+        let effects = TileArtEntry { version: TILEART_RECORD_VERSION, effects: vec![effect],
+            texture_vector: vec![Default::default(); TILEART_SHADER_BLOCK_COUNT], ..Default::default() };
+        let effects = effects.to_bytes().unwrap();
+        let tileart = TileMetaTileArtRecords::new(effect_items.iter()
+            .map(|&item| (item.into(), Some(item.into()), effects.as_slice()))).unwrap().to_bytes();
         let classic_paperdoll = TileMetaClassicPaperdoll::default().to_bytes();
         let animations = animations.to_bytes();
         let record = record.map(TileMetaOverridesRecord::to_bytes);
@@ -2548,7 +2571,7 @@ pub(crate) mod tests {
             &[(TORCH, &torch), (STOPPED, &stopped), (ONE_FRAME, &[ONE_FRAME]), (FIRE, &fire), (WATERFALL, &waterfall)],
             &[(TORCH, &torch), (STOPPED, &stopped), (ONE_FRAME, &[ONE_FRAME]), (FIRE, &fire), (WATERFALL, &waterfall)],
             &[STOPPED]);
-        let package = animated_tilemeta_package(&items, None, &animations);
+        let package = animated_tilemeta_package(&items, None, &animations, &[]);
         let record = |kind, graphic, flat| static_animation(kind, graphic, flat, package.item_tile(graphic.into()),
             Some(&package)).map(|animation| {
                 assert_eq!(animation.frames, frames(graphic).map(u32::from), "{graphic:#x}");
@@ -2577,47 +2600,105 @@ pub(crate) mod tests {
             None).is_none());
     }
 
-    /// A Classic art package of `sprites` (graphic, width and height), each on a page of its own.
-    fn classic_art_package(sprites: &[(u16, [u16; 2])]) -> TexArtCcPackageRes {
+    /// A slot as the art packages of both clients store it: its art id and page; its number on the page, flags, place,
+    /// size and upscale; its draw offset.
+    type SlotRow = ([u32; 2], [u16; 8], [i16; 2]);
+
+    /// An art package of `slots`, each present one on a page of its own, with the `magics` and `version` of its page
+    /// and slot manifests, and the sprite geometry of an Enhanced one.
+    fn art_package(magics: [[u8; 4]; 2], version: u32, slots: &[SlotRow], sprite_geometry: Option<&[u8]>)
+        -> udd_container::UddpReader {
         use udd_assets::tex_art_cc::*;
         const NO_GUTTER: u32 = 0;
-        let mut slots = vec![TexArtCcSlotRecord::absent(0); (CLASSIC_STATIC_ART_ID_OFFSET + 1) as usize
-            + sprites.iter().map(|&(graphic, _)| usize::from(graphic)).max().unwrap()];
-        for (page_index, &(graphic, [width, height])) in (0..).zip(sprites) {
-            let art_id = CLASSIC_STATIC_ART_ID_OFFSET + u32::from(graphic);
-            slots[art_id as usize] = TexArtCcSlotRecord { page_index, page_tile_index: 0,
-                flags: SLOT_FLAG_PRESENT | SLOT_FLAG_STATIC, width, height, ..TexArtCcSlotRecord::absent(art_id) };
-        }
-        let head = |magic: [u8; 4]| {
-            let words = [TEX_ART_CC_METADATA_VERSION, TEST_PAGE_SIZE, TEST_PAGE_SIZE, NO_GUTTER];
+        let [mut pages, mut manifest] = magics.map(|magic| {
+            let words = [version, TEST_PAGE_SIZE, TEST_PAGE_SIZE, NO_GUTTER];
             [magic.as_slice(), bytemuck::cast_slice(&words)].concat()
-        };
+        });
         let packing = AtlasPackingMode::MaximumPacking as u8;
-        let mut pages = head(PAGE_MANIFEST_MAGIC);
+        let mut page_records: Vec<[u32; 4]> = slots.iter().filter(|([_, page], ..)| *page != MISSING_PAGE_INDEX)
+            .map(|&([_, page], [_, _, _, _, width, height, ..], _)| [page, 1, width.into(), height.into()])
+            .collect();
+        page_records.sort_unstable();
         pages.extend([PagePixelFormat::Rgba8888 as u8, packing]);
-        pages.extend((sprites.len() as u32).to_le_bytes());
-        for (page_index, &(_, [width, height])) in (0u32..).zip(sprites) {
-            pages.extend(bytemuck::bytes_of(&[page_index, 1, width.into(), height.into()]));
-        }
-        let mut manifest = head(SLOT_MANIFEST_MAGIC);
+        pages.extend((page_records.len() as u32).to_le_bytes());
+        pages.extend_from_slice(bytemuck::cast_slice(&page_records));
         manifest.push(packing);
         manifest.extend((slots.len() as u32).to_le_bytes());
-        for slot in &slots {
-            manifest.extend(bytemuck::bytes_of(&[slot.art_id, slot.page_index]));
-            manifest.extend(bytemuck::bytes_of(&[slot.page_tile_index, slot.flags, slot.x, slot.y, slot.width,
-                slot.height, slot.upscale_factor, slot.upscale_algorithm]));
-            manifest.extend(bytemuck::bytes_of(&[slot.draw_offset_x, slot.draw_offset_y]));
+        for (ids, fields, draw_offset) in slots {
+            manifest.extend(bytemuck::bytes_of(ids));
+            manifest.extend(bytemuck::bytes_of(fields));
+            manifest.extend(bytemuck::bytes_of(draw_offset));
         }
         let mut builder = udd_container::UddpBuilder::new(udd_container::LookupMode::VirtualPathHash);
-        for (path, data) in [(PAGE_MANIFEST_ENTRY_PATH, &pages), (SLOT_MANIFEST_ENTRY_PATH, &manifest)] {
+        for (path, data) in [(PAGE_MANIFEST_ENTRY_PATH, pages.as_slice()), (SLOT_MANIFEST_ENTRY_PATH, &manifest)]
+            .into_iter().chain(sprite_geometry.map(|data| (udd_assets::tex_art_ec::SPRITE_GEOMETRY_ENTRY_PATH, data))) {
             builder.add_file(udd_container::AddFileRequest {
                 data_type: udd_container::DataType::Metadata as u8,
                 compression: udd_container::CompressionFlag::ZstdNoDict,
                 width: 0, height: 0, virtual_path: Some(path), path_hash64: None, id: None, data,
             }).unwrap();
         }
-        let package = udd_container::UddpReader::open(builder.build().unwrap()).unwrap();
+        udd_container::UddpReader::open(builder.build().unwrap()).unwrap()
+    }
+
+    /// The row of a static's slot on `page`, of the size `[width, height]`.
+    fn slot_row(art_id: u32, page: u32, [width, height]: [u16; 2], draw_offset: [i16; 2]) -> SlotRow {
+        use udd_assets::tex_art_cc::{SLOT_FLAG_PRESENT, SLOT_FLAG_STATIC};
+        const NO_UPSCALE: u16 = 1;
+        ([art_id, page], [0, SLOT_FLAG_PRESENT | SLOT_FLAG_STATIC, 0, 0, width, height, NO_UPSCALE, 0], draw_offset)
+    }
+
+    /// `rows` of a slot table, by their art ids, with the absent slots between them.
+    fn slot_table(rows: impl IntoIterator<Item = SlotRow>) -> Vec<SlotRow> {
+        let mut slots = Vec::new();
+        for row in rows {
+            let index = row.0[0] as usize;
+            for absent in slots.len()..=index {
+                slots.push(([absent as u32, udd_assets::tex_art_cc::MISSING_PAGE_INDEX], [0; 8], [0; 2]));
+            }
+            slots[index] = row;
+        }
+        slots
+    }
+
+    /// A Classic art package of `sprites` (graphic, width and height), each on a page of its own.
+    fn classic_art_package(sprites: &[(u16, [u16; 2])]) -> TexArtCcPackageRes {
+        use udd_assets::tex_art_cc::*;
+        let slots = slot_table((0..).zip(sprites).map(|(page, &(graphic, size))|
+            slot_row(CLASSIC_STATIC_ART_ID_OFFSET + u32::from(graphic), page, size, [0; 2])));
+        let magics = [PAGE_MANIFEST_MAGIC, SLOT_MANIFEST_MAGIC];
+        let package = art_package(magics, TEX_ART_CC_METADATA_VERSION, &slots, None);
         TexArtCcPackageRes(TexArtCcPackage::from_uddp_package(package).unwrap().into())
+    }
+
+    /// An Enhanced art package of `sprites` (graphic, texture, width and height), then of the `stand_ins` for an effect
+    /// (graphic, width and height, draw offset), each on a page of its own.
+    fn enhanced_art_package(sprites: &[(u16, u32, [u16; 2])], stand_ins: &[(u16, [u16; 2], [i16; 2])])
+        -> TexArtEcPackageRes {
+        use udd_assets::tex_art_ec::*;
+        let mut slots = Vec::new();
+        let mut geometry = std::collections::BTreeMap::new();
+        let mut add = |slot: u32, graphic: u16, texture_id, size: [u16; 2], offset: [i16; 2], stands_in_for| {
+            slots.push(slot_row(slot, geometry.len() as u32, size, offset));
+            let [[width, height], [x, y]] = [size.map(i32::from), offset.map(i32::from)];
+            geometry.insert(slot, TexArtEcSpriteGeometry {
+                texture_id,
+                descriptor: uocf::enhanced::tile_database::ArtSpriteDescriptor {
+                    source_tile_id: graphic.into(), world_art_scale: 1.0, legacy_art_scale: LEGACY_PIXEL_UNIT,
+                    world_window: [0, 0, width - 1, height - 1, x, y], legacy_window: [0; 6],
+                },
+                stands_in_for,
+            });
+        };
+        for &(graphic, texture_id, size) in sprites {
+            add(graphic.into(), graphic, texture_id, size, [0; 2], None);
+        }
+        for (slot, &(graphic, size, offset)) in (TEX_ART_EC_ITEM_SLOTS..).zip(stand_ins) {
+            add(slot, graphic, graphic.into(), size, offset, Some(graphic.into()));
+        }
+        let package = art_package([PAGE_MANIFEST_MAGIC, SLOT_MANIFEST_MAGIC], TEX_ART_EC_METADATA_VERSION,
+            &slot_table(slots), Some(&serde_json::to_vec(&geometry).unwrap()));
+        TexArtEcPackageRes(TexArtEcPackage::from_uddp_package(package).unwrap().into())
     }
 
     const TEST_PAGE_SIZE: u32 = 256;
@@ -2683,7 +2764,7 @@ pub(crate) mod tests {
                 items[usize::from(item)].flags |= TILE_FLAG_ANIMATION;
             }
             let tables = |package| TileMetaPackageRes::new(std::sync::Arc::new(package)).unwrap();
-            let tilemeta = tables(animated_tilemeta_package(&items, None, &animations));
+            let tilemeta = tables(animated_tilemeta_package(&items, None, &animations, &[]));
             // The same items, none of which animates.
             let still = tables(tilemeta_package(&items, None));
             let chunk = classic_chunk(&[FIRE], &art, &tilemeta);
@@ -2720,6 +2801,99 @@ pub(crate) mod tests {
             let broken = classic_chunk(&[BROKEN], &art, &tilemeta);
             assert_eq!(broken.sprite_instances[0].layer & !ART_LAYER_MASK, 0);
             assert!(broken.animated_items.is_empty());
+        }
+    }
+
+    /// Items the Enhanced Client shows by an effect alone are drawn as the painted pictures that stand in for the
+    /// effect, for all their frames or for none, and play them though that client keeps the items still; without the
+    /// pictures, or by `STAND_INS_KEPT_CLASSIC`, as their Classic art; without the setting as their own blank art.
+    #[test]
+    fn an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art() {
+        use udd_assets::tex_art_ec::{BLANK_WORLD_ART_TEXTURE, TEX_ART_EC_ITEM_SLOTS};
+        const LAVA_FALL: u16 = 0x1A47;
+        const FIRE: u16 = 0x19AB;
+        const WATERFALL: u16 = 0x34F3;
+        const TORCH: u16 = 0x0A12;
+        const EFFECT_ITEMS: [u16; 3] = [FIRE, LAVA_FALL, WATERFALL];
+        const BLANK_SIZE: [u16; 2] = [8, 8];
+        const CLASSIC_SIZE: [u16; 2] = [44, 60];
+        let frames = |item: u16| [item, item + 1];
+        let pictured: Vec<u16> = [TORCH, FIRE, LAVA_FALL, WATERFALL].into_iter().flat_map(frames).collect();
+        let classic_art = classic_art_package(&pictured.iter().map(|&item| (item, CLASSIC_SIZE)).collect::<Vec<_>>());
+        let sprites: Vec<(u16, u32, [u16; 2])> = pictured.iter().map(|&item| match item {
+            _ if frames(TORCH).contains(&item) => (item, item.into(), CLASSIC_SIZE),
+            _ => (item, BLANK_WORLD_ART_TEXTURE, BLANK_SIZE),
+        }).collect();
+        // The frames of the lava fall have one size, but records two texels apart.
+        let art = enhanced_art_package(&sprites, &[(LAVA_FALL, [64, 90], [2, 0]), (LAVA_FALL + 1, [64, 90], [0, 0]),
+            (WATERFALL, [70, 90], [0, 0]), (WATERFALL + 1, [70, 90], [0, 0])]);
+        let bare_art = enhanced_art_package(&sprites, &[]);
+        let mut items = (0..=u32::from(WATERFALL) + 1)
+            .map(|tile_id| udd_assets::tilemeta::TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
+            .collect::<Vec<_>>();
+        for item in EFFECT_ITEMS {
+            items[usize::from(item)].flags = TILE_FLAG_ANIMATION;
+        }
+        let played = [TORCH, FIRE, LAVA_FALL, WATERFALL].map(|item| (item, frames(item)));
+        let played = played.each_ref().map(|(item, frames)| (*item, frames.as_slice()));
+        let animations = item_animations(&played, &played, &[]);
+        let tilemeta = TileMetaPackageRes::new(Arc::new(
+            animated_tilemeta_package(&items, None, &animations, &EFFECT_ITEMS))).unwrap();
+
+        let kind = |source, land_style, on, art: &TexArtEcPackageRes, graphic| static_visual_kind(source, land_style,
+            on, graphic, Some(&tilemeta.0), Some(&classic_art.0), Some(&art.0), None, None, &mut Default::default());
+        let enhanced = |on, art, graphic| kind(ClientTextureSource::Ec, StaticLandStyle::Enhanced, on, art, graphic);
+        let classic = |graphic: u16| classic_static_visual_kind(graphic, tilemeta.0.item_tile(graphic.into()));
+        assert_eq!(enhanced(true, &art, LAVA_FALL), StaticVisualKind::EffectStandIn { slot: TEX_ART_EC_ITEM_SLOTS });
+        assert_eq!(enhanced(true, &art, FIRE), classic(FIRE), "no picture");
+        assert_eq!(enhanced(true, &art, WATERFALL), classic(WATERFALL), "kept by the policy");
+        for item in EFFECT_ITEMS {
+            assert_eq!(enhanced(true, &bare_art, item), classic(item), "a package without the pictures");
+            assert_eq!(enhanced(false, &art, item), StaticVisualKind::EcRegular { art_id: item.into() });
+            for on in [false, true] {
+                assert_eq!(kind(ClientTextureSource::Cc, StaticLandStyle::Classic, on, &art, item), classic(item));
+            }
+        }
+        assert_eq!(enhanced(true, &art, TORCH), StaticVisualKind::EcRegular { art_id: TORCH.into() });
+
+        let land = TileAtlas::new(Default::default(), 0);
+        let resources = StaticCollectResources { tex_art_cc: Some(&classic_art), tex_art_ec: Some(&art),
+            tex_land_ec: None, tilemeta: Some(&tilemeta), tex_aux_ec: None, static_lights: &Default::default(),
+            land: &land, terrain: None, caves: None, player_cave: None, kingdom_reborn: None };
+        let chunk = |graphic, on| chunk_in(&[graphic], StaticCollectFrameConfig { effect_items_as_sprites: on,
+            ..frame_config(ClientTextureSource::Ec) }, resources, TEST_PAGE_SIZE);
+        let shown = chunk(LAVA_FALL, true);
+        let [instance] = shown.sprite_instances[..] else { panic!("one static, one instance") };
+        assert_eq!(instance.bits().client_shadow_flags, 0, "an effect casts no shadow");
+        let [fall] = &shown.animated_items[..] else { panic!("it plays its frames") };
+        assert_eq!(instance.layer & !ART_LAYER_MASK, item_record_bits(fall.record));
+        let first_page = sprites.len() as u32;
+        assert_eq!(shown.sprite_pages, [ArtPageKey::Enhanced(first_page)]);
+        for (frame, (page, item)) in fall.frames.iter().zip((first_page..).zip(frames(LAVA_FALL))) {
+            assert_eq!(frame.page, ArtPageKey::Enhanced(page));
+            assert_eq!(frame.shown.material_item_id, u32::from(item));
+            assert_eq!((frame.shown.local_min, frame.shown.local_max), (instance.local_min, instance.local_max),
+                "no frame hops");
+        }
+        assert_eq!(fall.frames.len(), frames(LAVA_FALL).len());
+        for item in [FIRE, WATERFALL] {
+            let [ref played] = chunk(item, true).animated_items[..] else { panic!("{item:#x} plays its frames") };
+            assert!(played.frames.iter().all(|frame| matches!(frame.page, ArtPageKey::Classic(_))), "{item:#x}");
+        }
+        for item in EFFECT_ITEMS {
+            assert!(chunk(item, false).animated_items.is_empty(), "{item:#x} stays blank");
+        }
+
+        // Far out, where the other statics are radar dots, a liquid keeps its picture.
+        for (flags, pages) in [(0, vec![]), (TILE_FLAG_WET, vec![ArtPageKey::Enhanced(first_page)])] {
+            items[usize::from(LAVA_FALL)].flags = TILE_FLAG_ANIMATION | flags;
+            let tilemeta = TileMetaPackageRes::new(Arc::new(
+                animated_tilemeta_package(&items, None, &animations, &EFFECT_ITEMS))).unwrap();
+            let frame = StaticCollectFrameConfig { effect_items_as_sprites: true, is_dot_mode: true,
+                ..frame_config(ClientTextureSource::Ec) };
+            let far = chunk_in(&[LAVA_FALL], frame,
+                StaticCollectResources { tilemeta: Some(&tilemeta), ..resources }, TEST_PAGE_SIZE);
+            assert_eq!(far.sprite_pages, pages, "{flags:#x}");
         }
     }
 
@@ -2806,11 +2980,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// With `effect_items_as_sprites`, the items the Enhanced Client shows by an effect alone are drawn from their
-    /// Classic art, as in Classic art mode, and play its frames; every other item is drawn as without it.
+    /// With `effect_items_as_sprites`, the items the Enhanced Client shows by an effect alone are drawn as the painted
+    /// pictures that stand in for it, where the package has them, or from their Classic art, as in Classic art mode,
+    /// and play their frames; every other item is drawn as without it.
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
-    fn canonical_items_an_effect_alone_shows_take_their_classic_art() {
+    fn canonical_items_an_effect_alone_shows_take_sprites() {
         const WATERFALL: u16 = 0x3517;
         const LAVA_FALL: u16 = 0x1A47;
         const FIRE: u16 = 0x19AB;
@@ -2864,7 +3039,12 @@ pub(crate) mod tests {
                     (land_style == StaticLandStyle::KingdomReborn).then_some(kr), &mut cache);
                 let (own, shown) = (kind(false), kind(true));
                 if own != shown {
-                    assert_eq!(shown, classic_static_visual_kind(graphic, tilemeta.0.item_tile(graphic.into())));
+                    match shown {
+                        StaticVisualKind::EffectStandIn { slot } =>
+                            assert_eq!(art.0.effect_stand_in(graphic.into()), Some(slot), "{graphic:#x}"),
+                        _ => assert_eq!(shown,
+                            classic_static_visual_kind(graphic, tilemeta.0.item_tile(graphic.into()))),
+                    }
                 } else if let StaticVisualKind::EcRegular { .. } | StaticVisualKind::EcSurface { .. } = own
                     && own.is_kingdom_reborn() {
                     // `StaticSurfaceLikeResolutionCache::effect_shows_item` relies on it.
@@ -2898,7 +3078,35 @@ pub(crate) mod tests {
         let page_size = art.0.atlas_width().max(land_art.0.atlas_width()).max(classic_art.0.atlas_width());
         let chunk = |graphic, source, effect_items_as_sprites| chunk_in(&[graphic],
             StaticCollectFrameConfig { effect_items_as_sprites, ..frame_config(source) }, resources, page_size);
-        for item in [WATERFALL, LAVA_FALL, FIRE, FIELD_OF_FIRE] {
+        // Every frame of an item is a picture that stands in for its effect, or none is.
+        for &item in &items {
+            let kind = static_visual_kind(ClientTextureSource::Ec, StaticLandStyle::Enhanced, true, item,
+                Some(&tilemeta.0), Some(&classic_art.0), Some(&art.0), Some(&land_art.0), None,
+                &mut Default::default());
+            if !matches!(kind, StaticVisualKind::EffectStandIn { .. }) { continue; }
+            let shown = chunk(item, ClientTextureSource::Ec, true);
+            let page_of = |item: u32| {
+                let slot = art.0.effect_stand_in(item).and_then(|slot| art.0.present_slot(slot)).expect("a picture");
+                ArtPageKey::Enhanced(slot.page_index)
+            };
+            let [instance] = shown.sprite_instances[..] else { panic!("{item:#x}: one static, one instance") };
+            assert_eq!(instance.bits().client_shadow_flags, 0, "{item:#x}");
+            assert_eq!(shown.sprite_pages, [page_of(item.into())], "{item:#x}");
+            let frames = static_animation(kind, item, false, tilemeta.0.item_tile(item.into()), Some(&tilemeta.0))
+                .map_or(&[][..], |animation| animation.frames);
+            let played = shown.animated_items.iter().flat_map(|item| &item.frames);
+            assert!(played.map(|frame| (frame.shown.material_item_id, frame.page))
+                .eq(frames.iter().map(|&frame| (frame, page_of(frame)))), "{item:#x}");
+            // A mask of the dyed parts would be cut for the blank art (`hue_mask`): the dye colours the whole picture.
+            const DYE_MASK_STAGE: u8 = 2;
+            for frame in frames.iter().copied().chain([item.into()]) {
+                let refs = tilemeta.0.item_texture_refs(frame);
+                assert!(refs.iter().all(|r| r.item_index != DYE_MASK_STAGE), "{frame:#x}");
+            }
+        }
+        let classic_in_every_package = [WATERFALL, FIRE, FIELD_OF_FIRE].into_iter()
+            .chain(art.0.effect_stand_in(LAVA_FALL.into()).is_none().then_some(LAVA_FALL));
+        for item in classic_in_every_package {
             let shown = chunk(item, ClientTextureSource::Ec, true);
             let classic = chunk(item, ClientTextureSource::Cc, false);
             // But for the shadow: an effect casts none.
@@ -3497,7 +3705,8 @@ pub(crate) mod tests {
                 StaticVisualKind::EcSurface { .. } => "surface",
                 StaticVisualKind::TexLandEc { resolution } if resolution.liquid_payload.is_some() => "liquid",
                 StaticVisualKind::TexLandEc { .. } => "land",
-                StaticVisualKind::CcRegular { .. } | StaticVisualKind::Missing => "other",
+                StaticVisualKind::CcRegular { .. } | StaticVisualKind::EffectStandIn { .. }
+                | StaticVisualKind::Missing => "other",
             };
             kinds.entry(name.to_string()).or_default().push(format!("{graphic:#06x}"));
             let enhanced_continues = enhanced_static_visual_kind(graphic, Some(&meta), Some(tile), Some(&ec),

@@ -272,9 +272,10 @@ mod tests {
         }
 
         /// Texel `at` of level `level` of the sprite `rect` (x, y, width, height), as the shader documents it: the
-        /// mean of its block's opaque texels and the share of the block they cover in 255ths, rounded up, or `None`
-        /// without any.
-        fn level_texel(&self, [x, y, width, height]: [u32; 4], level: u32, at: [u32; 2]) -> Option<([f32; 3], u32)> {
+        /// mean of its block's opaque texels, the `grey` ones their red in every channel, and the share of the block
+        /// they cover in 255ths, rounded up, or `None` without any.
+        fn level_texel(&self, [x, y, width, height]: [u32; 4], level: u32, at: [u32; 2],
+            grey: impl Fn(u32, u32) -> bool) -> Option<([f32; 3], u32)> {
             let side = 1 << level;
             let (mut sum, mut alpha, mut count, mut area) = ([0.0f32; 3], 0.0f32, 0u32, 0u32);
             for dy in 0..side {
@@ -288,7 +289,8 @@ mod tests {
                     let a = f32::from(texel[3]) / 255.0;
                     if a >= OPAQUE {
                         for channel in 0..3 {
-                            sum[channel] += srgb_to_linear(texel[channel]) * a;
+                            let stored = if grey(tx, ty) { texel[0] } else { texel[channel] };
+                            sum[channel] += srgb_to_linear(stored) * a;
                         }
                         alpha += a;
                         count += 1;
@@ -341,7 +343,7 @@ mod tests {
 
     /// The texels of the levels of the sprite `rect` starting at `start` in `levels`, checked against
     /// `Layer::level_texel`.
-    fn check_levels(layer: &Layer, levels: &[u32], start: u32, rect: [u32; 4]) {
+    fn check_levels(layer: &Layer, levels: &[u32], start: u32, rect: [u32; 4], grey: impl Fn(u32, u32) -> bool) {
         let [_, _, width, height] = rect;
         let mut at_level = start as usize;
         for level in SPRITE_FIRST_LEVEL..=SPRITE_LAST_LEVEL {
@@ -350,7 +352,7 @@ mod tests {
                 for x in 0..level_width {
                     let texel = levels[at_level + (y * level_width + x) as usize];
                     let bytes = texel.to_le_bytes();
-                    match layer.level_texel(rect, level, [x, y]) {
+                    match layer.level_texel(rect, level, [x, y], &grey) {
                         None => assert_eq!(texel, 0, "level {level} texel {x},{y} of {rect:?} has no opaque texel"),
                         Some((mean, coverage)) => {
                             for channel in 0..3 {
@@ -477,7 +479,9 @@ mod tests {
         let (mean, coverage, box_min, box_max, levels_start, size) = decode(record(2));
         let blue_alpha = 128.0 / 255.0;
         let alpha_sum = 2.0 + blue_alpha;
-        for (channel, expected) in [1.0 / alpha_sum, 1.0 / alpha_sum, blue_alpha / alpha_sum].into_iter().enumerate() {
+        // The red texel is a grey one: its red in every channel.
+        let expected_mean = [1.0, 1.0 + 1.0, 1.0 + blue_alpha].map(|sum| sum / alpha_sum);
+        for (channel, expected) in expected_mean.into_iter().enumerate() {
             assert!(close(mean[channel], expected), "mean {mean:?}, channel {channel} expected {expected}");
         }
         // The box spans x 2..6 and y 1..7 of the 8 x 8 sprite: 24 texels, 3 of them opaque.
@@ -506,9 +510,11 @@ mod tests {
         assert_eq!(&record(4)[..4], &record(2)[..4], "the same rectangle has the same statistics");
         assert_eq!((shared.4, shared.5), (shared_start + LEVELS_BASE, [8, 8]));
 
-        for (&sprite, &start) in sprites.iter().zip(&starts) {
-            check_levels(&layer, &level_words, start + LEVELS_BASE, sprite);
+        check_levels(&layer, &level_words, starts[0] + LEVELS_BASE, sprites[0], first_grey);
+        for unmasked in [1, 2] {
+            check_levels(&layer, &level_words, starts[unmasked] + LEVELS_BASE, sprites[unmasked], |_, _| false);
         }
+        check_levels(&layer, &level_words, starts[3] + LEVELS_BASE, sprites[3], chequered);
         check_level_greys(&layer, &level_words, starts[0] + LEVELS_BASE, sprites[0], first_grey);
         check_level_greys(&layer, &level_words, starts[3] + LEVELS_BASE, sprites[3], chequered);
         // The gaps and what the sharing job points at stay unwritten.

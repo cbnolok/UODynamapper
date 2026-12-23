@@ -334,11 +334,11 @@ to match the client, and the research docs mark it **confirmed**. Each item give
 
 ### Packer
 
-**26. Optional BC7.**
+**26. BC7 textures.**
 
-- **We:** `pack-ec-effects --bc7` encodes uncompressed textures (sides a multiple of 4) to BC7. The default
-  keeps RGBA8, and DXT1/DXT5 sources stay BC1/BC3.
+- **We:** `pack-ec-effects` encodes uncompressed textures (sides a multiple of 4) to BC7 unless it is given
+  `--raw`. DXT1/DXT5 sources stay BC1/BC3.
 - **Client:** It uploads the decoded texture in its source format.
 - **Evidence:** `lib/udd-conv/src/effects_ec.rs` (`EffectsEcPackOptions::bc7`).
-- **Impact:** Lossy colour only when `--bc7` is used.
-- **Verify:** Compare packages built with and without `--bc7`.
+- **Impact:** Lossy colour unless `--raw` is used.
+- **Verify:** Compare packages built with and without `--raw`.

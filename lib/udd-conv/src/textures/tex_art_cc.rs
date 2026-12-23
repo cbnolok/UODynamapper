@@ -1395,11 +1395,13 @@ pub fn serialize_slot_manifest(
     Ok(bytes)
 }
 
+/// The slot manifest of a package whose pages are `pixel_format`: the page and slot manifests name one packing mode.
 pub fn encode_slot_manifest(
     slots: &[TexArtCcSlotRecord],
     atlas_width: u32,
     atlas_height: u32,
     gutter: u16,
+    pixel_format: PagePixelFormat,
 ) -> eyre::Result<Vec<u8>> {
     serialize_slot_manifest(
         slots,
@@ -1411,7 +1413,7 @@ pub fn encode_slot_manifest(
             upscale: UpscaleFilter::default(),
             upscale_passes: Vec::new(),
             upscale_profile: None,
-            pixel_format: PagePixelFormat::Bc7,
+            pixel_format,
             bc7_rdo_lambda: crate::bc7::DEFAULT_BC7_RDO_LAMBDA,
             bc7_rdo_lookback_blocks: crate::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
             source_preference: SourceFormatPreference::Uop,

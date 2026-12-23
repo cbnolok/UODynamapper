@@ -201,10 +201,11 @@ the style.
   `classic_frames_follow_the_clients_ticks`, `the_client_of_the_art_decides_which_statics_animate`,
   `a_frame_lies_where_a_static_of_its_item_would`, `canonical_enhanced_items_play_in_their_place`. The harness holds
   them still.
-- **Items the Enhanced Client shows by a particle effect alone are drawn from their Classic art**, in the styles with EC
-  art and until we draw the effects: most waterfalls, lava falls, fires, fields of fire and swamp bubbles. Such an item
-  is drawn, lit, picked and animated as one that EC art lacks: by its Classic art, tile data and `animdata.mul` frames.
-  The rule has three parts, all of the EC data:
+- **Items the Enhanced Client shows by a particle effect alone are drawn as sprites**, in the styles with EC art and
+  until we draw the effects: most waterfalls, lava falls, fires, fields of fire and swamp bubbles. Such an item is
+  drawn, lit, picked and animated as one that EC art lacks: by its Classic art, tile data and `animdata.mul` frames;
+  the lava falls and the bubbles by painted pictures of the EC art instead (the next paragraph but one). The rule has
+  three parts, all of the EC data:
   - its art is blank: its own picture, or most of its animation's frames (`shown_by_effect_alone`);
   - its tileart record holds an effect. 651 of the 783 items with a blank picture have none, and stay empty as in the
     client, though Classic art has pictures for them: the parts of trees, sails and lighthouses that the art of the part
@@ -219,8 +220,24 @@ the style.
   `animate_static_items` off, those 12 show their Classic first picture too, not the EC one: a field of fire its flames,
   the paralysis fields 0x3967 and 0x3979 a row of dots, from which their Classic frames grow.
 
+  Painted stand-ins: for 38 of the 143 the EC and KR art has a painted picture of each frame, which the item's record
+  does not name (it names the blank one). `tex_art_ec.uddp` holds them as stand-ins for the effect
+  ([UDDP_FORMATS](../UDDP_FORMATS.md) §2). An item drawn from them is an EC sprite like any other: EC scale, tile data
+  and dye, its frames and their seconds from `AnimationDefinition.uop`, which the client itself does not play for it.
+  An item with a frame that has no picture has none at all: no item shows both arts. `STAND_INS_KEPT_CLASSIC` is the
+  one list of the items that keep their Classic art all the same; a line taken out gives its items their pictures:
+
+  | Items | Drawn from | Why |
+  |---|---|---|
+  | the 17 lava falls 0x1A19-0x1A71, the lava bubbles 0x1A75 and 0x3459, the swamp bubbles 0x322C | painted pictures | complete, in the style of the lava around them; the swamp bubbles are paler than the swamp |
+  | 0x352D, 0x1A7C, 0x1A4D-0x1A50 | painted pictures | complete; on none of the six maps |
+  | the 8 waterfalls 0x34F3-0x3523 and their stills 0x34ED, 0x3505, 0x3513 | Classic art | each tile of the painted falls shows, as a chequered drop with seams along its lip and foot, and they are paler than the water; 9 of their 48 frames are only the faded backing of the effect, so that the frame before is held twice as long |
+  | the swamp ripples 0x3213 | Classic art | the painted ones are paler than the EC and KR swamp land, which the Classic ones nearly match |
+
+  With a package that has no stand-ins all of them keep their Classic art.
+
   A whole tile of liquid among the map's statics (Wet, with Classic art of 44 × 44 px: the swamp 0x3213, the ripples
-  0x34D1, the lava 0x343B and seven more; a placed item is always drawn, or it could not be picked) is left out, and not hovered, where the style draws liquid on its cell within 1 z of it:
+  0x34D1, the lava 0x343B and seven more; a placed item is always drawn, or it could not be picked) is left out, and not hovered, whichever art it takes, where the style draws liquid on its cell within 1 z of it:
   EC or KR liquid land, or a static drawn from that land's liquid, such as the water 0x179A. There the client shows the
   effect over the seamless liquid, which the tile would cover with a diamond of another colour. Elsewhere it is drawn,
   as it is mostly the pool itself: the dungeon pools of 0x3220 and 0x3226. Of the 965 on the six maps, 835 lie on
@@ -235,10 +252,12 @@ the style.
   blank for all but the 12 above, whose still picture's shadow is left out with that picture.
 
   Source: user decision (2026-12-23) and the client study above. Code: `static_visual_kind`,
-  `effect_shows_enhanced_item` (`art/static_source.rs`), `stands_in_for_effect`, `is_effect_liquid_tile`,
-  `lies_on_drawn_liquid` (`art/statics_collect.rs`). Tests: `canonical_items_an_effect_alone_shows_take_their_classic_art`,
-  `canonical_effect_items_are_picked_as_the_classic_art_they_show`,
-  `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`.
+  `effect_shows_enhanced_item`, `STAND_INS_KEPT_CLASSIC` (`art/static_source.rs`), `stands_in_for_effect`,
+  `is_effect_liquid_tile`, `lies_on_drawn_liquid` (`art/statics_collect.rs`); the pictures: `effect_stand_ins.rs`
+  (`udd-conv`). Tests: `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
+  `canonical_items_an_effect_alone_shows_take_sprites`, `canonical_effect_items_are_picked_as_the_sprites_they_show`,
+  `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`; `a_real_client_paints_its_lava_waterfalls_and_swamps`
+  (`udd-conv`).
 
 ## 2. Geometry
 
@@ -256,7 +275,7 @@ the style.
 | CC flat art (`flat_quad` 1) lies flat: the Wet statics, and a dry 44 × 44 Background + Surface diamond of height 0 (not Wet, Roof, Foliage, Bridge) whose four land corners are at its z. | CC tiledata flags | `cc_static_tile_renders_flat`, `cc_ground_diamond`, `cc_static_uses_flat_geometry` | Tests `cc_flat_render_gate_targets_wet_water_not_surface_floors`, `cc_ground_diamond_requires_tile_sized_dry_background_without_volume`, `dry_cc_picking_and_rendering_require_all_four_resident_level_corners` |
 | EC item surfaces (`flat_quad` 2) lie flat over their cell; a Rotated item is an authored EC camera quad (`flat_quad` 3), a card at the EC anchor. | EC/KR tileart Rotated | `EC_CAMERA_QUAD_FLAG`, `ec_static_camera_quad`, `FLAT_QUAD_EC_SURFACE`, `FLAT_QUAD_EC_CAMERA` | Test `ec_camera_quad_uses_the_authored_flag_instead_of_wet_classification`; fixtures `deceit-swamp-rotated`, `deceit-swamp-rotated-perspective` |
 | From zoom 4 (`render_zoom`), an upright static's colour is its art's levels': the sprite shrunk by 4 to 32, each texel the alpha-weighted mean of the opaque texels (alpha ≥ `ART_ALPHA_CUTOFF`) of its block of the sprite's own texels, read at level log2(zoom), the nearest texels of the two levels about it mixed by the fraction. Its coverage stays its own texel's. Item surfaces, flat diamonds, liquids and mobiles keep their texels. The levels are measured on the GPU as each art page uploads. | user, 2026-12-12 (one texel a pixel speckled; one mean colour a sprite, a8fdbe99, flattened the art) | `ART_LEVELS_START_ZOOM` (`sh/art/main.wesl`), `art_levels_color` (`sh/art/art_stats.wesl`); `sprite_stats.wgsl` (`lib/support/uot-gpu-compute`); `ART_LEVELS_BUFFER`, `ArtSpriteLevels` (`dynamapper/src/render/assets/art.rs`) | Tests `measures_the_opaque_texels_of_each_sprite`, `page_sprites_place_each_rectangle_once`, `art_sprite_levels_keep_a_region_per_page`; fixtures `britain-walkway-tops-ec-surface-fade-zoom-4`, `britain-bay-static-sea-meets-terrain-sea-zoom-4` |
-| Every style hues Classic art as the client does: a hue has 32 colours, picked by the texel's 5-bit red, and an item with PartialHue in Classic's tiledata is hued only where its art is grey (r5 == g5 == b5); its other texels keep their colour. The grey test is made on the client's art when `tex_art_cc.uddp` is packed (BC7 does not keep it) and stored a bit a texel. A pixel that averages texels (the client's bilinear tap and mip box, the 3 × 3 box, a texel of the art's levels) is the average of the texels as hued: the grey ones' share of it, alpha included, takes the hue's colour for their mean red, and what the others brought stays. Only a flat Wet item with a mask (a sink's water: 0x9A19, hued once on map 0 and once on map 1) takes its hue whole from zoom 20. Hued Enhanced item surfaces and ground statics take their hue whole, by the same red (2026-12-23: hued log floors, nearly black by brightness, come out brown, as in Classic art); what the Enhanced Client does with a hued surface is unknown. | CC client: the draw's PartialHue 0x0044e3a0, the grey test and red index of its gump rows 0x005d8430, 0x005d83d0 | `static_grey_mask` (`conv/tex_art_cc.rs`); `page_sprites` (`dynamapper/src/render/assets/art.rs`); `write_level_texel` (`sprite_stats.wgsl`); `art_grey_mask`, `ArtLevelColor` (`sh/art/art_stats.wesl`), `greyed_client_filtered`, `greyed_pixel_art_box` (`sh/art/grey_filter.wesl`), `static_hue_mask` (`sh/art/main.wesl`), `apply_static_hue` (`sh/art/hue.wesl`) | Tests `a_package_holds_the_grey_masks_of_its_partial_hue_items`, `page_sprites_place_each_rectangle_once`, `gpu_a_pixel_is_the_mean_of_its_texels_the_grey_ones_hued_first`, `measures_the_opaque_texels_of_each_sprite`; fixtures `tent-roofs-partial-hue-keep-trim`, `tent-roofs-partial-hue-box-zoom-2-5`, `tent-roofs-partial-hue-levels-zoom-5`, `flowers-partial-hue-without-grey` |
+| Every style hues Classic art as the client does: a hue has 32 colours, picked by the texel's 5-bit red, and an item with PartialHue in Classic's tiledata is hued only where its art is grey (r5 == g5 == b5); its other texels keep their colour. The grey test is made on the client's art when `tex_art_cc.uddp` is packed (BC7 does not keep it) and stored a bit a texel. A pixel that averages texels (the client's bilinear tap and mip box, the 3 × 3 box, a texel of the art's levels) is the average of the texels as hued: the grey ones' share of it, alpha included, takes the hue's colour for their mean red, and what the others brought stays. A grey texel counts there as its red in every channel: BC7 gives the greys beside a coloured texel a cast of its colour, which would otherwise be taken off the coloured ones. Only a flat Wet item with a mask (a sink's water: 0x9A19, hued once on map 0 and once on map 1) takes its hue whole from zoom 20. Hued Enhanced item surfaces and ground statics take their hue whole, by the same red (2026-12-23: hued log floors, nearly black by brightness, come out brown, as in Classic art); what the Enhanced Client does with a hued surface is unknown. | CC client: the draw's PartialHue 0x0044e3a0, the grey test and red index of its gump rows 0x005d8430, 0x005d83d0 | `static_grey_mask` (`conv/tex_art_cc.rs`); `page_sprites` (`dynamapper/src/render/assets/art.rs`); `write_level_texel` (`sprite_stats.wgsl`); `art_grey_mask`, `ArtLevelColor` (`sh/art/art_stats.wesl`), `greyed_client_filtered`, `greyed_pixel_art_box` (`sh/art/grey_filter.wesl`), `static_hue_mask` (`sh/art/main.wesl`), `apply_static_hue` (`sh/art/hue.wesl`) | Tests `a_package_holds_the_grey_masks_of_its_partial_hue_items`, `page_sprites_place_each_rectangle_once`, `gpu_a_pixel_is_the_mean_of_its_texels_the_grey_ones_hued_first`, `measures_the_opaque_texels_of_each_sprite`; fixtures `tent-roofs-partial-hue-keep-trim`, `tent-roofs-partial-hue-box-zoom-2-5`, `tent-roofs-partial-hue-levels-zoom-5`, `flowers-partial-hue-without-grey` |
 | From zoom 20 (dot mode) an upright static is a radar dot: its art's opaque box shrunk about its centre to the area its opaque texels cover (a roof's keeps the whole box), coloured by the art's coarsest level mapped over the whole box and shaded as the art (no local light). A static whose art lies flat or is missing leaves its cell a dot of its radar colour, unshaded. | user, 2026-12-12 (a8fdbe99's dots took the radar colour) | `radar_dot`, `upright_card`, `shade_fragment` (`sh/art/main.wesl`); `art_stats_dot_card` (`sh/art/art_stats.wesl`); `emit_art_radar_dot`, `emit_dot_static_tile` (`art/statics_collect.rs`) | Fixtures `minoc-roofs-radar-dots-zoom-20`, `britain-perspective-zoom-20-draw-order` |
 
 ## 3. Draw order

@@ -11,7 +11,7 @@ use color_eyre::eyre::{self, WrapErr};
 use csv::{ReaderBuilder, StringRecord, Trim, WriterBuilder};
 use udd_assets::paperdoll_overrides::{export_dress_decisions, PAPERDOLL_OVERRIDES_FILE_NAME};
 use udd_assets::{PaperdollEcPackage, TexArtCcPackage, TexArtEcPackage, TexLandEcPackage, TileMetaPackage};
-use udd_assets::tex_art_cc::TexArtCcSlotRecord;
+use udd_assets::tex_art_cc::{AtlasPackingMode, PagePixelFormat, TexArtCcSlotRecord};
 use udd_assets::tex_art_ec::TexArtEcSlotRecord;
 use udd_assets::tex_land_ec::{TexLandEcSlotRecord, TexLandEcTerrainProvenanceRecord};
 use uocf::enhanced::terrain_definition::{TerrainLayerClass, TerrainLayerRole};
@@ -35,7 +35,7 @@ use udd_container::{xxh64_virtual_path, LookupMode, UddpReader};
 use crate::extract;
 use crate::package_edit;
 use crate::package_info;
-use crate::package_validate;
+use crate::package_validate::{self, PackageKind};
 use crate::prescale_cli;
 use crate::strides_cli;
 
@@ -75,7 +75,8 @@ enum Commands {
         #[arg(long)]
         output: Option<PathBuf>,
     },
-    /// Export editable CSV metadata from supported packages.
+    /// Export editable CSV metadata: the atlas slots of a tex_art_cc, tex_art_ec or tex_land_ec package, or the
+    /// terrain provenance of a tex_land_ec. No other package has a CSV export.
     ExportCsv {
         file: PathBuf,
         #[arg(long, value_enum, default_value_t = CsvKind::Auto)]
@@ -108,7 +109,7 @@ enum Commands {
         #[arg(long)]
         output: Option<PathBuf>,
     },
-    /// Import edited CSV metadata into a rebuilt package.
+    /// Import CSV metadata edited after `export-csv` into a rebuilt package.
     ImportCsv {
         file: PathBuf,
         #[arg(long, value_enum, default_value_t = CsvKind::Auto)]
@@ -147,6 +148,8 @@ enum Commands {
 const TILEMETA_PACKAGE_NAME: &str = "tilemeta.uddp";
 /// The suffix of the default output of `apply-tilemeta-overrides`.
 const OVERRIDDEN_SUFFIX: &str = "overridden";
+/// The packages with atlas slots `export-csv` writes and `import-csv` reads.
+const SLOT_CSV_PACKAGES: &str = "tex_art_cc, tex_art_ec and tex_land_ec";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 enum CsvKind {
@@ -395,7 +398,7 @@ fn import_terrain_provenance_csv(
 ) -> eyre::Result<()> {
     let package = load_tex_land_ec_package(file)?;
     let records = read_tex_land_ec_terrain_provenance_csv(csv)?;
-    validate_tex_land_ec_terrain_provenance(&package, &records)?;
+    validate_tex_land_ec_terrain_provenance(package.slots(), package.terrain_provenance(), &records)?;
     let manifest = encode_terrain_provenance_manifest(&records)?;
     let output = output
         .map(Path::to_path_buf)
@@ -441,10 +444,32 @@ fn export_slots_csv_auto(file: &Path, output: Option<&Path>) -> eyre::Result<()>
         return Ok(());
     }
 
-    eyre::bail!(
-        "{} is not a supported atlas package for slot CSV export",
-        file.display()
-    )
+    Err(no_slot_csv_error(file, "export"))
+}
+
+/// Why `file` has no slot CSV to `action`: the reason it doesn't open, or what it is and which packages have one.
+fn no_slot_csv_error(file: &Path, action: &str) -> eyre::Report {
+    let kind = file.file_name().and_then(|name| name.to_str()).and_then(PackageKind::from_file_name);
+    let reason = match kind {
+        Some(PackageKind::TexArtCc) => TexArtCcPackage::load(file).err(),
+        Some(PackageKind::TexArtEc) => TexArtEcPackage::load(file).err(),
+        Some(PackageKind::TexLandEc) => TexLandEcPackage::load(file).err(),
+        _ => UddpReader::load(file).err().map(eyre::Report::from),
+    };
+    let is_a = kind.map_or(String::new(), |kind| format!(" is a {} package", kind.name()));
+    let file = file.display();
+    match reason {
+        Some(reason) => reason.wrap_err(format!("{file} does not open, for a CSV {action}")),
+        None => eyre::eyre!("{file}{is_a}: only {SLOT_CSV_PACKAGES} packages have a CSV {action}"),
+    }
+}
+
+/// The page format whose packages are packed in `mode`, the reverse of `udd_conv::texture_atlas_packing_mode`.
+fn packed_page_format(mode: AtlasPackingMode) -> PagePixelFormat {
+    match mode {
+        AtlasPackingMode::MaximumPacking => PagePixelFormat::Rgba8888,
+        AtlasPackingMode::Bc7Oriented => PagePixelFormat::Bc7,
+    }
 }
 
 fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre::Result<()> {
@@ -479,6 +504,7 @@ fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre
             package.atlas_width(),
             package.atlas_height(),
             package.gutter(),
+            packed_page_format(package.packing_mode()),
         )?;
         let output = output
             .map(Path::to_path_buf)
@@ -527,6 +553,7 @@ fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre
             package.atlas_width(),
             package.atlas_height(),
             package.gutter(),
+            packed_page_format(package.packing_mode()),
         )?;
         let output = output
             .map(Path::to_path_buf)
@@ -571,6 +598,7 @@ fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre
             package.atlas_width(),
             package.atlas_height(),
             package.gutter(),
+            packed_page_format(package.packing_mode()),
         )?;
         let output = output
             .map(Path::to_path_buf)
@@ -589,10 +617,7 @@ fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre
         return Ok(());
     }
 
-    eyre::bail!(
-        "{} is not a supported atlas package for slot CSV import",
-        file.display()
-    )
+    Err(no_slot_csv_error(file, "import"))
 }
 
 pub fn diff_paths(left: &Path, right: &Path, kind: DiffKind) -> eyre::Result<()> {
@@ -1093,6 +1118,44 @@ fn validate_atlas_slot_rows(
     Ok(())
 }
 
+/// The columns of a terrain provenance CSV, which a diff compares too.
+const TERRAIN_PROVENANCE_COLUMNS: [&str; 13] = [
+    "material_id",
+    "material_name_id",
+    "alias_count_index",
+    "alias_slot_id",
+    "alias_tile_flags",
+    "selected_texture_id",
+    "canonical_slot_id",
+    "selected_layer_index",
+    "selected_texture_repetition",
+    "primary_texture_id",
+    "primary_layer_index",
+    "layer_class",
+    "selected_layer_role",
+];
+
+/// The values of `record` in `TERRAIN_PROVENANCE_COLUMNS`.
+fn terrain_provenance_values(
+    record: &TexLandEcTerrainProvenanceRecord,
+) -> [String; TERRAIN_PROVENANCE_COLUMNS.len()] {
+    [
+        record.material_id.to_string(),
+        record.material_name_id.to_string(),
+        record.alias_count_index.to_string(),
+        record.alias_slot_id.to_string(),
+        record.alias_tile_flags.to_string(),
+        optional_u32_string(record.selected_texture_id, MISSING_TEXTURE_ID),
+        optional_u32_string(record.canonical_slot_id, MISSING_SLOT_ID),
+        optional_u32_string(record.selected_layer_index, MISSING_TERRAIN_LAYER_INDEX),
+        record.selected_texture_repetition.to_string(),
+        optional_u32_string(record.primary_texture_id, MISSING_TEXTURE_ID),
+        optional_u32_string(record.primary_layer_index, MISSING_TERRAIN_LAYER_INDEX),
+        record.layer_class.as_str().to_string(),
+        record.selected_layer_role.map_or_else(String::new, |role| role.as_str().to_string()),
+    ]
+}
+
 fn write_tex_land_ec_terrain_provenance_csv(
     path: &Path,
     records: &[TexLandEcTerrainProvenanceRecord],
@@ -1105,37 +1168,9 @@ fn write_tex_land_ec_terrain_provenance_csv(
         .has_headers(true)
         .from_path(path)
         .wrap_err_with(|| format!("write {}", path.display()))?;
-    writer.write_record([
-        "material_id",
-        "material_name_id",
-        "alias_count_index",
-        "alias_slot_id",
-        "alias_tile_flags",
-        "selected_texture_id",
-        "canonical_slot_id",
-        "selected_layer_index",
-        "selected_texture_repetition",
-        "primary_texture_id",
-        "primary_layer_index",
-        "layer_class",
-        "selected_layer_role",
-    ])?;
+    writer.write_record(TERRAIN_PROVENANCE_COLUMNS)?;
     for record in records {
-        writer.write_record([
-            record.material_id.to_string(),
-            record.material_name_id.to_string(),
-            record.alias_count_index.to_string(),
-            record.alias_slot_id.to_string(),
-            record.alias_tile_flags.to_string(),
-            optional_u32_string(record.selected_texture_id, MISSING_TEXTURE_ID),
-            optional_u32_string(record.canonical_slot_id, MISSING_SLOT_ID),
-            optional_u32_string(record.selected_layer_index, MISSING_TERRAIN_LAYER_INDEX),
-            record.selected_texture_repetition.to_string(),
-            optional_u32_string(record.primary_texture_id, MISSING_TEXTURE_ID),
-            optional_u32_string(record.primary_layer_index, MISSING_TERRAIN_LAYER_INDEX),
-            record.layer_class.as_str().to_string(),
-            record.selected_layer_role.map_or_else(String::new, |role| role.as_str().to_string()),
-        ])?;
+        writer.write_record(terrain_provenance_values(record))?;
     }
     writer.flush()?;
     Ok(())
@@ -1254,129 +1289,71 @@ fn read_tex_land_ec_terrain_provenance_csv(
     Ok(records)
 }
 
+/// Checks imported provenance rows against the package's own: a row per layer of each alias. The rows of an alias stay
+/// as many as they were, each layer once, and a texture and its canonical slot, which holds a tile, name each other.
 fn validate_tex_land_ec_terrain_provenance(
-    package: &TexLandEcPackage,
+    slots: &[TexLandEcSlotRecord],
+    current_records: &[TexLandEcTerrainProvenanceRecord],
     records: &[TexLandEcTerrainProvenanceRecord],
 ) -> eyre::Result<()> {
-    let current_records = package.terrain_provenance();
     if records.len() != current_records.len() {
         eyre::bail!(
-            "tex_land_ec terrain provenance row count changed from {} to {}. Adding or removing provenance rows is not allowed.",
+            "tex_land_ec terrain provenance row count changed from {} to {}. \
+            Adding or removing provenance rows is not allowed.",
             current_records.len(),
             records.len()
         );
     }
 
-    let slot_count = package.slots().len() as u32;
-    let current_keys = current_records
-        .iter()
-        .map(|record| {
-            (
-                record.material_id,
-                record.alias_slot_id,
-                record.alias_count_index,
-            )
-        })
-        .collect::<HashSet<_>>();
-    let imported_keys = records
-        .iter()
-        .map(|record| {
-            (
-                record.material_id,
-                record.alias_slot_id,
-                record.alias_count_index,
-            )
-        })
-        .collect::<HashSet<_>>();
-    if current_keys != imported_keys {
-        eyre::bail!(
-            "tex_land_ec terrain provenance CSV must keep the exact set of material/alias rows"
-        );
+    let alias_of = |record: &TexLandEcTerrainProvenanceRecord| {
+        (record.material_id, record.alias_slot_id, record.alias_count_index)
+    };
+    let sorted_aliases = |records: &[TexLandEcTerrainProvenanceRecord]| {
+        let mut aliases = records.iter().map(alias_of).collect::<Vec<_>>();
+        aliases.sort_unstable();
+        aliases
+    };
+    if sorted_aliases(current_records) != sorted_aliases(records) {
+        eyre::bail!("tex_land_ec terrain provenance CSV must keep the rows of every material/alias");
     }
 
-    let mut seen = HashSet::new();
-    let mut selection_by_alias = HashMap::<u32, (u32, u32)>::new();
-    let canonical_targets = records
-        .iter()
-        .filter(|record| record.selected_texture_id != MISSING_TEXTURE_ID)
-        .map(|record| {
-            (
-                record.alias_slot_id,
-                record.selected_texture_id,
-                record.canonical_slot_id,
-            )
-        })
-        .collect::<HashSet<_>>();
-
+    let slot_count = slots.len() as u32;
+    let mut layers = HashSet::new();
+    let mut slot_by_texture = HashMap::new();
+    let mut texture_by_slot = HashMap::new();
     for record in records {
-        if record.alias_slot_id >= slot_count {
-            eyre::bail!(
-                "alias_slot_id {} is outside tex_land_ec slot table size {}",
-                record.alias_slot_id,
-                slot_count
-            );
+        let TexLandEcTerrainProvenanceRecord { alias_slot_id, canonical_slot_id, selected_texture_id, .. } = *record;
+        if alias_slot_id >= slot_count {
+            eyre::bail!("alias_slot_id {alias_slot_id} is outside tex_land_ec slot table size {slot_count}");
         }
-        if record.canonical_slot_id != MISSING_SLOT_ID && record.canonical_slot_id >= slot_count {
+        let layer = record.selected_layer_index;
+        if layer != MISSING_TERRAIN_LAYER_INDEX && !layers.insert((alias_of(record), layer)) {
             eyre::bail!(
-                "canonical_slot_id {} is outside tex_land_ec slot table size {}",
-                record.canonical_slot_id,
-                slot_count
-            );
-        }
-        if !seen.insert((
-            record.material_id,
-            record.alias_slot_id,
-            record.alias_count_index,
-        )) {
-            eyre::bail!(
-                "duplicate tex_land_ec provenance row for material_id={}, alias_slot_id={}, alias_count_index={}",
+                "duplicate tex_land_ec provenance row for material_id={}, alias_slot_id={alias_slot_id}, \
+                alias_count_index={}, selected_layer_index={layer}",
                 record.material_id,
-                record.alias_slot_id,
                 record.alias_count_index
             );
         }
 
-        match selection_by_alias.entry(record.alias_slot_id) {
-            std::collections::hash_map::Entry::Occupied(entry) => {
-                if *entry.get() != (record.selected_texture_id, record.canonical_slot_id) {
-                    eyre::bail!(
-                        "alias_slot_id {} has conflicting selected_texture_id/canonical_slot_id values across rows",
-                        record.alias_slot_id
-                    );
-                }
-            }
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert((record.selected_texture_id, record.canonical_slot_id));
-            }
-        }
-
-        if record.selected_texture_id == MISSING_TEXTURE_ID {
-            if record.canonical_slot_id != MISSING_SLOT_ID {
-                eyre::bail!(
-                    "alias_slot_id {} sets canonical_slot_id without selected_texture_id",
-                    record.alias_slot_id
-                );
+        if selected_texture_id == MISSING_TEXTURE_ID {
+            if canonical_slot_id != MISSING_SLOT_ID {
+                eyre::bail!("alias_slot_id {alias_slot_id} sets canonical_slot_id without selected_texture_id");
             }
             continue;
         }
-
-        if record.canonical_slot_id == MISSING_SLOT_ID {
-            eyre::bail!(
-                "alias_slot_id {} must set canonical_slot_id when selected_texture_id is present",
-                record.alias_slot_id
-            );
+        if canonical_slot_id == MISSING_SLOT_ID {
+            eyre::bail!("alias_slot_id {alias_slot_id} must set canonical_slot_id when selected_texture_id is present");
         }
-
-        if !canonical_targets.contains(&(
-            record.canonical_slot_id,
-            record.selected_texture_id,
-            record.canonical_slot_id,
-        )) {
+        if !slots.get(canonical_slot_id as usize).is_some_and(|slot| slot.is_present()) {
+            eyre::bail!("canonical_slot_id {canonical_slot_id} of alias_slot_id {alias_slot_id} holds no tile");
+        }
+        if *slot_by_texture.entry(selected_texture_id).or_insert(canonical_slot_id) != canonical_slot_id
+            || *texture_by_slot.entry(canonical_slot_id).or_insert(selected_texture_id) != selected_texture_id
+        {
             eyre::bail!(
-                "alias_slot_id {} references canonical_slot_id {} without a matching canonical row for selected_texture_id {}",
-                record.alias_slot_id,
-                record.canonical_slot_id,
-                record.selected_texture_id
+                "alias_slot_id {alias_slot_id} pairs selected_texture_id {selected_texture_id} with canonical_slot_id \
+                {canonical_slot_id}, and another row pairs one of them differently"
             );
         }
     }
@@ -1423,16 +1400,9 @@ fn fingerprint_bytes(bytes: &[u8]) -> u64 {
 }
 
 fn terrain_record_key(record: TexLandEcTerrainProvenanceRecord) -> String {
-    format!(
-        "material_id={}|material_name_id={}|alias_count_index={}|alias_slot_id={}|alias_tile_flags={}|selected_texture_id={}|canonical_slot_id={}",
-        record.material_id,
-        record.material_name_id,
-        record.alias_count_index,
-        record.alias_slot_id,
-        record.alias_tile_flags,
-        optional_u32_string(record.selected_texture_id, MISSING_TEXTURE_ID),
-        optional_u32_string(record.canonical_slot_id, MISSING_SLOT_ID),
-    )
+    let values = terrain_provenance_values(&record);
+    let fields = TERRAIN_PROVENANCE_COLUMNS.iter().zip(values).map(|(column, value)| format!("{column}={value}"));
+    fields.collect::<Vec<_>>().join("|")
 }
 
 fn slot_row_key(row: AtlasSlotCsvRow) -> String {
@@ -1608,6 +1578,15 @@ fn optional_u32_string(value: u32, missing: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use udd_assets::tex_art_ec::{PAGE_MANIFEST_ENTRY_PATH, SPRITE_GEOMETRY_ENTRY_PATH};
+    use udd_assets::tex_land_ec::SLOT_FLAG_PRESENT;
+    use udd_container::{AddFileRequest, CompressionFlag, DataType, UddpBuilder};
+    use udd_conv::bc7::{DEFAULT_BC7_RDO_LAMBDA, DEFAULT_BC7_RDO_LOOKBACK_BLOCKS};
+    use udd_conv::tex_art_ec::{
+        pack_tiles_into_pages, serialize_page_manifest, serialize_slot_manifest, ArtTileKind, DecodedArtTile,
+        TexArtEcAtlasOptions,
+    };
+    use udd_conv::upscale::UpscaleFilter;
 
     fn temp_csv_path(name: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -1623,6 +1602,167 @@ mod tests {
 
         assert!(report.contains("build/tex_art_cc/slots.bin"));
         assert!(report.contains("0x"));
+    }
+
+    /// Of a package without a CSV, the refusal says what it is and which packages have one; of one that has a CSV but
+    /// doesn't open, it gives the reader's reason.
+    #[test]
+    fn a_package_without_a_csv_is_refused_by_name() {
+        let dir = temp_csv_path("no_csv").with_extension("");
+        std::fs::create_dir(&dir).expect("create the test's folder");
+        let empty = UddpBuilder::new(LookupMode::VirtualPathHash).build().expect("an empty package");
+        let write = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, &empty).expect("write the package");
+            path
+        };
+        let tilemeta = write("tilemeta.uddp");
+        let art = write("tex_art_ec.uddp");
+        let export = export_csv_auto(&tilemeta, None).expect_err("no CSV").to_string();
+        let import = import_slots_csv_auto(&tilemeta, Path::new("unread.csv"), None).expect_err("no CSV").to_string();
+        let damaged = format!("{:#}", export_csv_auto(&art, None).expect_err("no slots"));
+        let reader = format!("{:#}", TexArtEcPackage::load(&art).err().expect("no slots"));
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(export.ends_with("is a tilemeta package: only tex_art_cc, tex_art_ec and tex_land_ec packages have a \
+            CSV export"), "{export}");
+        assert!(import.ends_with("packages have a CSV import"), "{import}");
+        assert!(damaged.ends_with(&reader), "{damaged}");
+    }
+
+    /// A package's own slot CSV goes back into it, and the written package opens, in either page format.
+    #[test]
+    fn an_exported_slot_csv_imports_into_a_package_that_opens() {
+        const ATLAS_SIDE: u32 = 64;
+        const TILE_SIDE: u16 = 8;
+        const RGBA_BYTES: usize = 4;
+        const SPRITE_GEOMETRY: &str = r#"{"0":{"texture_id":1,"descriptor":{"source_tile_id":0,"world_art_scale":1.0,
+            "legacy_art_scale":1.0,"world_window":[0,0,8,8,0,0],"legacy_window":[0,0,8,8,0,0]}}}"#;
+        let dir = temp_csv_path("slot_round_trip").with_extension("");
+        std::fs::create_dir(&dir).expect("create the test's folder");
+        let (csv, imported) = (dir.join("slots.csv"), dir.join("imported.uddp"));
+        for pixel_format in [PagePixelFormat::Rgba8888, PagePixelFormat::Bc7] {
+            let options = TexArtEcAtlasOptions {
+                atlas_width: ATLAS_SIDE,
+                atlas_height: ATLAS_SIDE,
+                gutter: 1,
+                compression: CompressionFlag::None,
+                upscale: UpscaleFilter::default(),
+                upscale_passes: Vec::new(),
+                upscale_profile: None,
+                pixel_format,
+                bc7_rdo_lambda: DEFAULT_BC7_RDO_LAMBDA,
+                bc7_rdo_lookback_blocks: DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
+            };
+            let tile = DecodedArtTile {
+                art_id: 0,
+                kind: ArtTileKind::Static,
+                width: TILE_SIDE,
+                height: TILE_SIDE,
+                upscale_factor: 1,
+                upscale_algorithm: 0,
+                draw_offset_x: 0,
+                draw_offset_y: 0,
+                rgba: vec![u8::MAX; usize::from(TILE_SIDE) * usize::from(TILE_SIDE) * RGBA_BYTES],
+            };
+            let (pages, slots) = pack_tiles_into_pages(vec![tile], 1, &options, &|_| {}).expect("pack the tile");
+            let page_manifest = serialize_page_manifest(&pages, &options).expect("page manifest");
+            let slot_manifest = serialize_slot_manifest(&slots, &options).expect("slot manifest");
+            let entries = [
+                (PAGE_MANIFEST_ENTRY_PATH, page_manifest),
+                (TEX_ART_EC_SLOT_MANIFEST_ENTRY_PATH, slot_manifest),
+                (SPRITE_GEOMETRY_ENTRY_PATH, SPRITE_GEOMETRY.as_bytes().to_vec()),
+            ];
+            let mut builder = UddpBuilder::new(LookupMode::VirtualPathHash);
+            for (virtual_path, data) in &entries {
+                builder
+                    .add_file(AddFileRequest {
+                        data_type: DataType::Metadata as u8,
+                        compression: CompressionFlag::None,
+                        width: 0,
+                        height: 0,
+                        virtual_path: Some(virtual_path),
+                        path_hash64: None,
+                        id: None,
+                        data,
+                    })
+                    .expect("add a manifest");
+            }
+            let package = dir.join("tex_art_ec.uddp");
+            std::fs::write(&package, builder.build().expect("build the package")).expect("write the package");
+
+            export_csv_auto(&package, Some(&csv)).expect("export");
+            import_slots_csv_auto(&package, &csv, Some(&imported)).expect("import");
+            let reopened = TexArtEcPackage::load(&imported).expect("the written package opens");
+            assert_eq!(reopened.slots(), slots, "{pixel_format:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The provenance has a row per layer of an alias, whose textures lie in slots of their own.
+    #[test]
+    fn terrain_provenance_takes_its_own_rows_back_and_refuses_broken_ones() {
+        const FIRST_LAYER_SLOT: u32 = 2;
+        const SLOT_COUNT: u32 = 5;
+        const EMPTY_SLOT: u32 = 1;
+        let slots = (0..SLOT_COUNT)
+            .map(|art_id| TexLandEcSlotRecord {
+                art_id,
+                page_index: 0,
+                page_tile_index: 0,
+                flags: if art_id == EMPTY_SLOT { 0 } else { SLOT_FLAG_PRESENT },
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            })
+            .collect::<Vec<_>>();
+        let row = |material_id: u32, layer: u32| TexLandEcTerrainProvenanceRecord {
+            material_id,
+            selected_texture_id: 2_000_000 + layer,
+            canonical_slot_id: FIRST_LAYER_SLOT + layer,
+            selected_layer_index: layer,
+            ..Default::default()
+        };
+        let current = vec![row(3, 0), row(3, 1), row(3, 2), row(4, 1)];
+
+        let csv = temp_csv_path("provenance_round_trip");
+        write_tex_land_ec_terrain_provenance_csv(&csv, &current).expect("write the CSV");
+        let imported = read_tex_land_ec_terrain_provenance_csv(&csv).expect("read the CSV");
+        std::fs::remove_file(&csv).ok();
+        assert_eq!(imported, current);
+        validate_tex_land_ec_terrain_provenance(&slots, &current, &imported).expect("a package takes its own rows");
+
+        let refusal = |change: &dyn Fn(&mut Vec<TexLandEcTerrainProvenanceRecord>)| {
+            let mut records = current.clone();
+            change(&mut records);
+            validate_tex_land_ec_terrain_provenance(&slots, &current, &records).expect_err("broken rows").to_string()
+        };
+        for (error, expected) in [
+            (refusal(&|rows| rows.truncate(3)), "row count changed from 4 to 3"),
+            (refusal(&|rows| rows[3].material_id = 3), "must keep the rows of every material/alias"),
+            (refusal(&|rows| rows[1] = rows[0]), "duplicate tex_land_ec provenance row"),
+            (refusal(&|rows| rows[0].canonical_slot_id = EMPTY_SLOT), "holds no tile"),
+            (refusal(&|rows| rows[0].canonical_slot_id = MISSING_SLOT_ID), "must set canonical_slot_id"),
+            (refusal(&|rows| rows[3].canonical_slot_id = FIRST_LAYER_SLOT), "pairs one of them differently"),
+        ] {
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_terrain_provenance_diff_compares_every_column() {
+        let row = TexLandEcTerrainProvenanceRecord { selected_texture_repetition: 1.0, ..Default::default() };
+        let edited = TexLandEcTerrainProvenanceRecord { selected_texture_repetition: 2.0, ..row };
+        let (left, right) = (temp_csv_path("left_provenance"), temp_csv_path("right_provenance"));
+        write_tex_land_ec_terrain_provenance_csv(&left, &[row]).expect("write left csv");
+        write_tex_land_ec_terrain_provenance_csv(&right, &[edited]).expect("write right csv");
+        let report = diff_paths_report(&left, &right, DiffKind::Auto).expect("diff provenance");
+        std::fs::remove_file(&left).ok();
+        std::fs::remove_file(&right).ok();
+
+        assert!(report.contains("terrain provenance rows: left_only=1, right_only=1"), "{report}");
+        assert!(report.contains("|selected_texture_repetition=2|"), "{report}");
     }
 
     #[test]

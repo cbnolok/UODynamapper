@@ -19,8 +19,8 @@ pub const SLOT_FLAG_STATIC: u16 = 1 << 2;
 pub const MISSING_PAGE_INDEX: u32 = u32::MAX;
 pub const MISSING_PAGE_TILE_INDEX: u16 = u16::MAX;
 
-const PAGE_MANIFEST_MAGIC: [u8; 4] = *b"EAPG";
-const SLOT_MANIFEST_MAGIC: [u8; 4] = *b"EASL";
+pub const PAGE_MANIFEST_MAGIC: [u8; 4] = *b"EAPG";
+pub const SLOT_MANIFEST_MAGIC: [u8; 4] = *b"EASL";
 /// Bump version when the binary layout of either manifest changes.
 /// Required source-geometry metadata is also part of this package contract.
 pub const TEX_ART_EC_METADATA_VERSION: u32 = 1;
@@ -30,6 +30,14 @@ pub const TEX_ART_EC_METADATA_VERSION: u32 = 1;
 /// ([`TexArtEcPackage::overlay_slot`]).
 pub const TEX_ART_EC_EQUIVALENTS_MAGIC: [u8; 4] = *b"AREQ";
 
+/// Slots of the art ids, one for every id tileart can give. The slots after them hold the pictures that stand in for an
+/// effect ([`TexArtEcSpriteGeometry::stands_in_for`]).
+pub const TEX_ART_EC_ITEM_SLOTS: u32 = 0x10000;
+
+/// The Enhanced Client's blank picture (`00005703_blank.tga`), which the records of items and frames name that show
+/// only an effect.
+pub const BLANK_WORLD_ART_TEXTURE: u32 = 5703;
+
 /// The original window builder's legacy pixel unit, against which the descriptor scales are given.
 pub const LEGACY_PIXEL_UNIT: f32 = 1.5;
 
@@ -38,6 +46,10 @@ pub const LEGACY_PIXEL_UNIT: f32 = 1.5;
 pub struct TexArtEcSpriteGeometry {
     pub texture_id: u32,
     pub descriptor: uocf::enhanced::tile_database::ArtSpriteDescriptor,
+    /// The mark of a picture no record names, in a slot past the art ids': the item or frame it stands in for, which
+    /// the Enhanced Client shows by a particle effect alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stands_in_for: Option<u32>,
 }
 
 impl TexArtEcSpriteGeometry {
@@ -134,6 +146,8 @@ pub struct TexArtEcPackage {
     pages: Vec<TexArtEcPageRecord>,
     slots: Vec<TexArtEcSlotRecord>,
     sprite_geometry: std::collections::BTreeMap<u32, TexArtEcSpriteGeometry>,
+    /// The slots of the pictures that stand in for an effect, by the item or frame.
+    effect_stand_ins: std::collections::BTreeMap<u32, u32>,
     page_cache: AtlasPageCache,
     /// `metadata/ec_equivalents.bin` of an overlay.
     overlay: Option<EcOverlayTable>,
@@ -183,6 +197,9 @@ impl TexArtEcPackage {
         let geometry_bytes = read_path_entry_cow(&package, SPRITE_GEOMETRY_ENTRY_PATH)
             .context("tex_art_ec missing source sprite geometry; rebuild tex_art_ec.uddp")?;
         let sprite_geometry = parse_sprite_geometry(&geometry_bytes, &slots)?;
+        let effect_stand_ins = sprite_geometry.iter()
+            .filter_map(|(&slot, geometry)| Some((geometry.stands_in_for?, slot)))
+            .collect();
         let overlay = read_ec_overlay_table(&package, TEX_ART_EC_EQUIVALENTS_MAGIC, TEX_ART_EC_METADATA_VERSION)?;
         if let Some(listed) = overlay.as_ref().and_then(|table| table.equivalents.iter()
             .find(|record| slots.get(record.id as usize).is_some_and(|slot| slot.is_present()))) {
@@ -205,6 +222,7 @@ impl TexArtEcPackage {
             pages,
             slots,
             sprite_geometry,
+            effect_stand_ins,
             page_cache: AtlasPageCache::new(options),
             overlay,
         })
@@ -256,6 +274,13 @@ impl TexArtEcPackage {
 
     pub fn present_slot(&self, art_id: u32) -> Option<&TexArtEcSlotRecord> {
         self.slot_record(art_id).filter(|slot| slot.is_present())
+    }
+
+    /// The slot of the painted picture for `item`, an item (or a frame of one) the Enhanced Client shows by a particle
+    /// effect alone, whose own slot is blank: an index for [`Self::slot_record`] and [`Self::sprite_geometry`]. An item
+    /// that has one has one for each of its frames.
+    pub fn effect_stand_in(&self, item: u32) -> Option<u32> {
+        self.effect_stand_ins.get(&item).copied()
     }
 
     /// Whether this is an overlay: a package that holds only the items whose world art its client draws differently
@@ -334,6 +359,9 @@ fn parse_sprite_geometry(bytes: &[u8], slots: &[TexArtEcSlotRecord])
         if !ratio.is_finite() || ratio <= 0.0 {
             eyre::bail!("art {} has invalid authored sprite scale", slot.art_id);
         }
+        eyre::ensure!((slot.art_id >= TEX_ART_EC_ITEM_SLOTS) == geometry.stands_in_for.is_some(),
+            "slot {} of tex_art_ec: a picture stands in for an effect past the art ids' slots, and only there",
+            slot.art_id);
     }
     Ok(records)
 }
@@ -444,5 +472,29 @@ mod tests {
         }
         manifest["77"]["descriptor"].as_object_mut().unwrap().remove("world_art_scale");
         assert!(parse_sprite_geometry(&serde_json::to_vec(&manifest).unwrap(), &[slot]).is_err());
+    }
+
+    /// A picture in a slot past the art ids' says which item it stands in for, and one of an art id does not.
+    #[test]
+    fn only_slots_past_the_art_ids_stand_in_for_an_effect() {
+        const ITEM: u32 = 0x1A47;
+        let parse = |id: u32, stands_in_for: Option<u32>| {
+            let slot = TexArtEcSlotRecord { flags: SLOT_FLAG_PRESENT, ..TexArtEcSlotRecord::absent(id) };
+            let geometry = TexArtEcSpriteGeometry {
+                texture_id: ITEM,
+                descriptor: uocf::enhanced::tile_database::ArtSpriteDescriptor {
+                    source_tile_id: ITEM, world_art_scale: 1.0, legacy_art_scale: 1.5,
+                    world_window: [0, 0, 64, 65, 0, 0], legacy_window: [0, 0, 44, 44, 0, 0],
+                },
+                stands_in_for,
+            };
+            let manifest = serde_json::to_vec(&std::collections::BTreeMap::from([(id, geometry)])).unwrap();
+            assert_eq!(stands_in_for.is_some(), String::from_utf8_lossy(&manifest).contains("stands_in_for"));
+            parse_sprite_geometry(&manifest, &[slot])
+        };
+        assert_eq!(parse(TEX_ART_EC_ITEM_SLOTS, Some(ITEM)).unwrap()[&TEX_ART_EC_ITEM_SLOTS].stands_in_for, Some(ITEM));
+        assert!(parse(ITEM, None).is_ok());
+        assert!(parse(TEX_ART_EC_ITEM_SLOTS, None).is_err());
+        assert!(parse(ITEM, Some(ITEM)).is_err());
     }
 }
