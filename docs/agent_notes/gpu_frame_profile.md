@@ -1355,6 +1355,61 @@ Checked with the day's other changes against dev 25f2dd82:
 - `depth_tests.rs`: `gpu_art_depth_bound_covers_its_depths_and_keeps_the_planes` reads back that the bound covers every
   depth in both cameras and that neither plane cuts elsewhere.
 
+### Dyed statics that keep their undyed parts
+
+2026-12-23, commit 1fa0bd27: a dyed Classic item takes the dye only on its grey texels, as in the client. The art's
+pixel shader reads a mask, a bit per texel (`static_hue_mask`, art/main.wesl), for each of the up to 16 texels a pixel
+averages (`greyed_client_filtered`, art/grey_filter.wesl). Release builds of 0258baa4 with the old `tex_art_cc` package
+and of e57b2646 with the new one, 1900 x 1000, orthographic, afternoon, both open at once and timed in turns
+([`paired_timing.py`](../../skills/renderer-profiling/SKILL.md#a-gpu-difference-too-small-for-ab), whose method was made
+for this). Five views: the dyed tents at 2520,650 on map 0 at zooms 1, 2.5 and 5, where 602 of the 849 statics within 22
+tiles are dyed, and Britain's bank at 1434,1699 at zooms 1 and 2.5, with no dyed static within 55.
+
+All five views, GPU ms of all passes at 2300 MHz, the mean and its 95 % interval over the launches:
+
+| | Classic | Enhanced | KR-like | UOD-Painterly | Launches |
+|---|---|---|---|---|---|
+| **after - before, Classic art** | **+0.045** ±0.021 (2.0 %) | **+0.050** ±0.021 (2.1 %) | **+0.151** ±0.061 (3.6 %) | **+0.178** ±0.078 (3.3 %) | 5 |
+| before - before, the noise | +0.003 ±0.025 | -0.009 ±0.030 | -0.006 ±0.066 | +0.001 ±0.082 | 4 |
+| after with the old package, which has no masks - before | +0.027 ±0.031 | +0.040 ±0.041 | +0.084 ±0.029 | +0.086 ±0.062 | 4 |
+| the mask's code taken out - after | -0.021 ±0.068 | -0.064 ±0.112 | -0.129 ±0.096 | -0.150 ±0.160 | 3 |
+| after - before, Enhanced art and land | +0.019 ±0.102 | +0.036 ±0.073 | +0.050 ±0.109 | +0.121 ±0.194 | 4 |
+
+Unscaled the first row is +0.049, +0.052, +0.155 and +0.208; the clock went from 1238 to 2792 MHz. The dearest views,
+the tents zoomed out, Classic art, the time before in brackets:
+
+| View | Classic | Enhanced | KR-like | UOD-Painterly |
+|---|---|---|---|---|
+| Tents, zoom 2.5 | +0.083 ±0.038 (2.16) | +0.095 ±0.031 (2.34) | **+0.250** ±0.075 (4.14) | **+0.211** ±0.108 (5.93) |
+| Tents, zoom 5 | +0.055 ±0.015 (3.11) | +0.061 ±0.020 (3.32) | **+0.253** ±0.102 (6.64) | +0.166 ±0.147 (8.91) |
+
+- **With Enhanced art, the shipped default, the cost is not distinguishable from zero.** Only KR-like's transparent pass
+  shows it, +0.038 ±0.025. The intervals leave room for 0.1 ms in Classic and Enhanced, 0.16 in KR-like and 0.3 in
+  UOD-Painterly.
+- It is in the two passes that draw the art: over all views +0.043 to +0.115 ms in the opaque pass, and +0.074 in
+  KR-like and +0.058 in UOD-Painterly in the transparent one. The others are unchanged.
+- About half is paid without any mask. That is probably the price of the longer shader: 10,111 instructions instead of
+  8,926. The mask's code is 967 of them.
+
+**The shader stays as it is.** The cost is at most about 0.25 ms, at a place full of dyed statics with Classic art, and
+each remedy costs more upkeep than it returns:
+- A pipeline variant without the mask's code wins back only the standing half, 0.03-0.09 ms, for one more variant.
+- The colour from the ordinary filter and one bit from the mask changes the picture where dyed and undyed texels meet,
+  and takes more registers (80, at 12 waves).
+- Items that are grey all over store no mask already (`static_grey_mask`, lib/udd-conv/src/textures/tex_art_cc.rs).
+
+**The art's pixel shader has no spare register left at 14 waves.** It holds 72 VGPRs as before, but its peak demand went
+from 65 to 72, all of the rise the mask's. Commit aa5c4cf0 freed one again (71). A later edit of art/main.wesl, or of
+what it imports, that raises the demand probably drops it to 12 waves, which can cost more than this commit did. Check
+every such edit with
+[`shader_registers.py`](../../skills/renderer-profiling/SKILL.md#did-my-shader-edit-cost-registers)
+`report --shader art --against dev`; the mask's code is the first place to look for room.
+
+Commit aa5c4cf0 of the same day changed the grey filter after these timings: the filters sum the grey and the coloured
+texels apart. The registers stay at 72 and the instructions fall to 10,032; its own cost was not timed. Not timed
+either: the bank at zoom 5, perspective, fullscreen, night, battery, other GPUs. Other sessions used the CPU during most
+launches.
+
 ## The materials' CPU work a frame
 
 2026-12-10, on dev 22cb1a24, against copies of it with the changes; Classic and Enhanced, Britain, orthographic
