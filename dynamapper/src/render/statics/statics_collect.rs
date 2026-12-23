@@ -1166,6 +1166,8 @@ fn emit_static_render_tile(
                 resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc)), resources.kingdom_reborn);
             static_visual_renders_wet(*kind, meta, package, graphic)
         }
+        // The picture itself renders dry; its Classic art would stay too.
+        StaticVisualKind::EffectStandIn { .. } => true,
         _ => false,
     };
     let radar_dot = if frame.is_dot_mode && !visual_kind.as_ref().is_some_and(liquid) {
@@ -2942,6 +2944,18 @@ mod tests {
         }
         for item in EFFECT_ITEMS {
             assert!(chunk(item, false).animated_items.is_empty(), "{item:#x} stays blank");
+        }
+
+        // Far out, where the other statics are radar dots, a liquid keeps its picture.
+        for (flags, pages) in [(0, vec![]), (TILE_FLAG_WET, vec![ArtPageKey::Enhanced(first_page)])] {
+            items[usize::from(LAVA_FALL)].flags = TILE_FLAG_ANIMATION | flags;
+            let tilemeta = TileMetaPackageRes::new(Arc::new(
+                animated_tilemeta_package(&items, None, &animations, &EFFECT_ITEMS))).unwrap();
+            let frame = StaticCollectFrameConfig { effect_items_as_sprites: true, is_dot_mode: true,
+                ..frame_config(ClientTextureSource::Ec) };
+            let far = chunk_in(&[LAVA_FALL], frame,
+                StaticCollectResources { tilemeta: Some(&tilemeta), ..resources }, TEST_PAGE_SIZE);
+            assert_eq!(far.sprite_pages, pages, "{flags:#x}");
         }
     }
 

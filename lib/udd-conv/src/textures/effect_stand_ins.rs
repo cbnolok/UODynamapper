@@ -6,8 +6,9 @@
 //! that nothing plays half of them. They are read off the data, not a list of items:
 //!
 //! - **The picture of a frame** ([`frame_pictures`]) is the texture numbered like it; else the one its record names, if
-//!   the record draws all of it (a land texture and a sheet several items share are no picture of one item); else, for
-//!   an item whose next frame borrows another item's run of pictures, the one before that in the run.
+//!   the record draws all of it (a land texture is no picture of one item); else, for an item whose next frame borrows
+//!   another item's run of pictures, the one before that in the run. A texture of which any record draws a part, as
+//!   those of items that share one do, is none of these ([`is_sheet`]).
 //! - **A faded one** (the backing picture of a waterfall's effect) gives way to the painted one before it.
 //! - **Its place** is its record's window and draw offset, if they fit the picture; else those of the first record of
 //!   the item's frames that fit it; else where the Classic picture of the item stands ([`ClassicPlace`]). Its scale is
@@ -258,18 +259,29 @@ fn item_stand_ins(item: u16, art: &ArtDefinition, sources: &impl StandInSources)
     Ok(stand_ins)
 }
 
+/// Whether some record draws only a part of `picture`, as those of items that share one texture do.
+fn is_sheet(picture: &Picture, art: &ArtDefinition) -> bool {
+    art.definitions.iter().any(|(id, record)| {
+        record.ec_texture.as_ref().is_some_and(|texture| texture.texture_id == picture.texture_id)
+            && art.sprite_descriptors.get(id).is_some_and(|sprite| !picture.fits(sprite.world_window))
+    })
+}
+
 /// The picture of each of `frames`, whose sprites `records` describe; `None` if one has none.
 fn frame_pictures(frames: &[u16], records: &[&ArtSpriteDescriptor], art: &ArtDefinition,
     sources: &impl StandInSources) -> eyre::Result<Option<Vec<Picture>>> {
+    let whole_picture = |texture_id| -> eyre::Result<Option<Picture>> {
+        Ok(sources.picture(texture_id)?.filter(|picture| !is_sheet(picture, art)))
+    };
     let mut pictures: Vec<Picture> = Vec::with_capacity(frames.len());
     // From the last frame, as one may ask the next frame's.
     for (frame, record) in frames.iter().zip(records).rev() {
-        let mut picture = sources.picture(u32::from(*frame))?;
+        let mut picture = whole_picture(u32::from(*frame))?;
         let named = art.definitions.get(frame).and_then(|record| record.ec_texture.as_ref());
         let before_next = pictures.last().and_then(|next| next.texture_id.checked_sub(1));
         for texture_id in [named.map(|texture| texture.texture_id), before_next].into_iter().flatten() {
             if picture.is_none() {
-                picture = sources.picture(texture_id)?.filter(|picture| picture.fits(record.world_window));
+                picture = whole_picture(texture_id)?.filter(|picture| picture.fits(record.world_window));
             }
         }
         let Some(picture) = picture else { return Ok(None) };
@@ -428,6 +440,14 @@ mod tests {
         assert_eq!(found(&borrowing(FITTING_WINDOW), &sources)[1], shared_frame);
         const HALF: [i32; 6] = [0, 0, 31, 64, 2, 0];
         assert!(found(&borrowing(HALF), &sources).is_empty());
+        // Numbered like the item, and yet a sheet: a third item draws half of it.
+        let numbered = |window| records(&[
+            (ITEM, BLANK_WORLD_ART_TEXTURE, FITTING_WINDOW),
+            (OTHER_ITEM, ITEM.into(), window),
+        ]);
+        let sheet = Fixture::new([painted(ITEM.into())], &[]);
+        assert_eq!(found(&numbered(FITTING_WINDOW), &sheet).len(), 1);
+        assert!(found(&numbered(HALF), &sheet).is_empty());
 
         // The bubbles 0x3459 borrow the run of 0x1A75 from its second picture on: the first is the one before.
         let run = Fixture::new([painted(SHARED - 1), painted(SHARED)], frames);

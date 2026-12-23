@@ -137,9 +137,8 @@ Builds, releases and platforms:
     (`world_rendering.effect_items_as_sprites`) until the particle effects are ("Effects, Sound"): the lava falls and
     bubbles from painted pictures of the EC art, the others from their Classic art. For the user to judge: whether the
     waterfalls and the swamp ripples take their painted pictures too (`STAND_INS_KEPT_CLASSIC`,
-    `render/statics/static_source.rs`). The later
-    frames of these items placed as statics of their own (187 statics, such as 26 of the fire 0x19AC) have neither a
-    picture nor an effect in the Enhanced Client, and show nothing.
+    `render/statics/static_source.rs`). The later frames of these items placed as statics of their own (187 statics,
+    such as 26 of the fire 0x19AC) have neither a picture nor an effect in the Enhanced Client, and show nothing.
   - Some items hop by one to three pixels, as their frames differ in size: the skull candle 0x1858 and 0x34B0, 0x34B1
     and 0x34B4 (54 statics), the rocks 0x3486-0x3489 and 0x34AC-0x34AF (48), the floor spikes and saw 0x119B, 0x11A1
     and 0x11AD (5). Unread: where the client's quad holds a smaller picture.

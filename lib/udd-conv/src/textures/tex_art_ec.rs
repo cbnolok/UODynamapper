@@ -60,8 +60,8 @@ use udd_assets::common::EcOverlayTable;
 use udd_assets::tex_art_cc::{page_entry_path, PagePixelFormat};
 use udd_assets::tex_art_ec::{
     TexArtEcCropAdjustment, TexArtEcPageRecord, TexArtEcSlotRecord, MISSING_PAGE_INDEX,
-    MISSING_PAGE_TILE_INDEX, PAGE_MANIFEST_ENTRY_PATH, SLOT_FLAG_LAND, SLOT_FLAG_PRESENT,
-    SLOT_FLAG_STATIC, SLOT_MANIFEST_ENTRY_PATH,
+    MISSING_PAGE_TILE_INDEX, PAGE_MANIFEST_ENTRY_PATH, PAGE_MANIFEST_MAGIC, SLOT_FLAG_LAND, SLOT_FLAG_PRESENT,
+    SLOT_FLAG_STATIC, SLOT_MANIFEST_ENTRY_PATH, SLOT_MANIFEST_MAGIC,
     SPRITE_GEOMETRY_ENTRY_PATH, TEX_ART_EC_EQUIVALENTS_MAGIC, TEX_ART_EC_ITEM_SLOTS, TEX_ART_EC_METADATA_VERSION,
     TexArtEcSpriteGeometry,
 };
@@ -82,8 +82,6 @@ use crate::upscale_profile::{UpscaleImageType, UpscaleProfile, UpscaleTarget};
 use crate::tex_art_cc::upscale_algorithm_code;
 
 const LEGACY_TEXTURE_UOP_NAME: &str = "LegacyTexture.uop";
-const PAGE_MANIFEST_MAGIC: [u8; 4] = *b"EAPG";
-const SLOT_MANIFEST_MAGIC: [u8; 4] = *b"EASL";
 
 /// The art pages' default size. The renderer keeps whole pages resident, and a scene draws sprites from most pages,
 /// so smaller pages make what stays resident follow the scene: 1024x1024 pages took the frame benchmark's Kingdom

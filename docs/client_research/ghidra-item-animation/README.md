@@ -30,8 +30,8 @@ the code) or **probable** (inferred). No client was run, so nothing here was com
 143 items have an effect and a record whose WorldArt block names the blank texture 5703 (`00005703_blank.tga`), so
 these clients show them by the effect alone. `Texture.uop` nevertheless holds pictures numbered like some of these
 items or their frames, which no tileart record names: 68 (436,244 texels) in Kingdom Reborn 2.58.0.6, and the same 68
-and 13371 (0x343B) in both Enhanced clients at hand. With the pictures the records of the other frames do name, they
-give a picture for each frame of 38 items:
+and 13371 (0x343B) in both Enhanced clients at hand (4.0.102.3 and 4.0.115.0). With the pictures the records of the
+other frames do name, they give a picture for each frame of 38 items:
 
 | Items | Unnamed pictures | |
 |---|---|---|
@@ -44,12 +44,12 @@ give a picture for each frame of 38 items:
 The records' windows fit the lava and the bubbles, but not ten of the waterfalls and stills, whose records have the
 window of the blank texture. All these pictures are drawn at a scale of 1, as each record that names one says; the
 records of 0x1A75, 0x1A7C, 0x3213-0x3218 and 0x3459 have a scale of 5 instead, beside the window and offset of the
-picture at scale 1. The other 105 items have no complete set. A texture is not always one picture: 595 world
-textures are named through more than one window, by 3,083 ids (texture 2 by the items 0x2 and 0x3), so only a record's
-own window tells an item's part. None of these pictures is such a sheet; the bubbles 6774-6779 are shared whole, by two
-ids each. In `LegacyTexture.uop` the first frame of an animated item can be a sheet of all its frames (13555 is
-512x128), cut by the record's window. `tex_art_ec.uddp` packs these pictures as stand-ins
-(`lib/udd-conv/src/textures/effect_stand_ins.rs`).
+picture at scale 1. The other 105 items have no complete set. A texture is not always one picture: apart from the blank
+one, 595 world textures of the Enhanced 4.0.102.3 client are named through more than one window, by 3,083 ids (596 by
+3,139 in 4.0.115.0; texture 2 by the items 0x2 and 0x3), so only a record's own window tells an item's part. None of
+these pictures is such a sheet; the bubbles 6774-6779 are shared whole, by two ids each. In `LegacyTexture.uop` the
+first frame of an animated item can be a sheet of all its frames (13555 is 512x128), cut by the record's window.
+`tex_art_ec.uddp` packs these pictures as stand-ins (`lib/udd-conv/src/textures/effect_stand_ins.rs`).
 
 ## Programs
 
