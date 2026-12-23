@@ -1,8 +1,11 @@
 # The storage format of the Enhanced Client's particle effects: keep it
 
-Status: **proposal, 2026-12-23, waits for the user's word**. The study changed no code. Question (the user, 2026-12-23):
-"We can leave particle effects support for later, we have to understand if we'd better change the format those are
-stored as." Figures are **measured** unless marked *calculated*, *inferred* or *unknown*.
+Status: **decided: the format stays**. Point 2 of section 8 (effects that end) is still open, for phase 5. The study
+changed no code. Question (the user, 2026-12-23): "We can leave particle effects support for later, we have to
+understand if we'd better change the format those are stored as." Answer to the proposal (the user, 2026-12-23): "i'd
+keep the format that's easier to read and render by bevy. if keeping the current one is best, do that". Section 4.1
+checks that against the formats Bevy and its plugins read. Figures are **measured** unless marked *calculated*,
+*inferred* or *unknown*.
 
 ## 1. Answer
 
@@ -15,6 +18,8 @@ stored as." Figures are **measured** unless marked *calculated*, *inferred* or *
   that a fountain does not start empty. That takes 0.4 ms in the median and 11 ms at worst, in a background job.
 - Storing those facts would not remove that step, and they would go wrong without a warning whenever the simulator is
   corrected (section 4, option B).
+- No format that Bevy or a particle plugin reads by itself holds all effects: glTF none completely, the best plugin at
+  most 59 of the 139 placed variants (section 4.1).
 - The other formats considered solve a cost that is not there. The densest view at zoom 5 has 975 drawn effects and
   needs 0.3 to 0.4 ms of one thread per frame when copies of the same effect share simulations.
 
@@ -138,19 +143,100 @@ last column is the first investigation's, for all playable copies. The GPU cost 
 
 The second investigation recommended B. It had no figure for deriving the facts, and this study measured that.
 
+### 4.1 Formats that Bevy or a plugin reads by itself (added 2026-12-24)
+
+The options above are ways to store the effects for our own reader. The user's answer asks for the format that is
+easiest for Bevy to read and draw, so this section looks at the formats Bevy 0.20 and its particle plugins read. The
+count is over the installed package: 139 placed variants, in brackets their placed effects (21,142). "Complete": all of
+the effect survives. "Partly": some of it does, changed or not. The rules of the count are in section 9.
+
+| Format | Complete | Partly | Not at all |
+|---|---|---|---|
+| `effects_ec.uddp` and the simulator, today | 139 (21,142) | 0 | 0 |
+| glTF 2.0, read by `bevy_gltf` 0.20 | 0 | 61 (6,681) | 78 (14,461) |
+| `bevy_hanabi` 0.20.0, at most | 59 (12,534) | 50 (3,066) | 30 (5,542) |
+| glTF for the meshes and Hanabi for the particles, at most | 60 (12,538) | 79 (8,604) | 0 |
+| `bevy_sprinkles` 0.4.0, at most | 47 (10,283) | 62 (5,317) | 30 (5,542) |
+
+Today's row means that the package holds everything the simulator uses; where the simulator itself may differ from the
+client is listed in its README. Five of the 139 variants (3,243) draw nothing (3.2), and all five are among Hanabi's 59.
+Of the 134 that show something (17,899), Hanabi holds at most 54 (9,291), so about half.
+
+What stops the others, in variants (one variant can have several reasons):
+
+- **glTF**: particles 109, moving textures 50, a second texture 33, blending other than plain alpha 30, animated colour
+  or opacity 9.
+- **Hanabi**: meshes of the scene 61, a glow or decal texture on the sprites 28, particles that start on the surface of
+  a mesh 24, an emitter that moves along keys 7, particles that are scenes themselves 1.
+- **Sprinkles**: the same meshes 61, a second texture other than a glow 39, start on a mesh 24, point forces 16, moving
+  emitter 7, scenes as particles 1.
+
+**glTF.** Bevy's loader reads movement, rotation, scale and morph weights. Moving textures and animated colours need the
+extension `KHR_animation_pointer`, which it does not support. `effect-gltf` writes it, and then the file does not load
+at all: of the 110 NIF systems that are placed, exported and given to `bevy_gltf` 0.20.1 without a window, 50 were
+refused ("missing field `node`"; 50 variants, 6,442 placed effects). Without those channels all 110 load, and the
+waterfalls stand still. glTF also has no additive blending, which all ten waterfall meshes use. One variant,
+`00015278_lava_ring_smoke.nif`, keeps a mesh unchanged. The rest can only travel as `extras`, which Bevy hands on as
+text for our own code to read. The exporter writes the textures as PNG with one level, where the package has BC7 with
+the client's levels. Baking the particles into the files as quads for each frame turns 4 MB into 79 MB (without the
+textures), for one seed and one camera direction.
+
+**KTX2 for the textures.** Bevy reads BC1, BC3, BC7 and RGBA8 from it, and Dynamapper has that switched on. But it would
+wrap the very blocks `textures.bin` and `textures/*.tex` hold now. `read_texture` is 16 lines and gives the levels in
+the order the upload takes them. Bevy makes one GPU texture of each file, and the renderer wants arrays, so that step
+stays. Nothing is saved.
+
+**Hanabi.** Version 0.20.0 (2026-11-01) is for Bevy 0.20. It simulates on the GPU and needs compute shaders. An effect
+is a text file with a graph of expressions; its documentation calls the saving and loading of effects a work in
+progress. The graph can compute nearly any motion, and the count gives it the benefit of every doubt, so 59 is an upper
+limit: 12 of them (2,365), mostly fires, shift or scale their texture by a fixed amount, which Hanabi only has as cells
+of a flipbook. It would need a converter from our systems to such graphs, which does not exist, and a second format with
+a second renderer for the 61 variants with meshes. It has no warm-up setting that I could find, so a fountain would
+start empty. Its shader sets depth by distance, and Dynamapper orders by map row first (section 7), so the shader would
+need changing (*inferred*).
+
+**Other plugins.** `bevy_sprinkles` 0.4.0 (2026-12-21, Bevy 0.20) also needs compute and holds fewer effects than
+Hanabi. `bevy_enoki` 0.8.0 (Bevy 0.20) works on the CPU, but only in 2D. `bevy_magic_fx` 0.21.0 (Bevy 0.20) animates
+meshes with moving textures and additive blending, but takes the meshes and materials from code, not from its file.
+`bevy_firework` 0.10.0 is for Bevy 0.19. Bevy's own `.bsn` scene files are not released yet. Even glTF with additive
+blending and moving textures added by our own code, and Hanabi beside it, would complete at most 77 variants (17,979).
+
+**Pictures for a part of the effects** (option C for some only). The best case is the 32 variants (5,720) that repeat
+exactly: the 30 that are meshes only, so the waterfalls and other falls, and two of particles. They take 4.1 MB of BC7
+at zoom 1 and 16 MB at zoom 2. Two of them (8 placed effects) jump at the seam. But these are the cheapest to run: the
+38 variants whose copies all look the same take 24 of the 325 us that one copy of every variant takes per frame. The
+mesh drawing stays necessary for the 31 variants (1,139) with both meshes and particles. A picture has one depth, and a
+fall reaches over many rows (section 7). So pictures save no code and hardly any time.
+
+**By the user's measure:**
+
+| | Code to read it | Conversion at load | Fits the drawing |
+|---|---|---|---|
+| Today | exists, nothing to write | textures none, systems 0.09 ms | yes, lists for storage buffers |
+| glTF | more, the simulator stays | PNG to pixels, levels to build | no, needs our shaders anyway |
+| KTX2 | the same | the same | the same |
+| Hanabi | more, a converter; meshes as today | shaders built for each effect | half the effects, not our depth |
+| Pictures | more, a baking step; the rest as today | none | one zoom, one camera direction |
+
+The reader of today's format has 907 lines and the simulator about 4,900. This code exists, as do its load times, so
+both count as done. The simulator's lists of sprites and meshes go into storage buffers, the way the statics are drawn.
+No other format makes any of it unnecessary. **Today's format is the easiest to read and to draw, so it stays.** If one
+day a simulation on the GPU is worth more than all effects looking right, Hanabi is the one to look at again, for the
+effects without meshes.
+
 ## 5. Proposal
 
 ### 5.1 The package: no change
 
 `effects_ec.uddp` stays at metadata version 1. `udd_conv::effects_ec`, `udd_assets::effects_ec` and the installed
-package stay as they are. When the user accepts this, these texts change, without a repack:
+package stay as they are. These texts say so, without a repack:
 
-- `docs/TODO.md:487-491`: replace "Before drawing any, find out whether the format ... should change" by the outcome
-  and a link to this study.
-- `lib/udd-assets/README.md`, section `effects_ec.uddp`: a paragraph "What the package leaves to the reader", with the
-  derived rows of section 2. In the same section, "RGBA8 is the default. With `--bc7` ..." is out of date: the packer
-  writes BC7 unless `--raw` is given (`EffectsEcPackOptions`, `lib/udd-conv/src/effects_ec.rs:163-176`), and 223 of the
-  239 installed textures are BC7. Item 26 of `lib/ec-effects/particle-sim/README.md` says the same outdated thing.
+- `docs/TODO.md`, "Effects, Sound": the outcome and a link to this study.
+- `lib/udd-assets/README.md`, section `effects_ec.uddp`: "What the package leaves to the reader", with the derived rows
+  of section 2.
+- The same section and item 26 of `lib/ec-effects/particle-sim/README.md` once named RGBA8 as the packer's default. Both
+  were corrected together with this study (commit e883e336): the packer writes BC7 unless `--raw` is given
+  (`EffectsEcPackOptions`, `lib/udd-conv/src/effects_ec.rs`), and 223 of the 239 installed textures are BC7.
 
 ### 5.2 What the renderer builds at run time (for the later work)
 
@@ -241,10 +327,11 @@ may shimmer (*inferred*). If they do, the packer can store a full chain: `mip_co
 
 ## 8. For the user to decide
 
-1. **The format**: accept "no change"? Recommended: yes. Then the texts of 5.1 change.
-2. **Effects that end** (7 variants, 68 placed effects): the client plays them once and then shows nothing. Recommended:
-   draw none of them, and keep the Classic picture of the two items that have no other (0x11A6 gas trap, 9 placed; 0x3818
-   energy arrow, 28 placed). Needed by phase 5.
+1. **The format**: decided, it stays (the user, 2026-12-23: keep the current one if it is the easiest for Bevy to read
+   and draw; section 4.1 found that it is).
+2. **Effects that end**, still open (7 variants, 68 placed effects): the client plays them once and then shows nothing.
+   Recommended: draw none of them, and keep the Classic picture of the two items that have no other (0x11A6 gas trap, 9
+   placed; 0x3818 energy arrow, 28 placed). Needed by phase 5.
 
 Blending is a choice for later, from a clip in phase 3: in the main pass (recommended first, simplest), or exactly as the
 client in an 8-bit buffer of its own, which needs one more full-screen pass.
@@ -257,3 +344,26 @@ shared simulations without the Chaos and NIF compilers, and a few Python scripts
 stages and blend factors. The `out/*.csv` files named above are theirs. The sources and the tables lie in the scratch
 folder of the machine they ran on, under `notes/effects-storage-format`. The timings ran with the skill
 `shared-machine-runs`, on mains power.
+
+**Section 4.1** came from two more throwaway programs. One read the 139 placed variants from the installed package with
+`EffectsEcPackage`, listed what each drawn part uses, and exported the 110 placed NIF systems with `effect-gltf`, with a
+2x2 picture in place of every texture. The other loaded these files with `bevy_gltf` 0.20.1 (its source is the same as
+0.20.0) without a window. A Python script sorted the variants. The counts of sprites, meshes and both agree with 3.1.
+What the formats can hold was read in the source of the released crates and in their documentation, not tried on the
+GPU. Rules, always in favour of the other format:
+
+- Parts that are never drawn (hidden, or not in the scene) do not count.
+- glTF: a mesh is unchanged with plain alpha blending, at most a base texture, and only its node or its morphs animated.
+  Depth and sorting flags, lights and the alpha test are not held against it. Particles do not survive.
+- Hanabi: every motion, force, colour or size curve, on/off switch and cell animation counts as kept, and so do all
+  blend pairs of the sprites. A dark or detail texture counts as kept, glow and decal textures do not, because its
+  textures can only multiply.
+- glTF and Hanabi together: an emitter that moves along keys counts as kept, carried by a glTF node.
+- Sprinkles, an upper limit: the same, but a glow texture is kept and other second textures and point forces are not.
+- The 325 us is the sum of update and sprite output over the 139 rows of `out/cost.csv` (*calculated*).
+
+Sources, read on 2026-12-23 and 24: [bevy_gltf](https://docs.rs/bevy/latest/bevy/gltf/index.html),
+[the request for KHR_animation_pointer](https://github.com/bevyengine/bevy/issues/20554),
+[bevy_hanabi](https://docs.rs/crate/bevy_hanabi/latest), [bevy_sprinkles](https://github.com/doceazedo/sprinkles),
+[bevy_enoki](https://docs.rs/crate/bevy_enoki/latest), [Bevy's list of plugins](https://bevy.org/assets/), and the
+crates' sources from crates.io.

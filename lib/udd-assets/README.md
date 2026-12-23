@@ -405,6 +405,28 @@ file).
 - RGBA8 textures whose size is a multiple of 4 are encoded to BC7, every level included, unless the packer is
   given `--raw`. BC1 and BC3 sources stay as they are. Sizes that are not a multiple of 4 stay RGBA8.
 
+### What the package leaves to the reader
+
+The package holds what a reader cannot work out. The rest is derived, on purpose: storing it would save less than 0.5 ms
+per effect in the median, and it would go wrong without a warning whenever the simulator is corrected. The format was
+compared with others and stays as it is
+([the study](../../docs/agent_notes/proposals/2026-12-23-effects-storage-format.md), sections 2 and 4). A reader has to
+work out for itself:
+
+- **a running effect at first sight**: simulate about 7 s before the first frame, or a fountain starts empty. An effect
+  that a packet starts begins at zero instead;
+- **the extent on screen**, for culling: the box of the current frame. The box of the 7 s is only good as a loading
+  margin;
+- **whether it draws nothing**: from the frames of the 7 s;
+- **the size of the sprite buffer**: from the sprite count of each frame, which varies;
+- **whether all copies look the same**: a NIF without particle systems draws no random numbers;
+- **placed effects that never play**: nodes with attach mode 2 (projectiles only), nodes without a system, and systems
+  without a payload, found in one walk over the tiles at load;
+- **the texture arrays**: textures are stored one by one. Group them by size, format and mip count from `textures.bin`;
+- **the hue**, for the few hued cases: from the hue table, which is not in this package.
+
+Whether an effect ends is stored: `NODE_FLAG_LOOPING` is clear.
+
 ### Compression and the packer report
 
 Manifests and textures use the CLI compression (`ZstdNoDict` by default, `--zstd=LEVEL`). System blobs
