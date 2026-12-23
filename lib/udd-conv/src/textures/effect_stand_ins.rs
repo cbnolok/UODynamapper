@@ -7,8 +7,8 @@
 //!
 //! - **The picture of a frame** ([`frame_pictures`]) is the texture numbered like it; else the one its record names, if
 //!   the record draws all of it (a land texture is no picture of one item); else, for an item whose next frame borrows
-//!   another item's run of pictures, the one before that in the run. A texture of which any record draws a part, as
-//!   those of items that share one do, is none of these ([`is_sheet`]).
+//!   another item's run of pictures, the one before that in the run. A texture of which another item's record
+//!   draws a part, as those of items that share one do, is none of these ([`is_sheet`]).
 //! - **A faded one** (the backing picture of a waterfall's effect) gives way to the painted one before it.
 //! - **Its place** is its record's window and draw offset, if they fit the picture; else those of the first record of
 //!   the item's frames that fit it; else where the Classic picture of the item stands ([`ClassicPlace`]). Its scale is
@@ -259,29 +259,30 @@ fn item_stand_ins(item: u16, art: &ArtDefinition, sources: &impl StandInSources)
     Ok(stand_ins)
 }
 
-/// Whether some record draws only a part of `picture`, as those of items that share one texture do.
-fn is_sheet(picture: &Picture, art: &ArtDefinition) -> bool {
-    art.definitions.iter().any(|(id, record)| {
-        record.ec_texture.as_ref().is_some_and(|texture| texture.texture_id == picture.texture_id)
-            && art.sprite_descriptors.get(id).is_some_and(|sprite| !picture.fits(sprite.world_window))
+/// Whether the record of another item than `frame` draws only a part of `picture`, as those of items that share one
+/// texture do. The frame's own may have the window of the blank texture beside a whole picture (the waterfalls).
+fn is_sheet(picture: &Picture, frame: u16, art: &ArtDefinition) -> bool {
+    art.definitions.iter().any(|(&id, record)| {
+        id != frame && record.ec_texture.as_ref().is_some_and(|texture| texture.texture_id == picture.texture_id)
+            && art.sprite_descriptors.get(&id).is_some_and(|sprite| !picture.fits(sprite.world_window))
     })
 }
 
 /// The picture of each of `frames`, whose sprites `records` describe; `None` if one has none.
 fn frame_pictures(frames: &[u16], records: &[&ArtSpriteDescriptor], art: &ArtDefinition,
     sources: &impl StandInSources) -> eyre::Result<Option<Vec<Picture>>> {
-    let whole_picture = |texture_id| -> eyre::Result<Option<Picture>> {
-        Ok(sources.picture(texture_id)?.filter(|picture| !is_sheet(picture, art)))
+    let whole_picture = |texture_id, frame| -> eyre::Result<Option<Picture>> {
+        Ok(sources.picture(texture_id)?.filter(|picture| !is_sheet(picture, frame, art)))
     };
     let mut pictures: Vec<Picture> = Vec::with_capacity(frames.len());
     // From the last frame, as one may ask the next frame's.
     for (frame, record) in frames.iter().zip(records).rev() {
-        let mut picture = whole_picture(u32::from(*frame))?;
+        let mut picture = whole_picture(u32::from(*frame), *frame)?;
         let named = art.definitions.get(frame).and_then(|record| record.ec_texture.as_ref());
         let before_next = pictures.last().and_then(|next| next.texture_id.checked_sub(1));
         for texture_id in [named.map(|texture| texture.texture_id), before_next].into_iter().flatten() {
             if picture.is_none() {
-                picture = whole_picture(texture_id)?.filter(|picture| picture.fits(record.world_window));
+                picture = whole_picture(texture_id, *frame)?.filter(|picture| picture.fits(record.world_window));
             }
         }
         let Some(picture) = picture else { return Ok(None) };
