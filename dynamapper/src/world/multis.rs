@@ -1,5 +1,6 @@
-//! Multis: their definitions (`multi.mul` or `MultiCollection.uop`), and the multis placed in the world by their
-//! multi id (`PlacedMultisRes`), which the renderer, the z-view limit and the light cover expand into parts.
+//! Multis: their definitions (`multis.uddp`, packed from `MultiCollection.uop` or `multi.mul`), and the multis placed
+//! in the world by their multi id (`PlacedMultisRes`), which the renderer, the z-view limit and the light cover expand
+//! into parts.
 //!
 //! Map statics are never multis, whatever their graphic. `statics*.mul` (and the converted statics packages) hold
 //! plain items, and since the High Seas and Stygian Abyss tiledata item ids run up to 0xFFFF, so the maps hold
@@ -15,9 +16,8 @@
 
 use bevy::prelude::*;
 use std::ops::Range;
+use udd_assets::multis::MultiDefinition;
 use uocf::world_z::clamp_world_z;
-
-pub const MULTI_PART_VISIBLE_FLAG: u32 = 0x1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MultiPart {
@@ -27,8 +27,8 @@ pub struct MultiPart {
     pub z: i16,
 }
 
-/// Multi definitions indexed by multi id. Parts the client never draws (classic parts without
-/// `MULTI_PART_VISIBLE_FLAG`, EC `not_drawn` parts) are kept apart, so they can be shown on demand.
+/// Multi definitions indexed by multi id. Parts the client never draws (`MultiDefinitionPart::is_drawn`: Classic parts
+/// without `MULTI_PART_VISIBLE_FLAG`, UOP `not_drawn` parts) are kept apart, so they can be shown on demand.
 #[derive(Resource, Default)]
 pub struct MultiDefinitionsRes {
     visible_definitions: Vec<Vec<MultiPart>>,
@@ -36,52 +36,24 @@ pub struct MultiDefinitionsRes {
 }
 
 impl MultiDefinitionsRes {
-    pub fn from_classic_parts(parts: Vec<Vec<uocf::classic::multi::MultiPart>>) -> Self {
-        Self::from_tagged_parts(parts.into_iter().map(|parts| {
-            parts
-                .into_iter()
-                .map(|part| {
-                    (
-                        MultiPart {
-                            item_id: part.item_id,
-                            x: part.x,
-                            y: part.y,
-                            z: part.z,
-                        },
-                        multi_part_is_visible(part.flags),
-                    )
-                })
-                .collect()
-        }))
-    }
-
-    pub fn from_ec_collection(collection: &uocf::enhanced::multis::MultiCollection) -> Self {
-        Self::from_ec_items(&collection.items)
-    }
-
-    fn from_ec_items(items: &[uocf::enhanced::multis::MultiItem]) -> Self {
-        let max_id = items.iter().map(|item| item.id).max().unwrap_or(0);
-        let mut definitions = vec![Vec::new(); max_id as usize + 1];
-
-        for item in items {
-            definitions[item.id as usize] = item
+    /// The definitions of any source, such as `multis.uddp` (`MultisPackage::definitions`), by multi id.
+    pub fn from_definitions(definitions: &[MultiDefinition]) -> Self {
+        let slots = definitions.iter().map(|definition| definition.multi_id as usize + 1).max().unwrap_or(0);
+        let mut tagged = vec![Vec::new(); slots];
+        for definition in definitions {
+            tagged[definition.multi_id as usize] = definition
                 .parts
                 .iter()
-                .map(|part| {
-                    (
-                        MultiPart {
-                            item_id: part.item_id,
-                            x: part.x,
-                            y: part.y,
-                            z: part.z,
-                        },
-                        !part.not_drawn,
-                    )
-                })
+                .map(|part| (MultiPart { item_id: part.item_id, x: part.x, y: part.y, z: part.z }, part.is_drawn()))
                 .collect();
         }
+        Self::from_tagged_parts(tagged)
+    }
 
-        Self::from_tagged_parts(definitions)
+    /// Multi 0 of `parts`, each tagged with whether the client draws it.
+    #[cfg(test)]
+    pub fn from_test_parts(parts: Vec<(MultiPart, bool)>) -> Self {
+        Self::from_tagged_parts([parts])
     }
 
     /// Builds both definition lists from parts tagged with whether the client draws them.
@@ -167,10 +139,6 @@ impl PlacedMultisRes {
     }
 }
 
-fn multi_part_is_visible(flags: u32) -> bool {
-    flags & MULTI_PART_VISIBLE_FLAG != 0
-}
-
 /// A part's z: the anchor's plus the part's offset, clamped to the world's range as a static's z.
 pub fn expanded_multi_part_z(base_z: i16, part_z: i16) -> i16 {
     clamp_world_z(i32::from(base_z) + i32::from(part_z))
@@ -179,6 +147,7 @@ pub fn expanded_multi_part_z(base_z: i16, part_z: i16) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use udd_assets::multis::{MultiDefinitionPart, MULTI_PART_VISIBLE_FLAG};
     use uocf::world_z::{WORLD_Z_MAX, WORLD_Z_MIN};
 
     #[test]
@@ -202,58 +171,23 @@ mod tests {
     }
 
     #[test]
-    fn classic_conversion_keeps_only_visible_parts() {
-        let definitions = MultiDefinitionsRes::from_classic_parts(vec![vec![
-            uocf::classic::multi::MultiPart {
-                item_id: 1,
-                x: 0,
-                y: 0,
-                z: 0,
-                flags: MULTI_PART_VISIBLE_FLAG,
-            },
-            uocf::classic::multi::MultiPart {
-                item_id: 2,
-                x: 0,
-                y: 0,
-                z: 0,
-                flags: 0,
-            },
-        ]]);
-
-        let parts = definitions.parts(0, false).expect("visible multi definition");
-        assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].item_id, 1);
-
-        let parts = definitions.parts(0, true).expect("full multi definition");
-        assert_eq!(parts.len(), 2);
-    }
-
-    #[test]
-    fn ec_conversion_keeps_only_drawn_parts_by_default() {
-        let part = |item_id, not_drawn| uocf::enhanced::multis::MultiItemPart {
-            item_id,
-            x: 0,
-            y: 0,
-            z: 0,
-            not_drawn,
-            flag2: 0,
-            string_ids: Vec::new(),
+    fn definitions_keep_only_drawn_parts_by_default() {
+        let part = |item_id, flags| {
+            MultiDefinitionPart { item_id, x: 1, y: -2, z: 3, flags, flag2: 0, string_ids: Vec::new() }
         };
-        let definitions = MultiDefinitionsRes::from_ec_items(&[uocf::enhanced::multis::MultiItem {
-            id: 1,
-            filename_hash: 0,
-            path: String::new(),
-            parts: vec![part(1, false), part(2, true)],
-        }]);
+        let definitions = MultiDefinitionsRes::from_definitions(&[
+            MultiDefinition { multi_id: 3, parts: vec![part(1, MULTI_PART_VISIBLE_FLAG), part(2, 0)] },
+            MultiDefinition { multi_id: 1, parts: Vec::new() },
+        ]);
 
         assert_eq!(definitions.parts(0, false), None);
-        let parts = definitions.parts(1, false).expect("drawn multi definition");
-        assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].item_id, 1);
-
-        let parts = definitions.parts(1, true).expect("full multi definition");
-        assert_eq!(parts.len(), 2);
-        assert_eq!(parts[1].item_id, 2);
+        assert_eq!(definitions.parts(1, true), None, "a multi without parts has no definition");
+        assert_eq!(definitions.parts(3, false), Some(&[MultiPart { item_id: 1, x: 1, y: -2, z: 3 }][..]));
+        let parts = definitions.parts(3, true).expect("full multi definition");
+        assert_eq!(parts.iter().map(|part| part.item_id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(definitions.parts(4, true), None);
+        assert_eq!(definitions.definition_count(), 1);
+        assert_eq!(MultiDefinitionsRes::from_definitions(&[]).definition_count(), 0);
     }
 
     #[test]

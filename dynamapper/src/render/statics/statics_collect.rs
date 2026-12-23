@@ -3974,22 +3974,10 @@ pub(crate) mod tests {
 
     #[test]
     fn placed_multi_expands_hidden_parts_only_on_request() {
-        let definitions = MultiDefinitionsRes::from_classic_parts(vec![vec![
-            uocf::classic::multi::MultiPart {
-                item_id: 10,
-                x: 0,
-                y: 0,
-                z: 0,
-                flags: crate::world::multis::MULTI_PART_VISIBLE_FLAG,
-            },
-            uocf::classic::multi::MultiPart {
-                item_id: 11,
-                x: 0,
-                y: 0,
-                z: 0,
-                flags: 0,
-            },
-        ]]);
+        let definitions = MultiDefinitionsRes::from_test_parts(vec![
+            (MultiPart { item_id: 10, x: 0, y: 0, z: 0 }, true),
+            (MultiPart { item_id: 11, x: 0, y: 0, z: 0 }, false),
+        ]);
         let multi = PlacedMulti { multi_id: 0, x: 0, y: 0, z: 0, hue: 0 };
         let mut output = Vec::new();
 
@@ -4004,22 +3992,10 @@ pub(crate) mod tests {
 
     #[test]
     fn placed_multi_expands_visible_parts_at_world_offsets() {
-        let definitions = MultiDefinitionsRes::from_classic_parts(vec![vec![
-            uocf::classic::multi::MultiPart {
-                item_id: 10,
-                x: -1,
-                y: 2,
-                z: 3,
-                flags: crate::world::multis::MULTI_PART_VISIBLE_FLAG,
-            },
-            uocf::classic::multi::MultiPart {
-                item_id: 11,
-                x: 9,
-                y: -4,
-                z: -2,
-                flags: crate::world::multis::MULTI_PART_VISIBLE_FLAG,
-            },
-        ]]);
+        let definitions = MultiDefinitionsRes::from_test_parts(vec![
+            (MultiPart { item_id: 10, x: -1, y: 2, z: 3 }, true),
+            (MultiPart { item_id: 11, x: 9, y: -4, z: -2 }, true),
+        ]);
         let multi = PlacedMulti { multi_id: 0, x: 19, y: 28, z: 5, hue: 9 };
         let mut output = Vec::new();
 

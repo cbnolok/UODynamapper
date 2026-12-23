@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use udd_assets::AtlasCacheOptions;
+use udd_assets::multis::MULTIS_FILE_NAME;
 use udd_assets::tex_art_cc::PagePixelFormat;
 use udd_assets::tilemeta::TileMetaPackage;
 use udd_container::{UddpReader, UddpReaderOptions};
@@ -818,61 +819,33 @@ pub fn sys_setup_uo_data(mut commands: Commands, mut settings: ResMut<Settings>)
     commands.insert_resource(StaticsStoreRes(statics_stores));
 }
 
+/// The multi definitions of `multis.uddp`. A missing package is no error: one line says that multis cannot be placed
+/// until it is packed.
 fn load_multi_definitions(
-    source_root: &Path,
+    udd_path: &Path,
     lg: &impl Fn(&str),
     lg_err: &impl Fn(&str),
 ) -> Option<MultiDefinitionsRes> {
-    if source_root.join("multi.mul").is_file()
-        && (source_root.join("multi.idx").is_file() || source_root.join("multiidx.mul").is_file())
-    {
-        match uocf::classic::multi::MultiMap::load(source_root)
-            .and_then(|multis| multis.load_all_parts())
-        {
-            Ok(parts) => {
-                let definitions = MultiDefinitionsRes::from_classic_parts(parts);
-                lg(&format!(
-                    "Loaded classic multi definitions: {} visible definitions.",
-                    definitions.definition_count()
-                ));
-                return Some(definitions);
-            }
-            Err(error) => {
-                lg_err(&format!(
-                    "Failed to load classic multi definitions from {}: {error}",
-                    source_root.display()
-                ));
-            }
-        }
-    }
-
-    for file_name in ["MultiCollection.uop", "multicollection.uop"] {
-        let path = source_root.join(file_name);
-        if !path.is_file() {
-            continue;
-        }
-
-        match uocf::enhanced::multis::MultiCollection::load(&path) {
-            Ok(collection) => {
-                let definitions = MultiDefinitionsRes::from_ec_collection(&collection);
-                lg(&format!(
-                    "Loaded EC multi definitions: {} visible definitions from {}.",
-                    definitions.definition_count(),
-                    path.display()
-                ));
-                return Some(definitions);
-            }
-            Err(error) => {
-                lg_err(&format!(
-                    "Failed to load EC multi definitions from {}: {error}",
-                    path.display()
-                ));
-            }
-        }
-    }
-
-    lg("No multi definition source selected: multi.mul/multi.idx or MultiCollection.uop not found in udd_path.");
-    None
+    let Some(path) = resolve_optional_uddp_path(udd_path, MULTIS_FILE_NAME) else {
+        lg(&format!(
+            "No multi definitions: {MULTIS_FILE_NAME} not found in udd_path, so multis cannot be placed until it is \
+             packed (udd-cli pack pack-multis)."
+        ));
+        return None;
+    };
+    log_source_choice(lg, "multi definitions", SourceContainerKind::Uddp, std::slice::from_ref(&path));
+    let package = udd_assets::MultisPackage::load(&path)
+        .map_err(|error| lg_err(&optional_package_unreadable(&path, &format!("{error:#}"))))
+        .ok()?;
+    let definitions = MultiDefinitionsRes::from_definitions(package.definitions());
+    lg(&format!(
+        "Loaded {} multi definitions, {} with parts the client draws, from {} ({}).",
+        package.definitions().len(),
+        definitions.definition_count(),
+        path.display(),
+        package.source().label()
+    ));
+    Some(definitions)
 }
 
 #[cfg(test)]
@@ -898,6 +871,57 @@ mod tests {
         let past_the_maps = UOVec4::new(10, 20, 0, 200);
         assert_eq!(cell(startup_cell(past_the_maps, &[None, Some(ILSHENAR)])), Some((10, 20, 0, 1)));
         assert_eq!(cell(startup_cell(saved, &[None, None])), None);
+    }
+
+    /// The multi definitions come from `multis.uddp` when the package folder holds one. Without it one line says that
+    /// multis cannot be placed, with no error; a package that does not read is an error and leaves them out.
+    #[test]
+    fn multi_definitions_come_from_an_optional_multis_package() {
+        use std::cell::RefCell;
+        use udd_assets::multis::{
+            MultiDefinition, MultiDefinitionPart, MultisPackage, MultisSource, MULTIS_FILE_NAME,
+            MULTIS_MANIFEST_ENTRY_PATH, MULTI_PART_VISIBLE_FLAG,
+        };
+        use udd_container::{AddFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder};
+
+        let dir = std::env::temp_dir().join(format!("dynamapper_multi_definitions_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines = RefCell::new(Vec::new());
+        let errors = RefCell::new(Vec::new());
+        let lg = |line: &str| lines.borrow_mut().push(line.to_string());
+        let lg_err = |line: &str| errors.borrow_mut().push(line.to_string());
+        let last_line = || lines.borrow().last().cloned().unwrap_or_default();
+
+        assert!(super::load_multi_definitions(&dir, &lg, &lg_err).is_none());
+        assert!(last_line().contains("multis cannot be placed until it is packed"), "{}", last_line());
+
+        let part =
+            |flags| MultiDefinitionPart { item_id: 1, x: 0, y: 0, z: 0, flags, flag2: 0, string_ids: Vec::new() };
+        let package = MultisPackage::new(MultisSource::ClassicUop, vec![
+            MultiDefinition { multi_id: 2, parts: vec![part(MULTI_PART_VISIBLE_FLAG), part(0)] },
+            MultiDefinition { multi_id: 5, parts: vec![part(0)] },
+        ]).unwrap();
+        let manifest = package.to_manifest_bytes();
+        let mut builder = UddpBuilder::new(LookupMode::VirtualPathHash);
+        builder.add_file(AddFileRequest {
+            data_type: DataType::Multi as u8, compression: CompressionFlag::None, width: 0, height: 0,
+            virtual_path: Some(MULTIS_MANIFEST_ENTRY_PATH), path_hash64: None, id: None, data: &manifest,
+        }).unwrap();
+        let path = dir.join(MULTIS_FILE_NAME);
+        std::fs::write(&path, builder.build().unwrap()).unwrap();
+
+        let definitions = super::load_multi_definitions(&dir, &lg, &lg_err).expect("definitions from multis.uddp");
+        assert_eq!(definitions.parts(2, true).map(<[_]>::len), Some(2));
+        assert_eq!(definitions.parts(2, false).map(<[_]>::len), Some(1));
+        assert_eq!(definitions.parts(5, false), None);
+        let loaded = last_line();
+        assert!(loaded.starts_with("Loaded 2 multi definitions, 1 with parts the client draws"), "{loaded}");
+        assert!(errors.borrow().is_empty());
+
+        std::fs::write(&path, b"not a package").unwrap();
+        assert!(super::load_multi_definitions(&dir, &lg, &lg_err).is_none());
+        assert_eq!(errors.borrow().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A Kingdom Reborn section joins its package's atlas only in the package's page size and format.

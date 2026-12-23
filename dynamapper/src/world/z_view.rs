@@ -117,8 +117,9 @@ pub const NEAR_ROOF_MAX_STEP: i32 = 6;
 /// How far from the player, in cells along x or y, the rule reads the map, so the roof flood stays bounded: half of
 /// ClassicUO's 64 x 64 visited-cell window.
 pub const Z_VIEW_REGION_RADIUS: i32 = 32;
-/// How far a multi's parts may lie from its anchor, in cells, so the multis around the region are found.
-pub const MULTI_PART_MAX_REACH: i32 = 32;
+/// How far a multi's parts may lie from its anchor, in cells, so the multis around the region are found. It is defined
+/// with the multi definitions, so that `udd-cli tool validate` measures each `multis.uddp` against it.
+pub use udd_assets::multis::MULTI_PART_MAX_REACH;
 
 /// Statics on the player's cell that never cap the view: foliage and the see-through (ClassicUO's `0x20004`).
 const CEILING_SKIP_FLAGS: u64 = TaeFlag::Foliage.bits() | TaeFlag::Transparent.bits();

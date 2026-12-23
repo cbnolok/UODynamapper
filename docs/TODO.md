@@ -147,9 +147,8 @@ Builds, releases and platforms:
   frames from the same table), but nothing outside the tests fills `PlacedMultisRes`. Missing: a source (a file or a
   socket command before any network); the invalidation of what depends on a placed multi, by changed 8x8 blocks as the
   caves do (`CavesRes::changed_after`): static chunks, z-view, light scans, mobiles' ground; the light of a multi's own
-  lamps (both collectors read map statics only); a pick that names the multi; a definitions package
-  (`load_multi_definitions` reads the raw `multi.mul` or `MultiCollection.uop` from the package folder, where no
-  converter puts them); walking (under "Mobiles, Animation, Hues, And Paperdoll").
+  lamps (both collectors read map statics only); a pick that names the multi; walking (under "Mobiles, Animation,
+  Hues, And Paperdoll"). The definitions come from `multis.uddp` (`udd-cli pack pack-multis`, 2026-12-23).
 - Dynamic items: placed through one store that every source shares (`world::placed`, 2026-12-23): the control
   channel (`place_item`, `move`, `remove`) and scene folders of hand-written map files read again on save, with a
   `land` base that hides a map's statics ([scene_files.md](scene_files.md); `--scene`, the World Scene window,
