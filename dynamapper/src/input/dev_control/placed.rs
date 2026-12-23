@@ -28,9 +28,11 @@ impl ControlPlaced<'_> {
         json!({"objects": self.placed.0.len(), "revision": self.placed.0.revision()})
     }
 
-    /// `status.scene`: the folder loaded, and the errors of its load and of its map files.
+    /// `status.scene`: the folder loaded, the errors of its map files, and each map file with its objects and base
+    /// or its error, as `load_scene` replies; a save that changes only a base shows here.
     pub(super) fn scene_status(&self) -> Value {
-        json!({"folder": self.scene.folder().map(|folder| folder.display().to_string()), "errors": self.scene.errors()})
+        json!({"folder": self.scene.folder().map(|folder| folder.display().to_string()), "errors": self.scene.errors(),
+            "maps": scene_maps(&self.scene)})
     }
 
     /// Loads the scene folder `folder` at once, in place of the one loaded.
@@ -51,11 +53,16 @@ impl ControlPlaced<'_> {
 fn load_scene(scene: &mut SceneFolderRes, placed: &mut PlacedObjects, statics: Option<&StaticsStoreRes>, folder: &Path)
     -> Result<Value, String> {
     scene.load(folder, placed, statics)?;
+    Ok(json!({"ok": true, "maps": scene_maps(scene)}))
+}
+
+/// Each map file of the scene folder loaded, with its objects and base, or its error.
+fn scene_maps(scene: &SceneFolderRes) -> Vec<Value> {
     let maps = scene.maps().iter().enumerate().filter(|(_, map)| map.present()).map(|(map_id, map)| match map.error() {
         Some(error) => json!({"map": map_id, "error": error}),
         None => json!({"map": map_id, "objects": map.objects(), "base": map.base().name()}),
     });
-    Ok(json!({"ok": true, "maps": maps.collect::<Vec<_>>()}))
+    maps.collect()
 }
 
 /// The item `graphic` the control channel places at `x`, `y`, `z` of the map `map`, hued `hue`, with the protocol's
@@ -136,10 +143,12 @@ mod tests {
         std::fs::write(folder.join("map3.kdl"), "items {\n}\n").unwrap();
         let (mut scene, mut placed) = (SceneFolderRes::default(), store());
         let reply = load_scene(&mut scene, &mut placed, None, &folder);
+        let status_maps = scene_maps(&scene);
         let missing = load_scene(&mut scene, &mut placed, None, &folder.join("missing"));
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(reply, Ok(json!({"ok": true, "maps": [{"map": 0, "objects": 1, "base": "land"},
             {"map": 3, "error": "Scene map3.kdl: map 3 is not open: its map package is missing"}]})));
+        assert_eq!(Ok(json!(status_maps)), reply.map(|reply| reply["maps"].clone()), "status.scene lists the same maps");
         assert!(missing.is_err_and(|error| error.starts_with("The scene folder is not loaded: ")));
         assert_eq!(placed.len(), 1, "a load refused keeps the scene loaded");
     }
