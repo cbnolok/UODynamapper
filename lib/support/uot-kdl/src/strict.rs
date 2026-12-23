@@ -130,6 +130,17 @@ pub fn arguments<const N: usize>(node: &Node<LineSpan>) -> eyre::Result<&[Value<
     })
 }
 
+/// The node's arguments, from `min` to `max` of them: for rows whose last values may be left off.
+pub fn arguments_between(node: &Node<LineSpan>, min: usize, max: usize) -> eyre::Result<&[Value<LineSpan>]> {
+    let node_name: &str = &node.node_name;
+    let count = node.arguments.len();
+    if (min..=max).contains(&count) {
+        return Ok(&node.arguments);
+    }
+    let span = node.arguments.get(max).map_or(node.node_name.span(), |extra| extra.literal.span());
+    Err(error_at(span, format!("`{node_name}` takes {min} to {max} arguments, found {count}")))
+}
+
 /// The value of property `name`, if present.
 pub fn property<'a>(node: &'a Node<LineSpan>, name: &str) -> Option<&'a Value<LineSpan>> {
     node.properties.iter().find(|(key, _)| key.as_ref() == name).map(|(_, value)| value)
@@ -148,12 +159,21 @@ pub fn value_string(value: &Value<LineSpan>, field: &str) -> eyre::Result<String
     }
 }
 
+pub fn value_u8(value: &Value<LineSpan>, field: &str) -> eyre::Result<u8> {
+    value_integer(value, field, "u8")
+}
+
 pub fn value_u16(value: &Value<LineSpan>, field: &str) -> eyre::Result<u16> {
     value_integer(value, field, "u16")
 }
 
 pub fn value_u32(value: &Value<LineSpan>, field: &str) -> eyre::Result<u32> {
     value_integer(value, field, "u32")
+}
+
+/// A signed integer: an offset, a coordinate or a z before its own range check.
+pub fn value_i32(value: &Value<LineSpan>, field: &str) -> eyre::Result<i32> {
+    value_integer(value, field, "i32")
 }
 
 fn value_integer<T>(value: &Value<LineSpan>, field: &str, type_name: &str) -> eyre::Result<T>
@@ -296,6 +316,48 @@ mod tests {
         assert_eq!(
             value_string(&node.arguments[0], "name").expect_err("not a string").to_string(),
             "line 1, column 6: name: expected a string"
+        );
+    }
+
+    fn rows_document(text: &str) -> Document<LineSpan> {
+        crate::parse_ast_line_span("rows.kdl", text).expect("parse")
+    }
+
+    #[test]
+    fn arguments_between_takes_the_range_and_names_it_otherwise() {
+        // The lone `-` is a bare identifier in knuffel's KDL v1 grammar, so rows can be named by it.
+        for (text, count) in [("- 1 2 3 4\n", 4), ("- 1 2 3 4 5 6\n", 6)] {
+            let document = rows_document(text);
+            let arguments = arguments_between(&document.nodes[0], 4, 6).expect("in range");
+            assert_eq!(arguments.len(), count);
+        }
+        let below = rows_document("- 1 2 3\n");
+        assert_eq!(
+            arguments_between(&below.nodes[0], 4, 6).expect_err("too few").to_string(),
+            "line 1, column 1: `-` takes 4 to 6 arguments, found 3"
+        );
+        let above = rows_document("- 1 2 3 4 5 6 7\n");
+        assert_eq!(
+            arguments_between(&above.nodes[0], 4, 6).expect_err("too many").to_string(),
+            "line 1, column 15: `-` takes 4 to 6 arguments, found 7"
+        );
+    }
+
+    #[test]
+    fn signed_and_byte_readers_check_their_ranges() {
+        let document = rows_document("row -12 0x10 -0x10 2147483648 255 256 \"a\"\n");
+        let arguments = &document.nodes[0].arguments;
+        assert_eq!(value_i32(&arguments[0], "z").expect("negative"), -12);
+        assert_eq!(value_i32(&arguments[1], "z").expect("hex"), 0x10);
+        assert_eq!(value_i32(&arguments[2], "z").expect("negative hex"), -0x10);
+        let past = value_i32(&arguments[3], "z").expect_err("past i32").to_string();
+        assert!(past.starts_with("line 1, column 20: z: not a i32"), "{past}");
+        assert_eq!(value_u8(&arguments[4], "flags").expect("255"), 255);
+        let past = value_u8(&arguments[5], "flags").expect_err("past u8").to_string();
+        assert!(past.starts_with("line 1, column 35: flags: not a u8"), "{past}");
+        assert_eq!(
+            value_i32(&arguments[6], "z").expect_err("a string").to_string(),
+            "line 1, column 39: z: expected an integer"
         );
     }
 }
