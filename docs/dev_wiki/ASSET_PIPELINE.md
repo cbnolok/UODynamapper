@@ -97,7 +97,7 @@ Common commands:
 - `replace`: replace one logical file in a path-addressed package.
 - `rebuild`: rebuild a package image while preserving logical files.
 - `hash-path`: compute the `xxh64` hash used by path-addressed packages.
-- `export-csv`: export editable package metadata.
+- `export-csv`: export the atlas slots of `tex_art_cc`, `tex_art_ec` and `tex_land_ec`, or the terrain provenance of `tex_land_ec`, as CSV; no other package has one.
 - `export-kdl`: write the dress-layer decisions of `paperdoll_ec.uddp` as `PaperdollOverrides.kdl` covers, named from `tilemeta.uddp`.
 - `apply-tilemeta-overrides`: apply `TilemetaOverrides.kdl` (the developers' corrections to the Enhanced item flags and lights, `cc_ec_convtables/`) to a packed `tilemeta.uddp`, taking the Kingdom Reborn lights from its own Kingdom Reborn section. The packers apply the bundled file whenever they nest that section. The renderer applies the corrections to the items drawn with Enhanced or Kingdom Reborn art only; an item drawn with Classic art keeps the clients' values.
 - `import-csv`: import controlled metadata edits after invariant checks.

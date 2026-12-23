@@ -35,7 +35,7 @@ use udd_container::{xxh64_virtual_path, LookupMode, UddpReader};
 use crate::extract;
 use crate::package_edit;
 use crate::package_info;
-use crate::package_validate;
+use crate::package_validate::{self, PackageKind};
 use crate::prescale_cli;
 use crate::strides_cli;
 
@@ -75,7 +75,8 @@ enum Commands {
         #[arg(long)]
         output: Option<PathBuf>,
     },
-    /// Export editable CSV metadata from supported packages.
+    /// Export editable CSV metadata: the atlas slots of a tex_art_cc, tex_art_ec or tex_land_ec package, or the
+    /// terrain provenance of a tex_land_ec. No other package has a CSV export.
     ExportCsv {
         file: PathBuf,
         #[arg(long, value_enum, default_value_t = CsvKind::Auto)]
@@ -108,7 +109,7 @@ enum Commands {
         #[arg(long)]
         output: Option<PathBuf>,
     },
-    /// Import edited CSV metadata into a rebuilt package.
+    /// Import CSV metadata edited after `export-csv` into a rebuilt package.
     ImportCsv {
         file: PathBuf,
         #[arg(long, value_enum, default_value_t = CsvKind::Auto)]
@@ -147,6 +148,8 @@ enum Commands {
 const TILEMETA_PACKAGE_NAME: &str = "tilemeta.uddp";
 /// The suffix of the default output of `apply-tilemeta-overrides`.
 const OVERRIDDEN_SUFFIX: &str = "overridden";
+/// The packages with atlas slots `export-csv` writes and `import-csv` reads.
+const SLOT_CSV_PACKAGES: &str = "tex_art_cc, tex_art_ec and tex_land_ec";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 enum CsvKind {
@@ -441,10 +444,24 @@ fn export_slots_csv_auto(file: &Path, output: Option<&Path>) -> eyre::Result<()>
         return Ok(());
     }
 
-    eyre::bail!(
-        "{} is not a supported atlas package for slot CSV export",
-        file.display()
-    )
+    Err(no_slot_csv_error(file, "export"))
+}
+
+/// Why `file` has no slot CSV to `action`: the reason it doesn't open, or what it is and which packages have one.
+fn no_slot_csv_error(file: &Path, action: &str) -> eyre::Report {
+    let kind = file.file_name().and_then(|name| name.to_str()).and_then(PackageKind::from_file_name);
+    let reason = match kind {
+        Some(PackageKind::TexArtCc) => TexArtCcPackage::load(file).err(),
+        Some(PackageKind::TexArtEc) => TexArtEcPackage::load(file).err(),
+        Some(PackageKind::TexLandEc) => TexLandEcPackage::load(file).err(),
+        _ => UddpReader::load(file).err().map(eyre::Report::from),
+    };
+    let is_a = kind.map_or(String::new(), |kind| format!(" is a {} package", kind.name()));
+    let file = file.display();
+    match reason {
+        Some(reason) => reason.wrap_err(format!("{file} does not open, for a CSV {action}")),
+        None => eyre::eyre!("{file}{is_a}: only {SLOT_CSV_PACKAGES} packages have a CSV {action}"),
+    }
 }
 
 fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre::Result<()> {
@@ -589,10 +606,7 @@ fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre
         return Ok(());
     }
 
-    eyre::bail!(
-        "{} is not a supported atlas package for slot CSV import",
-        file.display()
-    )
+    Err(no_slot_csv_error(file, "import"))
 }
 
 pub fn diff_paths(left: &Path, right: &Path, kind: DiffKind) -> eyre::Result<()> {
@@ -1623,6 +1637,32 @@ mod tests {
 
         assert!(report.contains("build/tex_art_cc/slots.bin"));
         assert!(report.contains("0x"));
+    }
+
+    /// Of a package without a CSV, the refusal says what it is and which packages have one; of one that has a CSV but
+    /// doesn't open, it gives the reader's reason.
+    #[test]
+    fn a_package_without_a_csv_is_refused_by_name() {
+        let dir = temp_csv_path("no_csv").with_extension("");
+        std::fs::create_dir(&dir).expect("create the test's folder");
+        let empty = udd_container::UddpBuilder::new(LookupMode::VirtualPathHash).build().expect("an empty package");
+        let write = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, &empty).expect("write the package");
+            path
+        };
+        let tilemeta = write("tilemeta.uddp");
+        let art = write("tex_art_ec.uddp");
+        let export = export_csv_auto(&tilemeta, None).expect_err("no CSV").to_string();
+        let import = import_slots_csv_auto(&tilemeta, Path::new("unread.csv"), None).expect_err("no CSV").to_string();
+        let damaged = format!("{:#}", export_csv_auto(&art, None).expect_err("no slots"));
+        let reader = format!("{:#}", TexArtEcPackage::load(&art).err().expect("no slots"));
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(export.ends_with("is a tilemeta package: only tex_art_cc, tex_art_ec and tex_land_ec packages have a \
+            CSV export"), "{export}");
+        assert!(import.ends_with("packages have a CSV import"), "{import}");
+        assert!(damaged.ends_with(&reader), "{damaged}");
     }
 
     #[test]
