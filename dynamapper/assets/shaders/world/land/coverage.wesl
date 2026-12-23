@@ -15,8 +15,8 @@ const NO_MATERIAL: u32 = 0xffffffffu;
 // The most layers a corner's stack has: the chunk's base and one for each of the 4 x 4 cells around the corner.
 const EC_STACK_MAX_LAYERS: u32 = 17u;
 // A corner's stack's layers (`ec_terrain_corner_stack`), as the cache's layer texels, their alphas still bytes. An
-// array of its own, which the stack's builder fills: FXC (Direct3D 12 without DXC) cannot write an array that is a
-// struct's member at a computed index.
+// array of its own, which the stack's builder fills: FXC (Direct3D 12's compiler before DXC) could not write an array
+// that is a struct's member at a computed index.
 alias EcTerrainLayers = array<vec4<u32>, EC_STACK_MAX_LAYERS>;
 
 fn ec_coverage_params(payload: u32) -> vec4<u32> {

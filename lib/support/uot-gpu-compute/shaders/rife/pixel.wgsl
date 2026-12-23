@@ -196,8 +196,9 @@ fn block_input(@builtin(global_invocation_id) id: vec3<u32>) {
 // CORNER_OUTPUTS of the workgroup's channels by pixels (28 channels by 16 pixels: 7 each).
 const CORNER_PIXELS: u32 = THREADS / CORNERS;
 const CORNER_OUTPUTS: u32 = BLOCK_CHANNELS * CORNER_PIXELS / THREADS;
-// Compiled without zeroing them (rife.rs), over which FXC (Direct3D 12 without DXC) takes most of its time. So every
-// element must be written before it is read: each thread writes its sum of every channel, zeros past the block.
+// Compiled without zeroing them (rife.rs), over which FXC (Direct3D 12's compiler before DXC) took most of its time.
+// So every element must be written before it is read: each thread writes its sum of every channel, zeros past the
+// block.
 var<workgroup> corner_sums: array<f32, BLOCK_CHANNELS * THREADS>;
 
 @compute @workgroup_size(THREADS)

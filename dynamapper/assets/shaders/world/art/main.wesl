@@ -542,8 +542,8 @@ fn mobile_cross_alpha_taps(page: ArtPage, uv: vec2<f32>, uv_min: vec2<f32>, uv_m
             side_alpha = max(side_alpha, mobile_far_cross_alpha(tap, page, uv, uv_min, uv_max, uv_dx, uv_dy,
                 atlas_size, instance_index));
         }
-        // Selected rather than written at a computed index: FXC (Direct3D 12 without DXC) unrolls a loop that writes
-        // a vector's component at a computed index, and cannot unroll this one.
+        // Selected rather than written at a computed index: FXC (Direct3D 12's compiler before DXC) unrolled a loop
+        // that writes a vector's component at a computed index, and could not unroll this one.
         alpha = select(alpha, vec4<f32>(side_alpha), vec4<u32>(side) == MOBILE_CROSS_SIDES);
     }
     return alpha;

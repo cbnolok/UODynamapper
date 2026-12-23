@@ -123,8 +123,8 @@ const LAND_PAGE_LOOKUP_TILE_CAPACITY: u32 = 32768u;
 
 // The width of land_page_lookup (LAND_PAGE_LOOKUP_WIDTH in render/assets/land.rs), a power of two, so the division and
 // remainder by it are a shift and a mask, as the atlas page walk's by the page size (atlas.wesl atlas_tile_texel). A
-// constant rather than the texture's own width: FXC (Direct3D 12 without DXC) unrolls a loop that asks for a texture's
-// size, and refuses the land fragment, whose passes it cannot unroll.
+// constant rather than the texture's own width: FXC (Direct3D 12's compiler before DXC) unrolled a loop that asks for
+// a texture's size, and refused the land fragment, whose passes it could not unroll.
 const LAND_PAGE_LOOKUP_WIDTH: u32 = 256u;
 
 // The texel of land_page_lookup's entry `index`, in rows of LAND_PAGE_LOOKUP_WIDTH.

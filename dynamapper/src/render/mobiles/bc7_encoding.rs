@@ -152,8 +152,8 @@ impl EncoderCompile {
         let spawned = std::thread::Builder::new().name(ENCODER_THREAD_NAME.to_string()).spawn(move || {
             let started = Instant::now();
             // A refused pipeline is an error of this thread's scopes, not the device's: Bevy quits the app on any
-            // error it catches, and FXC (Direct3D 12 without DXC) refuses VeryFast, which needs more temporary
-            // registers than it allows. The platform's compiler refusing a translation is an internal error.
+            // error it catches, and FXC (Direct3D 12's compiler before DXC) refused VeryFast, which needs more
+            // temporary registers than it allowed. The platform's compiler refusing a translation is an internal error.
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let encoder = {

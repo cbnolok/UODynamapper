@@ -136,8 +136,8 @@ fn alpha_at(sample_x: u32, sample_y: u32) -> f32 {
 }
 
 // The colour in the arena's planes from element `first`, each plane `plane_stride` elements past the one before.
-// Read whole, not channel by channel into a vector in a loop: FXC (Direct3D 12 without DXC) then unrolls every loop
-// around and refuses the shader.
+// Read whole, not channel by channel into a vector in a loop: FXC (Direct3D 12's compiler before DXC) then unrolled
+// every loop around and refused the shader.
 fn color_at(first: u32, plane_stride: u32) -> vec3<f32> {
     return vec3<f32>(arena[first], arena[first + plane_stride], arena[first + 2u * plane_stride]);
 }

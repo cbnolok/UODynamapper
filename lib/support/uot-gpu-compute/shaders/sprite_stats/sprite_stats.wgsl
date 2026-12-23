@@ -62,8 +62,9 @@ const SRGB_SCALE: f32 = 1.055;
 const SRGB_OFFSET: f32 = 0.055;
 const SRGB_GAMMA: f32 = 2.4;
 
-// The pass is compiled without zeroing the workgroup memory below (sprite_stats.rs): FXC (Direct3D 12 without DXC)
-// took about 40 s to compile the zeroing, on the render thread. So every element must be written before it is read.
+// The pass is compiled without zeroing the workgroup memory below (sprite_stats.rs): FXC (Direct3D 12's compiler
+// before DXC) took about 40 s to compile the zeroing, on the render thread. So every element must be written before it
+// is read.
 
 // The lanes' sums of their opaque texels' premultiplied colour and alpha.
 var<workgroup> colour_sums: array<vec4<f32>, WORKGROUP_SIZE>;
@@ -202,8 +203,8 @@ fn sprite_stats(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
             let parent_at = vec2<u32>(parent % parent_side, parent / parent_side);
             let is_parent = lane < PASS_TILES * tile_parents;
             // Worked out where every lane runs: when level_start's loop over the level runs in a branch only some
-            // lanes take, FXC (Direct3D 12 without DXC) takes the level for a lane's own value and refuses the
-            // barriers of this loop.
+            // lanes take, FXC (Direct3D 12's compiler before DXC) took the level for a lane's own value and refused
+            // the barriers of this loop.
             let start = level_start(size, level);
             var parent_colour = vec4<f32>(0.0);
             var parent_count = 0u;

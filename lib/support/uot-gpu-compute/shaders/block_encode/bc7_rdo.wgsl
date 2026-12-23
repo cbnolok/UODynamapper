@@ -257,8 +257,8 @@ fn partitioned(b: vec4<u32>, mode: u32) -> Partitioned {
         var v: vec4<u32>;
         for (var c = 0u; c < 3u; c++) {
             let raw = field(b, base + (c * endpoints + e) * colour_bits, colour_bits);
-            // Selected in, not written at v[c]: FXC (Direct3D 12 without DXC) then unrolls every loop around, the
-            // walk's own too, and refuses the shader.
+            // Selected in, not written at v[c]: FXC (Direct3D 12's compiler before DXC) then unrolled every loop
+            // around, the walk's own too, and refused the shader.
             let channel = expand((raw << widened) | p, colour_bits + widened);
             v = select(v, vec4<u32>(channel), vec4<u32>(c) == vec4<u32>(0u, 1u, 2u, 3u));
         }

@@ -63,14 +63,19 @@ renderer stand in the [architecture audit](reviews/2026-11-08-dynamapper-archite
 Builds, releases and platforms:
 
 - Since 84f72f1b (2026-12-21) CI runs the workspace's tests on Linux, Windows and macOS, then has each system's own
-  device create the pipelines of every entry shader: lavapipe, WARP (DirectX 12 through FXC, and through DXC since
-  2026-12-22) and Metal take them all. The
-  [`directx12-shader-check`](../skills/directx12-shader-check/SKILL.md) skill compiles them with FXC under Wine. Not
-  seen yet: the app run on a Mac or on Windows with DX12, a GPU driver other than RADV, and any package but the
-  Linux x86_64 ones of the first published release (298a8ba4, the prerelease `main-latest`).
-- Direct3D 12 compiles with FXC, which comes with Windows, unless `dxcompiler.dll` (DXC) lies beside the app or
-  `WGPU_DX12_COMPILER` names a compiler; the Windows packages of releases (main and tags) carry DXC since 2026-12-22,
-  prereleases and nightlies don't. FXC inlines every function at each of its calls, and some shaders take minutes
+  device create the pipelines of every entry shader: lavapipe, WARP (DirectX 12 through DXC since 2026-12-22, through
+  FXC too until 2026-12-23) and Metal take them all. The
+  [`directx12-shader-check`](../skills/directx12-shader-check/SKILL.md) skill compiles them with DXC's Linux build
+  (with FXC under Wine until 2026-12-23). Not seen yet: the app run on a Mac or on Windows with DX12, a GPU driver
+  other than RADV, and any package but the Linux x86_64 ones of the first published release (298a8ba4, the prerelease
+  `main-latest`).
+- FXC is dropped (2026-12-23): the maintainer saw no benefit in keeping it, and the shaders are not restructured for
+  it (those shaped for it earlier stay so). Direct3D 12 compiles only with DXC (`dxcompiler.dll`), which every Windows
+  package carries beside the app (releases since 2026-12-22, every build since 2026-12-23); CI's Windows tests run
+  through DXC only. Without `dxcompiler.dll` DirectX 12 is off and the app uses Vulkan, and when DirectX 12 was asked
+  for, it says why in a box, or in the terminal that started it (not yet seen on Windows). Before, Direct3D 12
+  compiled with FXC, which comes with Windows, unless DXC lay beside the app or `WGPU_DX12_COMPILER` named a compiler.
+  The measurements that led there: FXC inlines every function at each of its calls, and some shaders take minutes
   (under Wine, 2026-12-21): art/main's fragment with MOBILE_FRAMES about 9, with STATIC_PICK too about 4, land/main's
   fragment 1.5 to 2, all 273 entry points about 18 on 8 threads. The cost is `sprite_page_client_filtered`
   (art/main.wesl), inlined at every tap.
@@ -85,9 +90,8 @@ Builds, releases and platforms:
   unchecked HLSL, for shader model 6.6, in 20 s on 8 threads and 112 s one at a time, the slowest (art/main's fragment
   with MOBILE_FRAMES) in 7 s; FXC, under Wine the same day, took the same entry points in 584 s on 8 threads (3642 s of
   CPU), that fragment in 557 s. On CI's WARP the pipeline test (124 pipelines) took 709 s through FXC and 56 s through
-  DXC. Open: prereleases keep FXC's minutes; the maintainer sees no benefit in keeping FXC (2026-12-23), so FXC is to go
-  rather than the shaders be restructured for it; under DXC wgpu lists no DX12 adapter whose driver stops at shader
-  model 5.1 (Vulkan stays); DXIL's speed on a real GPU is unmeasured.
+  DXC. Open: under DXC wgpu lists no DX12 adapter whose driver stops at shader model 5.1 (Vulkan stays); DXIL's speed
+  on a real GPU is unmeasured.
 - uot-gpu-compute's shaders are outside the pipeline test and the skill: most are templates its Rust fills in. In CI
   only sprite_stats' and tile_levels' GPU tests run (the others are ignored without a GPU). All of them ran on WARP in a temporary job
   (2026-12-21), which found, fixed since: sprite_stats and the BC7 RDO walk returned before a workgroup barrier, which

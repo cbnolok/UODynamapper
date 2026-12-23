@@ -93,9 +93,9 @@ const BLOCK_TEXELS = 16u;
 // The channels a block holds (RGBA), the most `settings.channels` may name.
 const MAX_CHANNELS = 4u;
 // Each lane's channel, to select the lanes of a vector below a channel count. Vectors are written whole, by lane mask,
-// and never at a computed index: FXC (Direct3D 12 without DXC) cannot address a vector's lanes, so such a write makes
-// it unroll every loop around, refine iterations too, and refuse the shader. The same holds for the arrays inside a
-// struct (`State`, `Mode45Parameters`).
+// not at a computed index: FXC (Direct3D 12's compiler before DXC) could not address a vector's lanes, so such a write
+// made it unroll every loop around, refine iterations too, and refuse the shader. The same held for the arrays inside
+// a struct (`State`, `Mode45Parameters`).
 const CHANNEL_LANES = vec4<u32>(0u, 1u, 2u, 3u);
 // The partitions a mode tries at most, the length of the partition lists.
 const PARTITIONS = 64u;

@@ -18,11 +18,6 @@ on:
         type: boolean
         required: false
         default: true
-      ship_dxc:
-        description: "Put Microsoft's DXC in the Windows packages, as builds of main and tags do (a packaging check)"
-        type: boolean
-        required: false
-        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -283,9 +278,8 @@ jobs:
         run: just package-release-native dynamapper-windows-x86_64
 
       - name: Add DXC to the packages
-        # Releases (main and tags) carry Microsoft's DirectX shader compiler beside the app and the tool launchers; other
-        # builds leave DirectX 12 to FXC, which comes with Windows and takes minutes over the larger shaders.
-        if: github.ref_type == 'tag' || github.ref_name == 'main' || inputs.ship_dxc
+        # Every build's packages carry Microsoft's DirectX shader compiler beside the app and the tool launchers:
+        # DirectX 12 compiles the shaders only with it, and without it DirectX 12 is off and the app uses Vulkan.
         run: just package-add-dxc dynamapper-windows-x86_64 x64
 
       - name: Upload artifact
@@ -353,9 +347,8 @@ jobs:
         run: just package-release-native dynamapper-windows-x86_64-clang x86_64-pc-windows-gnu
 
       - name: Add DXC to the packages
-        # Releases (main and tags) carry Microsoft's DirectX shader compiler beside the app and the tool launchers; other
-        # builds leave DirectX 12 to FXC, which comes with Windows and takes minutes over the larger shaders.
-        if: github.ref_type == 'tag' || github.ref_name == 'main' || inputs.ship_dxc
+        # Every build's packages carry Microsoft's DirectX shader compiler beside the app and the tool launchers:
+        # DirectX 12 compiles the shaders only with it, and without it DirectX 12 is off and the app uses Vulkan.
         run: just package-add-dxc dynamapper-windows-x86_64-clang x64
 
       - name: Upload artifact
@@ -404,9 +397,8 @@ jobs:
         run: just package-release-native dynamapper-windows-arm64 aarch64-pc-windows-msvc
 
       - name: Add DXC to the packages
-        # Releases (main and tags) carry Microsoft's DirectX shader compiler beside the app and the tool launchers; other
-        # builds leave DirectX 12 to FXC, which comes with Windows and takes minutes over the larger shaders.
-        if: github.ref_type == 'tag' || github.ref_name == 'main' || inputs.ship_dxc
+        # Every build's packages carry Microsoft's DirectX shader compiler beside the app and the tool launchers:
+        # DirectX 12 compiles the shaders only with it, and without it DirectX 12 is off and the app uses Vulkan.
         run: just package-add-dxc dynamapper-windows-arm64 arm64
 
       - name: Upload artifact
@@ -521,8 +513,7 @@ jobs:
 
   # The workspace's tests on the three desktop systems, with the cargo settings developers get from .cargo/config.toml,
   # then the test that compiles every entry shader on the system's own device: Vulkan through lavapipe on Linux, DirectX
-  # 12 through WARP (its software device) on Windows, once with FXC and once with DXC, Metal on a Mac. Publishing waits
-  # for it.
+  # 12 through WARP (its software device) on Windows, Metal on a Mac. Publishing waits for it.
   test:
     name: Test (${{ matrix.name }})
     strategy:
@@ -565,6 +556,18 @@ jobs:
         if: runner.os == 'Windows'
         uses: extractions/setup-just@v2
 
+      - name: Fetch DXC
+        # DirectX 12's only shader compiler, as the Windows packages carry it, for the rest of the job. On PATH, outside
+        # target/ (which the cache keeps), wgpu's default setting, which the GPU tests use, finds it; the test that
+        # compiles every entry shader uses Bevy's default settings, which pick DXC only from WGPU_DX12_COMPILER or from
+        # the working directory.
+        if: runner.os == 'Windows'
+        run: |
+          just fetch-dxc "$env:RUNNER_TEMP/dxc" x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value "$env:RUNNER_TEMP\dxc"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "WGPU_DX12_COMPILER=dxc"
+
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
@@ -582,20 +585,6 @@ jobs:
           WGPU_BACKEND: ${{ matrix.backend }}
           WGPU_FORCE_FALLBACK_ADAPTER: ${{ matrix.software_device }}
         run: cargo test --locked -p dynamapper the_platforms_compiler_takes_every_entry_shader -- --ignored --nocapture
-
-      - name: Compile every entry shader on the device with DXC
-        # What the Windows packages of releases compile with. dxcompiler.dll goes on PATH, outside target/: the cache
-        # keeps target/, and a copy beside the test binaries would have wgpu's own default, which the GPU tests above
-        # use, pick DXC too.
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        env:
-          WGPU_BACKEND: ${{ matrix.backend }}
-          WGPU_FORCE_FALLBACK_ADAPTER: ${{ matrix.software_device }}
-          WGPU_DX12_COMPILER: dxc
-        run: |
-          just fetch-dxc "$env:RUNNER_TEMP/dxc" x64
-          $env:PATH = "$env:RUNNER_TEMP\dxc;$env:PATH"
-          cargo test --locked -p dynamapper the_platforms_compiler_takes_every_entry_shader -- --ignored --nocapture
 
   publish:
     name: Publish Release

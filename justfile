@@ -186,13 +186,15 @@ tool_runtime_files := if is_windows == "true" {
 } else {
     "libuocf_rt_common.so libuocf_rt_cli.so libuocf_rt_gui.so"
 }
-# Microsoft's DirectX shader compiler (DXC), pinned. The Windows packages of releases (main and tags) carry its
-# dxcompiler.dll beside dynamapper.exe and the tool launchers, where DirectX 12 compiles the shaders with it instead of
-# with FXC, which comes with Windows and takes minutes over the larger ones. Bump the three together; the hash is the
-# archive's SHA-256, as the release page lists it.
+# Microsoft's DirectX shader compiler (DXC), pinned. The Windows packages of every build carry its dxcompiler.dll beside
+# dynamapper.exe and the tool launchers: DirectX 12 compiles the shaders only with it, and without it DirectX 12 is off.
+# Bump the three together; the hash is the archive's SHA-256, as the release page lists it.
 dxc_release := "v1.10.2611"
 dxc_archive := "dxc_2026_11_26.zip"
 dxc_sha256 := "c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113"
+# The same release's Linux x86_64 build, which the directx12-shader-check skill runs; bump it with the three above.
+dxc_linux_archive := "linux_dxc_2026_11_25.x86_x64.tar.gz"
+dxc_linux_sha256 := "71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005"
 # Its licence terms and the notices of its parts, which each package carries in docs/dxc/.
 dxc_licences := "LICENSE-MS.txt LICENSE-LLVM.txt LICENCE-MIT.txt"
 
@@ -539,7 +541,7 @@ fetch-dxc dir arch:
     Write-Host "DXC {{dxc_release}} ({{arch}}) in $dir"
 
 # Add the pinned DXC to the Windows packages <name> that package-release made: dxcompiler.dll beside dynamapper.exe and
-# beside the tool launchers in bin/, its licences in each package's docs/dxc/. CI does it for releases only.
+# beside the tool launchers in bin/, its licences in each package's docs/dxc/. CI does it for every build.
 [windows]
 [script("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
 [extension(".ps1")]

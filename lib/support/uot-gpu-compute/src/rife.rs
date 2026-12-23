@@ -323,7 +323,7 @@ impl RifePipelines {
         let conv_pipeline_layout = pipeline_layout(&conv_layout);
         let mut conv_pipelines = Vec::new();
         // `zeroed`: whether the workgroup memory is zeroed first. conv.wgsl writes every element before it reads it;
-        // conv_matrix.wgsl, which FXC never compiles, leaves padding and a spare strip unwritten (nothing reads them).
+        // conv_matrix.wgsl, which FXC never compiled, leaves padding and a spare strip unwritten (nothing reads them).
         let compile = |report: &mut CompileReport, name: &str, source: String, entry_points: &[&str], zeroed: bool| {
             report.compile(name, || {
                 let module = shader_module(device, name, source);
