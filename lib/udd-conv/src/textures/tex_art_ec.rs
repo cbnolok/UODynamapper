@@ -4,11 +4,12 @@
 //! `Texture.uop`) image `ArtData::ec_texture` names. That is the KR art; the official client
 //! draws it only for items flagged `UseNewArt` (`TileMetaItemTile::uses_new_art`). An item without
 //! a block-0 image gets no slot: its Classic art comes from `tex_art_cc.uddp`. The EC legacy-art set
-//! (block 1, `LegacyTexture.uop`) is not converted.
+//! (block 1, `LegacyTexture.uop`) is not converted. After the art ids' slots come those of painted pictures for items
+//! the client shows by a particle effect alone (`crate::textures::effect_stand_ins`).
 //! Package layout:
 //! - `pages/{page_index}.rgba8888` or `pages/{page_index}.bc7`: atlas page payloads.
 //! - `metadata/pages.bin`: page table with atlas dimensions, occupancy and pixel format.
-//! - `metadata/slots.bin`: sparse slot table with one record per art_id.
+//! - `metadata/slots.bin`: sparse slot table with one record per art_id, then one per stand-in for an effect.
 //! - `metadata/sprite_geometry.json`: per-owner selected source, scales and original windows.
 //!
 //! This module deliberately separates three concerns:
@@ -54,19 +55,22 @@ use crate::package_progress::{
 use crate::page_compression::{atlas_page_compression, BC7_PAGE_COMPRESSION};
 use crate::rgba_bounds::nonzero_alpha_bounds_in_rect;
 use crate::source_paths::{find_first_existing_file, source_path_label};
+use crate::textures::effect_stand_ins::{effect_stand_ins, stand_in_window};
 use udd_assets::common::EcOverlayTable;
 use udd_assets::tex_art_cc::{page_entry_path, PagePixelFormat};
 use udd_assets::tex_art_ec::{
     TexArtEcCropAdjustment, TexArtEcPageRecord, TexArtEcSlotRecord, MISSING_PAGE_INDEX,
-    MISSING_PAGE_TILE_INDEX, PAGE_MANIFEST_ENTRY_PATH, SLOT_FLAG_LAND, SLOT_FLAG_PRESENT,
-    SLOT_FLAG_STATIC, SLOT_MANIFEST_ENTRY_PATH,
-    SPRITE_GEOMETRY_ENTRY_PATH, TEX_ART_EC_EQUIVALENTS_MAGIC, TEX_ART_EC_METADATA_VERSION, TexArtEcSpriteGeometry,
+    MISSING_PAGE_TILE_INDEX, PAGE_MANIFEST_ENTRY_PATH, PAGE_MANIFEST_MAGIC, SLOT_FLAG_LAND, SLOT_FLAG_PRESENT,
+    SLOT_FLAG_STATIC, SLOT_MANIFEST_ENTRY_PATH, SLOT_MANIFEST_MAGIC,
+    SPRITE_GEOMETRY_ENTRY_PATH, TEX_ART_EC_EQUIVALENTS_MAGIC, TEX_ART_EC_ITEM_SLOTS, TEX_ART_EC_METADATA_VERSION,
+    TexArtEcSpriteGeometry,
 };
 use udd_container::xxh64_virtual_path;
 use udd_container::{
     AddFileRequest, AddOwnedFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder,
 };
 use uocf::enhanced::{
+    animation_definition::ANIMATION_DEFINITION_UOP_NAME,
     terrain_definition::TerrainDefinitionPackage,
     textures::{TextureFile, Textures},
     tile_database::{ArtDefinition, ArtSpriteDescriptor},
@@ -77,8 +81,7 @@ use crate::upscale::{apply_upscale_passes, UpscaleFilter, UpscalePass};
 use crate::upscale_profile::{UpscaleImageType, UpscaleProfile, UpscaleTarget};
 use crate::tex_art_cc::upscale_algorithm_code;
 
-const PAGE_MANIFEST_MAGIC: [u8; 4] = *b"EAPG";
-const SLOT_MANIFEST_MAGIC: [u8; 4] = *b"EASL";
+const LEGACY_TEXTURE_UOP_NAME: &str = "LegacyTexture.uop";
 
 /// The art pages' default size. The renderer keeps whole pages resident, and a scene draws sprites from most pages,
 /// so smaller pages make what stays resident follow the scene: 1024x1024 pages took the frame benchmark's Kingdom
@@ -88,7 +91,7 @@ pub const DEFAULT_ATLAS_PAGE_WIDTH: u32 = 1024;
 pub const DEFAULT_ATLAS_PAGE_HEIGHT: u32 = 1024;
 pub const DEFAULT_ATLAS_GUTTER: u16 = 1;
 /// Art ids the slot table covers: every id tileart can give.
-pub const TEX_ART_EC_SLOT_COUNT: u32 = 0x10000;
+pub const TEX_ART_EC_SLOT_COUNT: u32 = TEX_ART_EC_ITEM_SLOTS;
 
 pub struct TexArtEcAtlasOptions {
     pub atlas_width: u32,
@@ -278,6 +281,9 @@ pub struct TexArtEcLoadedSources {
     pub terrain_definition_path: PathBuf,
     pub stringdict_path: PathBuf,
     pub texture_uop_path: PathBuf,
+    /// The two files only `effect_stand_ins` reads, absent in a folder without them.
+    pub animation_definition_path: Option<PathBuf>,
+    pub legacy_texture_uop_path: Option<PathBuf>,
     pub terrain_definition: TerrainDefinitionPackage,
     pub terrain_source_texture_ids: HashSet<u32>,
     pub art_definition: ArtDefinition,
@@ -427,9 +433,12 @@ fn convert_loaded_sources(
     log::debug!(target: crate::VERBOSE_PACKAGING_TARGET,
         "Using Texture.uop: {}", source_file_label(&sources.texture_uop_path));
 
-    let slot_count = TEX_ART_EC_SLOT_COUNT;
+    // An overlay leaves them to its base, whose client has the same pictures.
+    let stand_ins = if overlay.is_none() { effect_stand_ins(sources)? } else { Vec::new() };
+    let slot_count = TEX_ART_EC_SLOT_COUNT + stand_ins.len() as u32;
     let (decoded_tiles, aliases, crop_adjustments, ec_crop_adjustments) = decode_present_tiles(
         &sources.art_definition,
+        &stand_ins,
         &sources.terrain_source_texture_ids,
         &sources.world_textures,
         options,
@@ -442,7 +451,9 @@ fn convert_loaded_sources(
     let populated_slot_count = slot_records.iter().filter(|slot| slot.is_present()).count() as u32;
     let page_manifest = serialize_page_manifest(&pages, options)?;
     let slot_manifest = serialize_slot_manifest(&slot_records, options)?;
-    let sprite_geometry = build_sprite_geometry(&slot_records, &sources.art_definition)?;
+    let (item_slots, _) = slot_records.split_at(TEX_ART_EC_SLOT_COUNT as usize);
+    let mut sprite_geometry = build_sprite_geometry(item_slots, &sources.art_definition)?;
+    sprite_geometry.extend((TEX_ART_EC_SLOT_COUNT..).zip(stand_ins));
     let geometry_manifest = serde_json::to_vec(&sprite_geometry)?;
 
     let mut package = UddpBuilder::new(LookupMode::VirtualPathHash);
@@ -693,7 +704,7 @@ fn convert_loaded_sources(
             .values()
             .filter(|adjustment| **adjustment != TexArtEcCropAdjustment::default())
             .count() as u32,
-        ec_crop_adjustments: build_crop_adjustment_lookup(slot_count, &ec_crop_adjustments),
+        ec_crop_adjustments: build_crop_adjustment_lookup(TEX_ART_EC_SLOT_COUNT, &ec_crop_adjustments),
     })
 }
 
@@ -712,6 +723,7 @@ pub fn compute_tex_art_ec_crop_adjustments_from_loaded_sources(
 ) -> eyre::Result<Vec<Option<TexArtEcCropAdjustment>>> {
     let (_decoded_tiles, _aliases, _canonical_adjustments, ec_crop_adjustments) = decode_present_tiles(
         &sources.art_definition,
+        &[],
         &sources.terrain_source_texture_ids,
         &sources.world_textures,
         &TexArtEcAtlasOptions::default(),
@@ -746,6 +758,8 @@ pub fn load_tex_art_ec_sources(source_dirs: &[PathBuf]) -> eyre::Result<TexArtEc
         terrain_definition_path,
         stringdict_path,
         texture_uop_path,
+        animation_definition_path: find_first_existing_file(source_dirs, &[ANIMATION_DEFINITION_UOP_NAME]),
+        legacy_texture_uop_path: find_first_existing_file(source_dirs, &[LEGACY_TEXTURE_UOP_NAME]),
         terrain_definition,
         terrain_source_texture_ids,
         art_definition,
@@ -864,7 +878,7 @@ fn build_sprite_geometry(slots: &[TexArtEcSlotRecord], art: &ArtDefinition)
         let (TextureSourceKey::World(texture_id), _) = selected_art_source(definition)
             .context("packed sprite has no selected source")?;
         let descriptor = art.sprite_descriptors.get(&id).context("missing authored sprite descriptor")?.clone();
-        let geometry = TexArtEcSpriteGeometry { texture_id, descriptor };
+        let geometry = TexArtEcSpriteGeometry { texture_id, descriptor, stands_in_for: None };
         let ratio = geometry.legacy_pixel_ratio();
         if !ratio.is_finite() || ratio <= 0.0 {
             eyre::bail!("art {} has invalid authored sprite scale", slot.art_id);
@@ -877,8 +891,10 @@ fn base_draw_offset(art_id: u32, texture: &ArtTexture) -> eyre::Result<(i16, i16
     adjusted_draw_offset(art_id, texture, TexArtEcCropAdjustment::default())
 }
 
+/// Decodes the art ids' pictures, and `stand_ins` for the slots after theirs.
 fn decode_present_tiles(
     art_definition: &ArtDefinition,
+    stand_ins: &[TexArtEcSpriteGeometry],
     terrain_source_texture_ids: &HashSet<u32>,
     world_textures: &Textures,
     options: &TexArtEcAtlasOptions,
@@ -1028,6 +1044,27 @@ fn decode_present_tiles(
                 alias_art_ids: Vec::new(),
             });
         }
+    }
+    for (slot, stand_in) in (TEX_ART_EC_SLOT_COUNT..).zip(stand_ins) {
+        let source = TextureSourceKey::World(stand_in.texture_id);
+        let texture_bounds = stand_in_window(stand_in);
+        let canonical_key = CanonicalTileKey { source, window: requested_source_window(&texture_bounds) };
+        if let Some(&group_index) = canonical_by_source.get(&canonical_key) {
+            let (draw_offset_x, draw_offset_y) = base_draw_offset(slot, &texture_bounds)?;
+            decode_groups[group_index].alias_art_ids.push((slot, draw_offset_x, draw_offset_y));
+            continue;
+        }
+        let file = world_textures.get_from_id(stand_in.texture_id)?.map(Arc::new)
+            .with_context(|| format!("Texture.uop lost picture {}", stand_in.texture_id))?;
+        canonical_by_source.insert(canonical_key, decode_groups.len());
+        decode_groups.push(PreparedArtDecodeGroup {
+            canonical_art_id: slot,
+            kind: ArtTileKind::Static,
+            source,
+            texture_bounds,
+            file,
+            alias_art_ids: Vec::new(),
+        });
     }
     resolve_pb.finish_with_message("EC art tile sources extracted");
     tracing::info!(
@@ -1699,6 +1736,8 @@ pub fn pack_tiles_into_pages(
     let mut remaining = tiles;
     let total_tiles = remaining.len() as u64;
     remaining.sort_by_key(|tile| tile.art_id);
+    // On pages of their own, so that the art ids' pages are the same with and without them.
+    let mut stand_ins = remaining.split_off(remaining.partition_point(|tile| tile.art_id < TEX_ART_EC_SLOT_COUNT));
     let mut page_index = 0u32;
     let pb = ProgressBar::new(total_tiles);
     pb.set_style(ProgressStyle::default_bar()
@@ -1713,7 +1752,10 @@ pub fn pack_tiles_into_pages(
     });
     let mut packed_tiles = 0u64;
 
-    while !remaining.is_empty() {
+    while !(remaining.is_empty() && stand_ins.is_empty()) {
+        if remaining.is_empty() {
+            remaining = std::mem::take(&mut stand_ins);
+        }
         pb.set_message(format!("creating EC art atlas page {page_index}"));
         let (page_tiles, leftovers) = take_page_tile_prefix(remaining, options)?;
         let (page, unplaced) = build_page(page_index, page_tiles, options)?;

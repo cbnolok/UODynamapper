@@ -13,7 +13,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bytemuck::{Pod, Zeroable};
-use udd_assets::tex_art_ec::TexArtEcPackage;
+use udd_assets::tex_art_ec::{TexArtEcPackage, BLANK_WORLD_ART_TEXTURE};
 use udd_assets::tilemeta::item_animations::{TileMetaClassicItemAnimation, TileMetaEnhancedItemAnimation};
 use udd_assets::tilemeta::{TileMetaItemTile, TileMetaPackage};
 
@@ -24,7 +24,6 @@ use crate::render::assets::art::{
     ART_LAYER_BITS, ART_LAYER_ENHANCED_ATLAS_BIT, ART_STATS_NONE, ArtPageKey, ArtPageSources, GroundArtPageAtlas,
     SpriteArtPageAtlas,
 };
-use crate::render::assets::ec_item_surface::KR_ITEM_RECORD_BASE;
 
 /// The Classic client's animation ticks.
 const CLASSIC_TICKS_PER_SECOND: f64 = 10.0;
@@ -168,7 +167,8 @@ fn item_record_count(package: &TileMetaPackage) -> usize {
 /// The client whose art it is decides: with Classic art, the item is flagged as animated and `animdata.mul` has it;
 /// with Enhanced art, its tileart holds a tile animation (`ec_animated`, not the `flags`, which the two clients'
 /// share) and `AnimationDefinition.uop` has it. The Enhanced Client draws a waterfall (0x3517) as a still, blank
-/// picture under an effect. Land textures, Kingdom Reborn's art and the missing texture stay still.
+/// picture under an effect; the pictures that stand in for the effect play its frames there, which the client plays in
+/// Classic-style art only. Land textures, Kingdom Reborn's art and the missing texture stay still.
 pub(crate) fn static_animation<'a>(
     kind: StaticVisualKind,
     graphic: u16,
@@ -189,8 +189,9 @@ pub(crate) fn static_animation<'a>(
                 frames: animations.classic_frames(&classic[index]),
             }
         }
-        StaticVisualKind::EcRegular { art_id } | StaticVisualKind::EcSurface { art_id }
-            if art_id < KR_ITEM_RECORD_BASE && drawn?.ec_animated() => {
+        StaticVisualKind::EcRegular { .. } | StaticVisualKind::EcSurface { .. } | StaticVisualKind::EffectStandIn { .. }
+            if matches!(kind, StaticVisualKind::EffectStandIn { .. })
+                || !kind.is_kingdom_reborn() && drawn?.ec_animated() => {
             let index = enhanced.binary_search_by_key(&graphic, |animation| animation.tile_id).ok()?;
             StaticAnimation {
                 item: graphic,
@@ -204,12 +205,9 @@ pub(crate) fn static_animation<'a>(
     (animation.frames.len() > 1).then_some(animation)
 }
 
-/// The Enhanced Client's blank picture (`00005703_blank.tga`), which items and frames have that show only an effect.
-const ENHANCED_BLANK_TEXTURE: u32 = 5703;
-
 /// Whether the Enhanced art of `item` is the blank picture.
 pub(super) fn enhanced_art_is_blank(tex_art_ec: &TexArtEcPackage, item: u32) -> bool {
-    tex_art_ec.sprite_geometry(item).is_some_and(|geometry| geometry.texture_id == ENHANCED_BLANK_TEXTURE)
+    tex_art_ec.sprite_geometry(item).is_some_and(|geometry| geometry.texture_id == BLANK_WORLD_ART_TEXTURE)
 }
 
 /// Whether an effect alone shows the Enhanced `item`, `blank` telling which pictures are: its own is (the lava fall

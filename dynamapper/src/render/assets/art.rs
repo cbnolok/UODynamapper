@@ -48,14 +48,18 @@ pub struct ResolvedArtSprite {
 /// `ART_LEVELS_BUFFER`), a record per art id of each package whose sprites the statics draw, measured on the GPU as
 /// each page is uploaded (`render_art_page_uploads`); the art shaders read them (art/art_stats.wesl). The Classic art
 /// ids run past the land's (`static_source::CLASSIC_STATIC_ART_ID_OFFSET`), the Enhanced and Kingdom Reborn ones are
-/// item ids.
+/// item ids, the Enhanced ones followed by the slots of the pictures that stand in for an effect.
 pub const ART_STATS_BUFFER: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("8d2f6a41-73c5-4e9b-a1d8-5b0e37c92f64");
 const ART_STATS_BUFFER_LABEL: &str = "art_stats";
 const CLASSIC_ART_STATS_BASE: u32 = 0;
 const CLASSIC_ART_STATS_RECORDS: u32 = 0x14000;
 const ENHANCED_ART_STATS_BASE: u32 = CLASSIC_ART_STATS_BASE + CLASSIC_ART_STATS_RECORDS;
-const ITEM_ART_STATS_RECORDS: u32 = 0x10000;
-const KR_ENHANCED_ART_STATS_BASE: u32 = ENHANCED_ART_STATS_BASE + ITEM_ART_STATS_RECORDS;
+const ITEM_ART_STATS_RECORDS: u32 = udd_assets::tex_art_ec::TEX_ART_EC_ITEM_SLOTS;
+/// Room for the stand-ins of `tex_art_ec.uddp` (`TexArtEcPackage::effect_stand_in`), 163 in the current client's; one
+/// past it is drawn without statistics.
+const STAND_IN_ART_STATS_RECORDS: u32 = 0x400;
+const ENHANCED_ART_STATS_RECORDS: u32 = ITEM_ART_STATS_RECORDS + STAND_IN_ART_STATS_RECORDS;
+const KR_ENHANCED_ART_STATS_BASE: u32 = ENHANCED_ART_STATS_BASE + ENHANCED_ART_STATS_RECORDS;
 const ART_STATS_RECORDS: u32 = KR_ENHANCED_ART_STATS_BASE + ITEM_ART_STATS_RECORDS;
 /// The record of a sprite without statistics (the land's, the missing texture's, a mobile's, a cell's radar dot);
 /// `ART_STATS_NONE` in art/art_stats.wesl.
@@ -68,7 +72,7 @@ pub const ART_ALPHA_CUTOFF: f32 = 0.5;
 pub fn art_stats_record(page: ArtPageKey, art_id: u32) -> u32 {
     let (base, records) = match page {
         ArtPageKey::Classic(_) => (CLASSIC_ART_STATS_BASE, CLASSIC_ART_STATS_RECORDS),
-        ArtPageKey::Enhanced(_) => (ENHANCED_ART_STATS_BASE, ITEM_ART_STATS_RECORDS),
+        ArtPageKey::Enhanced(_) => (ENHANCED_ART_STATS_BASE, ENHANCED_ART_STATS_RECORDS),
         ArtPageKey::KrEnhanced(_) => (KR_ENHANCED_ART_STATS_BASE, ITEM_ART_STATS_RECORDS),
         ArtPageKey::Terrain(_) | ArtPageKey::KrTerrain(_) | ArtPageKey::Missing | ArtPageKey::LandAtlas(_) => {
             return ART_STATS_NONE;
@@ -1233,10 +1237,11 @@ mod tests {
         let enhanced_first = art_stats_record(ArtPageKey::Enhanced(1), 0);
         let kr_first = art_stats_record(ArtPageKey::KrEnhanced(2), 0);
         let kr_last = art_stats_record(ArtPageKey::KrEnhanced(2), ITEM_ART_STATS_RECORDS - 1);
-        assert!(classic_last < enhanced_first && enhanced_first + ITEM_ART_STATS_RECORDS == kr_first
+        assert!(classic_last < enhanced_first && enhanced_first + ENHANCED_ART_STATS_RECORDS == kr_first
             && kr_last < ART_STATS_RECORDS);
         for (page, art_id) in [(ArtPageKey::Terrain(0), 1), (ArtPageKey::KrTerrain(0), 1), (ArtPageKey::Missing, 0),
-            (ArtPageKey::Enhanced(0), ITEM_ART_STATS_RECORDS)] {
+            (ArtPageKey::Enhanced(0), ENHANCED_ART_STATS_RECORDS),
+            (ArtPageKey::KrEnhanced(0), ITEM_ART_STATS_RECORDS)] {
             assert_eq!(art_stats_record(page, art_id), ART_STATS_NONE, "{page:?} {art_id}");
         }
     }
@@ -1247,7 +1252,7 @@ mod tests {
     fn page_sprites_place_each_rectangle_once() {
         let page = ArtPageKey::Enhanced(3);
         let (first, second) = ([0, 0, 44, 30], [44, 0, 9, 70]);
-        let sprites = [(5, first, 0), (6, second, 70), (7, first, 60), (ITEM_ART_STATS_RECORDS, [0, 0, 8, 8], 8),
+        let sprites = [(5, first, 0), (6, second, 70), (7, first, 60), (ENHANCED_ART_STATS_RECORDS, [0, 0, 8, 8], 8),
             (8, second, 70)];
         const MASK_WORDS: u32 = 70 + 60 + 8 + 70;
         let placed = page_sprites(page, 2, sprites.into_iter(), vec![1; MASK_WORDS as usize]);

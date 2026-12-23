@@ -135,7 +135,8 @@ The Enhanced and KR-like views draw Classic and Enhanced art from one sprite atl
 
 Stores Enhanced Client static/art textures from the shared EC texture classification pass: the block-0 `WorldArt` image of each item (`Texture.uop`), which is the KR art. The default build is BC7 without RDO, Zstd 19 per page (since 2026-11-22; lossless RGBA8888 with `--art-raw --art-zstd=19`).
 
-- **KR art only.** The official EC draws an item's KR art only when its tileart record sets `UseNewArt` (795 items; `TileMetaPackage::uses_new_art`), otherwise classic-style art. The renderer deliberately ignores that flag: it is off for almost every item, even where the client packs KR art, so the client disabled that art on purpose. Enhanced mode draws the KR art wherever a `tex_art_ec` slot exists, then the Classic art, then magenta. The project does not use the EC's legacy-art set (`LegacyTexture.uop`): Classic art comes from `tex_art_cc.uddp`. On the plain clients 13,311 statics have a KR slot (all of them also have Classic art) and 23,216 have Classic art only.
+- **KR art only.** The official EC draws an item's KR art only when its tileart record sets `UseNewArt` (795 items; `TileMetaPackage::uses_new_art`), otherwise classic-style art. The renderer deliberately ignores that flag: it is off for almost every item, even where the client packs KR art, so the client disabled that art on purpose. Enhanced mode draws the KR art wherever a `tex_art_ec` slot exists, then the Classic art, then magenta. The project draws nothing of the EC's legacy-art set (`LegacyTexture.uop`): Classic art comes from `tex_art_cc.uddp`. On the plain clients 13,311 statics have a KR slot (all of them also have Classic art) and 23,216 have Classic art only.
+- **Stand-ins for an effect.** For items the client shows by a particle effect alone, whose records name a blank texture, `pack-ec-textures` also packs the painted pictures `Texture.uop` holds under the items' numbers ([UDDP_FORMATS.md](UDDP_FORMATS.md) §2). It reads the items' frames from `AnimationDefinition.uop` and, for the pictures no record's window fits, the place of the Classic picture from `LegacyTexture.uop`; without these two files the package has no stand-ins and the renderer draws those items from Classic art.
 - **Renderer fallback in Enhanced mode:** KR slot, then the `tex_art_cc` art at classic scale, then the client's magenta `missing.tga` (the reserved slot of `tex_aux_ec`).
 
 ### `tex_land_ec.uddp`
@@ -271,7 +272,7 @@ Ownership and linkage sources:
 Shared or support texture pools:
 
 - `Texture.uop`: shared texture pool used by both EC land and EC static-art classification.
-- `LegacyTexture.uop`: classic-style shared texture pool of the EC's legacy-art mode. No package reads it (`tex_art_ec`, `tex_land_ec` and `tex_aux_ec` take `Texture.uop` only); Classic art and land come from the Classic Client files.
+- `LegacyTexture.uop`: classic-style shared texture pool of the EC's legacy-art mode. No package holds an image of it (`tex_art_ec`, `tex_land_ec` and `tex_aux_ec` take `Texture.uop` only; `tex_art_ec` reads where a few of its pictures stand, for the stand-ins); Classic art and land come from the Classic Client files.
 - `SystemTextures.uop`: client system images; `missing.tga` is packed into `tex_aux_ec` as the missing-texture fallback.
 - `TerrainTexture.uop`: land support-resource pool. Package origin alone does not prove land ownership.
 - `EffectTexture.uop`: mixed effect-resource pool containing image and non-image resources.

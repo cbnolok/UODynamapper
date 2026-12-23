@@ -1051,9 +1051,10 @@ Facet sizes in the executable (`client::facet_dimensions`,
 - `LegacyTexture.uop` and tileart shader block 1 (TileArtLegacy) are the EC's
   legacy-art mode: the client can draw the classic-looking art set from them.
   The project does not convert that mode. Classic art comes from the Classic
-  Client files (`tex_art_cc.uddp`); no package reads `LegacyTexture.uop`:
-  `tex_art_ec` packs block 0 only, `tex_aux_ec` packs no TileArtLegacy or
-  TileArtEnhanced images, and `tex_land_ec` takes terrain layers from
+  Client files (`tex_art_cc.uddp`); no package holds an image of
+  `LegacyTexture.uop`: `tex_art_ec` packs block 0 only, and the pictures no record
+  names (docs/client_research/ghidra-item-animation/README.md); `tex_aux_ec` packs no
+  TileArtLegacy or TileArtEnhanced images, and `tex_land_ec` takes terrain layers from
   `Texture.uop` (all 207 shipped layer ids resolve there). Tilemeta still records the block 1
   and 2 refs; the main-texture selectors and `cc_texture_id` (the legacy
   block's image) read them.

@@ -1,7 +1,7 @@
 //! Rebuild matching EC art/metadata without regenerating unrelated terrain atlases.
 use std::path::PathBuf;
 use clap::Parser;
-use color_eyre::eyre::{Result, ensure};
+use color_eyre::eyre::{ContextCompat, Result, ensure};
 use udd_conv::{tex_art_ec::{load_tex_art_ec_sources,
     convert_tex_art_ec_uop_to_tex_art_ec_uddp_from_loaded_sources, TexArtEcAtlasOptions},
     tilemeta::{build_tilemeta_uddp_from_split_sources_with_loaded_ec_sources, TileMetaBuildOptions}};
@@ -35,8 +35,11 @@ fn main() -> Result<()> {
     let meta = udd_assets::tilemeta::TileMetaPackage::load(args.output.join("tilemeta.uddp"))?;
     let present = art.slots().iter().filter(|slot| slot.is_present()).count();
     for slot in art.slots().iter().filter(|slot| slot.is_present()) {
-        ensure!(meta.item_tile(slot.art_id).is_some(), "art {} missing item metadata", slot.art_id);
-        ensure!(art.sprite_geometry(slot.art_id).is_some(), "art {} missing source geometry", slot.art_id);
+        let geometry = art.sprite_geometry(slot.art_id)
+            .with_context(|| format!("art {} missing source geometry", slot.art_id))?;
+        // A stand-in for an effect lies past the art ids' slots: its item is the one it stands in for.
+        let item = geometry.stands_in_for.unwrap_or(slot.art_id);
+        ensure!(meta.item_tile(item).is_some(), "art {} missing metadata of item {item}", slot.art_id);
     }
     println!("Validated {present} packed sprite owners with matching item metadata in {}", args.output.display());
     Ok(())
