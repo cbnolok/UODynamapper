@@ -16,7 +16,7 @@ use crate::content::{MapPlanesRes, TileMetaPackageRes, MAX_MAP_INDEX};
 use crate::render::assets::tile_atlas::AtlasCells;
 use crate::render::terrain::MAP_STORAGE_BLOCK_TILE_DIM;
 use crate::world::block_change_log::BlockChangeLog;
-use crate::world::statics::StaticsStoreRes;
+use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 
 /// A placed object's identity. Local sources take ids from `LOCAL_ID_BASE` up; the range below it is kept for server
 /// serials (a u32, never 0), which the network phase will use as they are, so local and server objects never clash.
@@ -361,8 +361,13 @@ impl PlacedObjects {
 
     /// The placed tiles of the cell (`x`, `y`) of the map `map_id`, in arrival order.
     pub fn cell_tiles(&self, map_id: u32, x: u16, y: u16) -> impl Iterator<Item = &PlacedTile> {
-        self.map(map_id).and_then(|map| map.blocks.get(&cell_block(x, y))).into_iter().flatten()
-            .filter(move |tile| (tile.x, tile.y) == (x, y))
+        let (block_x, block_y) = cell_block(x, y);
+        self.block_tiles(map_id, block_x, block_y).iter().filter(move |tile| (tile.x, tile.y) == (x, y))
+    }
+
+    /// The placed tiles of the block (`block_x`, `block_y`) of the map `map_id`, in arrival order.
+    fn block_tiles(&self, map_id: u32, block_x: u32, block_y: u32) -> &[PlacedTile] {
+        self.map(map_id).and_then(|map| map.blocks.get(&(block_x, block_y))).map_or(&[], Vec::as_slice)
     }
 
     /// Copies of the placed tiles of the `cells` of the map `map_id`, for the readers off the main thread: block by
@@ -496,6 +501,36 @@ impl PlacedObjects {
     }
 }
 
+/// One object of a map block as the readers of the map's statics on the main thread see it (`block_objects`): a map
+/// static or a placed tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockObject {
+    pub x: u32,
+    pub y: u32,
+    pub z: i16,
+    pub graphic: u16,
+    pub hue: u16,
+}
+
+/// The objects of the block (`block_x`, `block_y`) of the map `map_id`: its statics from `statics`, then its placed
+/// tiles in arrival order, as the static chunks draw them. A block whose statics cannot be read gives its placed tiles
+/// alone.
+pub fn block_objects<'a>(
+    statics: &'a mut LazyStaticsStore,
+    placed: &'a PlacedObjects,
+    map_id: u32,
+    block_x: u32,
+    block_y: u32,
+) -> impl Iterator<Item = BlockObject> + 'a {
+    let (first_x, first_y) = (block_x * MAP_STORAGE_BLOCK_TILE_DIM, block_y * MAP_STORAGE_BLOCK_TILE_DIM);
+    let map_statics = statics.block_tiles(block_x, block_y).unwrap_or_default();
+    map_statics.iter()
+        .map(move |tile| BlockObject { x: first_x + u32::from(tile.x_offset()), y: first_y + u32::from(tile.y_offset()),
+            z: tile.z(), graphic: tile.graphic, hue: tile.hue })
+        .chain(placed.block_tiles(map_id, block_x, block_y).iter().map(|tile| BlockObject { x: u32::from(tile.x),
+            y: u32::from(tile.y), z: tile.z, graphic: tile.graphic, hue: tile.hue }))
+}
+
 /// The placed objects of the world, which every source changes and every static reader reads.
 #[derive(Resource, Default)]
 pub struct PlacedObjectsRes(pub PlacedObjects);
@@ -522,7 +557,7 @@ pub fn sys_sync_placed_context(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const MAP_WIDTH: u32 = 6144;
@@ -549,7 +584,17 @@ mod tests {
         store
     }
 
-    fn item(map_id: u8, x: u16, y: u16, z: i16, graphic: u16) -> PlacedObject {
+    /// A store whose map 0 alone is open, `side` cells square, of the client files' band, with tiledata of
+    /// `item_count` items: for the readers' tests.
+    pub(crate) fn store_of_map(side: u32, item_count: u32) -> PlacedObjects {
+        let mut store = PlacedObjects::default();
+        store.set_context(PlacedContext { maps: vec![PlacedMapSlot::Open(PlacedMapBounds {
+            size: MapSizeCells { width: side, height: side }, z_band: MapZBounds::CLIENT_FILES })], item_count });
+        store
+    }
+
+    /// The item `graphic` on the map `map_id` at (`x`, `y`, `z`), unhued, from the control socket.
+    pub(crate) fn item(map_id: u8, x: u16, y: u16, z: i16, graphic: u16) -> PlacedObject {
         PlacedObject { source: PlacedSource::Control, map_id, x, y, z, hue: 0, flags: ObjectFlags::default(),
             kind: PlacedKind::Item { graphic } }
     }
@@ -797,5 +842,22 @@ mod tests {
         assert_eq!(ids(store.tiles_in(0, cell(17, 17))), [a, c]);
         assert_eq!(ids(store.tiles_in(0, AtlasCells::new(UVec2::new(3990, 3990), UVec2::new(4010, 4010)))), [far]);
         assert!(store.tiles_in(1, cells).is_empty() && store.tiles_in(u32::MAX, cells).is_empty());
+    }
+
+    /// A block's objects are its statics, then its placed tiles in arrival order, each at its own cell.
+    #[test]
+    fn a_blocks_objects_are_its_statics_then_its_placed_tiles() {
+        // The test statics: the item 0 at z 0 on the first cell of each block (`store_of_chunks`).
+        let mut statics = crate::world::statics::tests::store_of_chunks(1);
+        let mut store = store();
+        for (x, y, graphic) in [(9, 10, 3), (BLOCK, BLOCK, 4), (2 * BLOCK, BLOCK, 5)] {
+            store.place(PlacedObject { hue: graphic, ..item(0, x, y, 7, graphic) }).unwrap();
+        }
+        let object =
+            |x: u16, y: u16, z, graphic| BlockObject { x: u32::from(x), y: u32::from(y), z, graphic, hue: graphic };
+        assert_eq!(block_objects(&mut statics, &store, 0, 1, 1).collect::<Vec<_>>(),
+            [object(BLOCK, BLOCK, 0, 0), object(9, 10, 7, 3), object(BLOCK, BLOCK, 7, 4)]);
+        assert_eq!(block_objects(&mut statics, &store, 1, 1, 1).collect::<Vec<_>>(), [object(BLOCK, BLOCK, 0, 0)],
+            "another map's placed tiles");
     }
 }

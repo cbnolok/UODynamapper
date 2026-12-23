@@ -63,10 +63,12 @@
 use crate::settings::Settings;
 use crate::world::maps::{package_chunk_cell, read_package_chunk_land_z};
 use crate::world::multis::{expanded_multi_part_z, MultiDefinitionsRes, PlacedMultisRes};
+use crate::world::placed::{block_objects, PlacedObjects, PlacedObjectsRes};
 use crate::world::player::Player;
 use crate::world::caves::{CaveSurroundings, CavesRes};
 use crate::render::terrain::mesh_material::PlayerFloorRule;
 use crate::render::terrain::mesh_material::LAND_NO_Z_LIMIT;
+use crate::render::assets::tile_atlas::AtlasCells;
 use crate::render::terrain::MAP_STORAGE_BLOCK_TILE_DIM;
 use crate::render::scene::SceneStateData;
 use crate::render::uniform_state::UniformState;
@@ -482,7 +484,7 @@ pub fn near_roof_z(cells: &impl ZViewCells, default_z: i32, x: i32, y: i32, z: i
     lowest
 }
 
-/// The statics and multi parts within `Z_VIEW_REGION_RADIUS` of a cell, read from the map data.
+/// The statics, multi parts and placed items within `Z_VIEW_REGION_RADIUS` of a cell, read from the map data.
 #[derive(Default)]
 pub struct ZViewRegion {
     cells: HashMap<(i32, i32), Vec<(u64, i16)>>,
@@ -501,15 +503,16 @@ impl ZViewCells for ZViewRegion {
 
 impl ZViewRegion {
     /// Reads the region within `radius` cells of (`center_x`, `center_y`) on the map `map_id` (`Z_VIEW_REGION_RADIUS`
-    /// for the player's rule): every static on it, each as itself whatever its graphic (map statics are never multis),
-    /// and every part of the multis placed within `MULTI_PART_MAX_REACH` of it that lands on it (the drawn parts, or
-    /// all with `show_hidden_multi_parts`).
+    /// for the player's rule): every static and placed item on it, each as itself whatever its graphic (map statics
+    /// are never multis), and every part of the multis placed within `MULTI_PART_MAX_REACH` of it that lands on it
+    /// (the drawn parts, or all with `show_hidden_multi_parts`).
     #[allow(clippy::too_many_arguments)]
     pub fn read(
         statics_store: &mut LazyStaticsStore,
         tilemeta: &TileMetaPackage,
         multis: Option<&MultiDefinitionsRes>,
         placed_multis: &PlacedMultisRes,
+        placed: &PlacedObjects,
         show_hidden_multi_parts: bool,
         map_id: u32,
         center: (i32, i32),
@@ -517,8 +520,9 @@ impl ZViewRegion {
     ) -> Self {
         let mut region = Self::default();
         let mut multi_footprints = Vec::new();
-        visit_region_statics(statics_store, multis, placed_multis, show_hidden_multi_parts, map_id, center, radius,
-            |x, y, graphic, z| region.push(tilemeta, x, y, graphic, z), |footprint| multi_footprints.push(footprint));
+        visit_region_statics(statics_store, multis, placed_multis, placed, show_hidden_multi_parts, map_id, center,
+            radius, |x, y, graphic, z| region.push(tilemeta, x, y, graphic, z),
+            |footprint| multi_footprints.push(footprint));
         region.multi_footprints = multi_footprints;
         region
     }
@@ -531,14 +535,17 @@ impl ZViewRegion {
     }
 }
 
-/// Visits every static of the map `map_id` within `radius` cells of (`center_x`, `center_y`), and every part of the
-/// multis placed within `MULTI_PART_MAX_REACH` of that region that lands in it (the drawn parts, or all with `show_hidden_multi_parts`): `visit` takes each one's cell, graphic and
-/// z, `footprint` the bounds of each multi's parts.
+/// Visits every static and placed item of the map `map_id` within `radius` cells of (`center_x`, `center_y`), each
+/// block's statics before its placed items (`block_objects`), and every part of the multis placed within
+/// `MULTI_PART_MAX_REACH` of that region that lands in it (the drawn parts, or all with `show_hidden_multi_parts`):
+/// `visit` takes each one's cell, graphic and z, `footprint` the bounds of each multi's parts. Its cells are
+/// `region_cells`.
 #[allow(clippy::too_many_arguments)]
 pub fn visit_region_statics(
     statics_store: &mut LazyStaticsStore,
     multis: Option<&MultiDefinitionsRes>,
     placed_multis: &PlacedMultisRes,
+    placed: &PlacedObjects,
     show_hidden_multi_parts: bool,
     map_id: u32,
     (center_x, center_y): (i32, i32),
@@ -555,14 +562,10 @@ pub fn visit_region_statics(
     };
     for block_y in block_range(center_y) {
         for block_x in block_range(center_x) {
-            let Ok(tiles) = statics_store.block_tiles(block_x as u32, block_y as u32) else {
-                continue;
-            };
-            for tile in tiles {
-                let x = block_x * block_dim + i32::from(tile.x_offset());
-                let y = block_y * block_dim + i32::from(tile.y_offset());
+            for object in block_objects(statics_store, placed, map_id, block_x as u32, block_y as u32) {
+                let (x, y) = (object.x as i32, object.y as i32);
                 if in_region(x, y) {
-                    visit(x, y, tile.graphic, tile.z());
+                    visit(x, y, object.graphic, object.z);
                 }
             }
         }
@@ -588,6 +591,13 @@ pub fn visit_region_statics(
             }
         }
     }
+}
+
+/// The cells within `radius` of (`center_x`, `center_y`) that `visit_region_statics` reads, for its readers' change
+/// checks (`PlacedObjects::changed_after`).
+pub fn region_cells((center_x, center_y): (i32, i32), radius: i32) -> AtlasCells {
+    let corner = |x: i32, y: i32| UVec2::new(x.max(0) as u32, y.max(0) as u32);
+    AtlasCells::new(corner(center_x - radius, center_y - radius), corner(center_x + radius, center_y + radius))
 }
 
 /// The z-view limit in effect: `ZViewCut::NONE` while the setting is off.
@@ -782,9 +792,10 @@ impl PackageLand {
 }
 
 /// Recomputes `ZViewLimit` when the player's cell, z or map, the setting, or the style's rule
-/// (`UniformState::effective_player_floor_rule`) changes. The land ClassicUO tests on the player's cell, the average of
-/// the two diagonals' ends that differ least (`Land.AverageZ`), is read from the map package, so the cut does not
-/// depend on which map blocks are loaded, or were evicted while the player stood still.
+/// (`UniformState::effective_player_floor_rule`) changes, or the placed items of the region it reads
+/// (`Z_VIEW_REGION_RADIUS`). The land ClassicUO tests on the player's cell, the average of the two diagonals' ends that
+/// differ least (`Land.AverageZ`), is read from the map package, so the cut does not depend on which map blocks are
+/// loaded, or were evicted while the player stood still.
 pub fn sys_update_z_view_limit(
     settings: Res<Settings>,
     uniforms: Option<Res<UniformState>>,
@@ -792,11 +803,11 @@ pub fn sys_update_z_view_limit(
     player_q: Query<&Player>,
     statics_res: Res<StaticsStoreRes>,
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>),
+    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
     map_planes: Option<Res<MapPlanesRes>>,
     caves: Res<CavesRes>,
     mut limit: ResMut<ZViewLimit>,
-    mut last_inputs: Local<Option<ZViewInputs>>,
+    (mut last_inputs, mut last_placed_revision): (Local<Option<ZViewInputs>>, Local<u64>),
 ) {
     let player_pos = player_q.iter().find_map(|player| player.current_pos);
     let (Some(pos), Some(tilemeta), true) =
@@ -819,7 +830,12 @@ pub fn sys_update_z_view_limit(
         building_only: settings.world_rendering.player_floor_building_only,
         player_cave: caves.player().map(|cave| cave.surroundings()),
     };
-    if *last_inputs == Some(inputs) {
+    let placed = &multis.2.0;
+    // The revisions of one map's log alone compare: a change of map changes the inputs.
+    let read_cells = region_cells((x, y), Z_VIEW_REGION_RADIUS);
+    let placed_changed = placed.changed_after(map_id, *last_placed_revision, read_cells);
+    *last_placed_revision = placed.revision();
+    if *last_inputs == Some(inputs) && !placed_changed {
         return;
     }
     let band = crate::world::maps::map_z_band(map_planes.as_deref(), map_id);
@@ -837,6 +853,7 @@ pub fn sys_update_z_view_limit(
             tilemeta.for_world_analyses(),
             multis.0.as_deref(),
             &multis.1,
+            placed,
             inputs.show_hidden_multi_parts,
             map_id,
             (x, y),
@@ -887,6 +904,27 @@ mod tests {
         assert_eq!(kr_light_layer(-128, 0), 0);
         assert_eq!(kr_light_layer(100, -100), KR_LIGHT_TOP_LAYER);
         assert_eq!(kr_light_layer(127, -128), KR_LIGHT_TOP_LAYER);
+    }
+
+    /// A region's placed items are visited after their block's statics, those in the region alone; its cells
+    /// (`region_cells`) stop at the map's top and left edges.
+    #[test]
+    fn a_regions_placed_items_are_visited_after_their_blocks_statics() {
+        use crate::world::placed::tests::{item, store_of_map};
+        const MAP_CELLS: u32 = 32;
+        const BLOCK: u16 = MAP_STORAGE_BLOCK_TILE_DIM as u16;
+        // The test statics: the item 0 at z 0 on the first cell of each block (`store_of_chunks`).
+        let mut statics = crate::world::statics::tests::store_of_chunks(1);
+        let mut placed = store_of_map(MAP_CELLS, 2);
+        placed.place(item(0, BLOCK + 1, BLOCK, 5, 1)).unwrap();
+        placed.place(item(0, BLOCK + 3, BLOCK, 5, 1)).unwrap();
+        let center = (i32::from(BLOCK), i32::from(BLOCK));
+        let mut visited = Vec::new();
+        visit_region_statics(&mut statics, None, &PlacedMultisRes::default(), &placed, false, 0, center, 1,
+            |x, y, graphic, z| visited.push((x, y, graphic, z)), |_| {});
+        assert_eq!(visited, [(8, 8, 0, 0), (9, 8, 1, 5)]);
+        assert_eq!(region_cells(center, 1), AtlasCells::new(UVec2::new(7, 7), UVec2::new(9, 9)));
+        assert_eq!(region_cells((1, 2), 3), AtlasCells::new(UVec2::ZERO, UVec2::new(4, 5)));
     }
 
     const FLOOR: u64 = TaeFlag::Surface.bits() | TaeFlag::Background.bits();

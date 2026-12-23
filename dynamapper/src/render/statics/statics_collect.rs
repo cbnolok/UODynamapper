@@ -2386,7 +2386,7 @@ pub fn sys_collect_visible_statics(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::settings::LandTextureSource;
     use bytemuck::Zeroable;
@@ -2410,7 +2410,7 @@ mod tests {
     }
 
     /// A tilemeta package of `items`, with no light, and the tilemeta overrides `record` when given.
-    fn tilemeta_package(items: &[udd_assets::tilemeta::TileMetaItemTile],
+    pub(crate) fn tilemeta_package(items: &[udd_assets::tilemeta::TileMetaItemTile],
         record: Option<&udd_assets::tilemeta::TileMetaOverridesRecord>) -> udd_assets::tilemeta::TileMetaPackage {
         animated_tilemeta_package(items, record, &Default::default())
     }
@@ -4566,21 +4566,14 @@ mod tests {
     /// A store of placed objects whose map 0 is open, `PLACED_TEST_MAP_CELLS` cells square, of the client files' band,
     /// with tiledata of one item.
     fn placed_store() -> PlacedObjects {
-        use crate::world::placed::{PlacedContext, PlacedMapBounds, PlacedMapSlot};
-        let mut placed = PlacedObjects::default();
-        placed.set_context(PlacedContext { maps: vec![PlacedMapSlot::Open(PlacedMapBounds {
-            size: uocf::classic::map::MapSizeCells { width: PLACED_TEST_MAP_CELLS, height: PLACED_TEST_MAP_CELLS },
-            z_band: udd_assets::map_metadata::MapZBounds::CLIENT_FILES })], item_count: 1 });
-        placed
+        crate::world::placed::tests::store_of_map(PLACED_TEST_MAP_CELLS, 1)
     }
 
     const PLACED_TEST_MAP_CELLS: u32 = 96;
 
     /// The item 0 on map 0 at the cell `x`, `y` and z 0, hued `hue`.
     fn placed_item(x: u16, y: u16, hue: u16) -> crate::world::placed::PlacedObject {
-        use crate::world::placed::{ObjectFlags, PlacedKind, PlacedObject, PlacedSource};
-        PlacedObject { source: PlacedSource::Control, map_id: 0, x, y, z: 0, hue, flags: ObjectFlags::default(),
-            kind: PlacedKind::Item { graphic: 0 } }
+        crate::world::placed::PlacedObject { hue, ..crate::world::placed::tests::item(0, x, y, 0, 0) }
     }
 
     /// A placed item draws as a static of its block, after the block's map statics, and its pick tile names it; two on

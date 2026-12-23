@@ -24,7 +24,7 @@
 //! (`static_lights`).
 
 use crate::app::background::{background_pool, Priority};
-use super::light_cover::{static_light_ceiling_z, static_light_is_hidden, LightCoverRule, MultiCoverParts};
+use super::light_cover::{light_read_cells, static_light_ceiling_z, static_light_is_hidden, LightCoverRule, PlacedCover};
 use crate::world::block_change_log::map_block_cells;
 use crate::world::caves::CavesRes;
 use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
@@ -45,6 +45,7 @@ use super::light_scale::ItemLightScales;
 use super::light_sprite_draw::LightTextures;
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
+use crate::world::placed::{block_objects, PlacedObjectsRes};
 use crate::render::terrain::{LCMesh, CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM};
 use crate::render::scene::SceneStateData;
 use crate::world::statics::StaticsStoreRes;
@@ -154,7 +155,8 @@ pub struct ClientLightSpriteInstance {
 /// for changes: whether it centred the sprites on their items, the rule, z-view cut and multi parts it hid covered
 /// lights by (`light_cover`), the art source whose tile data it read (`TileMetaPackageRes::for_art`) and the graphics
 /// the statics are routed to. When it changes, or one of those resources, every block is scanned again. A change of
-/// the caves scans again the blocks whose cells' caves changed (`RenderClientLightSprites::caves_revision`). The land z
+/// the caves scans again the blocks whose cells' caves changed (`RenderClientLightSprites::caves_revision`), a change
+/// of the placed items those that read the cells changed (`RenderClientLightSprites::placed_revision`). The land z
 /// the covers count from is the map package's (`static_land_z`), which does not change as the map blocks load or are
 /// evicted.
 #[derive(Clone, PartialEq)]
@@ -184,6 +186,9 @@ pub struct RenderClientLightSprites {
     blocks: HashMap<(u32, u32), Vec<ClientLightSpriteInstance>>,
     /// The `CavesRes::revision` of the caves the `blocks` read: a block reads its own cells' (`CavesRes::light_view`).
     caves_revision: u64,
+    /// The `PlacedObjects::revision` of the placed items the `blocks` read: a block reads its own cells' and its
+    /// lights' cover cells' (`light_read_cells`).
+    placed_revision: u64,
 }
 
 impl RenderClientLightSprites {
@@ -708,7 +713,7 @@ fn client_light_sprite_reach_blocks(
 }
 
 /// The sprites of the map blocks `blocks`, in their order, from the sprites `cached` holds for each block it has
-/// read, which keeps only those of `blocks`. A block it has not read (one the statics store could not read) gives none.
+/// read, which keeps only those of `blocks`. A block it has not read gives none.
 fn assemble_block_sprites(
     cached: &mut HashMap<(u32, u32), Vec<ClientLightSpriteInstance>>,
     blocks: &BTreeSet<(u32, u32)>,
@@ -723,7 +728,7 @@ pub fn sys_collect_client_light_sprites(
     tex_aux_res: Option<Res<TexAuxEcPackageRes>>,
     tex_art_cc_res: Option<Res<TexArtCcPackageRes>>,
     map_planes: Option<Res<MapPlanesRes>>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>),
+    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
     settings: Res<Settings>,
     uniform_state: Res<UniformState>,
     light_scales: Res<ItemLightScales>,
@@ -797,19 +802,24 @@ pub fn sys_collect_client_light_sprites(
         },
         visible_chunk_keys,
     );
-    let caves_revision = caves.revision();
-    if !resources_changed && output.last_scan.as_ref() == Some(&scan) && output.caves_revision == caves_revision {
+    let placed = &multis.2.0;
+    let revisions = (caves.revision(), placed.revision());
+    let revisions_seen = (output.caves_revision, output.placed_revision) == revisions;
+    if !resources_changed && output.last_scan.as_ref() == Some(&scan) && revisions_seen {
         return;
     }
     // The blocks' sprites and the scan key change apart from the sprites, which their draw and the static lights follow.
     let state = output.bypass_change_detection();
     if resources_changed || state.last_scan.as_ref().is_none_or(|(key, _)| *key != scan.0) {
         state.blocks.clear();
-    } else if state.caves_revision != caves_revision {
-        let seen = state.caves_revision;
-        state.blocks.retain(|&(gy, gx), _| !caves.changed_after(seen, map_block_cells(gx, gy)));
+    } else if !revisions_seen {
+        // The revisions of one map's log alone compare: a change of map changes the scan key.
+        let (seen_caves, seen_placed) = (state.caves_revision, state.placed_revision);
+        state.blocks.retain(|&(gy, gx), _| !caves.changed_after(seen_caves, map_block_cells(gx, gy))
+            && light_read_cells(gx..gx + 1, gy..gy + 1)
+                .is_none_or(|cells| !placed.changed_after(map_id, seen_placed, cells)));
     }
-    state.caves_revision = caves_revision;
+    (state.caves_revision, state.placed_revision) = revisions;
 
     let cache = &mut *cache;
     let textures =
@@ -832,8 +842,8 @@ pub fn sys_collect_client_light_sprites(
             }
         }
     }
-    // A sprite follows from its block's statics, the cover cells next to it and the scan key alone, so the blocks
-    // read before keep theirs.
+    // A sprite follows from its block's statics and placed items, the cover cells next to it and the scan key alone, so
+    // the blocks read before keep theirs.
     let unread = blocks.iter().copied().filter(|block| !state.blocks.contains_key(block)).collect::<Vec<_>>();
 
     if centre_on_items {
@@ -846,10 +856,11 @@ pub fn sys_collect_client_light_sprites(
             start..unread.iter().map(coordinate).max().map_or(start, |end| end + 1)
         };
         let (blocks_x, blocks_y) = (block_range(|&(_, gx)| gx), block_range(|&(gy, _)| gy));
-        let multi_parts = MultiCoverParts::read(
+        let placed_cover = PlacedCover::read(
             tilemeta,
             multis.0.as_deref(),
             &multis.1,
+            placed,
             show_hidden_multi_parts,
             map_id,
             blocks_x,
@@ -859,13 +870,9 @@ pub fn sys_collect_client_light_sprites(
         if centre_on_items {
             let mut lit_graphics = BTreeSet::new();
             for &(gy, gx) in &unread {
-                if let Ok(tiles) = statics_store.block_tiles(gx, gy) {
-                    lit_graphics.extend(
-                        tiles.iter().map(|tile| tile.graphic).filter(|graphic| {
-                            tilemeta.item_light(u32::from(*graphic)).is_some()
-                        }),
-                    );
-                }
+                lit_graphics.extend(block_objects(&mut statics_store, placed, map_id, gx, gy)
+                    .map(|object| object.graphic)
+                    .filter(|graphic| tilemeta.item_light(u32::from(*graphic)).is_some()));
             }
             cache_client_light_sprite_art(&mut cache.art_by_graphic,
                 tex_art_cc_res.as_deref().map(|package| package.0.as_ref()), tilemeta, lit_graphics);
@@ -874,13 +881,8 @@ pub fn sys_collect_client_light_sprites(
         let mut seen = HashSet::new();
         let land = RefCell::new(PackageLand::default());
         for (gy, gx) in unread {
-            let Ok(tiles) = statics_store.block_tiles(gx, gy) else {
-                continue;
-            };
             // Copied out of the store, which `static_light_is_hidden` reads again for the cover cells.
-            let lit_tiles = tiles
-                .iter()
-                .copied()
+            let lit_tiles = block_objects(&mut statics_store, placed, map_id, gx, gy)
                 .filter(|tile| tilemeta.item_light(u32::from(tile.graphic)).is_some())
                 .collect::<Vec<_>>();
             let block_sprites = state.blocks.entry((gy, gx)).or_default();
@@ -895,13 +897,8 @@ pub fn sys_collect_client_light_sprites(
                 let Some(texture) = cache.textures.as_ref().and_then(|textures| textures.get(entry)) else {
                     continue;
                 };
-                let key = ClientLightSpriteKey {
-                    map_id,
-                    tile_x: gx * MAP_STORAGE_BLOCK_TILE_DIM + tile.x_offset() as u32,
-                    tile_y: gy * MAP_STORAGE_BLOCK_TILE_DIM + tile.y_offset() as u32,
-                    z: tile.z(),
-                    graphic: tile.graphic,
-                };
+                let key =
+                    ClientLightSpriteKey { map_id, tile_x: tile.x, tile_y: tile.y, z: tile.z, graphic: tile.graphic };
                 let land_z = |x: u32, y: u32| static_land_z(&land, map_planes.as_deref(), map_id, (x as i32, y as i32));
                 if !seen.insert(key) {
                     continue;
@@ -920,7 +917,7 @@ pub fn sys_collect_client_light_sprites(
                 if static_light_is_hidden(
                     &mut statics_store,
                     tilemeta,
-                    &multi_parts,
+                    &placed_cover,
                     light_cover,
                     &land_z,
                     key.tile_x,
@@ -936,7 +933,7 @@ pub fn sys_collect_client_light_sprites(
                         static_light_ceiling_z(
                             &mut statics_store,
                             tilemeta,
-                            &multi_parts,
+                            &placed_cover,
                             &land_z,
                             key.tile_x,
                             key.tile_y,

@@ -38,6 +38,7 @@ use crate::world::caves::CavesRes;
 use crate::world::coords::{scale_bevy_units_to_uo_z, UO_Z_TO_WORLD_SCALE};
 use crate::world::mobile_motion::DIRECTION_COUNT;
 use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
+use crate::world::placed::PlacedObjectsRes;
 use crate::world::statics::StaticsStoreRes;
 use crate::world::z_view::{average_land_z, visit_region_statics, PackageLand, ZViewLimit};
 use uocf::enhanced::tileart::TaeFlag;
@@ -291,14 +292,16 @@ pub fn read_mobile_ground(x: i32, y: i32, z: i32, window: MobileGroundWindow,
 #[derive(Component, Clone, Debug, Default)]
 pub struct MobileGroundCache {
     inputs: Option<MobileGroundInputs>,
-    /// The `CavesRes::revision` of the caves it read, those of its window's cells (`MobileGroundInputs::cave_cells`).
+    /// The `CavesRes::revision` of the caves it read, those of its window's cells (`MobileGroundInputs::read_cells`).
     caves_revision: u64,
+    /// The `PlacedObjects::revision` of the placed items it read, those of the same cells.
+    placed_revision: u64,
     pub ground: MobileGround,
 }
 
-/// What a mobile's ground was read from, besides the caves: the map, the cell the mobile is ordered from and its z, the
-/// cells its frames reach, the hidden multi parts shown, the z-view's limit on the land and whether the floors' art
-/// reaches past their cells.
+/// What a mobile's ground was read from, besides the caves and the placed items: the map, the cell the mobile is
+/// ordered from and its z, the cells its frames reach, the hidden multi parts shown, the z-view's limit on the land and
+/// whether the floors' art reaches past their cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MobileGroundInputs {
     map_id: u32,
@@ -312,8 +315,9 @@ struct MobileGroundInputs {
 }
 
 impl MobileGroundInputs {
-    /// The cells whose caves the ground reads: its window's land corners (`read_mobile_ground`).
-    fn cave_cells(&self) -> AtlasCells {
+    /// The cells whose caves the ground reads, its window's land corners (`read_mobile_ground`), which hold the cells
+    /// of the statics and placed items it reads (`sys_update_mobile_grounds`).
+    fn read_cells(&self) -> AtlasCells {
         let first = IVec2::new(self.x, self.y) + IVec2::splat(self.window.first);
         let last = first + IVec2::splat(self.window.dim.max(0));
         AtlasCells::new(first.max(IVec2::ZERO).as_uvec2(), last.max(IVec2::ZERO).as_uvec2())
@@ -358,9 +362,9 @@ fn mobile_frame_reach(reaches: &mut BodyFrameReaches, packages: &AnimPackages, a
     }
 }
 
-/// Reads the ground around each mobile whose cell, z, map or reach of its frames changed, or the caves of whose cells
-/// did, or all when the map data, the z-view's limit on the land or the statics' art source did. The floors' art
-/// reaches past their cells with the Enhanced art, whose floors are camera quads larger than their cells
+/// Reads the ground around each mobile whose cell, z, map or reach of its frames changed, or the caves or placed items
+/// of whose cells did, or all when the map data, the z-view's limit on the land or the statics' art source did. The
+/// floors' art reaches past their cells with the Enhanced art, whose floors are camera quads larger than their cells
 /// (art/mobile_ground.wesl `MOBILE_GROUND_FLOOR_OVERHANG`).
 #[allow(clippy::too_many_arguments)]
 pub fn sys_update_mobile_grounds(
@@ -368,7 +372,7 @@ pub fn sys_update_mobile_grounds(
     scene_state: Res<SceneStateData>,
     statics_res: Res<StaticsStoreRes>,
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>),
+    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
     map_planes: Option<Res<MapPlanesRes>>,
     (caves, z_view, art_source): (Res<CavesRes>, Res<ZViewLimit>, Option<Res<StaticArtSourceState>>),
     packages: Res<MobileAnimPackages>,
@@ -389,6 +393,7 @@ pub fn sys_update_mobile_grounds(
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
     let floors_overhang = art_source.is_some_and(|state| state.active_source == Some(ClientTextureSource::Ec));
     let land_max_z = z_view.0.land_max_z();
+    let placed = &multis.2.0;
     for (transform, appearance, choice, mut cache, on_map) in &mut mobiles_q {
         // A mobile of another map is not drawn: its ground is read once back on its map.
         if !MobileOnMap::on(on_map, map_id) {
@@ -400,10 +405,14 @@ pub fn sys_update_mobile_grounds(
             z: scale_bevy_units_to_uo_z(transform.translation.y).round() as i32, window, show_hidden_multi_parts,
             land_max_z, floors_overhang };
         let caves_changed = cache.caves_revision != caves.revision()
-            && caves.changed_after(cache.caves_revision, inputs.cave_cells());
-        if !data_changed && !caves_changed && cache.inputs == Some(inputs) {
-            if cache.caves_revision != caves.revision() {
-                cache.bypass_change_detection().caves_revision = caves.revision();
+            && caves.changed_after(cache.caves_revision, inputs.read_cells());
+        // The revisions of one map's log alone compare: a change of map changes the inputs.
+        let placed_changed = cache.placed_revision != placed.revision()
+            && placed.changed_after(map_id, cache.placed_revision, inputs.read_cells());
+        if !data_changed && !caves_changed && !placed_changed && cache.inputs == Some(inputs) {
+            if (cache.caves_revision, cache.placed_revision) != (caves.revision(), placed.revision()) {
+                let cache = cache.bypass_change_detection();
+                (cache.caves_revision, cache.placed_revision) = (caves.revision(), placed.revision());
             }
             continue;
         }
@@ -412,8 +421,8 @@ pub fn sys_update_mobile_grounds(
         // The region about the window's centre covers it, a cell more along each side when it is even.
         let half = window.dim / 2;
         let center = (inputs.x + window.first + half, inputs.y + window.first + half);
-        visit_region_statics(&mut statics_store.lock(), multis.0.as_deref(), &multis.1, show_hidden_multi_parts,
-            map_id, center, half, |x, y, graphic, z| {
+        visit_region_statics(&mut statics_store.lock(), multis.0.as_deref(), &multis.1, placed,
+            show_hidden_multi_parts, map_id, center, half, |x, y, graphic, z| {
                 let Some(meta) = tilemeta.item_tile(u32::from(graphic)) else { return };
                 if meta.flags & NEVER_DRAWN_FLAGS != 0 {
                     return;
@@ -436,6 +445,7 @@ pub fn sys_update_mobile_grounds(
             floors_overhang);
         cache.inputs = Some(inputs);
         cache.caves_revision = caves.revision();
+        cache.placed_revision = placed.revision();
     }
 }
 

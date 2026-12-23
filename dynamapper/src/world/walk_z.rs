@@ -1,7 +1,7 @@
 //! The z a walker reaches stepping onto a cell, as the Classic client computes it before sending a step (ClassicUO
 //! `Pathfinder.CalculateNewZ`, `CalculateMinMaxZ` and `CreateItemList`, for a living walker on foot or mounted; the
-//! original client is not traced). The cell's land and its Surface, Bridge and Impassable statics are the objects;
-//! mobiles, multis and dynamic items are not read.
+//! original client is not traced). The cell's land and its Surface, Bridge and Impassable statics are the objects, the
+//! placed items' (`world::placed`) among them; mobiles and multis are not read.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use uocf::enhanced::tileart::TaeFlag;
 use uocf::world_z::{CLIENT_FILE_Z_MAX, CLIENT_FILE_Z_MIN};
 use crate::render::terrain::MAP_STORAGE_BLOCK_TILE_DIM;
 use crate::world::maps::{package_chunk_cell, read_package_chunk_land};
+use crate::world::placed::{block_objects, PlacedObjects};
 use crate::world::statics::LazyStaticsStore;
 
 /// The height over which an object blocks the walker standing below it, and the gap a floor needs under the next one
@@ -298,20 +299,23 @@ pub fn nearest_floor_z(cells: &mut impl WalkCells, x: i32, y: i32, z: i32) -> Op
         .min_by_key(|floor| (z - floor).abs())
 }
 
-/// The walk's cells of a map: its package's land and its statics, with the clients' tile data.
+/// The walk's cells of the map `map_id`: its package's land, its statics and its placed items, with the clients' tile
+/// data.
 pub struct MapWalkCells<'a> {
     package: Arc<UddpReader>,
     size: MapSizeCells,
     z_band: MapZBounds,
     chunks: HashMap<u32, Option<Vec<(u16, i16)>>>,
     statics: &'a mut LazyStaticsStore,
+    placed: &'a PlacedObjects,
+    map_id: u32,
     tilemeta: &'a TileMetaPackage,
 }
 
 impl<'a> MapWalkCells<'a> {
     pub fn new(package: Arc<UddpReader>, size: MapSizeCells, z_band: MapZBounds, statics: &'a mut LazyStaticsStore,
-        tilemeta: &'a TileMetaPackage) -> Self {
-        Self { package, size, z_band, chunks: HashMap::new(), statics, tilemeta }
+        placed: &'a PlacedObjects, map_id: u32, tilemeta: &'a TileMetaPackage) -> Self {
+        Self { package, size, z_band, chunks: HashMap::new(), statics, placed, map_id, tilemeta }
     }
 
     fn land_cell(&mut self, x: i32, y: i32) -> Option<(u16, i32)> {
@@ -344,13 +348,11 @@ impl WalkCells for MapWalkCells<'_> {
     fn statics(&mut self, x: i32, y: i32, out: &mut Vec<WalkStatic>) {
         let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else { return };
         let (block_x, block_y) = (x / MAP_STORAGE_BLOCK_TILE_DIM, y / MAP_STORAGE_BLOCK_TILE_DIM);
-        let (cell_x, cell_y) = (x % MAP_STORAGE_BLOCK_TILE_DIM, y % MAP_STORAGE_BLOCK_TILE_DIM);
-        let Ok(tiles) = self.statics.block_tiles(block_x, block_y) else { return };
         let tilemeta = self.tilemeta;
-        out.extend(tiles.iter()
-            .filter(|tile| u32::from(tile.x_offset()) == cell_x && u32::from(tile.y_offset()) == cell_y)
-            .filter_map(|tile| tilemeta.item_tile(u32::from(tile.graphic)).map(|meta| WalkStatic {
-                z: i32::from(tile.z()),
+        out.extend(block_objects(self.statics, self.placed, self.map_id, block_x, block_y)
+            .filter(|object| (object.x, object.y) == (x, y))
+            .filter_map(|object| tilemeta.item_tile(u32::from(object.graphic)).map(|meta| WalkStatic {
+                z: i32::from(object.z),
                 height: i32::from(meta.height),
                 flags: meta.flags,
             })));
@@ -542,5 +544,41 @@ mod tests {
         cells.statics.insert((1, 0), vec![floor(20, 1)]);
         assert_eq!(walk_z(&mut cells, 1, 0, 0, EAST), Some(0), "under the upper floor");
         assert_eq!(walk_z(&mut cells, 1, 0, 21, EAST), Some(21), "on it");
+    }
+
+    /// A map's walk cells give a cell's placed items after its map statics, by their tile data, on their own map.
+    #[test]
+    fn a_maps_walk_cells_give_a_cells_placed_items_after_its_statics() {
+        use crate::world::placed::tests::{item, store_of_map};
+        use bytemuck::Zeroable;
+        use udd_assets::tilemeta::TileMetaItemTile;
+        use udd_container::{LookupMode, UddpBuilder};
+        const CRATE: u16 = 1;
+        const CRATE_HEIGHT: i8 = 6;
+        const MAP_CELLS: u32 = 32;
+        const BLOCK: u16 = MAP_STORAGE_BLOCK_TILE_DIM as u16;
+        let mut items = (0..=u32::from(CRATE)).map(|tile_id| TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
+            .collect::<Vec<_>>();
+        items[usize::from(CRATE)].flags = TaeFlag::Surface.bits();
+        items[usize::from(CRATE)].height = CRATE_HEIGHT;
+        let tilemeta = crate::render::statics::statics_collect::tests::tilemeta_package(&items, None);
+        let mut placed = store_of_map(MAP_CELLS, items.len() as u32);
+        placed.place(item(0, BLOCK, BLOCK, 5, CRATE)).unwrap();
+        placed.place(item(0, BLOCK + 1, BLOCK, 9, CRATE)).unwrap();
+        // The test statics: the item 0 at z 0 on the first cell of each block (`store_of_chunks`).
+        let mut statics = crate::world::statics::tests::store_of_chunks(1);
+        let package = Arc::new(UddpReader::open(UddpBuilder::new(LookupMode::DenseId).build().unwrap()).unwrap());
+        let size = MapSizeCells { width: MAP_CELLS, height: MAP_CELLS };
+        let mut found = |map_id| {
+            let band = MapZBounds::CLIENT_FILES;
+            let mut cells = MapWalkCells::new(package.clone(), size, band, &mut statics, &placed, map_id, &tilemeta);
+            let mut found = Vec::new();
+            cells.statics(i32::from(BLOCK), i32::from(BLOCK), &mut found);
+            found
+        };
+        let map_static = WalkStatic { z: 0, height: 0, flags: 0 };
+        let placed_crate = WalkStatic { z: 5, height: i32::from(CRATE_HEIGHT), flags: TaeFlag::Surface.bits() };
+        assert_eq!(found(0), [map_static, placed_crate]);
+        assert_eq!(found(1), [map_static], "another map's placed items");
     }
 }

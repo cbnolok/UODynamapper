@@ -7,6 +7,7 @@ use crate::input::{InjectedPointer, effective_cursor_position};
 use crate::prelude::*;
 use crate::world::coords::UOVec4;
 use crate::world::mobile_motion::{direction_of_step, step_secs, MobileMotion, Movement};
+use crate::world::placed::PlacedObjectsRes;
 use crate::world::statics::StaticsStoreRes;
 use crate::world::walk_z::{body_step, nearest_floor_z, MapWalkCells};
 use crate::content::{MapPlanesRes, TileMetaPackageRes};
@@ -357,11 +358,12 @@ fn sys_player_move(
     }
 }
 
-/// The map data a drawn body walks on.
+/// The map data a drawn body walks on, the placed items among it.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct GroundData<'w> {
     map_planes: Option<Res<'w, MapPlanesRes>>,
     statics: Option<Res<'w, StaticsStoreRes>>,
+    placed: Res<'w, PlacedObjectsRes>,
     tilemeta: Option<Res<'w, TileMetaPackageRes>>,
 }
 
@@ -405,11 +407,12 @@ impl GroundData<'_> {
 
     /// `read` on the walk's cells of the map `map`; `None` without its data.
     fn with_cells<T>(&self, map: u8, read: impl FnOnce(&mut MapWalkCells<'_>) -> T) -> Option<T> {
-        let map = usize::from(map);
+        let (map_id, map) = (u32::from(map), usize::from(map));
         let plane = self.map_planes.as_ref()?.0.get(map)?.as_ref()?;
         let mut statics = self.statics.as_ref()?.0.get(map)?.as_ref()?.lock();
         let tilemeta = &self.tilemeta.as_ref()?.0;
-        let mut cells = MapWalkCells::new(plane.package(), plane.size_cells(), plane.z_band(), &mut statics, tilemeta);
+        let mut cells = MapWalkCells::new(plane.package(), plane.size_cells(), plane.z_band(), &mut statics,
+            &self.placed.0, map_id, tilemeta);
         Some(read(&mut cells))
     }
 }

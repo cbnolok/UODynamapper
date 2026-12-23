@@ -1,5 +1,5 @@
 use super::client_light_sprites::{client_light_sprite_static_light, RenderClientLightSprites};
-use super::light_cover::{static_light_ceiling_z, static_light_is_hidden, LightCoverRule, MultiCoverParts};
+use super::light_cover::{light_read_cells, static_light_ceiling_z, static_light_is_hidden, LightCoverRule, PlacedCover};
 use super::light_scene::{light_clip_tag, LightClipExtension, LightClipMaterial, LightClipMode, LightScene};
 use crate::render::statics::statics_collect::static_land_z;
 use crate::render::statics::static_source::StaticArtSourceState;
@@ -9,10 +9,9 @@ use crate::render::uniform_state::UniformState;
 use crate::settings::{ClientTextureSource, Settings};
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
+use crate::world::placed::{block_objects, PlacedObjectsRes};
 use crate::render::terrain::mesh_material::{ClientLocalLights, ClientNightLighting};
-use crate::render::terrain::{
-    CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM,
-};
+use crate::render::terrain::CHUNK_STORAGE_BLOCKS_DIM;
 use crate::world::block_change_log::map_block_cells;
 use crate::world::caves::CavesRes;
 use crate::render::lighting::client_night::{
@@ -32,6 +31,7 @@ use bevy::render::render_resource::{Extent3d, PrimitiveTopology, TextureDimensio
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 
 /// Where KR-like, Enhanced and UOD-Painterly take the land light decals and static local lights from
 /// (`static_lights`). Classic always takes light.mul's.
@@ -291,6 +291,17 @@ pub struct StaticLightScan {
     /// The map blocks with a light source, whose cells' caves it read (`CavesRes::light_view`): a change of the caves
     /// of other cells keeps its lights.
     lit_blocks: HashSet<(u32, u32)>,
+    /// The `PlacedObjects::revision` of the placed items it read, those of the visible blocks' cells and their lights'
+    /// cover cells (`light_read_cells`). A change there scans again: it can light a block that had no light.
+    placed_revision: u64,
+}
+
+/// The map blocks of the chunks `keys` along one axis, the chunks' `start` coordinate: from the first chunk's to past
+/// the last one's.
+fn visible_blocks(keys: &[StaticChunkBatchKey], start: fn(&StaticChunkBatchKey) -> u32) -> Range<u32> {
+    let first = keys.iter().map(start).min().unwrap_or(0);
+    let end = keys.iter().map(|key| (start(key) + key.scale) * CHUNK_STORAGE_BLOCKS_DIM).max().unwrap_or(0);
+    first * CHUNK_STORAGE_BLOCKS_DIM..end
 }
 
 #[derive(Resource, Default)]
@@ -383,7 +394,7 @@ pub fn sys_collect_visible_static_lights(
     world_lights_res: Option<Res<WorldLightsPackageRes>>,
     hues_package_res: Option<Res<HuesPackageRes>>,
     map_planes: Option<Res<MapPlanesRes>>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>),
+    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
     settings: Res<Settings>,
     uniform_state: Res<UniformState>,
     client_light_sprites: Res<RenderClientLightSprites>,
@@ -408,9 +419,11 @@ pub fn sys_collect_visible_static_lights(
         })
         .collect::<Vec<_>>();
     visible_chunk_keys.sort_by_key(|key| (key.gy, key.gx, key.scale));
+    let (blocks_x, blocks_y) =
+        (visible_blocks(&visible_chunk_keys, |key| key.gx), visible_blocks(&visible_chunk_keys, |key| key.gy));
 
     // The lights are scanned again only when what they are collected from changes: the scan reads every visible
-    // block's statics and the multis' cover parts.
+    // block's statics and placed items and the multis' cover parts.
     let scan_key = StaticLightScanKey {
         enabled: settings.world_rendering.enable_static_lights,
         source: local_light_source(uniform_state.local_lights.as_ref()),
@@ -446,15 +459,20 @@ pub fn sys_collect_visible_static_lights(
         || light_scales.is_changed()
         || client_light_sprites.is_changed();
     let caves_revision = caves.revision();
+    let placed = &multis.2.0;
     if let Some(scan) = last_scan.as_mut().filter(|scan| !resources_changed && scan.key == scan_key) {
         let caves_changed = scan.caves_revision != caves_revision && scan.lit_blocks.iter()
             .any(|&(gx, gy)| caves.changed_after(scan.caves_revision, map_block_cells(gx, gy)));
-        scan.caves_revision = caves_revision;
-        if !caves_changed {
+        // The revisions of one map's log alone compare: a change of map changes the scan key.
+        let placed_changed = light_read_cells(blocks_x.clone(), blocks_y.clone())
+            .is_some_and(|cells| placed.changed_after(map_id, scan.placed_revision, cells));
+        (scan.caves_revision, scan.placed_revision) = (caves_revision, placed.revision());
+        if !caves_changed && !placed_changed {
             return;
         }
     }
-    let scan = last_scan.insert(StaticLightScan { key: scan_key, caves_revision, lit_blocks: HashSet::new() });
+    let scan = last_scan.insert(StaticLightScan { key: scan_key, caves_revision, lit_blocks: HashSet::new(),
+        placed_revision: placed.revision() });
     let StaticLightScanKey { enabled, source, target, light_cover, visible_chunk_keys, .. } = scan.key.clone();
 
     if enabled && source == ClientLocalLightSource::LightSprites {
@@ -477,23 +495,15 @@ pub fn sys_collect_visible_static_lights(
     // The light sprite styles enlarge the items LightScale.kdl lists; Classic draws light.mul as it is.
     let scaled = target == StaticLightTarget::ClientLightBuffer;
 
-    let block_range = |start: fn(&StaticChunkBatchKey) -> u32| {
-        let first = visible_chunk_keys.iter().map(start).min().unwrap_or(0);
-        let end = visible_chunk_keys
-            .iter()
-            .map(|key| (start(key) + key.scale) * CHUNK_STORAGE_BLOCKS_DIM)
-            .max()
-            .unwrap_or(0);
-        first * CHUNK_STORAGE_BLOCKS_DIM..end
-    };
-    let multi_parts = MultiCoverParts::read(
+    let placed_cover = PlacedCover::read(
         tilemeta,
         multis.0.as_deref(),
         &multis.1,
+        placed,
         settings.world_rendering.show_hidden_multi_parts,
         map_id,
-        block_range(|key| key.gx),
-        block_range(|key| key.gy),
+        blocks_x,
+        blocks_y,
     );
 
     let mut lights = Vec::new();
@@ -508,13 +518,8 @@ pub fn sys_collect_visible_static_lights(
 
         for gy in start_gy..end_gy {
             for gx in start_gx..end_gx {
-                let Ok(tiles) = statics_store.block_tiles(gx, gy) else {
-                    continue;
-                };
                 // Copied out of the store, which `static_light_is_hidden` reads again for the cover cells.
-                let lit_tiles = tiles
-                    .iter()
-                    .copied()
+                let lit_tiles = block_objects(&mut statics_store, placed, map_id, gx, gy)
                     .filter(|tile| {
                         tilemeta.item_tile(tile.graphic as u32).is_some_and(|meta| meta.flags & TILE_FLAG_LIGHT_SOURCE != 0)
                     })
@@ -536,13 +541,12 @@ pub fn sys_collect_visible_static_lights(
                         continue;
                     }
 
-                    let tile_x = gx * MAP_STORAGE_BLOCK_TILE_DIM + tile.x_offset() as u32;
-                    let tile_y = gy * MAP_STORAGE_BLOCK_TILE_DIM + tile.y_offset() as u32;
+                    let (tile_x, tile_y) = (tile.x, tile.y);
                     let key = StaticLightKey {
                         map_id,
                         tile_x,
                         tile_y,
-                        z: tile.z(),
+                        z: tile.z,
                         graphic: tile.graphic,
                         light_id,
                         hue_id: tile.hue,
@@ -552,7 +556,7 @@ pub fn sys_collect_visible_static_lights(
                     // The player's cave hides it, or draws it whatever the view's limit (caves.rs). Outside it the
                     // light is not darkened itself, the light buffer multiplying the scene, darkened already, but its
                     // colour fades as the scene's (`cave_outside`).
-                    let Some(cave_light) = caves.light_view(tile_x, tile_y, tile.z(), meta.flags, meta.height,
+                    let Some(cave_light) = caves.light_view(tile_x, tile_y, tile.z, meta.flags, meta.height,
                         || land_z(tile_x, tile_y).map(i32::from), z_view.0.max_z_at(tile_x as i32, tile_y as i32))
                     else {
                         continue;
@@ -562,12 +566,12 @@ pub fn sys_collect_visible_static_lights(
                         || static_light_is_hidden(
                             &mut statics_store,
                             tilemeta,
-                            &multi_parts,
+                            &placed_cover,
                             light_cover,
                             &land_z,
                             tile_x,
                             tile_y,
-                            tile.z(),
+                            tile.z,
                             max_z,
                             z_view.0.roof_layer_at(tile_x as i32, tile_y as i32),
                         )
@@ -579,11 +583,11 @@ pub fn sys_collect_visible_static_lights(
                             static_light_ceiling_z(
                                 &mut statics_store,
                                 tilemeta,
-                                &multi_parts,
+                                &placed_cover,
                                 &land_z,
                                 tile_x,
                                 tile_y,
-                                tile.z(),
+                                tile.z,
                                 max_z,
                                 z_view.0.roof_layer_at(tile_x as i32, tile_y as i32),
                             )
@@ -605,7 +609,7 @@ pub fn sys_collect_visible_static_lights(
                         ),
                         world_x: tile_x as f32 + 0.5,
                         world_z: tile_y as f32 + 0.5,
-                        world_y: scale_uo_z_to_bevy_units(tile.z() as f32) + STATIC_LIGHT_Y_BIAS,
+                        world_y: scale_uo_z_to_bevy_units(tile.z as f32) + STATIC_LIGHT_Y_BIAS,
                         width_world: slot.width as f32 / LIGHT_PIXELS_PER_WORLD_TILE * scale,
                         height_world: slot.height as f32 / LIGHT_PIXELS_PER_WORLD_TILE * scale,
                         ceiling,
@@ -1446,6 +1450,7 @@ mod tests {
             .init_resource::<ZViewLimit>()
             .init_resource::<CavesRes>()
             .init_resource::<PlacedMultisRes>()
+            .init_resource::<PlacedObjectsRes>()
             .init_resource::<StaticLightMaterialCache>()
             .init_resource::<RenderStaticLightInstances>()
             .init_resource::<StaticLightDrawDebugState>()

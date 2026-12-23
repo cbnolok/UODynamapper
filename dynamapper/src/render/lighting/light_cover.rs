@@ -36,16 +36,20 @@
 //! own cell's land (`ZViewCut::roof_layer`), and covers while it is (`drawn_cell_statics`).
 //!
 //! A cell's objects are its statics, each as itself whatever its graphic (map statics are never multis:
-//! `world::multis`), and the parts the renderer draws there of the multis placed around it (`MultiCoverParts`).
+//! `world::multis`), the parts the renderer draws there of the multis placed around it and its placed items
+//! (`PlacedCover`).
 
 use serde::{Deserialize, Serialize};
 
 use crate::world::multis::{expanded_multi_part_z, MultiDefinitionsRes, MultiPart, PlacedMultisRes};
+use crate::world::placed::PlacedObjects;
+use crate::render::assets::tile_atlas::AtlasCells;
 use crate::render::terrain::MAP_STORAGE_BLOCK_TILE_DIM;
 use crate::world::z_view::{
     average_land_z, client_light_band, kr_light_layer, kr_roof_is_hidden, MULTI_PART_MAX_REACH, NO_Z_VIEW_LIMIT,
 };
 use crate::world::statics::LazyStaticsStore;
+use bevy::math::UVec2;
 use std::collections::HashMap;
 use std::ops::Range;
 use udd_assets::tilemeta::TileMetaPackage;
@@ -202,48 +206,50 @@ fn kr_cell_land_z(land_z: &impl Fn(u32, u32) -> Option<i16>, x: u32, y: u32) -> 
     i16::try_from(average).ok()
 }
 
-/// The parts of the multis the renderer draws that land on the cover cells of a scan's lights, by cell. Empty while
-/// no multi is placed or no multi definitions are loaded.
+/// The objects placed over the map's statics that land on the cells and cover cells of a scan's lights, by cell: the
+/// parts of the multis the renderer draws, then the placed items. Empty while neither is placed.
 #[derive(Default)]
-pub struct MultiCoverParts {
+pub struct PlacedCover {
     cells: HashMap<(u32, u32), Vec<CoverStatic>>,
 }
 
-impl MultiCoverParts {
-    /// Reads the multi parts that land on the cells, and the cover cells, of the lights in the blocks
-    /// `blocks_x` × `blocks_y` of the map `map_id`: those of every multi placed within `MULTI_PART_MAX_REACH` of them,
-    /// the drawn parts or, with `show_hidden_parts`, all, as the renderer expands them.
+impl PlacedCover {
+    /// Reads the objects that land on the cells, and the cover cells, of the lights in the blocks `blocks_x` ×
+    /// `blocks_y` of the map `map_id` (`light_read_cells`): the parts of every multi placed within
+    /// `MULTI_PART_MAX_REACH` of them, the drawn parts or, with `show_hidden_parts`, all, as the renderer expands them
+    /// (none without the multi definitions), then the placed items.
+    #[allow(clippy::too_many_arguments)]
     pub fn read(
         tilemeta: &TileMetaPackage,
         multis: Option<&MultiDefinitionsRes>,
         placed_multis: &PlacedMultisRes,
+        placed: &PlacedObjects,
         show_hidden_parts: bool,
         map_id: u32,
         blocks_x: Range<u32>,
         blocks_y: Range<u32>,
     ) -> Self {
         let mut cover = Self::default();
-        let Some(multis) = multis else {
+        let Some(cells) = light_read_cells(blocks_x, blocks_y) else {
             return cover;
         };
-        if blocks_x.is_empty() || blocks_y.is_empty() {
-            return cover;
-        }
-        let cover_tiles = |blocks: &Range<u32>| {
-            let (last_cover, _) = light_cover_cell(blocks.end * MAP_STORAGE_BLOCK_TILE_DIM - 1, 0);
-            blocks.start * MAP_STORAGE_BLOCK_TILE_DIM..last_cover + 1
-        };
-        let (tiles_x, tiles_y) = (cover_tiles(&blocks_x), cover_tiles(&blocks_y));
+        let (tiles_x, tiles_y) = (cells.min.x..cells.max.x + 1, cells.min.y..cells.max.y + 1);
         let reach = MULTI_PART_MAX_REACH as u32;
         let anchor_cells = |tiles: &Range<u32>| tiles.start.saturating_sub(reach)..tiles.end.saturating_add(reach);
         let flags = |graphic: u16| tilemeta.item_tile(u32::from(graphic)).map_or(0, |meta| meta.flags);
-        for multi in placed_multis.anchored_in(map_id, anchor_cells(&tiles_x), anchor_cells(&tiles_y)) {
-            let Some(parts) = multis.parts(multi.multi_id, show_hidden_parts) else {
-                continue;
-            };
-            for (cell, part) in multi_parts_on_cells((multi.x, multi.y), multi.z, parts, &tiles_x, &tiles_y, flags) {
-                cover.cells.entry(cell).or_default().push(part);
+        if let Some(multis) = multis {
+            for multi in placed_multis.anchored_in(map_id, anchor_cells(&tiles_x), anchor_cells(&tiles_y)) {
+                let Some(parts) = multis.parts(multi.multi_id, show_hidden_parts) else {
+                    continue;
+                };
+                let on_cells = multi_parts_on_cells((multi.x, multi.y), multi.z, parts, &tiles_x, &tiles_y, flags);
+                for (cell, part) in on_cells {
+                    cover.cells.entry(cell).or_default().push(part);
+                }
             }
+        }
+        for (cell, item) in placed_items_on_cells(placed, map_id, cells, flags) {
+            cover.cells.entry(cell).or_default().push(item);
         }
         cover
     }
@@ -251,6 +257,30 @@ impl MultiCoverParts {
     fn cell(&self, x: u32, y: u32) -> &[CoverStatic] {
         self.cells.get(&(x, y)).map_or(&[], Vec::as_slice)
     }
+}
+
+/// The cells the lights of the map blocks `blocks_x` × `blocks_y` read: the blocks' own and their lights' cover cells
+/// (`light_cover_cell`), one cell more east and south. `None` for no block.
+pub fn light_read_cells(blocks_x: Range<u32>, blocks_y: Range<u32>) -> Option<AtlasCells> {
+    if blocks_x.is_empty() || blocks_y.is_empty() {
+        return None;
+    }
+    let (last_x, last_y) =
+        light_cover_cell(blocks_x.end * MAP_STORAGE_BLOCK_TILE_DIM - 1, blocks_y.end * MAP_STORAGE_BLOCK_TILE_DIM - 1);
+    let first = UVec2::new(blocks_x.start, blocks_y.start) * MAP_STORAGE_BLOCK_TILE_DIM;
+    Some(AtlasCells::new(first, UVec2::new(last_x, last_y)))
+}
+
+/// The placed items of the map `map_id` on the `cells`, with their tile flags from `flags`, by cell.
+fn placed_items_on_cells(
+    placed: &PlacedObjects,
+    map_id: u32,
+    cells: AtlasCells,
+    flags: impl Fn(u16) -> u64,
+) -> Vec<((u32, u32), CoverStatic)> {
+    placed.tiles_in(map_id, cells).into_iter()
+        .map(|tile| ((u32::from(tile.x), u32::from(tile.y)), CoverStatic { flags: flags(tile.graphic), z: tile.z }))
+        .collect()
 }
 
 /// The parts of a multi anchored at `anchor`, at `anchor_z`, that land on the cells `tiles_x` × `tiles_y`, with their
@@ -277,17 +307,17 @@ fn multi_parts_on_cells(
 }
 
 /// Whether `rule` hides a light on (`tile_x`, `tile_y`) at `light_z`, reading its cover cell from the statics store
-/// and the multi parts `multi_parts` holds; `LightCoverRule::Uod` reads nothing and hides only a light at or above the
-/// z limit `max_z`, whose item is not drawn. `land_z` gives the raw
+/// and the multi parts and placed items `placed_cover` holds; `LightCoverRule::Uod` reads nothing and hides only a
+/// light at or above the z limit `max_z`, whose item is not drawn. `land_z` gives the raw
 /// land z of a cell, which the clients' bands start from: the Enhanced client's the light cell's own, the KR client's
 /// each cell's average (`kr_cell_land_z`). While the light cell's is not known (off the map) the light's own z stands
-/// in for it, and while the cover cell's is not known, the light cell's. A cell the store cannot
-/// read covers nothing. Only the statics drawn cover (`drawn_cell_statics`): under KR's cut, `roof_layer`, its roofs
-/// by their own cell's layer.
+/// in for it, and while the cover cell's is not known, the light cell's. A cell whose statics the store cannot read
+/// covers by the rest alone. Only the statics drawn cover (`drawn_cell_statics`): under KR's cut, `roof_layer`, its
+/// roofs by their own cell's layer.
 pub fn static_light_is_hidden(
     statics_store: &mut LazyStaticsStore,
     tilemeta: &TileMetaPackage,
-    multi_parts: &MultiCoverParts,
+    placed_cover: &PlacedCover,
     rule: LightCoverRule,
     land_z: impl Fn(u32, u32) -> Option<i16>,
     tile_x: u32,
@@ -301,7 +331,7 @@ pub fn static_light_is_hidden(
     }
     let (cover_x, cover_y) = light_cover_cell(tile_x, tile_y);
     let mut cover_cell =
-        || drawn_cell_statics(statics_store, tilemeta, multi_parts, &land_z, cover_x, cover_y, max_z, roof_layer);
+        || drawn_cell_statics(statics_store, tilemeta, placed_cover, &land_z, cover_x, cover_y, max_z, roof_layer);
     // The cover cell holds only drawn statics, so the rules below need no z limit.
     match rule {
         LightCoverRule::Uod => false,
@@ -326,12 +356,13 @@ pub fn static_light_is_hidden(
 }
 
 /// The ceiling of a light on (`tile_x`, `tile_y`) at `light_z` under `LightCover::Uod` (`light_ceiling_z`), reading
-/// its own cell and its cover cell from the statics store and the multi parts `multi_parts` holds, of their statics
-/// drawn under the z limit `max_z` and KR's `roof_layer` (`drawn_cell_statics`, `land_z` giving a cell's raw land z).
+/// its own cell and its cover cell from the statics store and the multi parts and placed items `placed_cover` holds,
+/// of their statics drawn under the z limit `max_z` and KR's `roof_layer` (`drawn_cell_statics`, `land_z` giving a
+/// cell's raw land z).
 pub fn static_light_ceiling_z(
     statics_store: &mut LazyStaticsStore,
     tilemeta: &TileMetaPackage,
-    multi_parts: &MultiCoverParts,
+    placed_cover: &PlacedCover,
     land_z: impl Fn(u32, u32) -> Option<i16>,
     tile_x: u32,
     tile_y: u32,
@@ -340,7 +371,7 @@ pub fn static_light_ceiling_z(
     roof_layer: Option<i32>,
 ) -> Option<i16> {
     let (cover_x, cover_y) = light_cover_cell(tile_x, tile_y);
-    let mut drawn = |x, y| drawn_cell_statics(statics_store, tilemeta, multi_parts, &land_z, x, y, max_z, roof_layer);
+    let mut drawn = |x, y| drawn_cell_statics(statics_store, tilemeta, placed_cover, &land_z, x, y, max_z, roof_layer);
     let own_cell = drawn(tile_x, tile_y);
     let cover_cell = drawn(cover_x, cover_y);
     light_ceiling_z(light_z, &[&own_cell, &cover_cell], NO_Z_VIEW_LIMIT)
@@ -352,14 +383,14 @@ pub fn static_light_ceiling_z(
 fn drawn_cell_statics(
     statics_store: &mut LazyStaticsStore,
     tilemeta: &TileMetaPackage,
-    multi_parts: &MultiCoverParts,
+    placed_cover: &PlacedCover,
     land_z: &impl Fn(u32, u32) -> Option<i16>,
     x: u32,
     y: u32,
     max_z: i32,
     roof_layer: Option<i32>,
 ) -> Vec<CoverStatic> {
-    let mut statics = cell_statics(statics_store, tilemeta, multi_parts, x, y);
+    let mut statics = cell_statics(statics_store, tilemeta, placed_cover, x, y);
     let own_land_z = roof_layer.and_then(|_| kr_cell_land_z(land_z, x, y));
     statics.retain(|item| item_is_drawn(item, max_z, roof_layer, own_land_z));
     statics
@@ -375,12 +406,12 @@ fn item_is_drawn(item: &CoverStatic, max_z: i32, roof_layer: Option<i32>, own_la
     }
 }
 
-/// The objects the renderer draws on the cell (`x`, `y`), with their tile flags: its statics and the multi parts
-/// landing there. No statics while the store cannot read its block.
+/// The objects the renderer draws on the cell (`x`, `y`), with their tile flags: its statics, then the multi parts and
+/// placed items landing there (`PlacedCover`). No statics while the store cannot read its block.
 fn cell_statics(
     statics_store: &mut LazyStaticsStore,
     tilemeta: &TileMetaPackage,
-    multi_parts: &MultiCoverParts,
+    placed_cover: &PlacedCover,
     x: u32,
     y: u32,
 ) -> Vec<CoverStatic> {
@@ -394,7 +425,7 @@ fn cell_statics(
             flags: tilemeta.item_tile(u32::from(tile.graphic)).map_or(0, |meta| meta.flags),
             z: tile.z(),
         })
-        .chain(multi_parts.cell(x, y).iter().copied())
+        .chain(placed_cover.cell(x, y).iter().copied())
         .collect()
 }
 
@@ -494,8 +525,28 @@ mod tests {
 
     #[test]
     fn without_placed_multis_no_part_covers() {
-        let none = MultiCoverParts::default();
+        let none = PlacedCover::default();
         assert!(none.cell(11, 11).is_empty());
+    }
+
+    /// The placed items of the cells a block's lights read, which reach one cell past it east and south to their cover
+    /// cells, land on their own cells and cover a light as a static does.
+    #[test]
+    fn placed_items_land_on_their_cells_and_cover_lights() {
+        use crate::world::placed::tests::{item as placed_item, store_of_map};
+        let mut placed = store_of_map(64, 2);
+        placed.place(placed_item(0, 8, 8, 20, 1)).unwrap();
+        placed.place(placed_item(0, 16, 16, 20, 1)).unwrap();
+        let cells = light_read_cells(0..1, 0..1).unwrap();
+        assert_eq!(cells, AtlasCells::new(UVec2::ZERO, UVec2::splat(8)));
+        let items = placed_items_on_cells(&placed, 0, cells, |_| OPAQUE);
+        assert_eq!(items, [((8, 8), item(OPAQUE, 20))]);
+        // The cover cell of a light on (7, 7) at z 0.
+        assert_eq!(light_cover_cell(7, 7), (8, 8));
+        assert!(light_is_hidden(0, items.iter().map(|(_, item)| (item.flags, item.z)), NO_Z_VIEW_LIMIT));
+        assert!(placed_items_on_cells(&placed, 1, cells, |_| OPAQUE).is_empty(), "another map's");
+        assert_eq!(light_read_cells(2..4, 1..2), Some(AtlasCells::new(UVec2::new(16, 8), UVec2::new(32, 16))));
+        assert_eq!(light_read_cells(0..0, 0..1), None);
     }
 
     #[test]

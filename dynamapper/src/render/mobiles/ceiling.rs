@@ -5,9 +5,9 @@
 //! The ceiling is the player's (z_view.rs `ceiling_over`, ClassicUO's `GameScene.UpdateMaxDrawZ`): a floor on the
 //! mobile's cell more than `PLAYER_CEILING_MIN_RISE` above it, or a roof on the cell (x+1, y+1), which caps at the
 //! lowest z of its roof; its plane is raised to the mobile's z + `PLAYER_VIEW_HEADROOM`, as the player's cut is. It is
-//! found when the mobile's cell, z or map changes, or the map data does, and handed to the shader only while the
-//! z-view's cut draws the static that found it: with the player in the same building the roof goes, and the mobile
-//! draws whole.
+//! found when the mobile's cell, z or map changes, or the map data or the placed items around it do, and handed to the
+//! shader only while the z-view's cut draws the static that found it: with the player in the same building the roof
+//! goes, and the mobile draws whole.
 
 use bevy::prelude::*;
 use crate::content::{MapPlanesRes, TileMetaPackageRes};
@@ -15,9 +15,10 @@ use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::settings::Settings;
 use crate::world::coords::scale_bevy_units_to_uo_z;
 use crate::world::multis::{MultiDefinitionsRes, PlacedMultisRes};
+use crate::world::placed::PlacedObjectsRes;
 use crate::world::statics::StaticsStoreRes;
-use crate::world::z_view::{ceiling_over, Ceiling, PackageLand, ZViewCells, ZViewCut, ZViewRegion, NO_Z_VIEW_LIMIT,
-    PLAYER_VIEW_HEADROOM, Z_VIEW_REGION_RADIUS};
+use crate::world::z_view::{ceiling_over, region_cells, Ceiling, PackageLand, ZViewCells, ZViewCut, ZViewRegion,
+    NO_Z_VIEW_LIMIT, PLAYER_VIEW_HEADROOM, Z_VIEW_REGION_RADIUS};
 use uocf::enhanced::tileart::TaeFlag;
 use super::draw::mobile_depth_cell;
 use super::MobileOnMap;
@@ -31,6 +32,8 @@ const MOBILE_CEILING_PROBE_RADIUS: i32 = 1;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct MobileCeilingCache {
     inputs: Option<MobileCeilingInputs>,
+    /// The `PlacedObjects::revision` of the placed items it read, those within `Z_VIEW_REGION_RADIUS` of its cell.
+    placed_revision: u64,
     found: Option<FoundCeiling>,
 }
 
@@ -67,13 +70,14 @@ pub fn mobile_ceiling(x: i32, y: i32, z: i32, cells: &impl ZViewCells) -> Option
         .map(|ceiling| (ceiling, ceiling.z.max(z + PLAYER_VIEW_HEADROOM)))
 }
 
-/// Finds the ceiling over each mobile whose cell, z or map changed, or all when the map data did.
+/// Finds the ceiling over each mobile whose cell, z or map changed, or the placed items around whose cell did, or all
+/// when the map data did.
 pub fn sys_update_mobile_ceilings(
     settings: Res<Settings>,
     scene_state: Res<SceneStateData>,
     statics_res: Res<StaticsStoreRes>,
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
-    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>),
+    multis: (Option<Res<MultiDefinitionsRes>>, Res<PlacedMultisRes>, Res<PlacedObjectsRes>),
     map_planes: Option<Res<MapPlanesRes>>,
     mut mobiles_q: Query<(&Transform, &mut MobileCeilingCache, Option<&MobileOnMap>)>,
     visible_land: Res<VisibleLandChunkTargets>,
@@ -86,6 +90,7 @@ pub fn sys_update_mobile_ceilings(
     let data_changed = statics_res.is_changed() || tilemeta.is_changed()
         || multis.0.as_ref().is_some_and(|definitions| definitions.is_changed()) || multis.1.is_changed();
     let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
+    let placed = &multis.2.0;
     for (transform, mut cache, on_map) in &mut mobiles_q {
         // A mobile of another map is not drawn: its ceiling is found once back on its map.
         if !MobileOnMap::on(on_map, map_id) {
@@ -94,11 +99,17 @@ pub fn sys_update_mobile_ceilings(
         let (x, y) = mobile_depth_cell(transform.translation.x, transform.translation.z);
         let inputs = MobileCeilingInputs { map_id, x: x as i32, y: y as i32,
             z: scale_bevy_units_to_uo_z(transform.translation.y).round() as i32, show_hidden_multi_parts };
-        if !data_changed && cache.inputs == Some(inputs) {
+        // The revisions of one map's log alone compare: a change of map changes the inputs.
+        let placed_changed = cache.placed_revision != placed.revision() && placed.changed_after(map_id,
+            cache.placed_revision, region_cells((inputs.x, inputs.y), Z_VIEW_REGION_RADIUS));
+        if !data_changed && !placed_changed && cache.inputs == Some(inputs) {
+            if cache.placed_revision != placed.revision() {
+                cache.bypass_change_detection().placed_revision = placed.revision();
+            }
             continue;
         }
         let read = |radius| ZViewRegion::read(&mut statics_store.lock(), tilemeta.for_world_analyses(),
-            multis.0.as_deref(), &multis.1, show_hidden_multi_parts, map_id, (inputs.x, inputs.y), radius);
+            multis.0.as_deref(), &multis.1, placed, show_hidden_multi_parts, map_id, (inputs.x, inputs.y), radius);
         let mut found = mobile_ceiling(inputs.x, inputs.y, inputs.z, &read(MOBILE_CEILING_PROBE_RADIUS));
         if found.is_some_and(|(ceiling, _)| (ceiling.x, ceiling.y) != (inputs.x, inputs.y)) {
             found = mobile_ceiling(inputs.x, inputs.y, inputs.z, &read(Z_VIEW_REGION_RADIUS));
@@ -107,6 +118,7 @@ pub fn sys_update_mobile_ceilings(
             own_land_z: (ceiling.flags & TaeFlag::Roof.bits() != 0).then(|| land.averaged_land_z(map_planes.as_deref(),
                 map_id, ceiling.x, ceiling.y)).flatten() });
         cache.inputs = Some(inputs);
+        cache.placed_revision = placed.revision();
     }
 }
 
@@ -138,7 +150,7 @@ mod tests {
     }
 
     fn cache(found: Option<(Ceiling, i32)>) -> MobileCeilingCache {
-        MobileCeilingCache { inputs: None,
+        MobileCeilingCache { inputs: None, placed_revision: 0,
             found: found.map(|(ceiling, plane_z)| FoundCeiling { ceiling, plane_z, own_land_z: None }) }
     }
 
