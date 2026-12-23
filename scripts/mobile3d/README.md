@@ -180,3 +180,8 @@ shared rig, sparse manual seeds, and CoTracker3 against the independent hulls.
 The [Enhanced daemon wing experiment](DAEMON.md) compares thin articulated
 membranes with independent hulls and a clipped-body control, with direction
 5 withheld from both calibration and fitting.
+
+The [Stygian flight baseline](DRAGON.md) compares the renderer and fitted
+cameras across five native holdouts, including wing- and tail-tip regions.
+The [Classic humanoid baselines](HUMANOIDS.md) measure a zombie walk and a
+liche walk, including visible staff caps.
