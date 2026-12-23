@@ -37,10 +37,28 @@ use super::pace::MobileCycleClock;
 use super::ceiling::MobileCeilingCache;
 use super::ground::{MobileGroundCache, MobileGroundHeader};
 use crate::world::z_view::ZViewLimit;
+use crate::console_logger::{self, LogAbout, LogSev};
 
 /// The most frames drawn at once: a mount and its rider for each mobile, and the parts of an upscaled frame wider than
-/// a page. The player is the one mobile but for those the control channel spawns for tests (`spawn_mobile`).
+/// a page. The mobiles past them are not drawn, with a warning once per crowding (`MobileCrowding`).
 pub const MAX_MOBILE_INSTANCES: u32 = 64;
+
+/// Whether the last frame drawn left out mobiles past `MAX_MOBILE_INSTANCES`: a crowding warns once, as it starts.
+#[derive(Debug, Default)]
+pub struct MobileCrowding {
+    crowded: bool,
+}
+
+impl MobileCrowding {
+    /// Notes that a frame left out `dropped` mobiles; the warning to give when that starts a crowding, the frame before
+    /// having left out none.
+    fn note(&mut self, dropped: u32) -> Option<String> {
+        let starts = dropped > 0 && !self.crowded;
+        self.crowded = dropped > 0;
+        starts.then(|| format!("{dropped} mobiles in view are not drawn: at most {MAX_MOBILE_INSTANCES} frames are \
+            drawn at once"))
+    }
+}
 /// A mobile's priority over its cell's z: ClassicUO's mobile `PriorityZ` is its z plus one.
 const MOBILE_PRIORITY_Z_OFFSET: f32 = 1.0;
 /// The tie levels of a mount and of its rider, over the statics of the same cell and priority (1..8 there; the
@@ -230,13 +248,14 @@ pub struct MobileShownLayers {
 pub struct MobileHeldClip;
 
 /// How far the mobiles' drawing has come, for the control channel's readiness (`status.mobiles`): the mobiles with an
-/// appearance, the frames drawn, and the layers still waiting for their clip to decode, for their in-between sequence
-/// or for the 2x frames they want.
+/// appearance, the frames drawn, the layers still waiting for their clip to decode, for their in-between sequence or
+/// for the 2x frames they want, and the mobiles left out whole or in part past `MAX_MOBILE_INSTANCES`.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MobileDrawProgress {
     pub mobiles: u32,
     pub instances: u32,
     pub waiting_layers: u32,
+    pub dropped: u32,
 }
 
 /// The layers to draw of `wanted`: while one of their clips is `loading`, the layers shown before if theirs are all
@@ -299,8 +318,8 @@ pub fn sys_draw_mobiles(
     mut storage_buffers: ResMut<Assets<ShaderBuffer>>,
     mut meshes: ResMut<Assets<Mesh>>,
     settings: Res<Settings>,
-    (scene_state, caves, mut sharpening, z_view, mut progress): (Res<SceneStateData>, Res<CavesRes>,
-        ResMut<MobileSharpening>, Res<ZViewLimit>, ResMut<MobileDrawProgress>),
+    (scene_state, caves, mut sharpening, z_view, mut progress, mut crowding): (Res<SceneStateData>, Res<CavesRes>,
+        ResMut<MobileSharpening>, Res<ZViewLimit>, ResMut<MobileDrawProgress>, Local<MobileCrowding>),
     static_lights: Option<Res<RenderStaticLightInstances>>,
 ) {
     let (Some(mut draw_assets), Some(mut atlas)) = (draw_assets, atlas) else { return };
@@ -321,7 +340,7 @@ pub fn sys_draw_mobiles(
 
     let mut instances = Vec::with_capacity(MAX_MOBILE_INSTANCES as usize);
     let mut ground_words = Vec::new();
-    let (mut mobiles, mut waiting_layers) = (0, 0);
+    let (mut mobiles, mut waiting_layers, mut dropped) = (0, 0, 0);
     for (transform, motion, appearance, choice, mut clock, mut shown, ceiling, ground, held, on_map)
         in mobiles_q.iter_mut() {
         // A mobile of another map is not drawn, nor counted.
@@ -359,8 +378,11 @@ pub fn sys_draw_mobiles(
         let mut switches = Vec::with_capacity(frames.len());
         // The mount comes first, so its clip can lead the cycle the rider shares.
         let mut cycles = None;
+        // Whether a frame of it is left out past `MAX_MOBILE_INSTANCES`.
+        let mut cut = false;
         for drawn in frames {
             if instances.len() >= MAX_MOBILE_INSTANCES as usize {
+                cut = true;
                 break;
             }
             let Some(clip) = clips.get_or_load(drawn.key, &packages.0) else { continue };
@@ -404,6 +426,7 @@ pub fn sys_draw_mobiles(
             let shown = upscaled.filter(|_| switch.upscaled).unwrap_or(std::slice::from_ref(clip));
             for clip in shown {
                 if instances.len() >= MAX_MOBILE_INSTANCES as usize {
+                    cut = true;
                     break;
                 }
                 let Some(frames) = layer_frames(in_between_mode, clip, pick) else { continue };
@@ -420,10 +443,15 @@ pub fn sys_draw_mobiles(
             }
         }
         shown.upscales = MobileUpscaleSwitches(switches);
+        dropped += u32::from(cut);
     }
 
     let count = instances.len() as u32;
-    progress.set_if_neq(MobileDrawProgress { mobiles, instances: count, waiting_layers });
+    progress.set_if_neq(MobileDrawProgress { mobiles, instances: count, waiting_layers, dropped });
+    if let Some(warning) = crowding.note(dropped) {
+        console_logger::one(LogSev::Warn, LogAbout::Renderer, &warning);
+        crate::ingame_sysmessage_logger::warning(warning);
+    }
     if count > 0 {
         let _ = storage_buffers.insert(&draw_assets.instances, ShaderBuffer::from(instances));
         // A buffer is never empty: a word when no ground is read yet.
@@ -529,6 +557,18 @@ pub(super) fn mobile_depth_cell(x: f32, z: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A crowding warns as it starts, once however long it lasts, and again only after a frame that left out none.
+    #[test]
+    fn a_crowding_warns_once_as_it_starts() {
+        let mut crowding = MobileCrowding::default();
+        assert_eq!(crowding.note(0), None);
+        assert_eq!(crowding.note(3).as_deref(),
+            Some("3 mobiles in view are not drawn: at most 64 frames are drawn at once"));
+        assert_eq!((crowding.note(3), crowding.note(5), crowding.note(1)), (None, None, None));
+        assert_eq!(crowding.note(0), None);
+        assert!(crowding.note(2).is_some_and(|warning| warning.starts_with("2 mobiles ")));
+    }
 
     #[test]
     fn a_sliding_mobile_is_ordered_from_the_nearer_cell_of_its_step() {

@@ -430,6 +430,7 @@ fn poll_control(
                             "floor_z": cave.floor_z(), "cells": cave.inside_cells()})),
                         "mobiles": mobiles.as_ref().map(|progress| json!({"mobiles": progress.mobiles,
                             "instances": progress.instances, "waiting_layers": progress.waiting_layers,
+                            "dropped": progress.dropped,
                             "mirrored": mobile_mirror.as_ref().map_or(0, |mirror| mirror.len())})),
                         "input": {"queued_frames": input.queued_frames(), "context_focus_override": input.focused,
                             "pointer": pointer.0.map(|position| [position.x, position.y])},
