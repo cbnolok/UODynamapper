@@ -16,9 +16,9 @@
 //!   stood inside the upper one's floor, which the cut keeps up to `PLAYER_CEILING_MIN_RISE` over the player, and was
 //!   covered by it. The marker goes to the z itself, as the altitude keys move it. The next step of a drawn body takes
 //!   its z from the ground again. The position, z included, is saved with the session.
-//! - The scene folder (`world::scene_folder`, docs/scene_files.md): a folder of map files whose items are placed on
-//!   the maps, loaded, read again or unloaded here; each map file's objects and base, or its error. The folder loaded
-//!   is watched for saves, and loaded again at the next start.
+//! - The scene folder (`world::scene_folder`, docs/scene_files.md): a folder of map files whose items and multis are
+//!   placed on the maps, loaded, read again or unloaded here; each map file's objects and base, or its error. The
+//!   folder loaded is watched for saves, and loaded again at the next start.
 
 use crate::input::input_actions::{ActionCloseActiveDialog, ActionToggleWorldScene};
 use crate::render::lighting::client_night::{
@@ -75,7 +75,7 @@ const SCENE_LIGHT_TIP: &str =
 const PLAYER_Z_TIP: &str =
     "The player's z, from -128 to 127. A body stands on the floor of its cell nearest it, the land or a floor; the marker goes to the z itself. With Show Only the Player's Floor, what is above it is hidden, and under the land it shows the cave the player stands in. Walking takes the z from the ground again.";
 const SCENE_FOLDER_TIP: &str =
-    "A folder of map files, map0.kdl to map5.kdl, whose items are placed on the maps (docs/scene_files.md). The folder loaded is watched: a saved file is read again at once, and it is loaded again at the next start.";
+    "A folder of map files, map0.kdl to map5.kdl, whose items and multis are placed on the maps (docs/scene_files.md). The folder loaded is watched: a saved file is read again at once, and it is loaded again at the next start.";
 const SCENE_LOAD_TIP: &str = "Loads the folder in place of the one loaded.";
 const SCENE_RELOAD_TIP: &str = "Reads every map file of the folder again, saved or not.";
 const SCENE_UNLOAD_TIP: &str = "Removes the scene's objects and shows every map's statics again.";

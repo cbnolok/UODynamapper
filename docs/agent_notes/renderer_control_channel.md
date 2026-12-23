@@ -10,7 +10,7 @@ Commands include `teleport`, `status`, `frame_times`, `capture` and app-only
 keyboard/pointer input (`key`, `text`, `pointer`, `click`, `scroll`, `reset_input`),
 and the typed runtime switches `preset`, `sources` and `set`, the `reload_land`
 check, the test mobiles `spawn_mobile` and `clear_mobiles`, the placed objects
-`place_item`, `move`, `remove` and `clear_placed` and the free camera's
+`place_item`, `place_multi`, `move`, `remove` and `clear_placed` and the free camera's
 `free_camera_pose` (see below). There is no shell/code
 execution or generic settings setter. The owner-only socket refuses occupied
 paths; normal resource cleanup only removes the bound inode. Forced termination
@@ -284,15 +284,22 @@ discard the first capture, as the regression harness does (`place_mobiles`).
 
 ## Placed objects
 
-Items placed over the map (`world::placed`, 2026-12-23) draw as statics do: each chunk that reads their cells is built
-again, in the background, with them after the map's statics of their block, and the cursor inspector lists them as
-`placed #<id> <source> flags 0x<byte>`. The commands go through the same store as every other source, so they are
-checked the same way and refused with the same messages:
+Items and multis placed over the map (`world::placed`, 2026-12-23) draw as statics do: each chunk that reads their
+cells is built again, in the background, a multi's parts before the map's statics of their block and items after them,
+and the cursor inspector lists their tiles as `placed #<id> <source> flags 0x<byte>`; a picked part adds a line naming
+its multi, `multi 0x<id> placed #<id> <source> at <x>,<y>,<z> hue 0x<hue>`, in `status.cursor_inspect` too. The
+commands go through the same store as every other source, so they are checked the same way and refused with the same
+messages:
 
 - `{"command":"place_item","graphic":3821,"x":2111,"y":790,"z":0}`: places the item `graphic` at that cell and z.
   Optional `hue` (0 for none), `flags` (the protocol's byte, 0 when left out; 0x80 hidden draws it in the hidden hue
   0x038E) and `map` (the player's when left out). The reply is `{"ok":true,"id":N}`; ids count up from 2^32, past
   the ids a server gives.
+- `{"command":"place_multi","id":100,"x":1430,"y":1700,"z":0}`: places the multi `id` of `multis.uddp` (`udd-cli pack
+  pack-multis`) anchored at that cell and z, each part at the anchor plus its offsets; the parts the client never draws
+  show only with `show_hidden_multi_parts`. Optional `hue` (0 for none), which every part takes, and `map` (the
+  player's when left out). The reply is `{"ok":true,"id":N}`, the placed id `move` and `remove` take. Every part,
+  drawn or not, must land inside the map and its z band.
 - `{"command":"move","id":N,"x":2112,"y":790,"z":0}`: moves the object `id`, of any kind and source; optional `map`
   (its own when left out). It goes on top of its cell's equals, even where it was. The reply is `{"ok":true}`.
 - `{"command":"remove","id":N}`: removes the object `id`, of any kind and source. The reply is `{"ok":true}`.
@@ -309,13 +316,15 @@ checked the same way and refused with the same messages:
 
 A change that cannot be drawn changes nothing and replies `{"ok":false,"error":"..."}`: the map data still loading, a
 map not open or without statics, a cell outside the map, a z outside the map's band (`z 128 is outside map 0's
--128..=127`), a graphic past tiledata's items, an unknown id. Of equal tiles on one cell and z, the one placed or
-moved last draws on top.
+-128..=127`), a graphic past tiledata's items, a multi `multis.uddp` lacks (or no `multis.uddp`), a multi's
+part outside the map or its band, an unknown id. Of equal tiles on one cell and z, the one placed or moved last draws on
+top.
 
-`status.placed` gives `objects`, how many are placed, and `revision`, which each change moves on, a scene file's
-save included. `status.scene` gives `folder`, the folder loaded (null for none), `errors`, each map file's, and `maps`,
-each map file with its `objects` and `base`, or its `error`, as `load_scene` replies; a refused `load_scene` says why in
-its reply alone. A change shows once the chunks reading its cells are built again:
+`status.placed` gives `objects`, how many are placed, `items` and `multis`, how many of each kind, and `revision`, which
+each change moves on, a scene file's save included. `status.scene` gives `folder`, the folder loaded (null for none),
+`errors`, each map file's, and `maps`, each map file with its `objects` and `base`, or its `error`, as `load_scene`
+replies; a refused `load_scene` says why in its reply alone.
+A change shows once the chunks reading its cells are built again:
 until then they draw as they were, so a moved object can show in both places, or in neither, for a few frames. After a
 change, wait for its revision to show in `status.placed`, then for `control.py wait-ready`, which waits for those
 builds as for any other; capture after it, not after the reply. A scene's `land` base, switched by a save, rebuilds

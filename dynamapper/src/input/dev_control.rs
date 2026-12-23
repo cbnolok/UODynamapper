@@ -16,6 +16,7 @@ use crate::app::{app_states::AppState, system_sets::MovementSystems};
 use crate::render::scene::RecomputeVisibleChunksEvent;
 use crate::render::view::camera::PlayerCamera;
 use crate::world::player::Player;
+use crate::world::placed::PlacedKind;
 use crate::world::maps::WorldGeoData;
 use crate::world::mobile_motion::{MobileMotion, DIRECTION_COUNT};
 use crate::render::mobiles::{MobileClipChoice, MobileOnMap, ceiling::MobileCeilingCache, ground::MobileGroundCache,
@@ -72,6 +73,10 @@ enum ControlCommand {
     /// player's when left out). The reply gives its `id`.
     PlaceItem { graphic: u16, x: u16, y: u16, z: i16, #[serde(default)] hue: u16, #[serde(default)] flags: u8,
         map: Option<u8> },
+    /// A multi placed (`world::placed`): the multi `id` of the definitions (`multis.uddp`) anchored at the cell `x`,
+    /// `y` and `z`, every part hued `hue` (0 for none), on the map `map` (the player's when left out). The reply
+    /// gives its placed `id`, which `move` and `remove` take.
+    PlaceMulti { id: u16, x: u16, y: u16, z: i16, #[serde(default)] hue: u16, map: Option<u8> },
     /// The placed object `id`, of any kind and source, moved to the cell `x`, `y` and `z` of the map `map` (its own
     /// when left out): it goes on top of its cell's equals, even where it was.
     Move { id: u64, x: u16, y: u16, z: i16, map: Option<u8> },
@@ -84,6 +89,16 @@ enum ControlCommand {
     LoadScene { path: std::path::PathBuf },
     /// The scene folder unloaded: its objects removed, every base back to `world`.
     UnloadScene {},
+}
+
+/// The map `map`, or when it is left out the one the player is on, for the command `command`.
+fn map_or_players(map: Option<u8>, player_query: &Query<(&mut Player, &mut Transform)>, command: &str)
+    -> Result<u8, String> {
+    match map {
+        Some(map) => Ok(map),
+        None => Ok(player_query.single().map_err(|error| error.to_string())?.0.current_pos
+            .ok_or_else(|| format!("{command} needs a map or the player placed on one"))?.m),
+    }
 }
 
 /// A mobile spawned through the control channel (`ControlCommand::SpawnMobile`).
@@ -491,13 +506,14 @@ fn poll_control(
                     Ok(json!({"ok": true}))
                 }
                 ControlCommand::PlaceItem { graphic, x, y, z, hue, flags, map } => {
-                    let map = match map {
-                        Some(map) => map,
-                        None => player_query.single().map_err(|error| error.to_string())?.0.current_pos
-                            .ok_or("place_item needs a map or the player placed on one")?.m,
-                    };
-                    let object = placed::control_item(graphic, (x, y, z, map), hue, flags);
-                    placed::place_item(control_placed.objects(), object)
+                    let map = map_or_players(map, &player_query, "place_item")?;
+                    let object = placed::control_object(PlacedKind::Item { graphic }, (x, y, z, map), hue, flags);
+                    placed::place(control_placed.objects(), object)
+                }
+                ControlCommand::PlaceMulti { id, x, y, z, hue, map } => {
+                    let map = map_or_players(map, &player_query, "place_multi")?;
+                    let object = placed::control_object(PlacedKind::Multi { multi_id: id }, (x, y, z, map), hue, 0);
+                    placed::place(control_placed.objects(), object)
                 }
                 ControlCommand::Move { id, x, y, z, map } =>
                     placed::move_object(control_placed.objects(), id, (x, y, z, map)),
@@ -618,6 +634,9 @@ mod tests {
             r#"{"command":"place_item","graphic":3821,"x":1,"y":2,"z":0,"amount":5}"#,
             r#"{"command":"place_item","graphic":70000,"x":1,"y":2,"z":0}"#,
             r#"{"command":"place_item","graphic":3821,"x":1,"y":2,"z":0,"flags":256}"#,
+            r#"{"command":"place_multi","id":100,"x":1,"y":2}"#,
+            r#"{"command":"place_multi","id":70000,"x":1,"y":2,"z":0}"#,
+            r#"{"command":"place_multi","id":100,"x":1,"y":2,"z":0,"flags":0}"#,
             r#"{"command":"move","id":4294967296,"x":1,"y":2}"#, r#"{"command":"move","x":1,"y":2,"z":0}"#,
             r#"{"command":"remove","id":-1}"#, r#"{"command":"remove","id":1,"all":true}"#,
             r#"{"command":"clear_placed","source":"scene"}"#, r#"{"command":"load_scene"}"#,
@@ -632,6 +651,12 @@ mod tests {
             r#"{"command":"place_item","graphic":3821,"x":1,"y":2,"z":0,"hue":33,"flags":128,"map":1}"#).unwrap()
         else { panic!("place_item") };
         assert_eq!((hue, flags, map), (33, 128, Some(1)));
+        assert!(matches!(serde_json::from_str::<ControlCommand>(
+            r#"{"command":"place_multi","id":100,"x":1430,"y":1700,"z":0}"#).unwrap(),
+            ControlCommand::PlaceMulti { id: 100, x: 1430, y: 1700, z: 0, hue: 0, map: None }));
+        assert!(matches!(serde_json::from_str::<ControlCommand>(
+            r#"{"command":"place_multi","id":100,"x":1,"y":2,"z":-5,"hue":33,"map":1}"#).unwrap(),
+            ControlCommand::PlaceMulti { id: 100, x: 1, y: 2, z: -5, hue: 33, map: Some(1) }));
         assert!(matches!(serde_json::from_str::<ControlCommand>(
             r#"{"command":"move","id":4294967296,"x":1,"y":2,"z":3}"#).unwrap(),
             ControlCommand::Move { id: 4294967296, x: 1, y: 2, z: 3, map: None }));

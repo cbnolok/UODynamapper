@@ -1,8 +1,8 @@
 # Scene files
 
-A scene places items over the maps, from hand-written text files. It is a folder with up to six files, `map0.kdl` to
-`map5.kdl`: the file's name gives the map (0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas, 4 Tokuno, 5 Ter Mur). Other files
-in the folder are ignored, so a README can sit next to them.
+A scene places items and multis over the maps, from hand-written text files. It is a folder with up to six files,
+`map0.kdl` to `map5.kdl`: the file's name gives the map (0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas, 4 Tokuno,
+5 Ter Mur). Other files in the folder are ignored, so a README can sit next to them.
 
 An example ships in [scene_example/map0.kdl](scene_example/map0.kdl).
 
@@ -55,6 +55,12 @@ items {
         /- - 0x0EED 1 1 0              // switched off
     }
 }
+multis {
+    - 0x0064 1520 1620 0               // a small stone and plaster house
+    at 1530 1620 0 {
+        - 0x0064 0 0 0 0x0021          // another, at 1530,1620,0, hued
+    }
+}
 ```
 
 `//` starts a comment, `/* */` encloses one, and `/-` before a row switches it off. Numbers are decimal, hexadecimal
@@ -87,6 +93,23 @@ One row per item, or per group of items:
 - `at` blocks do not nest. Their corner lies inside the map, and every cell and z inside them is checked where it
   lands: "x lands on 6145 (the `at` on line 9 plus 4646), past the map's width 6144".
 
+### `multis`
+
+One row per multi (a house, a boat, a tent: every building the client files define as parts):
+
+| Row | Values | Places |
+|---|---|---|
+| `-` | `id x y z [hue]` | one multi, anchored at `x y z` |
+| `at` | `x y z { rows }` | the rows inside, their anchors counted from `x y z` |
+
+- `id` is the multi's number in the client's multi definitions, which Dynamapper reads from `multis.uddp`
+  (`udd-cli pack pack-multis`). Without that package no multi can be placed.
+- Each part stands at the anchor plus its own offsets, on its own cell; its z is the anchor's plus its own.
+- `hue` is 0 for none; every part takes it.
+- There are no flags, `fill` or `stack` for multis.
+- The parts the definitions mark as not drawn, which the clients leave out, show only with Show Hidden Multi Parts;
+  walking never stands on them.
+
 ### Checks
 
 A file is refused, and the map keeps what it showed, when:
@@ -94,16 +117,22 @@ A file is refused, and the map keeps what it showed, when:
 - its map is not open, or has no statics package;
 - a cell lies outside the map;
 - a z lies outside the map's band, -128 to 127 for the client files ("z 128 is outside map 0's -128..=127");
-- an `id` lies past tiledata's items;
-- it places more than 65,536 items.
+- an item's `id` lies past tiledata's items;
+- a multi's `id` has no parts in `multis.uddp`, or no `multis.uddp` is loaded;
+- a part of a multi, drawn or not, lands outside the map or its band ("multi 0x0064 has a part on the cell 6144,201,
+  outside the map's 6144x4096 cells"); the error points at the multi's `id`;
+- it places more than 65,536 objects, items and multis together, a multi counting as one.
 
 The control channel's commands make the same checks, with the same messages.
 
-## How placed items draw
+## How placed objects draw
 
-Placed items draw as the map's statics do, after the statics of their cell. Walking, the floor cut ("Show Only the
-Player's Floor"), the light cover, the lights and the mobiles' shadows see them, and the cursor inspector lists them as
-`placed #<id> scene flags 0x<byte>`. Of equal items on one cell and z, the one placed last draws on top, so an edited
-row draws on top of its cell's equals until the scene is loaded again.
+Placed items and multis' parts draw as the map's statics do: a multi's parts before the statics of their cell, items
+after them. Walking, the floor cut ("Show Only the Player's Floor"; with "Only the Player's Building" it keeps to the
+footprint of the multi the player stands in), the light cover, the lights (a part that is a lamp gives its light) and
+the mobiles' shadows see them, and the cursor inspector lists their tiles as `placed #<id> scene flags 0x<byte>`; the
+object under the cursor, when it is a part, adds a line naming its multi:
+`multi 0x0064 placed #<id> scene at 1520,1620,0 hue 0x0000`. Of equal tiles on one cell and z, the one placed last draws
+on top, so an edited row draws on top of its cell's equals until the scene is loaded again.
 
-Not yet: multis, mobiles and lights in a scene file; caves that a placed roof makes.
+Not yet: mobiles and lights in a scene file; caves that a placed roof makes.

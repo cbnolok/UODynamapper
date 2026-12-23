@@ -401,7 +401,9 @@ mod tests {
     use parking_lot::Mutex;
     use udd_assets::map_metadata::MapZBounds;
     use uocf::classic::map::MapSizeCells;
-    use crate::world::placed::{PlacedMapBounds, PlacedMapSlot};
+    use crate::world::multis::MultiPart;
+    use crate::world::placed::tests::{definitions, HOUSE};
+    use crate::world::placed::{PlacedCounts, PlacedKind, PlacedMapBounds, PlacedMapSlot};
     use crate::world::statics::tests::store_of_chunks;
 
     const MAP_WIDTH: u32 = 6144;
@@ -416,7 +418,9 @@ mod tests {
         let mut maps = vec![PlacedMapSlot::NoMap; SCENE_MAP_FILE_COUNT];
         maps[..OPEN_MAPS].fill(open);
         let mut placed = PlacedObjects::default();
-        placed.set_context(PlacedContext { maps, item_count: ITEM_COUNT, multis: None });
+        let house = definitions(vec![MultiPart { item_id: 1, x: 0, y: 0, z: 0, drawn: true },
+            MultiPart { item_id: 1, x: 1, y: 0, z: 0, drawn: true }]);
+        placed.set_context(PlacedContext { maps, item_count: ITEM_COUNT, multis: Some(house) });
         placed
     }
 
@@ -462,6 +466,29 @@ mod tests {
         assert_eq!(after[1].0, (11, 10, 5));
         assert!(after[1].1 != before[1].1 && placed.get(PlacedId::new(before[1].1).unwrap()).is_none());
         assert_eq!(placed.len(), 3);
+    }
+
+    /// A multi's row is kept, removed and placed again by the same diff as an item's: a hue edited re-places that multi
+    /// alone, its parts drawn in the new hue.
+    #[test]
+    fn an_edited_multis_row_replaces_that_multi_alone() {
+        let (mut scene, mut placed) = (SceneFolderRes::default(), store());
+        let text = "items {\n    - 1 10 10 0\n}\nmultis {\n    - 0x64 20 20 0\n    - 0x64 30 20 0\n}\n";
+        apply(&mut scene, &mut placed, text);
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 2 });
+        let (before, revision) = (ids(&scene), placed.revision());
+        apply(&mut scene, &mut placed, &text.replace("30 20 0", "30 20 0 0x21"));
+        let after = ids(&scene);
+        assert_eq!(placed.revision(), revision + 1);
+        assert_eq!(after[..2], before[..2], "the item and the other multi keep their ids");
+        assert!(after[2].1 != before[2].1 && placed.get(PlacedId::new(before[2].1).unwrap()).is_none());
+        assert_eq!(placed.get(PlacedId::new(after[2].1).unwrap()).map(|object| object.kind),
+            Some(PlacedKind::Multi { multi_id: HOUSE }));
+        let hues = placed.cell_tiles(0, 31, 20).map(|tile| tile.hue).collect::<Vec<_>>();
+        assert_eq!(hues, [0x21]);
+        apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0 });
+        assert_eq!(placed.cell_tiles(0, 21, 20).count(), 0);
     }
 
     #[test]

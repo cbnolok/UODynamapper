@@ -1,12 +1,12 @@
-//! The control channel's placed objects (`world::placed`): `place_item`, `move`, `remove` and `clear_placed`, and
-//! the scene folder (`world::scene_folder`): `load_scene` and `unload_scene`. They go through the store's API that
-//! every source shares, so they are checked as a scene file's objects are, with the same messages.
+//! The control channel's placed objects (`world::placed`): `place_item`, `place_multi`, `move`, `remove` and
+//! `clear_placed`, and the scene folder (`world::scene_folder`): `load_scene` and `unload_scene`. They go through the
+//! store's API that every source shares, so they are checked as a scene file's objects are, with the same messages.
 
 use std::path::Path;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use serde_json::{Value, json};
-use crate::world::placed::{ObjectFlags, PlacedError, PlacedId, PlacedKind, PlacedObject, PlacedObjects,
+use crate::world::placed::{ObjectFlags, PlacedCounts, PlacedError, PlacedId, PlacedKind, PlacedObject, PlacedObjects,
     PlacedObjectsRes, PlacedSource};
 use crate::world::scene_folder::SceneFolderRes;
 use crate::world::statics::StaticsStoreRes;
@@ -23,9 +23,10 @@ impl ControlPlaced<'_> {
         &mut self.placed.0
     }
 
-    /// `status.placed`: how many objects are placed, and the store's revision, which a change moves on.
+    /// `status.placed`: how many objects are placed, in all and of each kind, and the store's revision, which a change
+    /// moves on.
     pub(super) fn status(&self) -> Value {
-        json!({"objects": self.placed.0.len(), "revision": self.placed.0.revision()})
+        placed_status(&self.placed.0)
     }
 
     /// `status.scene`: the folder loaded, the errors of its map files, and each map file with its objects and base
@@ -49,6 +50,12 @@ impl ControlPlaced<'_> {
     }
 }
 
+/// `status.placed` of `placed`.
+fn placed_status(placed: &PlacedObjects) -> Value {
+    let PlacedCounts { items, multis } = placed.counts();
+    json!({"objects": placed.len(), "items": items, "multis": multis, "revision": placed.revision()})
+}
+
 /// Loads the scene folder `folder`; the reply gives each map file of it, with its objects and base, or its error.
 fn load_scene(scene: &mut SceneFolderRes, placed: &mut PlacedObjects, statics: Option<&StaticsStoreRes>, folder: &Path)
     -> Result<Value, String> {
@@ -65,15 +72,15 @@ fn scene_maps(scene: &SceneFolderRes) -> Vec<Value> {
     maps.collect()
 }
 
-/// The item `graphic` the control channel places at `x`, `y`, `z` of the map `map`, hued `hue`, with the protocol's
-/// `flags` byte.
-pub(super) fn control_item(graphic: u16, (x, y, z, map): (u16, u16, i16, u8), hue: u16, flags: u8) -> PlacedObject {
-    PlacedObject { source: PlacedSource::Control, map_id: map, x, y, z, hue, flags: ObjectFlags(flags),
-        kind: PlacedKind::Item { graphic } }
+/// The object of the kind `kind` the control channel places at `x`, `y`, `z` of the map `map`, hued `hue`, with the
+/// protocol's `flags` byte: an item (`place_item`) or a multi (`place_multi`, flags 0).
+pub(super) fn control_object(kind: PlacedKind, (x, y, z, map): (u16, u16, i16, u8), hue: u16, flags: u8)
+    -> PlacedObject {
+    PlacedObject { source: PlacedSource::Control, map_id: map, x, y, z, hue, flags: ObjectFlags(flags), kind }
 }
 
-/// Places `object`; the reply gives its id.
-pub(super) fn place_item(placed: &mut PlacedObjects, object: PlacedObject) -> Result<Value, String> {
+/// Places `object`, of any kind; the reply gives its id.
+pub(super) fn place(placed: &mut PlacedObjects, object: PlacedObject) -> Result<Value, String> {
     let id = placed.place(object).map_err(|error| error.to_string())?;
     Ok(json!({"ok": true, "id": id.get()}))
 }
@@ -108,6 +115,8 @@ pub(super) fn clear_placed(placed: &mut PlacedObjects) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::multis::MultiPart;
+    use crate::world::placed::tests::{definitions, HOUSE};
     use crate::world::placed::{PlacedContext, PlacedMapBounds, PlacedMapSlot, LOCAL_ID_BASE};
     use udd_assets::map_metadata::MapZBounds;
     use uocf::classic::map::MapSizeCells;
@@ -116,23 +125,56 @@ mod tests {
     const MAP_HEIGHT: u32 = 4096;
     const ITEM_COUNT: u32 = 0x4000;
 
-    /// A store whose map 0 is open, of the client files' band.
+    /// A store whose map 0 is open, of the client files' band; the house's definitions, a part on its anchor and one
+    /// 1 west.
     fn store() -> PlacedObjects {
         let mut placed = PlacedObjects::default();
         let open = PlacedMapSlot::Open(PlacedMapBounds { size: MapSizeCells { width: MAP_WIDTH, height: MAP_HEIGHT },
             z_band: MapZBounds::CLIENT_FILES });
-        placed.set_context(PlacedContext { maps: vec![open], item_count: ITEM_COUNT, multis: None });
+        let house = definitions(vec![MultiPart { item_id: 1, x: 0, y: 0, z: 0, drawn: true },
+            MultiPart { item_id: 1, x: -1, y: 0, z: 0, drawn: false }]);
+        placed.set_context(PlacedContext { maps: vec![open], item_count: ITEM_COUNT, multis: Some(house) });
         placed
+    }
+
+    fn control_item(graphic: u16, place: (u16, u16, i16, u8), hue: u16, flags: u8) -> PlacedObject {
+        control_object(PlacedKind::Item { graphic }, place, hue, flags)
+    }
+
+    fn control_multi(multi_id: u16, place: (u16, u16, i16, u8), hue: u16) -> PlacedObject {
+        control_object(PlacedKind::Multi { multi_id }, place, hue, 0)
     }
 
     #[test]
     fn place_item_replies_with_the_id_or_the_stores_message() {
         let mut placed = store();
-        assert_eq!(place_item(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0x0021, 0x80)),
+        assert_eq!(place(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0x0021, 0x80)),
             Ok(json!({"ok": true, "id": LOCAL_ID_BASE})));
-        assert_eq!(place_item(&mut placed, control_item(0x0EED, (10, 20, 128, 0), 0, 0)),
+        assert_eq!(place(&mut placed, control_item(0x0EED, (10, 20, 128, 0), 0, 0)),
             Err("z 128 is outside map 0's -128..=127".to_string()));
         assert_eq!(placed.len(), 1);
+    }
+
+    /// A multi placed through the socket is checked part by part, moves and goes by its id as an item does, and
+    /// `status.placed` counts each kind.
+    #[test]
+    fn place_multi_replies_with_the_id_and_status_counts_each_kind() {
+        let mut placed = store();
+        assert_eq!(place(&mut placed, control_multi(HOUSE, (0, 20, 0, 0), 0)),
+            Err("multi 0x0064 has a part on the cell -1,20, outside the map's 6144x4096 cells".to_string()));
+        assert_eq!(place(&mut placed, control_multi(HOUSE + 1, (10, 20, 0, 0), 0)),
+            Err("multi 0x0065 has no parts in multis.uddp".to_string()));
+        assert_eq!(place(&mut placed, control_multi(HOUSE, (10, 20, 0, 0), 0x0021)),
+            Ok(json!({"ok": true, "id": LOCAL_ID_BASE})));
+        place(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0, 0)).unwrap();
+        assert_eq!(placed_status(&placed),
+            json!({"objects": 2, "items": 1, "multis": 1, "revision": placed.revision()}));
+        assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (0, 2, 3, None)),
+            Err("multi 0x0064 has a part on the cell -1,2, outside the map's 6144x4096 cells".to_string()));
+        assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 3, None)), Ok(json!({"ok": true})));
+        assert_eq!(placed.cell_tiles(0, 0, 2).map(|tile| tile.hue).collect::<Vec<_>>(), [0x0021]);
+        assert_eq!(remove(&mut placed, LOCAL_ID_BASE), Ok(json!({"ok": true})));
+        assert_eq!(placed_status(&placed)["multis"], json!(0));
     }
 
     #[test]
@@ -160,14 +202,14 @@ mod tests {
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 0, None)), Err(unknown.clone()));
         assert_eq!(remove(&mut placed, LOCAL_ID_BASE), Err(unknown));
         assert_eq!(remove(&mut placed, 0), Err("no placed object has the id 0".to_string()));
-        place_item(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0, 0)).unwrap();
+        place(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0, 0)).unwrap();
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 3, None)), Ok(json!({"ok": true})));
         let id = PlacedId::new(LOCAL_ID_BASE).unwrap();
         assert_eq!(placed.get(id).map(|object| (object.map_id, object.x, object.y, object.z)), Some((0, 1, 2, 3)));
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 3, Some(1))),
             Err("map 1 is not open: its map package is missing".to_string()));
         assert_eq!(remove(&mut placed, LOCAL_ID_BASE), Ok(json!({"ok": true})));
-        place_item(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0, 0)).unwrap();
+        place(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0, 0)).unwrap();
         assert_eq!(clear_placed(&mut placed), json!({"ok": true, "removed": 1}));
     }
 }

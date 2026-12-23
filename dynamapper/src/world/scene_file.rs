@@ -1,7 +1,7 @@
-//! A scene's map file, `map0.kdl` to `map5.kdl` in a scene folder (`world::scene_folder`): the items a scene places on
-//! one map and the base they stand on. The file is hand-written KDL read strictly (`uot_kdl::strict`): every error
-//! names its line and column, and the objects are checked against the maps as every source's are (`PlacedContext`),
-//! with the same messages. The format for users is docs/scene_files.md.
+//! A scene's map file, `map0.kdl` to `map5.kdl` in a scene folder (`world::scene_folder`): the items and multis a
+//! scene places on one map and the base they stand on. The file is hand-written KDL read strictly (`uot_kdl::strict`):
+//! every error names its line and column, and the objects are checked against the maps as every source's are
+//! (`PlacedContext`), with the same messages. The format for users is docs/scene_files.md.
 
 use color_eyre::eyre;
 use uot_kdl::ast::{Node, SpannedNode, Value};
@@ -24,17 +24,22 @@ pub const SCENE_MAP_FILE_COUNT: usize = MAX_MAP_INDEX as usize + 1;
 
 const BASE_NODE: &str = "base";
 const ITEMS_NODE: &str = "items";
-/// The top-level nodes, each at most once. The later phases add `lights`, `multis` and `mobiles`.
-const SECTIONS: [&str; 2] = [BASE_NODE, ITEMS_NODE];
+const MULTIS_NODE: &str = "multis";
+/// The top-level nodes, each at most once. The later phases add `lights` and `mobiles`.
+const SECTIONS: [&str; 3] = [BASE_NODE, ITEMS_NODE, MULTIS_NODE];
 const ROW_NODE: &str = "-";
 const FILL_NODE: &str = "fill";
 const STACK_NODE: &str = "stack";
 const AT_NODE: &str = "at";
 const ITEM_ROWS: [&str; 4] = [ROW_NODE, FILL_NODE, STACK_NODE, AT_NODE];
-const AT_ROWS: [&str; 3] = [ROW_NODE, FILL_NODE, STACK_NODE];
+const ITEM_AT_ROWS: [&str; 3] = [ROW_NODE, FILL_NODE, STACK_NODE];
+const MULTI_ROWS: [&str; 2] = [ROW_NODE, AT_NODE];
+const MULTI_AT_ROWS: [&str; 1] = [ROW_NODE];
 
-/// The values a row may leave off from its end: the hue, then the flags.
+/// The values an item row may leave off from its end: the hue, then the flags.
 const ROW_OPTIONAL_VALUES: usize = 2;
+/// The value a multi row may leave off: the hue.
+const MULTI_ROW_OPTIONAL_VALUES: usize = 1;
 /// The values before them: `-` id x y z, `fill` id x1 y1 x2 y2 z, `stack` id x y z1 z2 step.
 const ROW_VALUES: usize = 4;
 const FILL_VALUES: usize = 6;
@@ -80,7 +85,7 @@ pub fn decode(source_name: &str, text: &str, map_id: u8, context: &PlacedContext
     let document = uot_kdl::parse_ast_line_span(source_name, text)
         .map_err(|error| strict::in_file(source_name, strict::describe_error(text, &error)))?;
     let bounds = *context.map_bounds(map_id).map_err(|error| strict::in_file(source_name, eyre::eyre!("{error}")))?;
-    let mut decoder = Decoder { map_id, bounds, item_count: context.item_count, scene: SceneMap::default() };
+    let mut decoder = Decoder { map_id, bounds, context, scene: SceneMap::default() };
     decoder.sections(&document.nodes).map_err(|error| strict::in_file(source_name, error))?;
     Ok(decoder.scene)
 }
@@ -93,11 +98,41 @@ struct Corner {
     line: usize,
 }
 
-struct Decoder {
+struct Decoder<'a> {
     map_id: u8,
     bounds: PlacedMapBounds,
-    item_count: u32,
+    context: &'a PlacedContext,
     scene: SceneMap,
+}
+
+/// A section of objects: the rows it takes, and those an `at` inside it takes.
+#[derive(Clone, Copy)]
+enum Section {
+    Items,
+    Multis,
+}
+
+impl Section {
+    fn name(self) -> &'static str {
+        match self {
+            Section::Items => ITEMS_NODE,
+            Section::Multis => MULTIS_NODE,
+        }
+    }
+
+    fn rows(self) -> &'static [&'static str] {
+        match self {
+            Section::Items => &ITEM_ROWS,
+            Section::Multis => &MULTI_ROWS,
+        }
+    }
+
+    fn at_rows(self) -> &'static [&'static str] {
+        match self {
+            Section::Items => &ITEM_AT_ROWS,
+            Section::Multis => &MULTI_AT_ROWS,
+        }
+    }
 }
 
 /// The 1-based line of `node`.
@@ -136,7 +171,7 @@ fn signed_offset(offset: i64) -> String {
     if offset < 0 { format!("minus {}", -offset) } else { format!("plus {offset}") }
 }
 
-impl Decoder {
+impl Decoder<'_> {
     fn sections(&mut self, nodes: &[SpannedNode<LineSpan>]) -> eyre::Result<()> {
         let mut given: Vec<(&str, usize)> = Vec::new();
         for node in nodes {
@@ -150,35 +185,36 @@ impl Decoder {
             }
             given.push((section, line_of(node)));
             plain(node)?;
-            if section == BASE_NODE {
-                self.scene.base = base(node)?;
-            } else {
-                self.items(node)?;
+            match section {
+                BASE_NODE => self.scene.base = base(node)?,
+                ITEMS_NODE => self.objects(node, Section::Items)?,
+                _ => self.objects(node, Section::Multis)?,
             }
         }
         Ok(())
     }
 
-    fn items(&mut self, section: &Node<LineSpan>) -> eyre::Result<()> {
-        strict::arguments::<0>(section)?;
-        for row in section.children() {
+    /// A section of objects: its rows and its `at` blocks, in file order.
+    fn objects(&mut self, node: &Node<LineSpan>, section: Section) -> eyre::Result<()> {
+        strict::arguments::<0>(node)?;
+        for row in node.children() {
             let name: &str = &row.node_name;
-            if !ITEM_ROWS.contains(&name) {
-                return Err(strict::unknown_node(row, Some(ITEMS_NODE), &ITEM_ROWS));
+            if !section.rows().contains(&name) {
+                return Err(strict::unknown_node(row, Some(section.name()), section.rows()));
             }
             plain(row)?;
             if name == AT_NODE {
-                self.at(row)?;
+                self.at(row, section)?;
             } else {
                 strict::reject_children(row)?;
-                self.item_row(row, None)?;
+                self.row(row, section, None)?;
             }
         }
         Ok(())
     }
 
-    /// An `at` block: its corner lies inside the map and its z band, and its rows count from it.
-    fn at(&mut self, node: &Node<LineSpan>) -> eyre::Result<()> {
+    /// An `at` block of `section`: its corner lies inside the map and its z band, and its rows count from it.
+    fn at(&mut self, node: &Node<LineSpan>, section: Section) -> eyre::Result<()> {
         let [x, y, z] = strict::arguments::<AT_VALUES>(node)?;
         let (corner_x, corner_y) = self.cell(x, y, None)?;
         let corner_z = self.z(z, None)?;
@@ -189,17 +225,44 @@ impl Decoder {
             if name == AT_NODE {
                 return Err(strict::error_at(row.node_name.span(), "`at` blocks do not nest"));
             }
-            if !AT_ROWS.contains(&name) {
-                return Err(strict::unknown_node(row, Some(AT_NODE), &AT_ROWS));
+            if !section.at_rows().contains(&name) {
+                return Err(strict::unknown_node(row, Some(AT_NODE), section.at_rows()));
             }
             plain(row)?;
             strict::reject_children(row)?;
-            self.item_row(row, Some(&corner))?;
+            self.row(row, section, Some(&corner))?;
         }
         Ok(())
     }
 
-    /// A `-`, `fill` or `stack` row, its positions counted from `corner` inside an `at`, expanded into its objects.
+    /// A row of `section`, counted from `corner` inside an `at`.
+    fn row(&mut self, node: &Node<LineSpan>, section: Section, corner: Option<&Corner>) -> eyre::Result<()> {
+        match section {
+            Section::Items => self.item_row(node, corner),
+            Section::Multis => self.multi_row(node, corner),
+        }
+    }
+
+    /// A multi's `-` row, `multi_id x y z [hue]`, its anchor counted from `corner` inside an `at`: the definitions
+    /// must hold the multi, and each of its parts must land inside the map and its z band, as the store checks them
+    /// (`PlacedContext::check`); those errors point at the id.
+    fn multi_row(&mut self, node: &Node<LineSpan>, corner: Option<&Corner>) -> eyre::Result<()> {
+        let arguments = strict::arguments_between(node, ROW_VALUES, ROW_VALUES + MULTI_ROW_OPTIONAL_VALUES)?;
+        let id = &arguments[0];
+        let multi_id = strict::value_u16(id, "id")?;
+        let (x, y) = self.cell(&arguments[1], &arguments[2], corner)?;
+        let z = self.z(&arguments[3], corner)?;
+        let hue = arguments.get(ROW_VALUES).map_or(Ok(0), |value| strict::value_u16(value, "hue"))?;
+        let object = PlacedObject { source: PlacedSource::Scene, map_id: self.map_id, x, y, z, hue,
+            flags: ObjectFlags::default(), kind: PlacedKind::Multi { multi_id } };
+        self.context.check(&object).map_err(|error| strict::error_at(id.literal.span(), error))?;
+        self.make_room(node, 1)?;
+        self.scene.objects.push(object);
+        Ok(())
+    }
+
+    /// An item's `-`, `fill` or `stack` row, its positions counted from `corner` inside an `at`, expanded into its
+    /// objects.
     fn item_row(&mut self, node: &Node<LineSpan>, corner: Option<&Corner>) -> eyre::Result<()> {
         let name: &str = &node.node_name;
         let values = match name {
@@ -273,8 +336,9 @@ impl Decoder {
     /// An item id of the tile data.
     fn graphic(&self, value: &Value<LineSpan>) -> eyre::Result<u16> {
         let graphic = strict::value_u16(value, "id")?;
-        if u32::from(graphic) >= self.item_count {
-            let error = PlacedError::UnknownGraphic { graphic, item_count: self.item_count };
+        let item_count = self.context.item_count;
+        if u32::from(graphic) >= item_count {
+            let error = PlacedError::UnknownGraphic { graphic, item_count };
             return Err(strict::error_at(value.literal.span(), error));
         }
         Ok(graphic)
@@ -326,6 +390,8 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::multis::MultiPart;
+    use crate::world::placed::tests::{definitions, HOUSE};
     use crate::world::placed::{PlacedMapSlot, HIDDEN_ITEM_HUE};
     use udd_assets::map_metadata::MapZBounds;
 
@@ -343,13 +409,16 @@ mod tests {
         PlacedMapSlot::Open(PlacedMapBounds { size: MapSizeCells { width: MAP_WIDTH, height: MAP_HEIGHT }, z_band })
     }
 
-    /// Map 0 of the client files' band, map 1 without its statics, map 3 of a wide band.
+    /// Map 0 of the client files' band, map 1 without its statics, map 3 of a wide band; the house's definitions: a
+    /// floor on the anchor, a wall 2 east and 1 south, and a part the client does not draw 1 west and 20 up.
     fn context() -> PlacedContext {
         let mut maps = vec![PlacedMapSlot::NoMap; SCENE_MAP_FILE_COUNT];
         maps[0] = open(MapZBounds::CLIENT_FILES);
         maps[1] = PlacedMapSlot::NoStatics;
         maps[usize::from(WIDE_MAP)] = open(WIDE_BAND);
-        PlacedContext { maps, item_count: ITEM_COUNT, multis: None }
+        let part = |x, y, z, drawn| MultiPart { item_id: 1, x, y, z, drawn };
+        let house = definitions(vec![part(0, 0, 0, true), part(2, 1, 0, true), part(-1, 0, 20, false)]);
+        PlacedContext { maps, item_count: ITEM_COUNT, multis: Some(house) }
     }
 
     fn scene(text: &str) -> eyre::Result<SceneMap> {
@@ -374,6 +443,43 @@ mod tests {
                 PlacedKind::Multi { .. } => panic!("a multi among the items"),
             })
             .collect()
+    }
+
+    /// The multis' id, anchor and hue, in order.
+    fn multis(text: &str) -> Vec<(u16, (u16, u16, i16), u16)> {
+        scene(text).unwrap_or_else(|error| panic!("{error:#}")).objects.iter()
+            .filter_map(|object| match object.kind {
+                PlacedKind::Multi { multi_id } => Some((multi_id, (object.x, object.y, object.z), object.hue)),
+                PlacedKind::Item { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_multis_row_takes_its_id_anchor_and_hue_and_every_part_is_checked() {
+        let text = "multis {\n    - 0x64 1 200 0\n    at 100 200 10 {\n        - 0x64 1 -2 -10 0x21\n    }\n}\n";
+        assert_eq!(multis(text), [(HOUSE, (1, 200, 0), 0), (HOUSE, (101, 198, 0), 0x21)]);
+        let decoded = scene("multis {\n    - 0x64 1 200 0\n}\n").unwrap();
+        assert_eq!(decoded.objects, [PlacedObject { source: PlacedSource::Scene, map_id: 0, x: 1, y: 200, z: 0, hue: 0,
+            flags: ObjectFlags::default(), kind: PlacedKind::Multi { multi_id: HOUSE } }]);
+        // Each part where it lands, the hidden one too.
+        fails("multis {\n    - 0x64 0 200 0\n}\n", (2, 7),
+            "multi 0x0064 has a part on the cell -1,200, outside the map's 6144x4096 cells");
+        fails("multis {\n    - 0x64 6142 200 0\n}\n", (2, 7),
+            "multi 0x0064 has a part on the cell 6144,201, outside the map's 6144x4096 cells");
+        fails("multis {\n    - 0x64 10 10 110\n}\n", (2, 7),
+            &format!("multi 0x0064 has a part at z 130, outside {BAND}"));
+        fails("multis {\n    - 0x65 10 10 0\n}\n", (2, 7), "multi 0x0065 has no parts in multis.uddp");
+        fails("multis {\n    - 0x64 6144 10 0\n}\n", (2, 12), "cell 6144,10 is outside the map's 6144x4096 cells");
+        fails("multis {\n    - 0x64 1 2 3 0 0\n}\n", (2, 20), "`-` takes 4 to 5 arguments, found 6");
+        fails("multis {\n    fill 0x64 1 2 3 4 0\n}\n", (2, 5),
+            "unknown node `fill` in `multis`: expected `-` or `at`");
+        fails("multis {\n    at 1 2 3 {\n        stack 0x64 0 0 0 9 3\n    }\n}\n", (3, 9),
+            "unknown node `stack` in `at`: expected `-`");
+        let without = PlacedContext { multis: None, ..context() };
+        let error = decode(FILE, "multis {\n    - 0x64 1 200 0\n}\n", 0, &without).unwrap_err();
+        assert_eq!(format!("{error:#}"), format!("{FILE}: line 2, column 7: {}", PlacedError::NoMultiDefinitions));
+        assert_eq!(multis("/- multis {\n    - 0x65 1 200 0\n}\nitems {\n}\n"), []);
     }
 
     #[test]
@@ -447,7 +553,9 @@ mod tests {
 
     #[test]
     fn the_shape_is_checked_with_the_names_allowed() {
-        fails("lights {\n}\n", (1, 1), "unknown node `lights` at the top level: expected `base` or `items`");
+        fails("lights {\n}\n", (1, 1),
+            "unknown node `lights` at the top level: expected one of `base`, `items`, `multis`");
+        fails("multis {\n}\nmultis {\n}\n", (3, 1), "`multis` is given already, on line 1");
         fails("items {\n}\nbase \"land\"\nitems {\n}\n", (4, 1), "`items` is given already, on line 1");
         fails("items {\n    - 1 2 3 4 hue=5\n}\n", (2, 15), "`-` takes no properties, found `hue`");
         fails("items {\n    - 1 2 3 (u8)4\n}\n", (2, 13), "type annotations are not read");
@@ -467,8 +575,10 @@ mod tests {
             text.push_str("    fill 1 0 0 63 63 0\n");
         }
         assert_eq!(items(&format!("{text}}}\n")).len(), MAX_SCENE_OBJECTS_PER_MAP);
-        fails(&format!("{text}    - 1 0 0 0\n}}\n"), (fills + 2, 5),
-            &format!("the file places more than {MAX_SCENE_OBJECTS_PER_MAP} objects, the most a map file may"));
+        let message = format!("the file places more than {MAX_SCENE_OBJECTS_PER_MAP} objects, the most a map file may");
+        fails(&format!("{text}    - 1 0 0 0\n}}\n"), (fills + 2, 5), &message);
+        // A multi counts as one object, whatever its parts.
+        fails(&format!("{text}}}\nmultis {{\n    - 0x64 10 10 0\n}}\n"), (fills + 4, 5), &message);
     }
 
     /// The example the user docs show (docs/scene_example/map0.kdl) decodes, so it cannot rot.
@@ -477,11 +587,13 @@ mod tests {
         const EXAMPLE: &str = include_str!("../../../docs/scene_example/map0.kdl");
         const FLOOR: usize = 36;
         const AT_FLOOR: usize = 25;
+        const ITEMS: usize = 2 + FLOOR + 4 + 2 + AT_FLOOR;
         let decoded = scene(EXAMPLE).unwrap_or_else(|error| panic!("{error:#}"));
         assert_eq!(decoded.base, SceneBase::World);
-        assert_eq!(decoded.objects.len(), 2 + FLOOR + 4 + 2 + AT_FLOOR);
+        assert_eq!(decoded.objects.len(), ITEMS + 2);
         assert_eq!((decoded.objects[1].hue, decoded.objects[1].flags), (0x0021, ObjectFlags(0x20)));
-        let last = decoded.objects.last().unwrap();
-        assert_eq!((last.x, last.y, last.z), (1502, 1602, 10));
+        let last_item = decoded.objects[ITEMS - 1];
+        assert_eq!((last_item.x, last_item.y, last_item.z), (1502, 1602, 10));
+        assert_eq!(multis(EXAMPLE), [(HOUSE, (1520, 1620, 0), 0), (HOUSE, (1530, 1620, 0), 0x0021)]);
     }
 }

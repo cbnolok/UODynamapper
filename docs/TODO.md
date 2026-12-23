@@ -143,18 +143,13 @@ Builds, releases and platforms:
 
   Unchecked: `uocf`'s `verdata.mul` patches of `animdata.mul` replace one record each, where the client may patch whole
   chunks of eight (no client here has a `verdata.mul`).
-- Multis: every reader is there (statics, z-view, light cover; their parts are emitted as statics, so they play their
-  frames from the same table), but nothing outside the tests fills `PlacedMultisRes`. Missing: a source (a file or a
-  socket command before any network); the invalidation of what depends on a placed multi, by changed 8x8 blocks as the
-  caves do (`CavesRes::changed_after`): static chunks, z-view, light scans, mobiles' ground; the light of a multi's own
-  lamps (both collectors read map statics only); a pick that names the multi; walking (under "Mobiles, Animation,
-  Hues, And Paperdoll"). The definitions come from `multis.uddp` (`udd-cli pack pack-multis`, 2026-12-23).
-- Dynamic items: placed through one store that every source shares (`world::placed`, 2026-12-23): the control
-  channel (`place_item`, `move`, `remove`) and scene folders of hand-written map files read again on save, with a
-  `land` base that hides a map's statics ([scene_files.md](scene_files.md); `--scene`, the World Scene window,
-  `load_scene`). They draw as statics, in the static chunks, and walking, the z-view, the light cover, the lights and
-  the mobiles' ground see them. Next, through the same store and the same scene files:
-  - multis, folding `PlacedMultisRes` into the store;
+- Dynamic items and multis: placed through one store that every source shares (`world::placed`, 2026-12-23): the
+  control channel (`place_item`, `place_multi`, `move`, `remove`) and scene folders of hand-written map files read
+  again on save, with a `land` base that hides a map's statics ([scene_files.md](scene_files.md); `--scene`, the World
+  Scene window, `load_scene`). A multi expands into its parts from `multis.uddp` (`udd-cli pack pack-multis`), the
+  hidden ones shown with Show Hidden Multi Parts. They draw as statics, in the static chunks, and walking, the z-view
+  (its building-only cut takes a multi's footprint), the light cover, the lights (a part that is a lamp lights) and the
+  mobiles' ground see them; a pick on a part names its multi. Next, through the same store and the same scene files:
   - mobiles, a `mobiles` section in place of `spawn_mobile`;
   - lights, with a light.mul id and an intensity.
 
@@ -551,9 +546,6 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
     sits: seated group 6, the facing snapped to the chair's mask, the layers moved by the seat offsets, no ground
     strips; then the chair back drawn over the sitter for north and west chairs. Trace in UOSA what sets the seated
     state and where the chair back splits first.
-  - Walking over multis (about 3 to 4 days): houses and boats are placed by a server, so none appear today
-    (`PlacedMultisRes` is never filled). Place them from a runtime spec and a socket command, and let the walk
-    (`world/walk_z.rs`) read their parts as floors, stairs and walls. Only useful to preview houses.
 - Mobile sharpening defaults: the strength now comes per body from `runtime_specs/mobiles/Sharpening.kdl` (by
   package, size class and body, 2026-11-26), and each style's `mobile_sharpening` (Shading Controls' Mobile Sharpening
   Scale) multiplies it, shipping at 1; [motion note](agent_notes/mobile_animation_motion.md#per-body-strength-and-edge-options-sharpeningkdl-2026-11-26).

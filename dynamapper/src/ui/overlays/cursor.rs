@@ -7,7 +7,7 @@ use crate::render::statics::static_source::{static_tile_is_surface_like, static_
 use crate::render::picking::cursor_map_id;
 use crate::render::picking::hovered_static::{HoveredStaticKind, hovered_static};
 use crate::render::picking::static_geometry::{StaticArtRoute, StaticPickingResources};
-use crate::world::placed::{PlacedId, PlacedObjects, PlacedObjectsRes, PlacedTile};
+use crate::world::placed::{PlacedId, PlacedKind, PlacedObjects, PlacedObjectsRes, PlacedTile};
 use crate::world::player::Player;
 use crate::render::picking::terrain_cursor::{TerrainCursor, TerrainCursorSystems};
 use crate::render::view::camera::PlayerCamera;
@@ -491,10 +491,12 @@ fn describe_hovered_object(
     };
     let owner = best_match.owner.map_or_else(String::new, |owner| placed_object_label(placed, owner));
     let own_hue = placed_object_hue(placed, best_match.owner);
+    let multi = placed_multi_line(placed, best_match.owner).map_or_else(String::new, |line| format!("\n{line}"));
     format!(
-        "Object: {}{}\n  at {},{} {}\n  {}",
+        "Object: {}{}{}\n  at {},{} {}\n  {}",
         describe_static_tile_line(tilemeta_res, best_match.tile, own_hue, Some(best_match.route), picking.art_source()),
         owner,
+        multi,
         best_match.global_x,
         best_match.global_y,
         kind,
@@ -555,6 +557,19 @@ fn placed_object_label(placed: &PlacedObjects, owner: PlacedId) -> String {
         Some(object) => format!(" placed #{} {} flags {:#04X}", owner.get(), object.source, object.flags.0),
         None => format!(" placed #{} (gone)", owner.get()),
     }
+}
+
+/// `  multi 0x<id> placed #<id> <source> at <x>,<y>,<z> hue 0x<hue>`, the line the inspector adds under a picked
+/// tile of a multi's part: the multi it is a part of, by its definition's id and its placed id, with its anchor and
+/// hue. None for a map static's tile or a placed item's.
+fn placed_multi_line(placed: &PlacedObjects, owner: Option<PlacedId>) -> Option<String> {
+    let owner = owner?;
+    let object = placed.get(owner)?;
+    let PlacedKind::Multi { multi_id } = object.kind else {
+        return None;
+    };
+    Some(format!("  multi {multi_id:#06X} placed #{} {} at {},{},{} hue {:#06X}", owner.get(), object.source, object.x,
+        object.y, object.z, object.hue))
 }
 
 /// The own hue of the placed object `owner`, which its tiles are drawn in unless it is hidden (`HIDDEN_ITEM_HUE`).
@@ -791,5 +806,26 @@ mod tests {
         assert_eq!(shorten_tile_name("short"), "short");
         assert_eq!(shorten_tile_name(&"\u{e8}".repeat(CURSOR_INSPECT_NAME_CHARS + 1)).chars().count(),
             CURSOR_INSPECT_NAME_CHARS + CURSOR_INSPECT_NAME_ELLIPSIS.len());
+    }
+
+    /// A picked part names its multi, by its definition's id and its placed id, with its anchor and hue; an item's
+    /// tile and a map static's add nothing.
+    #[test]
+    fn a_picked_part_names_its_multi() {
+        use crate::world::multis::MultiPart;
+        use crate::world::placed::tests::{definitions, item, multi, store_of_map_with, HOUSE};
+        use crate::world::placed::PlacedObject;
+        const MAP_CELLS: u32 = 64;
+        const ITEM_COUNT: u32 = 2;
+        let parts = vec![MultiPart { item_id: 1, x: 0, y: 0, z: 0, drawn: true }];
+        let mut placed = store_of_map_with(MAP_CELLS, ITEM_COUNT, Some(definitions(parts)));
+        let house = placed.place(PlacedObject { hue: 0x0021, ..multi(0, 10, 12, 5, HOUSE) }).unwrap();
+        let apple = placed.place(item(0, 10, 12, 5, 1)).unwrap();
+        assert_eq!(placed_multi_line(&placed, Some(house)).as_deref(),
+            Some(format!("  multi 0x0064 placed #{} control at 10,12,5 hue 0x0021", house.get()).as_str()));
+        assert_eq!(placed_multi_line(&placed, Some(apple)), None);
+        assert_eq!(placed_multi_line(&placed, None), None);
+        placed.remove(house).unwrap();
+        assert_eq!(placed_multi_line(&placed, Some(house)), None, "a multi gone names nothing");
     }
 }

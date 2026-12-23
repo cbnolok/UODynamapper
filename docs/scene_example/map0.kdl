@@ -12,3 +12,9 @@ items {
         /- - 0x0EED 1 1 0              // switched off
     }
 }
+multis {
+    - 0x0064 1520 1620 0               // a small stone and plaster house
+    at 1530 1620 0 {
+        - 0x0064 0 0 0 0x0021          // another, at 1530,1620,0, hued
+    }
+}
