@@ -109,8 +109,6 @@ impl SceneMapState {
 pub struct SceneFolderRes {
     folder: Option<PathBuf>,
     maps: [SceneMapState; SCENE_MAP_FILE_COUNT],
-    /// Why the last load failed, until the next load or unload.
-    error: Option<String>,
     requests: Vec<SceneRequest>,
     /// Errors for the window, shown once the world is on screen (`sys_show_scene_notices`).
     pending_notices: Vec<String>,
@@ -142,22 +140,18 @@ impl SceneFolderRes {
         &self.maps
     }
 
-    /// Why the last load failed.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
-    /// The load's error and each map file's, for `status`.
+    /// Each map file's error, for `status`. A refused load's is in its reply and its notice only, as it says nothing of
+    /// the folder loaded.
     pub fn errors(&self) -> Vec<String> {
-        self.error.iter().cloned().chain(self.maps.iter().filter_map(|map| map.error.clone())).collect()
+        self.maps.iter().filter_map(|map| map.error.clone()).collect()
     }
 
     pub fn has_pending_notices(&self) -> bool {
         !self.pending_notices.is_empty()
     }
 
-    /// Unloads the scene, then loads every map file of `folder`; a folder that holds none is refused and leaves the
-    /// scene loaded as it was. An error in a file is that file's (`SceneMapState::error`).
+    /// Unloads the scene, then loads every map file of `folder`; a folder that holds none is refused, with a notice,
+    /// and leaves the scene loaded as it was. An error in a file is that file's (`SceneMapState::error`).
     pub fn load(&mut self, folder: &Path, placed: &mut PlacedObjects, statics: Option<&StaticsStoreRes>)
         -> Result<(), String> {
         let loaded = self.open(folder, placed);
@@ -166,7 +160,6 @@ impl SceneFolderRes {
             Err(error) => {
                 let error = format!("The scene folder is not loaded: {error}");
                 self.notify(&error);
-                self.error = Some(error.clone());
                 return Err(error);
             }
         };
@@ -207,7 +200,6 @@ impl SceneFolderRes {
                 &format!("Scene folder {}: unloaded, {removed} objects removed.", folder.display()));
         }
         self.maps = default();
-        self.error = None;
         self.session_change = Some(None);
         self.show_bases(statics);
     }
@@ -581,6 +573,10 @@ mod tests {
         assert_eq!(scene.maps[2].error(), Some("Scene map2.kdl: map 2 is not open: its map package is missing"));
         assert_eq!(scene.errors().len(), 2);
         assert_eq!(scene.session_change.take(), Some(Some(std::fs::canonicalize(&folder.0).unwrap())));
+        // A refused load keeps the folder loaded, and its error goes to its notice, not to the status.
+        scene.pending_notices.clear();
+        let refused = scene.load(&folder.0.join("missing"), &mut placed, None).unwrap_err();
+        assert_eq!((scene.errors().len(), placed.len(), scene.pending_notices.clone()), (2, 3, vec![refused]));
         // A broken save keeps what the map showed; a good one applies.
         let before = ids(&scene);
         folder.write(0, "items {\n    - 1 10 10\n}\n");

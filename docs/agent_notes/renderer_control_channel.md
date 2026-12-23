@@ -313,11 +313,12 @@ map not open or without statics, a cell outside the map, a z outside the map's b
 moved last draws on top.
 
 `status.placed` gives `objects`, how many are placed, and `revision`, which each change moves on, a scene file's
-save included. `status.scene` gives `folder`, the folder loaded (null for none), and `errors`, the load's and each
-map file's. A change shows once the chunks reading its cells are built again: until then they draw as they were, so a
-moved object can show in both places, or in neither, for a few frames. After a change, wait for its revision to show
-in `status.placed`, then for `control.py wait-ready`, which waits for those builds as for any other; capture after
-it, not after the reply. A scene's `land` base, switched by a save, rebuilds every chunk of its map the same way.
+save included. `status.scene` gives `folder`, the folder loaded (null for none), and `errors`, each map file's; a
+refused `load_scene` says why in its reply alone. A change shows once the chunks reading its cells are built again:
+until then they draw as they were, so a moved object can show in both places, or in neither, for a few frames. After a
+change, wait for its revision to show in `status.placed`, then for `control.py wait-ready`, which waits for those
+builds as for any other; capture after it, not after the reply. A scene's `land` base, switched by a save, rebuilds
+every chunk of its map the same way.
 
 ## Free camera poses
 

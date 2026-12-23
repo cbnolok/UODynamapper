@@ -583,9 +583,10 @@ fn describe_static_tiles(
     let block_y = y as u32 / 8;
     let local_x = (x & 0x07) as u8;
     let local_y = (y & 0x07) as u8;
-    let Ok(block_tiles) = store.block_tiles(block_x, block_y) else {
-        return "Statics: [read error]".to_string();
-    };
+    // A block whose statics cannot be read still draws its placed tiles (`block_objects`): they are listed.
+    let block_tiles = store.block_tiles(block_x, block_y);
+    let read_error = if block_tiles.is_err() { "\n  [map statics: read error]" } else { "" };
+    let block_tiles = block_tiles.unwrap_or_default();
 
     // The map statics, then the placed tiles in arrival order, each in the hue it is drawn in.
     let mut matches = block_tiles
@@ -599,7 +600,7 @@ fn describe_static_tiles(
         .collect::<Vec<_>>();
 
     if matches.is_empty() {
-        return "Statics: none".to_string();
+        return if read_error.is_empty() { "Statics: none" } else { "Statics: [read error]" }.to_string();
     }
 
     // Top first: by z, and of equal z the later first, since of equals the one drawn later draws on top.
@@ -621,9 +622,9 @@ fn describe_static_tiles(
 
     let hidden = matches.len().saturating_sub(CURSOR_INSPECT_MAX_STATICS);
     if hidden > 0 {
-        format!("Statics: {}\n{}\n  +{} more", matches.len(), summary, hidden)
+        format!("Statics: {}\n{}\n  +{} more{read_error}", matches.len(), summary, hidden)
     } else {
-        format!("Statics: {}\n{}", matches.len(), summary)
+        format!("Statics: {}\n{}{read_error}", matches.len(), summary)
     }
 }
 

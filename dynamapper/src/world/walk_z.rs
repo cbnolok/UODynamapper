@@ -581,4 +581,66 @@ mod tests {
         assert_eq!(found(0), [map_static, placed_crate]);
         assert_eq!(found(1), [map_static], "another map's placed items");
     }
+
+    /// A walker steps from the land onto a placed floor, at its top, and climbs a stair of placed stacks, the last a
+    /// stack of steps at z 0, 3 and 6; a stack of placed crates stops it, as the 2024 tiledata's crate 0x0E3D is
+    /// Impassable. The objects come from a scene file's `fill` and `stack` rows, read through a map's walk cells.
+    #[test]
+    fn a_walker_steps_onto_a_placed_floor_and_climbs_a_placed_stack() {
+        use crate::world::maps::MapPlane;
+        use crate::world::placed::tests::store_of_map;
+        use crate::world::placed::PlacedChange;
+        use bytemuck::Zeroable;
+        use udd_assets::tilemeta::TileMetaItemTile;
+        use uocf::classic::map::MapSizeBlocks;
+        const LAND: u16 = 3;
+        const FLOOR: usize = 1;
+        const FLOOR_HEIGHT: i8 = 2;
+        const STEP: usize = 2;
+        const STEP_HEIGHT: i8 = 6;
+        const CRATE: usize = 3;
+        const CRATE_HEIGHT: i8 = 3;
+        const MAP_CELLS: u32 = 32;
+        const MAP_BLOCKS: u32 = MAP_CELLS / MAP_STORAGE_BLOCK_TILE_DIM;
+        // East of the start: the floor on two cells, three stacks of steps rising 3 each, then the crates.
+        const SCENE: &str = "items {
+    fill 1 2 2 3 2 0
+    stack 2 4 2 0 0 3
+    stack 2 5 2 0 3 3
+    stack 2 6 2 0 6 3
+    stack 3 7 2 0 6 3
+}
+";
+        const START: (i32, i32, i32) = (1, 2, 0);
+        let mut items = (0..=CRATE as u32).map(|tile_id| TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
+            .collect::<Vec<_>>();
+        items[FLOOR].flags = TaeFlag::Surface.bits();
+        items[FLOOR].height = FLOOR_HEIGHT;
+        items[STEP].flags = (TaeFlag::Surface | TaeFlag::Bridge).bits();
+        items[STEP].height = STEP_HEIGHT;
+        items[CRATE].flags = TaeFlag::Impassable.bits();
+        items[CRATE].height = CRATE_HEIGHT;
+        let tilemeta = crate::render::statics::statics_collect::tests::tilemeta_package(&items, None);
+        let mut placed = store_of_map(MAP_CELLS, items.len() as u32);
+        let scene = crate::world::scene_file::decode("map0.kdl", SCENE, 0, placed.context().unwrap())
+            .unwrap_or_else(|error| panic!("{error:#}"));
+        placed.apply(scene.objects.into_iter().map(PlacedChange::Place).collect()).unwrap();
+        // The land: flat at z 0. The test statics: the item 0, with no flags, on the first cell of each block.
+        let blocks = MapSizeBlocks { width: MAP_BLOCKS, height: MAP_BLOCKS };
+        let package = MapPlane::with_one_chunk(0, blocks, LAND).package();
+        let mut statics = crate::world::statics::tests::store_of_chunks(1);
+        let size = MapSizeCells { width: MAP_CELLS, height: MAP_CELLS };
+        let mut cells =
+            MapWalkCells::new(package, size, MapZBounds::CLIENT_FILES, &mut statics, &placed, 0, &tilemeta);
+        let (mut x, y, mut z) = START;
+        // The x and z of each step east.
+        let mut reached = Vec::new();
+        while let Some((_, to_x, _, to_z)) = walk_step(&mut cells, x, y, z, EAST) {
+            (x, z) = (to_x, to_z);
+            reached.push((x, z));
+        }
+        // Onto the floor's top, along it, then 3 up each step, the last onto the stack's top step at z 6.
+        assert_eq!(reached, [(2, 2), (3, 2), (4, 3), (5, 6), (6, 9)]);
+        assert_eq!(walk_z(&mut cells, 7, 2, z, EAST), None, "the crates");
+    }
 }

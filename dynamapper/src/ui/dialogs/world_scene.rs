@@ -89,8 +89,25 @@ const SHOW_ONLY_PLAYER_FLOOR_TIP: &str =
 pub struct WorldSceneUiState {
     pub open: bool,
     pub presets_edited: bool,
-    /// Filled in, when the window first shows, from the folder loaded or the session's (`scene_path_field`).
+    /// Filled in, when the window first shows, from the folder loaded or the session's (`scene_path_field`), and again
+    /// when another folder is loaded (`WorldSceneUiState::scene_path`).
     pub scene_path: Option<String>,
+    /// The folder loaded when the path was last filled in.
+    scene_path_folder: Option<PathBuf>,
+}
+
+impl WorldSceneUiState {
+    /// The scene folder's path being written: filled in when the window first shows, from the folder `loaded`, else the
+    /// session's `remembered`, and again whenever another folder is loaded, by the window or not. An unload keeps it.
+    fn scene_path(&mut self, loaded: Option<&Path>, remembered: Option<&Path>) -> &mut String {
+        if self.scene_path_folder.as_deref() != loaded {
+            self.scene_path_folder = loaded.map(Path::to_path_buf);
+            if loaded.is_some() {
+                self.scene_path = None;
+            }
+        }
+        self.scene_path.get_or_insert_with(|| scene_path_field(loaded, remembered))
+    }
 }
 
 /// The scene folder's path the window shows first: the folder `loaded`, else the session's `remembered`.
@@ -345,9 +362,7 @@ fn sys_render_world_scene(
             ui.add_space(SECTION_SPACING);
             ui.separator();
             ui.strong("Scene folder");
-            let path = state.scene_path.get_or_insert_with(|| {
-                scene_path_field(scene.folder(), settings.session_state.scene_folder.as_deref())
-            });
+            let path = state.scene_path(scene.folder(), settings.session_state.scene_folder.as_deref());
             ui.add(egui::TextEdit::singleline(path).hint_text(SCENE_PATH_HINT).desired_width(f32::INFINITY))
                 .on_hover_text(SCENE_FOLDER_TIP);
             let loaded = scene.folder().is_some();
@@ -368,9 +383,6 @@ fn sys_render_world_scene(
                 Some(folder) => ui.small(format!("Watching {}", folder.display())),
                 None => ui.weak("No scene folder is loaded."),
             };
-            if let Some(error) = scene.error() {
-                ui.colored_label(ui.visuals().warn_fg_color, error);
-            }
             for (map, map_state) in scene.maps().iter().enumerate().filter(|(_, map_state)| map_state.present()) {
                 match map_state.error() {
                     Some(error) => ui.colored_label(ui.visuals().warn_fg_color, error),
@@ -425,6 +437,22 @@ mod tests {
         assert_eq!(scene_path_field(None, Some(remembered)), "/scenes/old");
         assert_eq!(scene_path_field(None, None), "");
         assert_eq!(scene_map_line(3, &SceneMapState::default()), "map3.kdl: 0 objects, base world");
+    }
+
+    /// The path follows each folder loaded, by the window or not; what is written stays until then, and an unload
+    /// keeps the path.
+    #[test]
+    fn the_scene_path_follows_the_folder_loaded() {
+        let (bank, old, other) = (Path::new("/scenes/bank"), Path::new("/scenes/old"), Path::new("/scenes/other"));
+        let mut state = WorldSceneUiState::default();
+        assert_eq!(state.scene_path(None, Some(old)), "/scenes/old");
+        *state.scene_path(None, Some(old)) = "/scenes/typed".to_string();
+        assert_eq!(state.scene_path(None, Some(old)), "/scenes/typed");
+        assert_eq!(state.scene_path(Some(bank), Some(old)), "/scenes/bank");
+        *state.scene_path(Some(bank), Some(old)) = "/scenes/typed".to_string();
+        assert_eq!(state.scene_path(Some(bank), Some(bank)), "/scenes/typed");
+        assert_eq!(state.scene_path(Some(other), Some(bank)), "/scenes/other");
+        assert_eq!(state.scene_path(None, Some(other)), "/scenes/other");
     }
 
     /// Every look sets the settings that read back as that look, through a save and a load of the core settings.

@@ -930,6 +930,45 @@ mod tests {
         assert_eq!(region_cells((1, 2), 3), AtlasCells::new(UVec2::ZERO, UVec2::new(4, 5)));
     }
 
+    /// A roof placed over the player's cell south-east caps the view as a map static's does, and its removal takes the
+    /// cut back: the store tells the region's reader (`changed_after` over `region_cells`), and the region read again
+    /// holds what the store holds.
+    #[test]
+    fn a_placed_roof_over_the_player_cuts_the_view_until_it_is_removed() {
+        use crate::world::placed::tests::{item, store_of_map};
+        use bytemuck::Zeroable;
+        use udd_assets::tilemeta::TileMetaItemTile;
+        const MAP_CELLS: u32 = 32;
+        const ROOF_TILE: u16 = 1;
+        const ROOF_Z: i16 = 40;
+        const PLAYER: (i32, i32, i32) = (10, 10, 0);
+        let mut items = (0..=u32::from(ROOF_TILE)).map(|tile_id| TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
+            .collect::<Vec<_>>();
+        items[usize::from(ROOF_TILE)].flags = ROOF;
+        let tilemeta = crate::render::statics::statics_collect::tests::tilemeta_package(&items, None);
+        // The test statics: the item 0, with no flags, at z 0 on the first cell of each block (`store_of_chunks`).
+        let mut statics = crate::world::statics::tests::store_of_chunks(1);
+        let mut placed = store_of_map(MAP_CELLS, items.len() as u32);
+        let (x, y, z) = PLAYER;
+        let mut cut = |placed: &PlacedObjects| {
+            let region = ZViewRegion::read(&mut statics, &tilemeta, None, &PlacedMultisRes::default(), placed, false, 0,
+                (x, y), Z_VIEW_REGION_RADIUS);
+            compute_z_view_cut(x, y, z, Some(z), &region)
+        };
+        assert_eq!(cut(&placed), ZViewCut::NONE);
+        let read_cells = region_cells((x, y), Z_VIEW_REGION_RADIUS);
+        let revision = placed.revision();
+        let roof = placed.place(item(0, x as u16 + 1, y as u16 + 1, ROOF_Z, ROOF_TILE)).unwrap();
+        assert!(placed.changed_after(0, revision, read_cells));
+        let covered = cut(&placed);
+        assert_eq!((covered.max_z, covered.hide_roofs), (i32::from(ROOF_Z), true));
+        assert!(covered.hides_static(ROOF, ROOF_Z));
+        let revision = placed.revision();
+        placed.remove(roof).unwrap();
+        assert!(placed.changed_after(0, revision, read_cells));
+        assert_eq!(cut(&placed), ZViewCut::NONE);
+    }
+
     const FLOOR: u64 = TaeFlag::Surface.bits() | TaeFlag::Background.bits();
     const ROOF: u64 = TaeFlag::Roof.bits();
     const WALL: u64 = TaeFlag::Wall.bits();
