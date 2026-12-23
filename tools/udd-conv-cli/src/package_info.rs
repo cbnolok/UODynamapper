@@ -119,8 +119,12 @@ fn print_known_package_summary(package: &UddpReader) -> eyre::Result<bool> {
             .first()
             .and_then(|page| package.read_page_bytes(page.page_index).ok().map(|data| (page, data.len())));
 
+        let masked_pages = package.pages().iter()
+            .filter(|page| package.read_page_grey_masks(page.page_index).is_ok_and(|masks| !masks.is_empty()))
+            .count();
+
         info!("Recognized package: tex_art_cc");
-        info!("Known logical files: metadata=2, textures={}", package.pages().len());
+        info!("Known logical files: metadata=2, textures={}, grey_masks={masked_pages}", package.pages().len());
         info!(
             "Atlas: {}x{}, gutter={}, pages={}, slots={}, populated={}",
             package.atlas_width(),

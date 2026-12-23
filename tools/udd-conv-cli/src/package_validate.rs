@@ -803,7 +803,11 @@ fn run_package_reader(kind: PackageKind, package: &UddpReader) -> eyre::Result<S
     let summary = match kind {
         PackageKind::TexArtCc => {
             let reader = TexArtCcPackage::from_uddp_package(package.clone())?;
-            format!("slots={}, pages={}", reader.slots().len(), reader.pages().len())
+            for page in reader.pages() {
+                reader.read_page_grey_masks(page.page_index)?;
+            }
+            let masked = reader.slots().iter().filter(|slot| slot.grey_mask_words() > 0).count();
+            format!("slots={}, pages={}, grey masks={masked}", reader.slots().len(), reader.pages().len())
         }
         PackageKind::TexArtEc => {
             let reader = TexArtEcPackage::from_uddp_package(package.clone())?;

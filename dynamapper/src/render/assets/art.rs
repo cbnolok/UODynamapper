@@ -5,7 +5,7 @@ use color_eyre::eyre;
 
 use udd_assets::bc7::{self, ImageExtent, TextureUploadLayout, VramTextureFormat};
 use udd_assets::{
-    tex_art_cc::{TexArtCcPackage, PagePixelFormat},
+    tex_art_cc::{PagePixelFormat, TexArtCcPackage, TexArtCcSlotRecord},
     tex_art_ec::TexArtEcPackage,
     tex_aux_ec::TexAuxEcPackage,
     tex_land_ec::TexLandEcPackage,
@@ -20,7 +20,7 @@ use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::GpuImage;
 use bevy::render::Extract;
 use uot_gpu_compute::sprite_stats::{
-    sprite_level_texels, SpriteStats, SpriteStatsJob, SPRITE_LEVEL_TEXEL_BYTES, SPRITE_STATS_RECORD_BYTES,
+    sprite_level_words, SpriteStats, SpriteStatsJob, SPRITE_LEVEL_TEXEL_BYTES, SPRITE_STATS_RECORD_BYTES,
 };
 use uot_gpu_compute::SourceRect;
 use crate::render::shader_compiles::begin_shader_compile;
@@ -44,10 +44,11 @@ pub struct ResolvedArtSprite {
 }
 
 /// The statistics of the art sprites (`uot_gpu_compute::sprite_stats`: the mean colour of a sprite's opaque texels,
-/// their box and the share of it they cover, and where the sprite's levels lie in `ART_LEVELS_BUFFER`), a record per
-/// art id of each package whose sprites the statics draw, measured on the GPU as each page is uploaded
-/// (`render_art_page_uploads`); the art shaders read them (art/art_stats.wesl). The Classic art ids run past the land's
-/// (`static_source::CLASSIC_STATIC_ART_ID_OFFSET`), the Enhanced and Kingdom Reborn ones are item ids.
+/// their box and the share of it they cover, and where the sprite's levels and its grey mask lie in
+/// `ART_LEVELS_BUFFER`), a record per art id of each package whose sprites the statics draw, measured on the GPU as
+/// each page is uploaded (`render_art_page_uploads`); the art shaders read them (art/art_stats.wesl). The Classic art
+/// ids run past the land's (`static_source::CLASSIC_STATIC_ART_ID_OFFSET`), the Enhanced and Kingdom Reborn ones are
+/// item ids.
 pub const ART_STATS_BUFFER: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("8d2f6a41-73c5-4e9b-a1d8-5b0e37c92f64");
 const ART_STATS_BUFFER_LABEL: &str = "art_stats";
 const CLASSIC_ART_STATS_BASE: u32 = 0;
@@ -87,7 +88,10 @@ pub fn art_stats_buffer() -> ShaderBuffer {
 
 /// The levels of the art sprites (`uot_gpu_compute::sprite_stats`: a sprite's copies shrunk by 4 to 32, each texel the
 /// mean of the opaque texels of its block), written with their statistics as each page is uploaded, a region per page
-/// (`ArtSpriteLevels`); the art shaders draw the far zooms from them (art/art_stats.wesl).
+/// (`ArtSpriteLevels`); the art shaders draw the far zooms from them (art/art_stats.wesl). A Classic page's region ends
+/// with the grey masks of its sprites (`udd_assets::tex_art_cc::grey_mask_entry_path`), which say what a hue recolours
+/// (art/hue.wesl), and the levels of a sprite with one tell the grey in each of their texels. Both count in level
+/// texels, a word each.
 pub const ART_LEVELS_BUFFER: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("af998405-6650-4ef2-9d0c-145f0da22fe3");
 const ART_LEVELS_BUFFER_LABEL: &str = "art_levels";
 /// The levels buffer's first size; it grows by `ART_LEVELS_GROWTH` or to what the pages need
@@ -109,7 +113,8 @@ pub fn art_levels_buffer() -> ShaderBuffer {
 /// staged for upload (`sys_stage_sprite_art_page_uploads`) and kept for it whatever layer or atlas set it takes later,
 /// so that the records of its sprites, which stay in `ART_STATS_BUFFER` while the page leaves the atlas, never point
 /// at another page's levels. A region is never freed, as no record is: the buffer holds at most the levels of every
-/// page drawn, about a twelfth of their sprites' texels at `SPRITE_LEVEL_TEXEL_BYTES` each.
+/// page drawn, about a twelfth of their sprites' texels at `SPRITE_LEVEL_TEXEL_BYTES` each, and for those with a grey
+/// mask as much again and a bit a texel.
 #[derive(Resource)]
 pub struct ArtSpriteLevels {
     /// A page's region: its first texel and its texels.
@@ -179,8 +184,10 @@ pub struct ArtPageUpload {
     pub upload_height: u32,
     /// The sprites on the page to measure once it is uploaded (`ART_STATS_BUFFER`), their levels placed from 0.
     pub stats_jobs: Arc<[SpriteStatsJob]>,
-    /// The texels of the levels of the page's sprites.
+    /// The words of the levels of the page's sprites and of their masks, in level texels.
     pub level_texels: u32,
+    /// The masks of the page's sprites, which end its levels.
+    pub grey_masks: Arc<[u32]>,
     /// Where the page's levels start in `ART_LEVELS_BUFFER`, in texels, set as the page is staged
     /// (`ArtSpriteLevels::place`).
     pub levels_base: u32,
@@ -190,6 +197,11 @@ impl ArtPageUpload {
     /// Where the page's levels end in `ART_LEVELS_BUFFER`, in bytes.
     fn levels_end_bytes(&self) -> u64 {
         u64::from(self.levels_base + self.level_texels) * SPRITE_LEVEL_TEXEL_BYTES
+    }
+
+    /// Where the page's masks start in `ART_LEVELS_BUFFER`, in bytes.
+    fn grey_masks_start_bytes(&self) -> u64 {
+        self.levels_end_bytes() - size_of_val(&*self.grey_masks) as u64
     }
 }
 
@@ -241,23 +253,35 @@ struct ArtPageRequest {
     sprite_jobs: PageSpriteJobs,
 }
 
-/// The statistics jobs of a page's sprites and the texels of their levels, which the jobs place from 0.
+/// The statistics jobs of a page's sprites, the level texels that their levels, which the jobs place from 0, and their
+/// grey masks take, and those masks, which end them.
 #[derive(Default)]
 struct PageSprites {
     jobs: Vec<SpriteStatsJob>,
     level_texels: u32,
+    grey_masks: Vec<u32>,
 }
 
 /// The statistics jobs of a page's sprites on the layer it is given, read off the frame with the page.
 type PageSpriteJobs = Box<dyn FnOnce(u32) -> PageSprites + Send>;
 
-/// The statistics jobs of the sprites on `page`, page `index` of `package`.
+/// The statistics jobs of the sprites on `page`, page `index` of `package`, with their grey masks. A hue recolours the
+/// whole of every sprite of a page whose masks cannot be read.
 fn classic_sprite_jobs(package: &Arc<TexArtCcPackage>, page: ArtPageKey, index: u32) -> PageSpriteJobs {
     let package = Arc::clone(package);
-    // A slot's art id is its place, where `present_slot` finds it.
-    Box::new(move |layer| page_sprites(page, layer, package.slots().iter().zip(0..)
-        .filter(|(slot, _)| slot.is_present() && slot.page_index == index)
-        .map(|(slot, art_id)| (art_id, [slot.x, slot.y, slot.width, slot.height]))))
+    Box::new(move |layer| {
+        let grey_masks = package.read_page_grey_masks(index).unwrap_or_else(|error| {
+            console_logger::one(LogSev::Error, LogAbout::RenderWorldArt, &format!(
+                "The grey masks of atlas page {page:?} cannot be read, so its hued sprites are hued whole: {error:#}"));
+            Vec::new()
+        });
+        let masked = !grey_masks.is_empty();
+        let mask_words = |slot: &TexArtCcSlotRecord| if masked { slot.grey_mask_words() } else { 0 };
+        // A slot's art id is its place, where `present_slot` finds it.
+        page_sprites(page, layer, package.slots().iter().zip(0..)
+            .filter(|(slot, _)| slot.is_present() && slot.page_index == index)
+            .map(|(slot, art_id)| (art_id, [slot.x, slot.y, slot.width, slot.height], mask_words(slot))), grey_masks)
+    })
 }
 
 /// The statistics jobs of the sprites on `page`, page `index` of `package`.
@@ -266,31 +290,40 @@ fn enhanced_sprite_jobs(package: &Arc<TexArtEcPackage>, page: ArtPageKey, index:
     // A slot's art id is its place, where `present_slot` finds it.
     Box::new(move |layer| page_sprites(page, layer, package.slots().iter().zip(0..)
         .filter(|(slot, _)| slot.is_present() && slot.page_index == index)
-        .map(|(slot, art_id)| (art_id, [slot.x, slot.y, slot.width, slot.height]))))
+        .map(|(slot, art_id)| (art_id, [slot.x, slot.y, slot.width, slot.height], 0)), Vec::new()))
 }
 
-/// The statistics jobs of `sprites` (an art id and its rectangle, x, y, width and height) on `page` in `layer`, those
-/// with a record: each rectangle's levels after the one before's. Art ids that share a rectangle share its levels,
-/// which the first one's job writes.
-fn page_sprites(page: ArtPageKey, layer: u32, sprites: impl Iterator<Item = (u32, [u16; 4])>) -> PageSprites {
-    let mut starts: HashMap<[u16; 4], u32> = HashMap::new();
+/// The statistics jobs of `sprites` (an art id, its rectangle, x, y, width and height, and the words of its mask, 0
+/// without one) on `page` in `layer`, those with a record: each rectangle's levels after the one before's, then
+/// `grey_masks`, the masks in the sprites' order. Art ids that share a rectangle, all with a mask or all without, share
+/// its levels, which the first one's job writes.
+fn page_sprites(page: ArtPageKey, layer: u32, sprites: impl Iterator<Item = (u32, [u16; 4], u32)>,
+    grey_masks: Vec<u32>) -> PageSprites {
+    let mut starts: HashMap<([u16; 4], bool), u32> = HashMap::new();
     let mut level_texels = 0;
-    let jobs = sprites.filter_map(|(art_id, rect)| {
+    let mut mask_start = 0;
+    let placed: Vec<_> = sprites.filter_map(|(art_id, rect, mask_words)| {
+        let mask = (mask_words > 0).then_some(mask_start);
+        mask_start += mask_words;
         let record = art_stats_record(page, art_id);
         if record == ART_STATS_NONE {
             return None;
         }
         let [x, y, width, height] = rect.map(u32::from);
         let sprite = SourceRect { layer, x, y, width, height };
-        if let Some(&start) = starts.get(&rect) {
-            return Some(SpriteStatsJob::new(sprite, record, start).sharing_levels());
+        let placed = (rect, mask.is_some());
+        if let Some(&start) = starts.get(&placed) {
+            return Some((SpriteStatsJob::new(sprite, record, start).sharing_levels(), mask));
         }
-        starts.insert(rect, level_texels);
+        starts.insert(placed, level_texels);
         let job = SpriteStatsJob::new(sprite, record, level_texels);
-        level_texels += sprite_level_texels(width, height);
-        Some(job)
+        level_texels += sprite_level_words(width, height, mask.is_some());
+        Some((job, mask))
     }).collect();
-    PageSprites { jobs, level_texels }
+    let jobs = placed.into_iter()
+        .map(|(job, mask)| mask.map_or(job, |start| job.with_mask(level_texels + start)))
+        .collect();
+    PageSprites { jobs, level_texels: level_texels + grey_masks.len() as u32, grey_masks }
 }
 
 fn no_sprite_jobs() -> PageSpriteJobs {
@@ -575,6 +608,7 @@ impl ArtPageAtlas {
                     upload_height,
                     stats_jobs: sprites.jobs.into(),
                     level_texels: sprites.level_texels,
+                    grey_masks: sprites.grey_masks.into(),
                     levels_base: 0,
                 }
             });
@@ -998,6 +1032,9 @@ fn prepare_compatible_page_upload(data: Vec<u8>, atlas_width: u32, atlas_height:
 }
 
 #[cfg(test)]
+mod grey_filter_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1108,6 +1145,7 @@ mod tests {
             upload_height: 1,
             stats_jobs: Arc::new([]),
             level_texels: 0,
+            grey_masks: Arc::new([]),
             levels_base: 0,
         });
 
@@ -1139,6 +1177,7 @@ mod tests {
             upload_height: 1,
             stats_jobs: Arc::new([]),
             level_texels: 0,
+            grey_masks: Arc::new([]),
             levels_base: 0,
         };
         let half = MAX_PAGE_UPLOAD_BYTES_PER_FRAME / 2;
@@ -1202,23 +1241,63 @@ mod tests {
         }
     }
 
-    /// A page's sprites have their levels one after another; art ids on one rectangle share its levels, written once,
-    /// and an art id without a record has no job.
+    /// A page's sprites have their levels one after another, then their masks; art ids on one rectangle share its
+    /// levels, written once, unless only one has a mask, and an art id without a record has no job.
     #[test]
     fn page_sprites_place_each_rectangle_once() {
         let page = ArtPageKey::Enhanced(3);
         let (first, second) = ([0, 0, 44, 30], [44, 0, 9, 70]);
-        let sprites = [(5, first), (6, second), (7, first), (ITEM_ART_STATS_RECORDS, [0, 0, 8, 8])];
-        let placed = page_sprites(page, 2, sprites.into_iter());
+        let sprites = [(5, first, 0), (6, second, 70), (7, first, 60), (ITEM_ART_STATS_RECORDS, [0, 0, 8, 8], 8),
+            (8, second, 70)];
+        const MASK_WORDS: u32 = 70 + 60 + 8 + 70;
+        let placed = page_sprites(page, 2, sprites.into_iter(), vec![1; MASK_WORDS as usize]);
         let rect = |[x, y, width, height]: [u16; 4]| SourceRect { layer: 2, x: x.into(), y: y.into(),
             width: width.into(), height: height.into() };
-        let second_start = sprite_level_texels(44, 30);
+        let second_start = sprite_level_words(44, 30, false);
+        let masked_first_start = second_start + sprite_level_words(9, 70, true);
+        let masks_start = masked_first_start + sprite_level_words(44, 30, true);
         assert_eq!(placed.jobs, [
             SpriteStatsJob::new(rect(first), art_stats_record(page, 5), 0),
-            SpriteStatsJob::new(rect(second), art_stats_record(page, 6), second_start),
-            SpriteStatsJob::new(rect(first), art_stats_record(page, 7), 0).sharing_levels(),
+            SpriteStatsJob::new(rect(second), art_stats_record(page, 6), second_start).with_mask(masks_start),
+            SpriteStatsJob::new(rect(first), art_stats_record(page, 7), masked_first_start)
+                .with_mask(masks_start + 70),
+            SpriteStatsJob::new(rect(second), art_stats_record(page, 8), second_start).sharing_levels()
+                .with_mask(masks_start + 70 + 60 + 8),
         ]);
-        assert_eq!(placed.level_texels, second_start + sprite_level_texels(9, 70));
+        assert_eq!((placed.level_texels, placed.grey_masks.len()), (masks_start + MASK_WORDS, MASK_WORDS as usize));
+    }
+
+    /// The art shaders find a texel's bit in the mask `page_sprites` placed: a row's texels from a word's lowest bit, a
+    /// new word each row.
+    #[test]
+    #[ignore = "requires a Vulkan adapter; run explicitly for grey mask changes"]
+    fn gpu_the_shader_reads_the_bits_of_a_grey_mask() {
+        // A mask of 40 by 2 texels that starts at word 5: the first row's texels 0, 31 and 33, the second's 1 and 39.
+        const BINDINGS: &str = r#"
+var<private> art_stats_records: array<vec4<u32>, 2> =
+    array<vec4<u32>, 2>(vec4<u32>(0u), vec4<u32>(0u, 40u | (2u << 16u), 0u, 5u));
+var<private> art_levels: array<u32, 9> = array<u32, 9>(0u, 0u, 0u, 0u, 0u, 0x80000001u, 2u, 2u, 0x80u);
+"#;
+        let cases = [([0, 0], 1.0), ([1, 0], 0.0), ([31, 0], 1.0), ([32, 0], 0.0), ([33, 0], 1.0), ([1, 1], 1.0),
+            ([39, 1], 1.0), ([38, 1], 0.0)];
+        let inputs = cases.map(|([x, y], _)| [x as f32, y as f32, 0.0, 0.0]);
+        let bits = crate::util_lib::wesl_compute::run_wesl_compute(&[
+            (include_str!("../../../assets/shaders/world/art/art_stats.wesl"), "shaders/world/art/art_stats.wesl"),
+            (include_str!("../../../assets/shaders/world/srgb.wesl"), "shaders/world/srgb.wesl"),
+            (BINDINGS, "shaders/world/art/art_bindings.wesl"),
+        ], r#"
+import package::shaders::world::art::art_stats::{art_grey_mask, art_grey_mask_texel};
+@group(0) @binding(0) var<storage, read> cases: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) index: vec3<u32>) {
+    let mask = art_grey_mask(0u);
+    result[index.x] = vec4<f32>(art_grey_mask_texel(mask, vec2<i32>(cases[index.x].xy)), f32(mask.start), 0.0, 0.0);
+}
+"#, &inputs, inputs.len(), inputs.len());
+        for ((texel, expected), found) in cases.into_iter().zip(&bits) {
+            assert_eq!(found[..2], [expected, 5.0], "texel {texel:?}");
+        }
     }
 
     /// A page keeps its levels' region while their size holds, and the buffer grows by half again or to what they need.
@@ -1483,7 +1562,8 @@ fn copy_grown_art_layers(
     copies.is_empty()
 }
 
-/// Writes the pages into the atlas, then measures their sprites (`SpriteStatsJob`) from it into `stats`.
+/// Writes the pages into the atlas, then measures their sprites (`SpriteStatsJob`) from it into `stats`, the pages'
+/// grey masks written after their levels.
 fn render_art_page_uploads(
     uploads: &mut Vec<ArtPageUpload>,
     atlas_handle: Option<&Handle<Image>>,
@@ -1540,6 +1620,10 @@ fn render_art_page_uploads(
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("art_sprite_stats"),
         });
+        for upload in uploads.iter().filter(|upload| !upload.grey_masks.is_empty()) {
+            render_queue.write_buffer(stats.levels, upload.grey_masks_start_bytes(),
+                bytemuck::cast_slice(&upload.grey_masks));
+        }
         // The writes above land before the commands submitted after them.
         pass.record(device, &mut encoder, &gpu_image.texture_view, &jobs, stats.records, stats.levels);
         render_queue.submit([encoder.finish()]);

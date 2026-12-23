@@ -628,8 +628,9 @@ fn describe_static_tiles(
     }
 }
 
-/// One line per tile: what it is and how it is drawn. `tile` has the hue it is drawn in; `own_hue` is its placed
-/// object's own, when it has one.
+/// One line per tile: what it is and the art its graphic is drawn from. `tile` has the hue it is drawn in; `own_hue` is
+/// its placed object's own, when it has one. A static its cell leaves out, such as a Classic swamp tile on Enhanced swamp
+/// (`statics_collect::lies_on_drawn_liquid`), is described all the same.
 fn describe_static_tile_line(
     tilemeta_res: Option<&TileMetaPackageRes>,
     tile: uocf::classic::statics::PackedStaticTile,

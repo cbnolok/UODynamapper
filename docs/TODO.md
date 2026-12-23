@@ -133,17 +133,16 @@ Builds, releases and platforms:
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 
 - Animated statics play their frames (`render/statics/item_frames.rs`). Left in Enhanced art:
-  - The items their client shows by an effect alone, such as most waterfalls, lava falls and fires, show nothing until
-    the particle effects are drawn ("Effects, Sound"; `shown_by_effect_alone`).
+  - The items their client shows by an effect alone, such as most waterfalls, lava falls and fires, are drawn from their
+    Classic art (`world_rendering.effect_items_as_sprites`) until the particle effects are ("Effects, Sound"). The later
+    frames of these items placed as statics of their own (187 statics, such as 26 of the fire 0x19AC) have neither a
+    picture nor an effect in the Enhanced Client, and show nothing.
   - Some items hop by one to three pixels, as their frames differ in size: the skull candle 0x1858 and 0x34B0, 0x34B1
     and 0x34B4 (54 statics), the rocks 0x3486-0x3489 and 0x34AC-0x34AF (48), the floor spikes and saw 0x119B, 0x11A1
     and 0x11AD (5). Unread: where the client's quad holds a smaller picture.
 
   Unchecked: `uocf`'s `verdata.mul` patches of `animdata.mul` replace one record each, where the client may patch whole
   chunks of eight (no client here has a `verdata.mul`).
-- Classic art ignores PartialHue and picks the hue's shade by brightness instead of the red channel
-  (art/hue.wesl `apply_static_hue`, static_batches.rs `static_hue_payload`; the gumps follow the client's rule): hued
-  flowers and tent walls come out coloured whole. Small on today's maps, common on items.
 - Multis: every reader is there (statics, z-view, light cover; their parts are emitted as statics, so they play their
   frames from the same table), but nothing outside the tests fills `PlacedMultisRes`. Missing: a source (a file or a
   socket command before any network); the invalidation of what depends on a placed multi, by changed 8x8 blocks as the
@@ -489,7 +488,10 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 ### Effects, Sound
 
 - Draw the Enhanced Client's particle effects in the world: nothing in `dynamapper/src` loads `effects_ec.uddp` or the
-  simulator (`lib/ec-effects/particle-sim`), so items whose tileart names an effect show no smoke, sparks or flames.
+  simulator (`lib/ec-effects/particle-sim`), so items whose tileart names an effect show no smoke, sparks or flames; the
+  items that are nothing but their effect are drawn from their Classic art meanwhile
+  (`world_rendering.effect_items_as_sprites`, on by default). Before drawing any, find out whether the format they are
+  stored in (`effects_ec.uddp`) should change (the user, 2026-12-23).
 - Sound and music: the clients' formats and playback rules are documented
   ([ec_audio_formats.md](agent_notes/ec_audio_formats.md)); the app has no audio at all.
 
@@ -524,6 +526,11 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
   Sources".
 - Keep hue as a runtime parameter applied in the fragment shader rather than duplicating atlases per hue, with a mask for
   the tintable pixels.
+- An Enhanced sprite's hue mask is read at the pixel alone, one texel or a bilinear tap (`apply_ec_sprite_hue`,
+  art/hue.wesl), while the colour it dyes may be the mean of a box or of an art level's texel: there a border of hued
+  and unhued art is dyed as one colour, where Classic art averages its texels as hued
+  ([STYLE_RULES](dev_wiki/rendering/STYLE_RULES.md), "Geometry"). Read in the code on 2026-12-23, not looked for in a
+  picture.
 - Choose between multi-quad layered composition and single-quad fragment compositing by measurement.
 - All mobiles share 64 instances (`MAX_MOBILE_INSTANCES`, mobiles/draw.rs), and what is past them is left out without a
   message: 32 riders today, fewer with equipment.

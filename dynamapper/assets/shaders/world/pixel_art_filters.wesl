@@ -82,3 +82,11 @@ fn pixel_art_box_applies(dx_texels: vec2<f32>, dy_texels: vec2<f32>) -> bool {
 fn pixel_art_box_tap_offset(tap: u32) -> f32 {
     return (f32(tap) + 0.5) / f32(PIXEL_ART_BOX_TAPS_PER_AXIS) - 0.5;
 }
+
+// The box's tap `x`, `y` for a pixel at `uv`: the centre of the atlas texel it reads, inside the sprite's rectangle
+// `uv_min`..`uv_max` (pixel_art_atlas_nearest_uv).
+fn pixel_art_box_tap_uv(x: u32, y: u32, uv: vec2<f32>, uv_min: vec2<f32>, uv_max: vec2<f32>, uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>, atlas_size: vec2<f32>) -> vec2<f32> {
+    return pixel_art_atlas_nearest_uv(uv + pixel_art_box_tap_offset(x) * uv_dx + pixel_art_box_tap_offset(y) * uv_dy,
+        uv_min, uv_max, atlas_size);
+}

@@ -1,19 +1,19 @@
 // ============================================================================
 // ec_sprite_hue.wgsl
 //
-// WGSL translation of the Enhanced Client (EC) sprite/hue pixel shader
+// WGSL translation of the Enhanced Client (EC) effects' hue pixel shader
 // (source: Shaders.uop_B0_F11, "//#target ps_2_0").
 //
 // ---- WHAT THIS SHADER IS ----
-// This is the primary fragment shader for *all EC 2D sprites* (characters,
-// mobiles, items, particles, and effects) that can be tinted by the UO hue
-// system.  It handles three layered effects:
+// This is the fragment shader of the EC effects that can be tinted by the UO
+// hue system.  Statics and items have another, UOSprite.psh, which looks the
+// hue up by the texel's red (ec_shaders_reference.md).  It handles three
+// layered effects:
 //
 //   1. SPRITE TEXTURE: samples the base sprite/art texture at texCoord0.
 //   2. HUE REMAPPING: if the entity has a hue index, the pixel's luminance
 //      is used as an X-offset into a 1D hue lookup texture (a colour palette),
-//      replacing the original RGB with the hued colour.  This is the standard
-//      UO hue system — every tintable item/creature uses this path.
+//      replacing the original RGB with the hued colour.
 //   3. ETHEREAL (ghost) effect: a subtle blue-shift applied on top of the
 //      hue result for translucent/ghost entities.
 //   4. ALPHA MODULATION: the final alpha is multiplied by the vertex diffuse
@@ -32,11 +32,7 @@
 // branches compiled to predicated instructions).
 //
 // ---- WHAT IT IS APPLIED ON ----
-// Every 2D sprite billboard drawn in the world view:
-//   • Player characters and NPCs / mobiles
-//   • Worn equipment (armour, weapons, clothes)
-//   • Static and dynamic items on the ground
-//   • Particle effects and projectiles
+// The world view's effect sprites: particle effects and projectiles.
 //
 // It runs per-fragment after the vertex shader (ec_sprite.wgsl) has projected
 // the billboard into clip space and computed sprite UV + world-space UV.

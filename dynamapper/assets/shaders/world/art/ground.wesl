@@ -34,7 +34,7 @@ import package::shaders::world::art::art_ground_bindings::{
 };
 import package::shaders::world::art::client_grunge::{client_grunges, client_grunge_fades, client_grunge_uv,
     apply_client_grunge};
-import package::shaders::world::art::hue::apply_static_hue;
+import package::shaders::world::art::hue::{apply_static_hue, HUE_WHOLE};
 import package::shaders::world::art::shading::{apply_art_surface_shading, art_local_light_at_corner, ART_FLAT_SHADING_UV,
     static_takes_land_grade, art_sun_share};
 import package::shaders::world::projection::camera_relative_world_to_clip;
@@ -186,6 +186,7 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
         inst.hue_id,
         inst.hue_flags,
         sprite_params.hue_enabled,
+        HUE_WHOLE,
         hue_texture,
         hue_sampler,
     );

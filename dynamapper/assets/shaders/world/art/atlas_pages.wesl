@@ -4,8 +4,7 @@
 // ============================================================================
 
 import package::shaders::world::client_filter::{client_filtered_atlas_rect, client_premultiplied, client_straight};
-import package::shaders::world::pixel_art_filters::{pixel_art_atlas_nearest_uv, pixel_art_box_tap_offset,
-    PIXEL_ART_BOX_TAPS_PER_AXIS};
+import package::shaders::world::pixel_art_filters::{pixel_art_box_tap_uv, PIXEL_ART_BOX_TAPS_PER_AXIS};
 
 // Set on an instance's layer when its page lies in the Enhanced atlas (`ART_LAYER_ENHANCED_ATLAS_BIT` in art.rs).
 const ART_LAYER_ENHANCED_ATLAS_BIT: u32 = 0x80000000u;
@@ -65,9 +64,8 @@ fn pixel_art_box_rect(atlas: texture_2d_array<f32>, atlas_sampler: sampler, laye
     var sum = vec4<f32>(0.0);
     for (var y = 0u; y < PIXEL_ART_BOX_TAPS_PER_AXIS; y++) {
         for (var x = 0u; x < PIXEL_ART_BOX_TAPS_PER_AXIS; x++) {
-            let tap_uv = uv + pixel_art_box_tap_offset(x) * uv_dx + pixel_art_box_tap_offset(y) * uv_dy;
             sum += client_premultiplied(textureSampleLevel(atlas, atlas_sampler,
-                pixel_art_atlas_nearest_uv(tap_uv, uv_min, uv_max, atlas_size), layer, 0.0));
+                pixel_art_box_tap_uv(x, y, uv, uv_min, uv_max, uv_dx, uv_dy, atlas_size), layer, 0.0));
         }
     }
     return sum;

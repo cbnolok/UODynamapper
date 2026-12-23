@@ -38,7 +38,7 @@ flowchart TD
 |------|-----------------|-----------|
 | [ec_bloom_pipeline.wgsl](file:///mnt/dati/__cloud/mega/_proj/_Rust/UODynamapper/dynamapper/assets/shaders/postprocess/ec_bloom_pipeline.wgsl) | F6 (all techniques) | Full screen — after main render |
 | [ec_death_effect.wgsl](file:///mnt/dati/__cloud/mega/_proj/_Rust/UODynamapper/dynamapper/assets/shaders/postprocess/ec_death_effect.wgsl) | F4 | Full screen — on player death |
-| [ec_sprite_hue.wgsl](file:///mnt/dati/__cloud/mega/_proj/_Rust/UODynamapper/dynamapper/assets/shaders/postprocess/ec_sprite_hue.wgsl) | F11 | Per-sprite fragment (hued entities) |
+| [ec_sprite_hue.wgsl](file:///mnt/dati/__cloud/mega/_proj/_Rust/UODynamapper/dynamapper/assets/shaders/postprocess/ec_sprite_hue.wgsl) | F11 | Per-sprite fragment (hued effects) |
 | [ec_sprite_base.wgsl](file:///mnt/dati/__cloud/mega/_proj/_Rust/UODynamapper/dynamapper/assets/shaders/postprocess/ec_sprite_base.wgsl) | F0, F2, F5, F8, F10 | Per-sprite vertex + fragment (all sprites + UI) |
 
 ---
@@ -91,9 +91,13 @@ out_rgb = mix(color.rgb, grey, params.strength); // 0 = colour, 1 = grey
 
 ---
 
-### `ec_sprite_hue.wgsl` — Hue-remapping fragment (F11)
+### `ec_sprite_hue.wgsl` — Hue-remapping fragment of the effects (F11)
 
-The most complex sprite shader. Handles the entire **UO palette/hue system**:
+The effects' shader (`uoeffects.psh`; its sampler is `EffectSampler`), and the only one that looks a hue up by
+brightness. **Statics and items have another**: `UOSprite.psh`, not translated here, adds `colorout.r * 255 / 1024` to
+the hue's texture coordinate, the texel's **red**, under a comment that says "luminance", and with a hue mask it mixes
+the hued colour in by the mask's alpha (read in `Shaders.uop`, 2026-12-23; a second shader there, with `256 / 1024` and no
+vertex tint, does the same). Dynamapper's `art/hue.wesl` follows `UOSprite.psh`.
 
 1. **Sample sprite texture** at `texCoord0` (atlas UV).
 2. **Hue lookup**: compute `luma = dot(rgb, Rec709)` → use as X-offset into

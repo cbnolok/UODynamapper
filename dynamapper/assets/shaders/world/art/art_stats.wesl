@@ -3,7 +3,8 @@
 //                  ART_STATS_BUFFER and ART_LEVELS_BUFFER, uot-gpu-compute sprite_stats.wgsl) over the texels the
 //                  alpha test keeps: their mean colour, their bounding box and the share of it they cover, whether
 //                  the sprite has no other texels but empty ones, and the sprite's levels, its copies shrunk by
-//                  2^ART_FIRST_LEVEL to 2^ART_LAST_LEVEL.
+//                  2^ART_FIRST_LEVEL to 2^ART_LAST_LEVEL. With them, the packed grey masks of the Classic sprites,
+//                  and the grey of each of those sprites' level texels.
 // ============================================================================
 
 import package::shaders::world::art::art_bindings::{art_stats_records, art_levels};
@@ -19,6 +20,9 @@ const ART_FIRST_LEVEL: u32 = 2u;
 const ART_LAST_LEVEL: u32 = 5u;
 const ART_SIZE_MASK: u32 = 0xffffu;
 const ART_HEIGHT_SHIFT: u32 = 16u;
+// A grey mask's word holds the bits of 2^GREY_MASK_WORD_SHIFT texels of a row (udd-assets tex_art_cc.rs
+// GREY_MASK_WORD_TEXELS).
+const GREY_MASK_WORD_SHIFT: u32 = 5u;
 
 struct ArtStats {
     // The opaque texels' mean colour, alpha-weighted: their premultiplied sum over their alpha, linear.
@@ -69,31 +73,80 @@ fn art_level_size(size: vec2<u32>, level: u32) -> vec2<u32> {
     return (size + (1u << level) - 1u) >> vec2<u32>(level);
 }
 
-// The colour of level `level` of the sprite of `stats` at `texel` (the sprite's texels from its top left), linear:
-// its block's opaque texels' mean, or the sprite's where the block has none; past ART_LAST_LEVEL, the sprite's mean.
-fn art_level_color(stats: ArtStats, level: u32, texel: vec2<f32>) -> vec3<f32> {
-    if (level > ART_LAST_LEVEL) {
-        return stats.mean;
-    }
-    var start = stats.levels;
+// Where level `level` of a sprite of `size` starts among its levels' texels; one past ART_LAST_LEVEL, their number.
+fn art_level_start(size: vec2<u32>, level: u32) -> u32 {
+    var start = 0u;
     for (var before = ART_FIRST_LEVEL; before < level; before++) {
-        let before_size = art_level_size(stats.size, before);
+        let before_size = art_level_size(size, before);
         start += before_size.x * before_size.y;
     }
-    let size = art_level_size(stats.size, level);
-    let at = min(vec2<u32>(max(texel, vec2<f32>(0.0))) >> vec2<u32>(level), size - 1u);
-    let packed = unpack4x8unorm(art_levels[start + at.y * size.x + at.x]);
-    return select(stats.mean, decode_srgb(packed.rgb), packed.a > 0.0);
+    return start;
 }
 
-// The colour of the sprite of `stats` at `texel` at the level of detail `lod`, from ART_FIRST_LEVEL to one past
-// ART_LAST_LEVEL (the mean): the nearest texels of the levels on either side, mixed by its fraction.
-fn art_levels_color(stats: ArtStats, texel: vec2<f32>, lod: f32) -> vec3<f32> {
+// A sprite's levels at a point.
+struct ArtLevelColor {
+    // The mean colour of the opaque texels there, linear.
+    color: vec3<f32>,
+    // For a sprite with a grey mask, the grey in that mean (art/grey_filter.wesl); 0 for one without.
+    grey: vec2<f32>,
+}
+
+// Level `level` of the sprite of `stats` at `texel` (the sprite's texels from its top left): its block's opaque texels,
+// or the whole sprite's where the block has none and past ART_LAST_LEVEL. `with_grey`, for a sprite with a grey mask,
+// reads their grey too: a word a level texel, after the levels in their order, and the whole sprite's after those
+// (sprite_stats.wgsl).
+fn art_level_color(stats: ArtStats, level: u32, texel: vec2<f32>, with_grey: bool) -> ArtLevelColor {
+    var color = stats.mean;
+    var whole_sprite = true;
+    var at = 0u;
+    if (level <= ART_LAST_LEVEL) {
+        let size = art_level_size(stats.size, level);
+        let block = min(vec2<u32>(max(texel, vec2<f32>(0.0))) >> vec2<u32>(level), size - 1u);
+        at = art_level_start(stats.size, level) + block.y * size.x + block.x;
+        let packed = unpack4x8unorm(art_levels[stats.levels + at]);
+        if (packed.a > 0.0) {
+            color = decode_srgb(packed.rgb);
+            whole_sprite = false;
+        }
+    }
+    if (!with_grey) {
+        return ArtLevelColor(color, vec2<f32>(0.0));
+    }
+    let level_texels = art_level_start(stats.size, ART_LAST_LEVEL + 1u);
+    let grey = art_levels[stats.levels + level_texels + select(at, level_texels, whole_sprite)];
+    return ArtLevelColor(color, unpack2x16unorm(grey));
+}
+
+// The sprite of `stats` at `texel` at the level of detail `lod`, from ART_FIRST_LEVEL to one past ART_LAST_LEVEL (the
+// whole sprite's): the nearest texels of the levels on either side (art_level_color), mixed by its fraction.
+fn art_levels_color(stats: ArtStats, texel: vec2<f32>, lod: f32, with_grey: bool) -> ArtLevelColor {
     let level = u32(lod);
     let fraction = lod - f32(level);
-    let color = art_level_color(stats, level, texel);
+    let near = art_level_color(stats, level, texel, with_grey);
     if (fraction <= 0.0) {
-        return color;
+        return near;
     }
-    return mix(color, art_level_color(stats, level + 1u, texel), fraction);
+    let far = art_level_color(stats, level + 1u, texel, with_grey);
+    return ArtLevelColor(mix(near.color, far.color, fraction), mix(near.grey, far.grey, fraction));
+}
+
+// A Classic sprite's grey mask, the texels its hue recolours (udd-assets tex_art_cc.rs grey_mask_entry_path): where it
+// starts in `art_levels`, 0 for a sprite without one, which its hue recolours whole, and the sprite's size in texels.
+struct ArtGreyMask {
+    start: u32,
+    size: vec2<u32>,
+}
+
+// The grey mask of the sprite of the record `record`.
+fn art_grey_mask(record: u32) -> ArtGreyMask {
+    let placement = art_stats_records[record * ART_STATS_RECORD_VECTORS + 1u];
+    return ArtGreyMask(placement.w, vec2<u32>(placement.y & ART_SIZE_MASK, placement.y >> ART_HEIGHT_SHIFT));
+}
+
+// 1 where `mask`, that of a sprite with one, has `texel` (of the sprite's, from its top left) grey, 0 elsewhere.
+fn art_grey_mask_texel(mask: ArtGreyMask, texel: vec2<i32>) -> f32 {
+    let at = vec2<u32>(texel);
+    let row_words = art_level_size(mask.size, GREY_MASK_WORD_SHIFT).x;
+    let word = art_levels[mask.start + at.y * row_words + (at.x >> GREY_MASK_WORD_SHIFT)];
+    return f32(extractBits(word, at.x % (1u << GREY_MASK_WORD_SHIFT), 1u));
 }

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bytemuck::{Pod, Zeroable};
+use udd_assets::tex_art_ec::TexArtEcPackage;
 use udd_assets::tilemeta::item_animations::{TileMetaClassicItemAnimation, TileMetaEnhancedItemAnimation};
 use udd_assets::tilemeta::{TileMetaItemTile, TileMetaPackage};
 
@@ -204,7 +205,12 @@ pub(crate) fn static_animation<'a>(
 }
 
 /// The Enhanced Client's blank picture (`00005703_blank.tga`), which items and frames have that show only an effect.
-pub(super) const ENHANCED_BLANK_TEXTURE: u32 = 5703;
+const ENHANCED_BLANK_TEXTURE: u32 = 5703;
+
+/// Whether the Enhanced art of `item` is the blank picture.
+pub(super) fn enhanced_art_is_blank(tex_art_ec: &TexArtEcPackage, item: u32) -> bool {
+    tex_art_ec.sprite_geometry(item).is_some_and(|geometry| geometry.texture_id == ENHANCED_BLANK_TEXTURE)
+}
 
 /// Whether an effect alone shows the Enhanced `item`, `blank` telling which pictures are: its own is (the lava fall
 /// 0x1A47), or most of its `frames` are (the field of fire 0x398C). It stays still, as its few pictures would flicker,

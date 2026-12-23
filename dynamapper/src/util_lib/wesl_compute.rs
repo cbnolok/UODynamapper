@@ -6,11 +6,26 @@ use wgpu::util::DeviceExt;
 /// How long a test waits for the GPU to finish.
 const GPU_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// A texture a test's shader reads: its texels, layer after layer, tightly packed.
+pub struct WeslTexture<'a> {
+    pub size: wgpu::Extent3d,
+    pub view: wgpu::TextureViewDimension,
+    pub format: wgpu::TextureFormat,
+    pub texels: &'a [u8],
+}
+
 /// Runs `invocations` invocations of `main` of the WESL compute shader `source` over `inputs` (binding 0) and reads
 /// `results` vec4s back (binding 1). `modules` are the WESL sources `source` imports, directly or not, each with its
 /// path under the assets folder (`shaders/...`).
 pub fn run_wesl_compute(modules: &[(&str, &str)], source: &str, inputs: &[[f32; 4]], invocations: usize,
     results: usize) -> Vec<[f32; 4]> {
+    run_wesl_compute_with_textures(modules, source, inputs, &[], invocations, results)
+}
+
+/// `run_wesl_compute` of a shader that also reads `textures`, in the bindings from 2, and after them, if there are any,
+/// a sampler that filters linearly.
+pub fn run_wesl_compute_with_textures(modules: &[(&str, &str)], source: &str, inputs: &[[f32; 4]],
+    textures: &[WeslTexture<'_>], invocations: usize, results: usize) -> Vec<[f32; 4]> {
     bevy::tasks::block_on(async {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.unwrap();
@@ -46,11 +61,28 @@ pub fn run_wesl_compute(modules: &[(&str, &str)], source: &str, inputs: &[[f32; 
             label: None, size: bytes, mapped_at_creation: false,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         });
+        let views: Vec<wgpu::TextureView> = textures.iter().map(|texture| {
+            device.create_texture_with_data(&queue, &wgpu::TextureDescriptor {
+                label: None, size: texture.size, mip_level_count: 1, sample_count: 1,
+                dimension: wgpu::TextureDimension::D2, format: texture.format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+            }, wgpu::util::TextureDataOrder::LayerMajor, texture.texels).create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(texture.view), ..Default::default()
+            })
+        }).collect();
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
+        });
+        let mut resources = vec![input.as_entire_binding(), output.as_entire_binding()];
+        resources.extend(views.iter().map(wgpu::BindingResource::TextureView));
+        if !views.is_empty() {
+            resources.push(wgpu::BindingResource::Sampler(&sampler));
+        }
+        let entries: Vec<wgpu::BindGroupEntry> = resources.into_iter().zip(0..)
+            .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None, layout: &pipeline.get_bind_group_layout(0), entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
-            ],
+            label: None, layout: &pipeline.get_bind_group_layout(0), entries: &entries,
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {

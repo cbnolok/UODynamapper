@@ -38,6 +38,8 @@ pub(super) struct StaticChunkCacheConfig {
     pub(super) art_source: Option<ClientTextureSource>,
     /// `StaticArtSourceState::land_style`: a change redraws the statics that continue the land from the other art.
     pub(super) land_style: StaticLandStyle,
+    /// `StaticArtSourceState::effect_items_as_sprites`: a change redraws the items an effect alone shows.
+    pub(super) effect_items_as_sprites: bool,
     // The art pages' atlas layers are not here: the chunks keep their pages, which assembling them binds to layers.
     /// The sprite and the ground atlases' pages, which the instances are placed on (`ArtPageGeometry`).
     pub(super) art_pages: (ArtPageGeometry, ArtPageGeometry),

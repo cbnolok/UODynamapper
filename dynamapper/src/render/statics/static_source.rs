@@ -11,7 +11,9 @@ use crate::content::{
 use crate::prelude::*;
 use bevy::prelude::*;
 use bevy::platform::collections::{HashMap, HashSet};
+use super::item_frames::{enhanced_art_is_blank, shown_by_effect_alone, static_animation};
 use super::static_batches::STATIC_FLAG_LAND_GRADE;
+use uocf::enhanced::tileart::TaeFlag;
 
 pub(super) const CLASSIC_STATIC_ART_ID_OFFSET: u32 = 0x4000;
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -196,7 +198,7 @@ impl StaticLandStyle {
 /// `land_style`: the statics that continue the land take its style (`static_continues_land`). Under Classic land
 /// Enhanced art draws them from their Classic art, as Classic art mode does; under Enhanced or KR land Classic art draws
 /// them the Enhanced way, as Enhanced art mode does.
-pub(crate) fn resolve_static_visual_kind_cached(
+pub(super) fn resolve_static_visual_kind_cached(
     art_source: ClientTextureSource,
     land_style: StaticLandStyle,
     tile_graphic: u16,
@@ -269,6 +271,54 @@ pub(super) fn present_classic_static_visual_kind(
     let StaticVisualKind::CcRegular { art_id, fallback_art_id } = classic else { unreachable!() };
     tex_art_cc.is_some_and(|p| p.present_slot(art_id).is_some() || p.present_slot(fallback_art_id).is_some())
         .then_some(classic)
+}
+
+/// What a static of `graphic` is drawn as from the art of `art_source` over the land of `land_style`, for all that draw
+/// or pick statics: Kingdom Reborn's (`kr`) where it continues that land, and with `effect_items_as_sprites` its
+/// Classic art where the Enhanced art leaves it to an effect (`StaticSurfaceLikeResolutionCache::effect_shows_item`),
+/// as for an item Enhanced art has no image of.
+pub(crate) fn static_visual_kind(
+    art_source: ClientTextureSource,
+    land_style: StaticLandStyle,
+    effect_items_as_sprites: bool,
+    graphic: u16,
+    tilemeta_package: Option<&udd_assets::tilemeta::TileMetaPackage>,
+    tex_art_cc: Option<&udd_assets::tex_art_cc::TexArtCcPackage>,
+    tex_art_ec: Option<&udd_assets::tex_art_ec::TexArtEcPackage>,
+    tex_land_ec: Option<&udd_assets::tex_land_ec::TexLandEcPackage>,
+    kr: Option<KrStaticSources<'_>>,
+    cache: &mut StaticSurfaceLikeResolutionCache,
+) -> StaticVisualKind {
+    let tilemeta = tilemeta_package.and_then(|package| package.item_tile(u32::from(graphic)));
+    let kind = resolve_static_visual_kind_cached(art_source, land_style, graphic, tilemeta_package, tilemeta,
+        tex_art_cc, tex_art_ec, tex_land_ec, cache);
+    let kind = kr.and_then(|kr| kingdom_reborn_static_visual_kind(graphic, tilemeta_package, tilemeta, tex_art_ec,
+        tex_land_ec, kr, cache)).unwrap_or(kind);
+    if effect_items_as_sprites && cache.effect_shows_item(kind, graphic, tilemeta_package, tex_art_ec) {
+        present_classic_static_visual_kind(graphic, tilemeta, tex_art_cc).unwrap_or(kind)
+    } else {
+        kind
+    }
+}
+
+/// Whether the Enhanced Client shows the item `graphic` by an effect alone: its Enhanced art is blank
+/// (`shown_by_effect_alone`), and its tileart record has an effect. An item with blank art and no effect shows nothing
+/// there: most are the parts of a tree, a sail or a lighthouse that the art of the part beside them holds. Nor does a
+/// HoverOver item, whose picture and effect the client leaves out alike (docs/client_research/ghidra-item-animation).
+fn effect_shows_enhanced_item(
+    graphic: u16,
+    tilemeta_package: &udd_assets::tilemeta::TileMetaPackage,
+    tex_art_ec: &udd_assets::tex_art_ec::TexArtEcPackage,
+) -> bool {
+    let item = u32::from(graphic);
+    let tile = tilemeta_package.item_tile(item);
+    let blank = |item: u32| enhanced_art_is_blank(tex_art_ec, item);
+    let animation = static_animation(StaticVisualKind::EcRegular { art_id: item }, graphic, false, tile,
+        Some(tilemeta_package));
+    shown_by_effect_alone(item, animation.map_or(&[], |animation| animation.frames), blank)
+        && tile.is_none_or(|tile| tile.flags & TaeFlag::HoverOver.bits() == 0)
+        && tilemeta_package.tileart_records().parse(item)
+            .is_some_and(|record| record.is_ok_and(|record| !record.effects.is_empty()))
 }
 
 /// The Kingdom Reborn packages the statics that continue the Kingdom Reborn land are drawn from
@@ -364,7 +414,7 @@ impl StaticVisualKind {
 /// art, material and land textures, so it matches the land under and around it (the grass, liquids, lava and swamp, and
 /// the water 0x34D2, a sprite in KR). `None` keeps the kind of `resolve_static_visual_kind_cached`: a static that does
 /// not continue the land, or one the Kingdom Reborn art lacks (logged once).
-pub(crate) fn kingdom_reborn_static_visual_kind(
+pub(super) fn kingdom_reborn_static_visual_kind(
     tile_graphic: u16,
     tilemeta_package: Option<&udd_assets::tilemeta::TileMetaPackage>,
     tilemeta: Option<&udd_assets::tilemeta::TileMetaItemTile>,
@@ -564,6 +614,8 @@ pub struct StaticArtSourceState {
     /// The style of the land page atlas (`LandRoutes::atlas`), which the statics that continue the land take
     /// (`static_continues_land`).
     pub land_style: StaticLandStyle,
+    /// `world_rendering.effect_items_as_sprites` (`static_visual_kind`).
+    pub effect_items_as_sprites: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -583,6 +635,8 @@ pub struct StaticSurfaceLikeResolutionCache {
     kingdom_reborn_kinds: HashMap<u16, Option<StaticVisualKind>>,
     /// `terrain_texture_ids` of the Kingdom Reborn land package.
     kingdom_reborn_terrain_textures: Option<HashSet<u32>>,
+    /// `effect_shows_enhanced_item` by item.
+    effect_items: HashMap<u16, bool>,
 }
 
 impl StaticSurfaceLikeResolutionCache {
@@ -601,6 +655,25 @@ impl StaticSurfaceLikeResolutionCache {
         let draws = item_draws_terrain_texture(u32::from(tile_graphic), tilemeta_package, terrain_textures);
         self.terrain_texture_items.insert(tile_graphic, draws);
         draws
+    }
+
+    /// Whether `kind` draws the item `graphic` from its own Enhanced art while the Enhanced Client shows it by an
+    /// effect alone (`effect_shows_enhanced_item`). A land texture is never blank, nor is Kingdom Reborn's art of an
+    /// item with an effect.
+    fn effect_shows_item(
+        &mut self,
+        kind: StaticVisualKind,
+        graphic: u16,
+        tilemeta_package: Option<&udd_assets::tilemeta::TileMetaPackage>,
+        tex_art_ec: Option<&udd_assets::tex_art_ec::TexArtEcPackage>,
+    ) -> bool {
+        if !matches!(kind, StaticVisualKind::EcRegular { .. } | StaticVisualKind::EcSurface { .. })
+            || kind.is_kingdom_reborn() {
+            return false;
+        }
+        let (Some(tilemeta_package), Some(tex_art_ec)) = (tilemeta_package, tex_art_ec) else { return false; };
+        *self.effect_items.entry(graphic)
+            .or_insert_with(|| effect_shows_enhanced_item(graphic, tilemeta_package, tex_art_ec))
     }
 
     fn resolve_surface_like_tex_land_ec_slot_id(
@@ -707,9 +780,13 @@ pub fn sys_sync_static_art_source(
 ) {
     let land_style = land_cache.map_or(StaticLandStyle::Unknown,
         |cache| StaticLandStyle::of_land_atlas(cache.routes().atlas()));
-    // Written only on a change, like `warned_unavailable_source` below.
+    // These two are written only on a change, like `warned_unavailable_source` below.
     if source_state.land_style != land_style {
         source_state.land_style = land_style;
+    }
+    let effect_items_as_sprites = settings.world_rendering.effect_items_as_sprites;
+    if source_state.effect_items_as_sprites != effect_items_as_sprites {
+        source_state.effect_items_as_sprites = effect_items_as_sprites;
     }
 
     let requested_source = settings.graphics.art_texture_source;

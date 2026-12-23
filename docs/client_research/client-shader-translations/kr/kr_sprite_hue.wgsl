@@ -16,7 +16,7 @@
 //
 // ---- KR vs EC DIFFERENCES ----
 // - Hue Index Calculation: KR uses an average `(R+G+B)/3` for luma, while
-//   EC uses a Rec.709 dot product.
+//   EC uses the red (UOSprite.psh; its effects a Rec.709 dot product).
 // - Ethereal: KR lacks the ghost/ethereal blue-shift feature.
 // - Hue Mask: KR makes explicit use of a hue mask texture (alpha > 0.5).
 // - Grunge: KR includes explicit grunge texture multiplication.

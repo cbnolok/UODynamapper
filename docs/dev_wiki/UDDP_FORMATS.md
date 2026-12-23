@@ -248,6 +248,7 @@ Role 3 format note:
 - `metadata/pages.bin`: Binary array of `PageRecord` structs representing page dimensions and occupancy.
 - `metadata/slots.bin`: Binary array of `SlotRecord` structs indexed by `art_id` containing the UV mapping.
 - `pages/{page_id}.rgba8888`: Raw RGBA8888 pixel payloads (compressed by Zstd via UDDP).
+- `masks/{page_id}.bin` (`tex_art_cc.uddp` only): the grey masks of the page's partially hued items, see section 2.2. A page without one has no entry.
 
 EC art is always cropped, per art entry, not per decoded source texture. The order is:
 
@@ -294,7 +295,7 @@ Current package policy:
 | 0x00 | `u32` | `art_id` | The graphic ID of the tile. |
 | 0x04 | `u32` | `page_index` | The atlas page this tile resides in. `u32::MAX` if missing. |
 | 0x08 | `u16` | `page_tile_idx`| The visual tile index on the page. |
-| 0x0A | `u16` | `flags` | Bitmask (1=Present, 2=Land, 4=Static; `tex_land_ec.uddp` only: 8=Base page, a slot of the Kingdom Reborn land section on the Enhanced land's page `page_index`, see section 2). |
+| 0x0A | `u16` | `flags` | Bitmask (1=Present, 2=Land, 4=Static; `tex_art_cc.uddp` only: 8=Grey mask, the page's mask entry holds this slot's mask, see below; `tex_land_ec.uddp` only: 8=Base page, a slot of the Kingdom Reborn land section on the Enhanced land's page `page_index`, see section 2). |
 | 0x0C | `u16` | `x` | X coordinate in the atlas page. |
 | 0x0E | `u16` | `y` | Y coordinate in the atlas page. |
 | 0x10 | `u16` | `width` | Width of the tile. |
@@ -307,6 +308,8 @@ Current package policy:
 `upscale_factor`, `upscale_algorithm`, and draw offsets are intentionally stored per slot because art packages may mix native, 2x, 3x, and 4x assets and aliased art ids may share pixels while keeping distinct placement. Missing or non-upscaled slots use factor `1` and algorithm `0`.
 
 `tex_art_cc.uddp` holds one slot per Classic art id and no aliases. It is packed against the `tiledata.mul` of the Classic client folder the art comes from, which the packer requires (a folder without it is an error naming the folder): the Classic client takes every art id, flag and height from tiledata.mul and never reads `tileart.uop` for art ([ghidra-cc-tileart](../client_research/ghidra-cc-tileart/README.md)). The draw offsets are computed: x is minus half the art width, y is 0.
+
+**Grey masks.** The Classic client hues only the grey texels (r5 == g5 == b5) of an item whose tiledata has PartialHue, a test BC7 does not keep, so the packer stores its answer. `masks/{page_id}.bin` holds, for each slot of the page with `SLOT_FLAG_GREY_MASK` (8), one bit per stored texel, 1 where the texel is opaque and grey: `height` rows of `ceil(width / 32)` little-endian `u32` words, a row's first texel in the lowest bit, the slots one after another in the slot table's order (by `art_id`). The bits are taken from the client's art before any upscaling; a texel of upscaled art has the bit of its nearest source texel. A slot has a mask when its item has PartialHue in the client's `tiledata.mul` and a texel that is not grey; an item grey all over has none and is hued whole, as is every item of a package without mask entries. Reader: `TexArtCcPackage::read_page_grey_masks`.
 
 ### 2.3 Gump Atlas Metadata
 

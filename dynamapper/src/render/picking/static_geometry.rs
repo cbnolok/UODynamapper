@@ -120,8 +120,8 @@ impl<'w> StaticPickingResources<'w> {
             // As statics collection: under the Kingdom Reborn land only.
             kr: self.kr.sources().filter(|_| self.source.land_style == StaticLandStyle::KingdomReborn),
         };
-        resolve_static_art_geometry(packages, source, self.source.land_style, &self.atlas, &mut self.cache,
-            &self.item_frames, graphic, x, y, z)
+        resolve_static_art_geometry(packages, source, self.source.land_style, self.source.effect_items_as_sprites,
+            &self.atlas, &mut self.cache, &self.item_frames, graphic, x, y, z)
     }
 }
 
@@ -141,17 +141,16 @@ struct StaticPickPackages<'a> {
 
 /// The highlight geometry of a static of `graphic` at `x`, `y`, `z`, drawn with art `source` over land `land_style`,
 /// as statics collection draws it (`emit_static_render_tile`): from the art and by the tile data it is drawn from,
-/// Kingdom Reborn's for the statics that continue the Kingdom Reborn land (`static_source::drawn_tile_data`), with the
-/// quad of the frame it shows of its animation (`item_frames`).
+/// Kingdom Reborn's for the statics that continue the Kingdom Reborn land and, with `effect_items_as_sprites`, Classic
+/// for the items an effect alone shows (`static_source::static_visual_kind`, `static_source::drawn_tile_data`), with
+/// the quad of the frame it shows of its animation (`item_frames`).
 fn resolve_static_art_geometry(packages: StaticPickPackages<'_>, source: ClientTextureSource,
-    land_style: StaticLandStyle, atlas: &TileAtlas, cache: &mut StaticSurfaceLikeResolutionCache,
-    item_frames: &ItemFrameTable, graphic: u16, x: f32, y: f32, z: i16) -> Option<StaticArtGeometry> {
+    land_style: StaticLandStyle, effect_items_as_sprites: bool, atlas: &TileAtlas,
+    cache: &mut StaticSurfaceLikeResolutionCache, item_frames: &ItemFrameTable, graphic: u16, x: f32, y: f32, z: i16)
+    -> Option<StaticArtGeometry> {
     let StaticPickPackages { cc, ec, aux, land, meta: enhanced_package, cc_art_meta, kr } = packages;
-    let enhanced_meta = enhanced_package.and_then(|package| package.item_tile(u32::from(graphic)));
-    let kind = static_source::resolve_static_visual_kind_cached(source, land_style, graphic, enhanced_package,
-        enhanced_meta, cc, ec, land, cache);
-    let kind = kr.and_then(|kr| static_source::kingdom_reborn_static_visual_kind(graphic, enhanced_package,
-        enhanced_meta, ec, land, kr, cache)).unwrap_or(kind);
+    let kind = static_source::static_visual_kind(source, land_style, effect_items_as_sprites, graphic,
+        enhanced_package, cc, ec, land, kr, cache);
     let (package, meta) = static_source::drawn_tile_data(Some(kind), graphic, enhanced_package, cc_art_meta,
         kr);
     if meta.is_some_and(|tile| tile.is_nodraw()) { return None; }
@@ -315,7 +314,7 @@ mod tests {
         let packages = StaticPickPackages { cc: None, ec: Some(&ec), aux: None, land: Some(&land), meta: Some(&meta),
             cc_art_meta: Some(&meta), kr: None };
         let resolve = |packages: StaticPickPackages<'_>, land_style, graphic| resolve_static_art_geometry(packages,
-            ClientTextureSource::Ec, land_style, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
+            ClientTextureSource::Ec, land_style, false, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
             &ItemFrameTable::still(Some(&meta)), graphic, 0.0, 0.0, 0).expect("drawn");
         let kingdom_reborn = |graphic| resolve(StaticPickPackages { kr: Some(kr), ..packages },
             StaticLandStyle::KingdomReborn, graphic);
@@ -333,6 +332,32 @@ mod tests {
         assert!(matches!(resolve(packages, StaticLandStyle::Enhanced, KR_SPRITE_WATER).route, StaticArtRoute::EcLand(_)));
     }
 
+    /// The hover outlines an item the Enhanced Client shows by an effect alone as its Classic art, while that is drawn.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_effect_items_are_picked_as_the_classic_art_they_show() {
+        const WATERFALL: u16 = 0x3517;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let cc = udd_assets::tex_art_cc::TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap();
+        let ec = udd_assets::tex_art_ec::TexArtEcPackage::load(root.join("tex_art_ec.uddp")).unwrap();
+        let land = udd_assets::tex_land_ec::TexLandEcPackage::load(root.join("tex_land_ec.uddp")).unwrap();
+        let meta = udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
+        let atlas = TileAtlas::new(Default::default(), 0);
+        let packages = StaticPickPackages { cc: Some(&cc), ec: Some(&ec), aux: None, land: Some(&land),
+            meta: Some(&meta), cc_art_meta: Some(&meta), kr: None };
+        let resolve = |source, land_style, effect_items_as_sprites| resolve_static_art_geometry(packages, source,
+            land_style, effect_items_as_sprites, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
+            &ItemFrameTable::still(Some(&meta)), WATERFALL, 3.0, 4.0, 5).expect("drawn");
+        let classic = resolve(ClientTextureSource::Cc, StaticLandStyle::Classic, false);
+        let shown = resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, true);
+        assert!(matches!(shown.route, StaticArtRoute::CcArt(_)));
+        assert_eq!((shown.origin, shown.local_min, shown.local_max, shown.flat_quad),
+            (classic.origin, classic.local_min, classic.local_max, classic.flat_quad));
+        assert!(matches!(resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, false).route,
+            StaticArtRoute::EcArt(_)));
+    }
+
     /// The hover outlines the frame an animated static shows, at the static's place.
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
@@ -346,8 +371,8 @@ mod tests {
         let packages = StaticPickPackages { cc: Some(&cc), ec: None, aux: None, land: None, meta: Some(&meta),
             cc_art_meta: Some(&meta), kr: None };
         let resolve = |table: &ItemFrameTable| resolve_static_art_geometry(packages, ClientTextureSource::Cc,
-            StaticLandStyle::Classic, &atlas, &mut StaticSurfaceLikeResolutionCache::default(), table, FIRE, 3.0, 4.0,
-            5)
+            StaticLandStyle::Classic, false, &atlas, &mut StaticSurfaceLikeResolutionCache::default(), table, FIRE, 3.0,
+            4.0, 5)
             .expect("drawn");
         let own = resolve(&ItemFrameTable::still(Some(&meta)));
         let tile = meta.item_tile(FIRE.into());

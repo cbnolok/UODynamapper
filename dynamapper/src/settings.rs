@@ -143,6 +143,10 @@ pub struct SectWorldRendering {
     /// The torches, fountains and other animated items among the statics play their frames, as in the clients
     /// (render/statics/item_frames.rs); off, each shows its own picture.
     pub animate_static_items: bool,
+    /// In Enhanced and Kingdom Reborn art, the items the Enhanced Client shows by a particle effect alone (fires,
+    /// waterfalls, lava falls) show their Classic art (render/statics/static_source.rs, `static_visual_kind`); off,
+    /// their Enhanced art, blank for most, as no particle effects are drawn.
+    pub effect_items_as_sprites: bool,
     pub enable_static_lights: bool,
     pub enable_static_art_local_lights: bool,
     /// Also draws the multi parts the client never draws (classic parts without the visible
@@ -1436,7 +1440,8 @@ mod tests {
     fn bundled_settings_reject_missing_keys() {
         let error = parse_strict::<SectWorldRendering>(
             WORLD_RENDERING_CONFIG_FILE,
-            "enable_statics = true\nanimate_static_items = true\nenable_static_lights = true\n",
+            "enable_statics = true\nanimate_static_items = true\neffect_items_as_sprites = true\n\
+             enable_static_lights = true\n",
         )
         .err().expect("missing keys")
         .to_string();
@@ -1595,6 +1600,7 @@ mod tests {
 
         assert!(settings.enable_statics);
         assert!(settings.animate_static_items);
+        assert!(settings.effect_items_as_sprites);
         assert!(settings.enable_static_lights);
         assert!(!settings.enable_static_art_local_lights);
         assert!(!settings.show_hidden_multi_parts);
@@ -1628,25 +1634,27 @@ mod tests {
         assert!(load.value.show_only_player_floor);
     }
 
-    /// A cache copy written before the items animated loads with them animating, and holding them still round-trips.
+    /// A cache copy written before the items animated, or before the sprites that stand in for effects, loads with them
+    /// on, and turning them off round-trips.
     #[test]
-    fn world_rendering_cache_without_item_animation_loads_it_on() {
+    fn world_rendering_cache_without_item_animation_or_effect_sprites_loads_them_on() {
         let bundled: SectWorldRendering =
             parse_strict(WORLD_RENDERING_CONFIG_FILE, BUNDLED_WORLD_RENDERING).expect("bundled");
         let older = BUNDLED_WORLD_RENDERING
             .lines()
-            .filter(|line| !line.starts_with("animate_static_items"))
+            .filter(|line| !line.starts_with("animate_static_items") && !line.starts_with("effect_items_as_sprites"))
             .collect::<Vec<_>>()
             .join("\n");
         let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &older, &bundled).expect("lenient load");
-        assert!(load.value.animate_static_items);
+        assert!(load.value.animate_static_items && load.value.effect_items_as_sprites);
 
         let mut picked = bundled.clone();
         picked.animate_static_items = false;
+        picked.effect_items_as_sprites = false;
         let written = toml::to_string_pretty(&picked).expect("serialize");
         let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &written, &bundled).expect("lenient load");
         assert!(load.warnings.is_empty(), "{:?}", load.warnings);
-        assert!(!load.value.animate_static_items);
+        assert!(!load.value.animate_static_items && !load.value.effect_items_as_sprites);
     }
 
     /// A cache copy written before the cave view existed loads with the caves hidden, and drawing them round-trips.
