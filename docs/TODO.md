@@ -157,12 +157,15 @@ Builds, releases and platforms:
   clip time. Their hue is kept but not drawn yet. Next, through the same store and the same scene files:
   - lights, with a light.mul id and an intensity, sharing the per-block index of the objects without tiles.
 
-  Left for mobiles: the hue (`MobileAppearance` has none). A mobile's place, move or removal marks its block in the
-  map's change log, which the static chunks, the lights, the caves, the z-view and the mobiles' ground and ceiling
-  caches read, so what reads that block is built again: give the objects without tiles a log of their own before
-  server mobiles walk. Nothing bounds
-  the mobiles of a map, as `MAX_PLACED_TILES_PER_MAP` bounds the tiles. The mirror's margin (a chunk past the land in
-  view) and the lack of a frustum cull let mobiles out of the window take some of the 64 drawn frames.
+  Left for mobiles: the hue (`MobileAppearance` has none). Nothing bounds the mobiles of a map, as
+  `MAX_PLACED_TILES_PER_MAP` bounds the tiles. A mobile's place, move or removal moves the store's revision but marks
+  no block in the map's change log (`PlacedKind::read_by_block_readers`), so the static chunks, the static lights and
+  light sprites, the z-view and the mobiles' ground and ceiling caches build nothing again for it; the mirror looks
+  over the mobiles near the view again at every revision of the store, which server mobiles that walk may want
+  cheaper. Of the 64 drawn frames the player's mobile takes its own first, then the mobiles on the land chunks in view,
+  nearest the player first, then those of the mirror's margin; the land chunks in view reach a little past the window
+  (their edge pad), and with no frustum cull the mobiles there can still take some of the frames and count in the
+  crowding warning.
 
   Left for items: a change assembles every visible static chunk again and uploads the whole list, which frequent changes
   (server packets, drag-and-drop) may need an instance list of their own for; stacked and corpse art; caves that a
@@ -545,8 +548,8 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
   ([STYLE_RULES](dev_wiki/rendering/STYLE_RULES.md), "Geometry"). Read in the code on 2026-12-23, not looked for in a
   picture.
 - Choose between multi-quad layered composition and single-quad fragment compositing by measurement.
-- All mobiles share 64 instances (`MAX_MOBILE_INSTANCES`, mobiles/draw.rs), and what is past them is left out without a
-  message: 32 riders today, fewer with equipment.
+- All mobiles share 64 instances (`MAX_MOBILE_INSTANCES`, mobiles/draw.rs), the player's first, then the nearest on the
+  land in view, and what is past them is left out with a warning: 32 riders today, fewer with equipment.
 - Only map statics can be picked: mobiles cannot.
 - Preserve deterministic layering for mount, body, equipment, hair, and overlays.
 - Player creature behaviour the clients have and we lack (not urgent; proposals of 2026-11-23, suggested order as

@@ -50,20 +50,26 @@ impl MobileMirror {
     }
 }
 
-/// The cells near the land chunk `target`: its own and `MOBILE_MIRROR_MARGIN_CHUNKS` chunks more on every side, from
-/// the map's first cell on.
-fn near_cells(target: &VisibleLandChunkTarget) -> AtlasCells {
-    let margin = UVec2::splat(MOBILE_MIRROR_MARGIN_CHUNKS * TILE_NUM_PER_CHUNK_DIM);
+/// The cells of the land chunk `target` and of `margin_chunks` chunks more on every side, from the map's first cell on:
+/// with `MOBILE_MIRROR_MARGIN_CHUNKS`, the cells near it.
+fn chunk_cells(target: &VisibleLandChunkTarget, margin_chunks: u32) -> AtlasCells {
+    let margin = UVec2::splat(margin_chunks * TILE_NUM_PER_CHUNK_DIM);
     let first = UVec2::new(target.gx, target.gy) * TILE_NUM_PER_CHUNK_DIM;
     let last = first + UVec2::splat(target.scale * TILE_NUM_PER_CHUNK_DIM) - UVec2::ONE;
     AtlasCells::new(first.saturating_sub(margin), last + margin)
 }
 
-/// The mobiles of `placed` on the map `map_id` near the land chunks in view `view` (`near_cells`), by id.
+/// Whether the cell `cell` of the map `map_id` lies on the land chunks in view `view`, not in the margin past them.
+pub(super) fn in_view(view: &[VisibleLandChunkTarget], map_id: u32, cell: UVec2) -> bool {
+    view.iter().any(|target| target.map_id == map_id && chunk_cells(target, 0).contains(cell))
+}
+
+/// The mobiles of `placed` on the map `map_id` near the land chunks in view `view` (`chunk_cells` with
+/// `MOBILE_MIRROR_MARGIN_CHUNKS`), by id.
 fn mobiles_near_view(placed: &PlacedObjects, map_id: u32, view: &[VisibleLandChunkTarget])
     -> BTreeMap<PlacedId, PlacedObject> {
     view.iter().filter(|target| target.map_id == map_id)
-        .flat_map(|target| placed.tileless_in(map_id, near_cells(target)))
+        .flat_map(|target| placed.tileless_in(map_id, chunk_cells(target, MOBILE_MIRROR_MARGIN_CHUNKS)))
         .filter(|(_, object)| matches!(object.kind, PlacedKind::Mobile { .. }))
         .map(|(id, object)| (id, *object))
         .collect()
@@ -198,6 +204,17 @@ mod tests {
         assert_eq!(ids(&mobiles_near_view(&placed, 0, &[chunk(3, 4, 1), chunk(4, 4, 1)])), [inside, west_margin]);
     }
 
+    /// A cell is in view on its map's chunks alone, of any scale, not in their margin.
+    #[test]
+    fn a_cell_is_in_view_on_the_chunks_not_their_margin() {
+        let view = [chunk(3, 4, 2)];
+        let cell = |x: u16, y: u16| UVec2::new(u32::from(x), u32::from(y));
+        assert!(in_view(&view, 0, cell(3 * CHUNK, 4 * CHUNK)) && in_view(&view, 0, cell(5 * CHUNK - 1, 6 * CHUNK - 1)));
+        assert!(!in_view(&view, 0, cell(3 * CHUNK - 1, 4 * CHUNK)), "the margin west");
+        assert!(!in_view(&view, 0, cell(5 * CHUNK - 1, 6 * CHUNK)), "the margin south");
+        assert!(!in_view(&view, 1, cell(3 * CHUNK, 4 * CHUNK)), "another map");
+    }
+
     /// The mirror spawns the mobiles near and not mirrored, despawns those mirrored and no longer near, and updates
     /// those mirrored as another object, each in id order.
     #[test]
@@ -292,6 +309,30 @@ mod tests {
         sync(&mut world);
         assert!(mirrored(&mut world).is_empty());
         world.resource_mut::<SceneStateData>().map_id = 0;
+        sync(&mut world);
+        assert_eq!(mirrored(&mut world).len(), 2);
+    }
+
+    /// While neither the store's revision, the map nor the view changes, the mirror does not look at the store: a
+    /// mobile it forgot behind its back is mirrored again only once one of them changes.
+    #[test]
+    fn the_mirror_looks_at_the_store_only_when_what_it_follows_changes() {
+        let mut world = World::new();
+        let mut placed = store_of_map(MAP_SIDE, ITEM_COUNT);
+        placed.place(mobile(0, 100, 100, 5, BODY)).unwrap();
+        world.insert_resource(PlacedObjectsRes(placed));
+        world.insert_resource(SceneStateData { map_id: 0 });
+        world.insert_resource(VisibleLandChunkTargets { targets: vec![chunk(3, 3, 1)] });
+        world.init_resource::<MobileMirror>();
+        sync(&mut world);
+        let first = mirrored(&mut world);
+        assert_eq!(first.len(), 1);
+        // A look at the store would spawn the forgotten mobile again.
+        world.resource_mut::<MobileMirror>().mirrored.clear();
+        sync(&mut world);
+        assert_eq!(mirrored(&mut world), first, "nothing changed: no look");
+        // A new revision, here of an item: it looks, and mirrors the mobile by a second entity.
+        store(&mut world).place(item(0, 100, 100, 0, 1)).unwrap();
         sync(&mut world);
         assert_eq!(mirrored(&mut world).len(), 2);
     }

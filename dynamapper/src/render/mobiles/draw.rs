@@ -6,6 +6,8 @@
 //! atlas as the sprites' first atlas and the BC7 one as the second (`atlas_enhanced`), each in both places when it is
 //! the only one; an instance of a BC7 frame names its page with the second atlas's bit (`AtlasRect::instance_layer`).
 
+use std::cmp::Ordering;
+
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
@@ -15,7 +17,7 @@ use crate::render::statics::static_batches::{cave_instance_flags, SpriteInstance
     CLIENT_SHADOW_FLAG_CASTS, STATIC_HUE_FLAG_EC_SPRITE};
 use crate::render::assets::art::ART_STATS_NONE;
 use crate::render::lighting::static_lights::RenderStaticLightInstances;
-use crate::render::scene::SceneStateData;
+use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::render::statics::statics_collect::static_art_billboard_local_light_corners;
 use crate::render::statics::static_placement::{apply_cc_static_world_anchor_translation, StaticDepthClass,
     STATIC_ART_Y_BIAS};
@@ -23,10 +25,12 @@ use crate::settings::Settings;
 use crate::render::statics::statics_draw::{build_art_batch_mesh, ArtSpriteMaterial, ArtSpriteRenderAssets};
 use crate::world::caves::CavesRes;
 use crate::world::mobile_motion::MobileMotion;
+use crate::world::placed::PlacedId;
 use crate::world::player::Player;
 use super::clips::{AnimSource, AtlasEntry, ClipKey, MobileClips};
 use super::frame_atlas::{AtlasFormat, MobileFrameAtlas};
 use super::in_between::{layer_frames, FrameCrossfade, LayerFrames};
+use super::mirror::{in_view, PlacedMobile};
 use super::placement::mobile_card_bounds;
 use super::rife_in_betweens::MobileInBetweens;
 use super::sharpening::{MobileFrameFilter, MobileSharpening};
@@ -40,8 +44,61 @@ use crate::world::z_view::ZViewLimit;
 use crate::console_logger::{self, LogAbout, LogSev};
 
 /// The most frames drawn at once: a mount and its rider for each mobile, and the parts of an upscaled frame wider than
-/// a page. The mobiles past them are not drawn, with a warning once per crowding (`MobileCrowding`).
+/// a page. The mobiles take them in `DrawOrder`, each all its frames or none (`InstanceBudget`); those of the land in
+/// view past them are not drawn, with a warning once per crowding (`MobileCrowding`).
 pub const MAX_MOBILE_INSTANCES: u32 = 64;
+
+/// The instances a frame gives out under `MAX_MOBILE_INSTANCES`, and the mobiles it leaves out past them.
+#[derive(Debug, Default)]
+struct InstanceBudget {
+    used: usize,
+    dropped: u32,
+}
+
+impl InstanceBudget {
+    /// Whether every instance is given out.
+    fn full(&self) -> bool {
+        self.used >= MAX_MOBILE_INSTANCES as usize
+    }
+
+    /// Gives a mobile its `cards` instances when all of them fit, so a mount is never drawn without its rider; else
+    /// leaves the mobile out, counted when `counted` (on the land in view: the mirror's margin is out of the window).
+    fn take(&mut self, cards: usize, counted: bool) -> bool {
+        if self.used + cards > MAX_MOBILE_INSTANCES as usize {
+            self.dropped += u32::from(counted);
+            return false;
+        }
+        self.used += cards;
+        true
+    }
+}
+
+/// Which mobiles come first in a frame's draw, so first under `MAX_MOBILE_INSTANCES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum DrawRank {
+    /// The player's mobile.
+    Player,
+    /// A mobile on the land chunks in view.
+    InView,
+    /// A mobile in the mirror's margin past them (`MOBILE_MIRROR_MARGIN_CHUNKS`), out of the window.
+    NearView,
+}
+
+/// Where a mobile comes in a frame's draw (`draw_order`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DrawOrder {
+    rank: DrawRank,
+    /// From the player, on the ground.
+    distance: f32,
+    /// In the store; none for the player's mobile.
+    id: Option<PlacedId>,
+}
+
+/// By rank, then the nearest the player first, then by id, so a crowd past the cap leaves out the same mobiles at every
+/// launch: the player's mobile first, and the mobiles in the window before those out of it.
+fn draw_order(a: &DrawOrder, b: &DrawOrder) -> Ordering {
+    a.rank.cmp(&b.rank).then(a.distance.total_cmp(&b.distance)).then(a.id.cmp(&b.id))
+}
 
 /// Whether the last frame drawn left out mobiles past `MAX_MOBILE_INSTANCES`: a crowding warns once, as it starts.
 #[derive(Debug, Default)]
@@ -249,7 +306,7 @@ pub struct MobileHeldClip;
 
 /// How far the mobiles' drawing has come, for the control channel's readiness (`status.mobiles`): the mobiles with an
 /// appearance, the frames drawn, the layers still waiting for their clip to decode, for their in-between sequence or
-/// for the 2x frames they want, and the mobiles left out whole or in part past `MAX_MOBILE_INSTANCES`.
+/// for the 2x frames they want, and the mobiles of the land in view left out past `MAX_MOBILE_INSTANCES`.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MobileDrawProgress {
     pub mobiles: u32,
@@ -306,7 +363,8 @@ pub fn sys_draw_mobiles(
     mut commands: Commands,
     time: Res<Time>,
     mut mobiles_q: Query<(&Transform, &MobileMotion, &MobileAppearance, &MobileClipChoice, &mut MobileCycleClock,
-        &mut MobileShownLayers, &MobileCeilingCache, &MobileGroundCache, Has<MobileHeldClip>, Option<&MobileOnMap>)>,
+        &mut MobileShownLayers, &MobileCeilingCache, &MobileGroundCache, Has<MobileHeldClip>, Option<&MobileOnMap>,
+        Has<Player>, Option<&PlacedMobile>)>,
     draw_assets: Option<ResMut<MobileDrawAssets>>,
     atlas: Option<ResMut<MobileFrameAtlas<AtlasEntry>>>,
     mut clips: ResMut<MobileClips>,
@@ -318,8 +376,9 @@ pub fn sys_draw_mobiles(
     mut storage_buffers: ResMut<Assets<ShaderBuffer>>,
     mut meshes: ResMut<Assets<Mesh>>,
     settings: Res<Settings>,
-    (scene_state, caves, mut sharpening, z_view, mut progress, mut crowding): (Res<SceneStateData>, Res<CavesRes>,
-        ResMut<MobileSharpening>, Res<ZViewLimit>, ResMut<MobileDrawProgress>, Local<MobileCrowding>),
+    (scene_state, caves, mut sharpening, z_view, mut progress, mut crowding, view): (Res<SceneStateData>, Res<CavesRes>,
+        ResMut<MobileSharpening>, Res<ZViewLimit>, ResMut<MobileDrawProgress>, Local<MobileCrowding>,
+        Res<VisibleLandChunkTargets>),
     static_lights: Option<Res<RenderStaticLightInstances>>,
 ) {
     let (Some(mut draw_assets), Some(mut atlas)) = (draw_assets, atlas) else { return };
@@ -340,13 +399,28 @@ pub fn sys_draw_mobiles(
 
     let mut instances = Vec::with_capacity(MAX_MOBILE_INSTANCES as usize);
     let mut ground_words = Vec::new();
-    let (mut mobiles, mut waiting_layers, mut dropped) = (0, 0, 0);
-    for (transform, motion, appearance, choice, mut clock, mut shown, ceiling, ground, held, on_map)
-        in mobiles_q.iter_mut() {
-        // A mobile of another map is not drawn, nor counted.
-        if !MobileOnMap::on(on_map, scene_state.map_id) {
-            continue;
-        }
+    let (mut mobiles, mut waiting_layers, mut budget) = (0, 0, InstanceBudget::default());
+    // A mobile of another map is not drawn, nor counted. The others in `DrawOrder`: past the cap, the mobiles left out
+    // are the farthest from the player, those out of the window first.
+    let map_id = scene_state.map_id;
+    let mut in_order = mobiles_q.iter_mut().filter(|(.., on_map, _, _)| MobileOnMap::on(*on_map, map_id))
+        .map(|mobile| {
+            let (transform, .., is_player, placed) = &mobile;
+            let at = transform.translation;
+            let (x, y) = mobile_depth_cell(at.x, at.z);
+            let rank = if *is_player {
+                DrawRank::Player
+            } else if in_view(&view.targets, map_id, UVec2::new(x as u32, y as u32)) {
+                DrawRank::InView
+            } else {
+                DrawRank::NearView
+            };
+            let distance = player.map_or(0.0, |player| at.xz().distance(player.xz()));
+            (DrawOrder { rank, distance, id: placed.map(|placed| placed.0) }, mobile)
+        })
+        .collect::<Vec<_>>();
+    in_order.sort_by(|(a, _), (b, _)| draw_order(a, b));
+    for (order, (transform, motion, appearance, choice, mut clock, mut shown, ceiling, ground, held, ..)) in in_order {
         mobiles += 1;
         let (Some(source), Some(actions)) = (choice.source, choice.actions) else { continue };
         let mut frames = Vec::with_capacity(2);
@@ -368,23 +442,23 @@ pub fn sys_draw_mobiles(
         // A layer whose clip decodes is still to come, even while the layers shown before stand in for it.
         waiting_layers += frames.iter().filter(|drawn| clips.loading(drawn.key)).count() as u32;
         let frames = layers_to_draw(frames, &mut shown, |key| clips.loading(key), |key| clips.resident(key).is_some());
+        // Past the cap, the mobiles left are left out before their layers are looked at.
+        let counted = order.rank != DrawRank::NearView;
+        if budget.full() {
+            budget.take(frames.len(), counted);
+            continue;
+        }
         let cave_flags = mobile_cave_flags(&caves, transform.translation);
         // The roof or upper floor over it, while the z-view's cut draws it.
         let ceiling = MobileCeiling::at(ceiling.drawn_plane_z(&z_view.0));
-        // The ground around it, its codes among the frame's ground words once a layer of it is drawn.
-        let mut ground_header = None;
         // The upscales of the nearest the player go first.
-        let distance = player.map_or(0.0, |player| transform.translation.xz().distance(player.xz()));
+        let distance = order.distance;
         let mut switches = Vec::with_capacity(frames.len());
         // The mount comes first, so its clip can lead the cycle the rider shares.
         let mut cycles = None;
-        // Whether a frame of it is left out past `MAX_MOBILE_INSTANCES`.
-        let mut cut = false;
+        // The cards of its layers, drawn only if all of them fit.
+        let mut cards = Vec::with_capacity(frames.len());
         for drawn in frames {
-            if instances.len() >= MAX_MOBILE_INSTANCES as usize {
-                cut = true;
-                break;
-            }
             let Some(clip) = clips.get_or_load(drawn.key, &packages.0) else { continue };
             // With a RIFE mode, the clip's sequence with its in-betweens once they are made, mirrored as the clip;
             // the clip's own pages stay in use, as the sequence's frames come from them.
@@ -425,10 +499,6 @@ pub fn sys_draw_mobiles(
             // The 2x frames come in parts side by side when wider than a page: a card each.
             let shown = upscaled.filter(|_| switch.upscaled).unwrap_or(std::slice::from_ref(clip));
             for clip in shown {
-                if instances.len() >= MAX_MOBILE_INSTANCES as usize {
-                    cut = true;
-                    break;
-                }
                 let Some(frames) = layer_frames(in_between_mode, clip, pick) else { continue };
                 clip.touch_pages(&mut atlas, now);
                 // The body's filter; an outline's card has room for it around the frames, as wide as the outline
@@ -437,16 +507,21 @@ pub fn sys_draw_mobiles(
                     .for_frame(settings.world_rendering.mobile_outline_width, clip.texel_scale);
                 let frames = frames.padded(filter.padding_texels, clip.texel_scale);
                 // Both frames of an in-between come from the clip, so they share its mirroring.
-                instances.push(mobile_instance(transform.translation, frames, filter, mirrored, drawn.offset_px,
-                    drawn.tie_level, source, cave_flags, ceiling,
-                    *ground_header.get_or_insert_with(|| ground.ground.place(&mut ground_words)), local_lights));
+                cards.push((frames, filter, mirrored, drawn.offset_px, drawn.tie_level));
             }
         }
         shown.upscales = MobileUpscaleSwitches(switches);
-        dropped += u32::from(cut);
+        // The ground around it, its codes among the frame's ground words, once a card of it is drawn.
+        if budget.take(cards.len(), counted) && !cards.is_empty() {
+            let ground_header = ground.ground.place(&mut ground_words);
+            instances.extend(cards.into_iter().map(|(frames, filter, mirrored, offset_px, tie_level)| mobile_instance(
+                transform.translation, frames, filter, mirrored, offset_px, tie_level, source, cave_flags, ceiling,
+                ground_header, local_lights)));
+        }
     }
 
     let count = instances.len() as u32;
+    let dropped = budget.dropped;
     progress.set_if_neq(MobileDrawProgress { mobiles, instances: count, waiting_layers, dropped });
     if let Some(warning) = crowding.note(dropped) {
         console_logger::one(LogSev::Warn, LogAbout::Renderer, &warning);
@@ -568,6 +643,38 @@ mod tests {
         assert_eq!((crowding.note(3), crowding.note(5), crowding.note(1)), (None, None, None));
         assert_eq!(crowding.note(0), None);
         assert!(crowding.note(2).is_some_and(|warning| warning.starts_with("2 mobiles ")));
+    }
+
+    /// A mobile takes all its frames or none: a mount and its rider that do not fit leave room for a mobile of one
+    /// frame after them, and a mobile left out counts once, however many frames it has, and not at all out of the
+    /// window.
+    #[test]
+    fn a_mobile_is_drawn_whole_or_left_out_and_counted_once() {
+        const MOUNTED: usize = 2;
+        const UPSCALED_PARTS: usize = 3;
+        let max = MAX_MOBILE_INSTANCES as usize;
+        let mut budget = InstanceBudget::default();
+        assert!((1..max).all(|_| budget.take(1, true)) && !budget.full());
+        assert!(!budget.take(MOUNTED, true), "one instance left");
+        assert_eq!((budget.used, budget.dropped), (max - 1, 1));
+        assert!(budget.take(1, true) && budget.full());
+        assert!(!budget.take(UPSCALED_PARTS, true) && !budget.take(1, false));
+        assert_eq!((budget.used, budget.dropped), (max, 2));
+        assert!(budget.take(0, true), "a mobile with no frame decoded yet takes none");
+    }
+
+    /// The player's mobile draws first, then the mobiles on the land in view, nearest the player first and by id on a
+    /// tie, then those in the mirror's margin, however near.
+    #[test]
+    fn the_player_draws_first_then_the_mobiles_in_view_nearest_first() {
+        let order = |rank, distance, id| DrawOrder { rank, distance, id: PlacedId::new(id) };
+        let player = order(DrawRank::Player, 0.0, 0);
+        let [near, tie_first, tie_second, far] = [(1.0, 9), (3.0, 4), (3.0, 7), (20.0, 2)]
+            .map(|(distance, id)| order(DrawRank::InView, distance, id));
+        let margin = order(DrawRank::NearView, 0.5, 1);
+        let mut orders = vec![margin, far, tie_second, player, near, tie_first];
+        orders.sort_by(draw_order);
+        assert_eq!(orders, [player, near, tie_first, tie_second, far, margin]);
     }
 
     #[test]

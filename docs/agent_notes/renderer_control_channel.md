@@ -276,17 +276,20 @@ For draw-order checks of other bodies at chosen cells (`input/dev_control.rs`,
   in one change, and nothing else. The reply is `{"ok":true,"removed":N}`.
 
 At most `MAX_MOBILE_INSTANCES` frames (64; a mount and its rider are two, an
-upscaled frame wider than a page one per part) are drawn at once, the player's
-first when it is drawn; the mobiles past the cap are left out, with a warning in
-the log and the game window as a frame first leaves some out ("N mobiles in view
-are not drawn: at most 64 frames are drawn at once"), again only after a frame
-that left out none.
+upscaled frame wider than a page one per part) are drawn at once. The player's
+mobile takes its frames first when it is drawn, then the mobiles on the land
+chunks in view, nearest the player first and by placed id on a tie, then those
+in the mirror's margin; a mobile is drawn whole or not at all. The mobiles past
+the cap are left out, with a warning in the log and the game window as a frame
+first leaves out some on the land in view ("N mobiles in view are not drawn: at
+most 64 frames are drawn at once"), again only after a frame that left out none.
 
 `status.mobiles` (`MobileDrawProgress`, 2026-11-27) reports the last draw:
 `mobiles` (those with an appearance, the player's when shown), `instances` (the
-frames drawn), `dropped` (the mobiles left out past the cap), `mirrored` (the
-store's mobiles the mirror keeps as entities) and `waiting_layers` (layers whose clip still decodes, whose
-in-between sequence is still to come, or that want 2x frames not shown yet).
+frames drawn), `dropped` (the mobiles on the land in view left out past the
+cap), `mirrored` (the store's mobiles the mirror keeps as entities) and
+`waiting_layers` (layers whose clip still decodes, whose in-between sequence is
+still to come, or that want 2x frames not shown yet).
 `wait-ready` waits for `waiting_layers` 0 and keeps `mobiles` in its stable
 fingerprint. The status can be a frame old: after a spawn, wait for
 `total_frames` to move on and for `mobiles` to count the spawned ones, then
