@@ -154,3 +154,58 @@ done
 The measured run is `target/enhanced-daemon-torso.I4Hgwf03`. It includes
 the scoring and ray-trace scripts, the frozen measurement protocol, the
 per-fold masks and a complete shadow loop for direction 5.
+
+## Separate arms and seated shoulder joints
+
+A further walk experiment reuses the same five fold cameras, wing shapes
+and lower hulls. [Arm marks](daemon-walk-arm-landmarks.json) locate the
+shoulder, elbow and wrist on each side at four source poses. The fitter
+triangulates 19–24 accepted marks per fold and interpolates the remaining
+poses. The shoulder marks set the width range for a narrower torso.
+The arm candidate adds two tapered capsules to each side using one
+clip-wide radius. The fixed-length variant seats each shoulder in the
+fitted torso and keeps its upper- and lower-arm lengths through the cycle.
+
+| Four additional holdouts | Previous torso | Narrower torso | Fitted arms | Seated, fixed-length arms |
+|---|---:|---:|---:|---:|
+| Whole silhouette IoU | 68.80% | 68.65% | 70.10% | 69.90% |
+| Pooled opening pixels filled | 72.12% | 58.62% | 58.98% | 58.93% |
+| Foreground recall around openings | 93.24% | 86.93% | 88.64% | 88.77% |
+| Adjacent projected-shadow IoU | 75.78% | 73.86% | 73.96% | 73.96% |
+
+The narrower torso clears more of the openings and loses adjacent
+foreground. Adding the arms recovers a share of that foreground.
+On the original side-view apertures, the fixed-length candidate recovered
+five of 723 pixels, versus 25 for the previous torso. Across 26 source-only
+wrist regions in all five directions, IoU fell from 58.99% for hulls to
+53.81% for the previous torso, 52.28% for fitted arms and 47.78% for
+fixed-length arms. Thin capsules miss visible wrist and hand coverage.
+
+The structural check found 36 of 100 original fitted shoulder centers
+inside the torso. Seating moved the remaining centers by up to 8.93
+model pixels and put all 100 inside. Both locked segment lengths held
+across the clip. All 150 ground-crossing triangle sections matched the
+original hull. The fitted-arm and torso-only archives replayed exactly
+when the fixed-length variant was added.
+
+### Reproduce the arm comparison
+
+Start with the five fold fits above. Run this command once per fold.
+It writes the narrow torso, fitted arms and fixed-length arms to separate
+mesh folders. The input torso fit stays available as a control.
+
+```sh
+direction=5
+fold="$run/fold-$direction"
+python3 -B scripts/mobile3d/arm_proxy.py --holdout "$direction" \
+    --manifest "$fold/walk-fit-input.json" --camera "$fold/camera.json" \
+    --hulls "$fold/hulls" --wing-fit "$fold/wing-fit/fit.json" \
+    --torso-fit "$fold/compare/torso-fit.json" \
+    --arm-marks scripts/mobile3d/daemon-walk-arm-landmarks.json \
+    --out "$fold/arm-comparison"
+```
+
+The measured run is `target/mobile3d-autonomous.Kl516Yyx`. Its
+`arm-score` directory includes the frozen aperture scorer, the five
+comparisons, and the independent wrist measurements. Its `arms`
+directory records shoulder, fixed length, and ground-section checks.

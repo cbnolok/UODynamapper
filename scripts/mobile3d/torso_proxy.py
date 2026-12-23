@@ -110,13 +110,13 @@ def sample_loss(data, shape):
     return float(np.mean(loss))
 
 
-def fit_torso(poses):
+def fit_torso(poses, initial=TORSO_START, lower=TORSO_MIN, upper=TORSO_MAX):
     def loss(shape):
         silhouette = np.mean([sample_loss(pose, shape) for pose in poses])
         depth_prior = DEPTH_PRIOR_WEIGHT * (shape[1] / TORSO_MAX[1]) ** 2
         return silhouette + depth_prior
 
-    return descend(TORSO_START, TORSO_MIN, TORSO_MAX, TORSO_STEPS, loss)
+    return descend(initial, lower, upper, TORSO_STEPS, loss)
 
 
 def root_joints(data, shape):
