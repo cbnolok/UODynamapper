@@ -491,6 +491,30 @@ mod tests {
         assert_eq!(placed.cell_tiles(0, 21, 20).count(), 0);
     }
 
+    /// A mobile's row goes through the same diff, and the store indexes it without tiles: a facing edited re-places
+    /// that mobile alone.
+    #[test]
+    fn an_edited_mobiles_row_replaces_that_mobile_alone() {
+        let (mut scene, mut placed) = (SceneFolderRes::default(), store());
+        let text = "items {\n    - 1 10 10 0\n}\nmobiles {\n    - 0x190 20 20 0\n    - 0x190 30 20 0 4 0xC8\n}\n";
+        apply(&mut scene, &mut placed, text);
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 2 });
+        let (before, revision) = (ids(&scene), placed.revision());
+        apply(&mut scene, &mut placed, &text.replace("30 20 0 4", "30 20 0 6"));
+        let after = ids(&scene);
+        assert_eq!(placed.revision(), revision + 1);
+        assert_eq!(after[..2], before[..2], "the item and the other mobile keep their ids");
+        assert!(after[2].1 != before[2].1 && placed.get(PlacedId::new(before[2].1).unwrap()).is_none());
+        let facing = |id| match placed.get(PlacedId::new(id).unwrap()).map(|object| object.kind) {
+            Some(PlacedKind::Mobile { facing, mount, .. }) => Some((facing, mount)),
+            _ => None,
+        };
+        assert_eq!(facing(after[2].1), Some((6, 0xC8)));
+        assert_eq!(placed.cell_tiles(0, 30, 20).count(), 0, "a mobile has no tiles");
+        apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0 });
+    }
+
     #[test]
     fn repeated_rows_count_each() {
         let (mut scene, mut placed) = (SceneFolderRes::default(), store());

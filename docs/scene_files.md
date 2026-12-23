@@ -1,7 +1,7 @@
 # Scene files
 
-A scene places items and multis over the maps, from hand-written text files. It is a folder with up to six files,
-`map0.kdl` to `map5.kdl`: the file's name gives the map (0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas, 4 Tokuno,
+A scene places items, multis and mobiles over the maps, from hand-written text files. It is a folder with up to six
+files, `map0.kdl` to `map5.kdl`: the file's name gives the map (0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas, 4 Tokuno,
 5 Ter Mur). Other files in the folder are ignored, so a README can sit next to them.
 
 An example ships in [scene_example/map0.kdl](scene_example/map0.kdl).
@@ -61,6 +61,13 @@ multis {
         - 0x0064 0 0 0 0x0021          // another, at 1530,1620,0, hued
     }
 }
+mobiles {
+    - 0x0190 1412 1600 0               // a man facing north, on foot
+    - 0x0190 1413 1600 0 4 0x00C8      // a man facing south, riding a horse
+    at 1520 1620 7 {
+        - 0x0191 1 1 0 2 0 0x0021      // a woman on the first house's floor, at 1521,1621,7, facing east, hued
+    }
+}
 ```
 
 `//` starts a comment, `/* */` encloses one, and `/-` before a row switches it off. Numbers are decimal, hexadecimal
@@ -111,6 +118,25 @@ One row per multi (a house, a boat, a tent: every building the client files defi
   Shown, they also cut the floor view, cover lights and roof the mobiles under them as the drawn parts do; walking
   never stands on them.
 
+### `mobiles`
+
+One row per mobile, standing still:
+
+| Row | Values | Places |
+|---|---|---|
+| `-` | `body x y z [facing [mount [hue]]]` | one mobile, standing at `x y z` |
+| `at` | `x y z { rows }` | the rows inside, their cells and z counted from `x y z` |
+
+- `body` is the body's animation id, as the clients number it: 0x0190 a man, 0x0191 a woman, 0x00C8 a horse. 0 is
+  refused.
+- `facing` is 0 (north) clockwise to 7 (north-west): 1 north-east, 2 east, 3 south-east, 4 south, 5 south-west,
+  6 west. 0 when left out.
+- `mount` is the body of the mount ridden, 0 (on foot) when left out.
+- `hue` is 0 for none. It is kept but not drawn yet: every mobile draws in its own colours.
+- `z` is where it stands: on a placed house's floor, the house's z plus the floor's own (7 for the house 0x0064).
+- There are no flags, `fill` or `stack` for mobiles. Each one shows the first frame of its standing clip and never
+  moves.
+
 ### Checks
 
 A file is refused, and the map keeps what it showed, when:
@@ -122,9 +148,12 @@ A file is refused, and the map keeps what it showed, when:
 - a multi's `id` has no parts in `multis.uddp`, or no `multis.uddp` is loaded;
 - a part of a multi, drawn or not, lands outside the map or its band ("multi 0x0064 has a part on the cell 6144,201,
   outside the map's 6144x4096 cells"); the error points at the multi's `id`;
-- it places more than 65,536 objects, items and multis together, a multi counting as one;
+- a mobile's `body` is 0 ("a mobile needs a body: body 0 is none"), or its `facing` is past 7 ("facing 8 is not a
+  direction: facings run from 0 (north) to 7 (north-west)");
+- it places more than 65,536 objects, items, multis and mobiles together, a multi counting as one;
 - its objects make more than 2,097,152 tiles, the most a map holds, an item counting as one tile and a multi as one per
-  part ("map 0 would hold more than 2097152 placed tiles"); the error points at the row that crosses it.
+  part, a mobile as none ("map 0 would hold more than 2097152 placed tiles"); the error points at the row that crosses
+  it.
 
 The control channel's commands make the same checks, with the same messages. The tiles are counted for the map, not
 the file: the objects the control channel placed on it count too, so a file within the bound can still be refused when
@@ -140,4 +169,9 @@ object under the cursor, when it is a part, adds a line naming its multi:
 `multi 0x0064 placed #<id> scene at 1520,1620,0 hue 0x0000`. Of equal tiles on one cell and z, the one placed last draws
 on top, so an edited row draws on top of its cell's equals until the scene is loaded again.
 
-Not yet: mobiles and lights in a scene file; caves that a placed roof makes.
+Placed mobiles draw as the player's mobile does, with the same art source, sharpening and 2x frames, near the view
+only: when the view leaves them, as after a teleport away, they are dropped, and drawn again when it comes back. At most
+64 frames of mobiles draw at once (a rider and its mount are two); past them a warning names how many mobiles are left
+out. An edited `mobiles` row changes that mobile alone, as for the other sections.
+
+Not yet: lights in a scene file; a mobile's hue; caves that a placed roof makes.

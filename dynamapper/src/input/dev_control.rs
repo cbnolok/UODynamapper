@@ -16,12 +16,9 @@ use crate::app::{app_states::AppState, system_sets::MovementSystems};
 use crate::render::scene::RecomputeVisibleChunksEvent;
 use crate::render::view::camera::PlayerCamera;
 use crate::world::player::Player;
-use crate::world::placed::PlacedKind;
+use crate::world::placed::{ClipSecs, PlacedKind};
 use crate::world::maps::WorldGeoData;
-use crate::world::mobile_motion::{MobileMotion, DIRECTION_COUNT};
-use crate::render::mobiles::{MobileClipChoice, MobileOnMap, ceiling::MobileCeilingCache, ground::MobileGroundCache,
-    draw::{MobileAppearance, MobileDrawProgress, MobileHeldClip, MobileShownLayers}, mirror::MobileMirror,
-    pace::MobileCycleClock};
+use crate::render::mobiles::{draw::MobileDrawProgress, mirror::MobileMirror};
 use crate::prelude::*;
 use bevy::{input::{InputSystems, keyboard::KeyCode}, prelude::*, render::view::screenshot::{Screenshot, save_to_disk}, window::PrimaryWindow};
 use bevy_egui::EguiPreUpdateSet;
@@ -63,11 +60,14 @@ enum ControlCommand {
     /// The free camera, a preference, put at `position` in world units: the map's x, the height (4/44 a z unit) and the
     /// map's y. It looks at `look_at`, or along the isometric view turned by `turn` (`free_camera_pose`).
     FreeCameraPose { position: [f32; 3], turn: Option<[f32; 3]>, look_at: Option<[f32; 3]> },
-    /// A mobile standing at a cell, facing 0 (north) to 7 (north-west), for tests of the mobiles' drawing: `body`, on
-    /// the mount body `mount` (0 for none), held `clip_secs` into its standing clip (0 when left out). It stands on the
-    /// map the player is on, drawn there only, and is despawned once out of view for `IDLE_WORLD_DATA_TIMEOUT`, as
-    /// the mobiles of the world are (`MobileOnMap`); `clear_mobiles` removes them all.
-    SpawnMobile { x: u16, y: u16, z: i16, body: u16, mount: u16, facing: u8, clip_secs: Option<f32> },
+    /// A mobile placed (`world::placed`), standing at the cell `x`, `y` and `z` and facing 0 (north) to 7
+    /// (north-west): `body`, on the mount body `mount` (0 for none), held `clip_secs` into its standing clip (0 when
+    /// left out), hued `hue` (0 for none; kept, not drawn yet), on the map `map` (the player's when left out). The
+    /// mirror draws it while it is near the view (`render::mobiles::mirror`). The reply gives its placed `id`, which
+    /// `move` and `remove` take.
+    SpawnMobile { x: u16, y: u16, z: i16, body: u16, mount: u16, facing: u8, clip_secs: Option<f32>,
+        #[serde(default)] hue: u16, map: Option<u8> },
+    /// Every mobile the control channel placed removed, in one batch; the reply says how many.
     ClearMobiles {},
     /// An item placed (`world::placed`): `graphic` at the cell `x`, `y` and `z`, hued `hue` (0 for none), with the
     /// protocol's `flags` byte (0 when left out; 0x80 hidden draws it in `HIDDEN_ITEM_HUE`), on the map `map` (the
@@ -83,7 +83,7 @@ enum ControlCommand {
     Move { id: u64, x: u16, y: u16, z: i16, map: Option<u8> },
     /// The placed object `id` removed, of any kind and source.
     Remove { id: u64 },
-    /// Every object the control channel placed removed; the reply says how many.
+    /// Every object the control channel placed removed, its mobiles too; the reply says how many.
     ClearPlaced {},
     /// The scene folder `path` loaded at once, in place of the one loaded (`world::scene_folder`): the reply gives each
     /// map file's objects and base, or its error. Refused in a webmap export.
@@ -100,32 +100,6 @@ fn map_or_players(map: Option<u8>, player_query: &Query<(&mut Player, &mut Trans
         None => Ok(player_query.single().map_err(|error| error.to_string())?.0.current_pos
             .ok_or_else(|| format!("{command} needs a map or the player placed on one"))?.m),
     }
-}
-
-/// A mobile spawned through the control channel (`ControlCommand::SpawnMobile`).
-#[derive(Component)]
-struct DevMobile;
-
-/// The components of a mobile `spawn_mobile` places: drawn as the player's mobile is, standing, held at one point of
-/// its clip (its clock never runs), so every capture of it shows the same frame.
-fn dev_mobile(x: u16, y: u16, z: i16, body: u16, mount: u16, facing: u8, clip_secs: Option<f32>)
-    -> Result<impl Bundle, String> {
-    if body == 0 {
-        return Err("spawn_mobile needs a body".into());
-    }
-    uocf::world_z::world_z(z.into()).map_err(|error| format!("spawn_mobile: {error}"))?;
-    if facing >= DIRECTION_COUNT {
-        return Err(format!("spawn_mobile facing must be below {DIRECTION_COUNT}"));
-    }
-    let clip_secs = clip_secs.unwrap_or(0.0);
-    if !(clip_secs.is_finite() && clip_secs >= 0.0) {
-        return Err("spawn_mobile clip_secs must be a finite number of seconds, 0 or more".into());
-    }
-    let appearance = MobileAppearance { body: u32::from(body), mount_body: (mount != 0).then_some(u32::from(mount)) };
-    Ok((DevMobile, Transform::from_translation(UOVec4::new(x, y, z, 0).to_bevy_vec3_ignore_map()),
-        MobileMotion::standing(facing, clip_secs), appearance, MobileHeldClip, MobileClipChoice::default(),
-        MobileCycleClock::default(), MobileShownLayers::default(), MobileCeilingCache::default(),
-        MobileGroundCache::default()))
 }
 
 /// The free camera's pose at `position`: the isometric view turned by `turn`, the yaw, pitch and roll in degrees about
@@ -493,22 +467,13 @@ fn poll_control(
                     });
                     Ok(switched(&mut switch, true, frame_rate.total_frames(), json!({"free_camera_pose": true})))
                 }
-                ControlCommand::SpawnMobile { x, y, z, body, mount, facing, clip_secs } => {
-                    let (player, _) = player_query.single().map_err(|error| error.to_string())?;
-                    let map = player.current_pos.ok_or("spawn_mobile needs the player placed on a map")?.m;
-                    let entity = commands.spawn((dev_mobile(x, y, z, body, mount, facing, clip_secs)?,
-                        MobileOnMap::new(u32::from(map)))).id();
-                    Ok(json!({"ok": true, "spawned": entity.to_bits(), "position": [x, y, z]}))
+                ControlCommand::SpawnMobile { x, y, z, body, mount, facing, clip_secs, hue, map } => {
+                    let map = map_or_players(map, &player_query, "spawn_mobile")?;
+                    let clip_secs = ClipSecs::new(clip_secs.unwrap_or_default());
+                    let kind = PlacedKind::Mobile { body, facing, mount, clip_secs };
+                    placed::place(control_placed.objects(), placed::control_object(kind, (x, y, z, map), hue, 0))
                 }
-                ControlCommand::ClearMobiles {} => {
-                    commands.queue(|world: &mut World| {
-                        let spawned: Vec<Entity> = world.query_filtered::<Entity, With<DevMobile>>().iter(world).collect();
-                        for entity in spawned {
-                            world.despawn(entity);
-                        }
-                    });
-                    Ok(json!({"ok": true}))
-                }
+                ControlCommand::ClearMobiles {} => Ok(placed::clear_mobiles(control_placed.objects())),
                 ControlCommand::PlaceItem { graphic, x, y, z, hue, flags, map } => {
                     let map = map_or_players(map, &player_query, "place_item")?;
                     let object = placed::control_object(PlacedKind::Item { graphic }, (x, y, z, map), hue, flags);
@@ -566,45 +531,28 @@ mod tests {
         assert!(matches!(serde_json::from_str::<ControlCommand>(r#"{"command":"teleport","x":2518,"y":561,"z":0,"map":0}"#).unwrap(), ControlCommand::Teleport { x: 2518, y: 561, .. }));
     }
 
+    /// `spawn_mobile` takes the fields the regression harness sends, and a hue and a map besides; the store checks
+    /// the body, facing and clip time (`placed::tests`), the mirror draws it held at its clip time (`mirror::tests`).
     #[test]
-    fn spawn_mobile_is_typed_and_refuses_no_body_and_a_facing_past_north_west() {
+    fn spawn_mobile_is_typed_and_may_add_a_hue_and_a_map() {
         for value in [r#"{"command":"spawn_mobile","x":1,"y":2,"z":0,"body":9,"mount":0}"#,
             r#"{"command":"spawn_mobile","x":1,"y":2,"z":40000,"body":9,"mount":0,"facing":0}"#,
+            r#"{"command":"spawn_mobile","x":1,"y":2,"z":0,"body":9,"mount":0,"facing":0,"clip_secs":"late"}"#,
+            r#"{"command":"spawn_mobile","x":1,"y":2,"z":0,"body":9,"mount":0,"facing":0,"flags":1}"#,
             r#"{"command":"clear_mobiles","all":true}"#] {
             assert!(serde_json::from_str::<ControlCommand>(value).is_err(), "{value}");
         }
-        let ControlCommand::SpawnMobile { x, y, z, body, mount, facing, clip_secs } = serde_json::from_str::<ControlCommand>(
-            r#"{"command":"spawn_mobile","x":1409,"y":1596,"z":30,"body":12,"mount":0,"facing":3}"#).unwrap()
+        let ControlCommand::SpawnMobile { x, y, z, body, mount, facing, clip_secs, hue, map } =
+            serde_json::from_str::<ControlCommand>(
+                r#"{"command":"spawn_mobile","x":1409,"y":1596,"z":30,"body":12,"mount":0,"facing":3}"#).unwrap()
         else { panic!("spawn_mobile") };
-        assert_eq!((x, y, z, body, mount, facing, clip_secs), (1409, 1596, 30, 12, 0, 3, None));
-        assert!(dev_mobile(x, y, z, body, mount, facing, clip_secs).is_ok());
-        assert!(dev_mobile(x, y, z, 0, mount, facing, clip_secs).is_err());
-        // A z outside the world's range, which a server could not send.
-        assert!(dev_mobile(x, y, uocf::world_z::WORLD_Z_MIN - 1, body, mount, facing, clip_secs).is_err());
-        assert!(dev_mobile(x, y, uocf::world_z::WORLD_Z_MAX, body, mount, facing, clip_secs).is_ok());
-        assert!(dev_mobile(x, y, z, body, mount, DIRECTION_COUNT, clip_secs).is_err());
-    }
-
-    /// A spawned mobile is held where `clip_secs` puts it, 0 by default: its clock never runs, so its frame stays.
-    #[test]
-    fn spawn_mobile_holds_the_clip_time_given_and_refuses_a_negative_or_infinite_one() {
-        let ControlCommand::SpawnMobile { clip_secs, .. } = serde_json::from_str::<ControlCommand>(
-            r#"{"command":"spawn_mobile","x":1,"y":2,"z":0,"body":9,"mount":0,"facing":0,"clip_secs":0.35}"#).unwrap()
+        assert_eq!((x, y, z, body, mount, facing, clip_secs, hue, map), (1409, 1596, 30, 12, 0, 3, None, 0, None));
+        let posed = concat!(r#"{"command":"spawn_mobile","x":1,"y":2,"z":0,"body":9,"mount":200,"facing":5,"#,
+            r#""clip_secs":0.35,"hue":33,"map":1}"#);
+        let ControlCommand::SpawnMobile { mount, clip_secs, hue, map, .. } =
+            serde_json::from_str::<ControlCommand>(posed).unwrap()
         else { panic!("spawn_mobile") };
-        assert_eq!(clip_secs, Some(0.35));
-        assert!(serde_json::from_str::<ControlCommand>(
-            r#"{"command":"spawn_mobile","x":1,"y":2,"z":0,"body":9,"mount":0,"facing":0,"clip_secs":"late"}"#).is_err());
-        for refused in [-0.1, f32::INFINITY, f32::NAN] {
-            assert!(dev_mobile(1, 2, 0, 9, 0, 0, Some(refused)).is_err(), "{refused}");
-        }
-        let mut world = World::new();
-        let held = world.spawn(dev_mobile(1, 2, 0, 9, 200, 5, clip_secs).unwrap()).id();
-        let default = world.spawn(dev_mobile(1, 2, 0, 9, 0, 5, None).unwrap()).id();
-        let motion = |entity: Entity| *world.get::<MobileMotion>(entity).unwrap();
-        assert_eq!((motion(held).facing, motion(held).clip_secs()), (5, 0.35));
-        assert_eq!(motion(default).clip_secs(), 0.0);
-        assert!(world.get::<MobileHeldClip>(held).is_some());
-        assert_eq!(world.get::<MobileAppearance>(held).unwrap().mount_body, Some(200));
+        assert_eq!((mount, clip_secs, hue, map), (200, Some(0.35), 33, Some(1)));
     }
 
     #[test]

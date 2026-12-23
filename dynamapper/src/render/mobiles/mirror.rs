@@ -103,7 +103,7 @@ fn mirrored_mobile(id: PlacedId, object: &PlacedObject) -> Option<impl Bundle> {
         return None;
     };
     let appearance = MobileAppearance { body: u32::from(body), mount_body: (mount != 0).then_some(u32::from(mount)) };
-    Some((PlacedMobile(id), MobileOnMap::new(u32::from(object.map_id)),
+    Some((PlacedMobile(id), MobileOnMap { map_id: u32::from(object.map_id) },
         Transform::from_translation(UOVec4::new(object.x, object.y, object.z, 0).to_bevy_vec3_ignore_map()),
         MobileMotion::standing(facing, clip_secs.get()), appearance, MobileHeldClip, MobileClipChoice::default(),
         MobileCycleClock::default(), MobileShownLayers::default(), MobileCeilingCache::default(),

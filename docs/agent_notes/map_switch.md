@@ -105,11 +105,12 @@ every land chunk at once and spawns the new map's, then sets `SceneStateData::ma
     differs where the two runs stopped a cell apart.
 - **Session position** (`settings.rs`): `last_p`, its map included, is saved on change, and the next launch starts
   on that map.
-- **Mobiles**: the player's has no map and goes where the player goes. The others (so far the test mobiles,
-  `spawn_mobile`) stand on the map the player was on when spawned (`MobileOnMap`): drawn there only, their ground and
-  ceiling read there only, and despawned once out of view for `IDLE_WORLD_DATA_TIMEOUT`, on every map
-  (`sys_despawn_mobiles_out_of_view`; in view, the mobile's cell lies in a land chunk in view on its map). There are
-  no dynamic items yet.
+- **Mobiles**: the player's has no map and goes where the player goes. The others are objects of the placed objects'
+  store (`world::placed`; `spawn_mobile` or a scene file's `mobiles` section), on a map of their own. Since
+  2026-12-23 the mobile mirror (`render::mobiles::mirror`) keeps an entity for each one of the map shown whose cell
+  lies within `MOBILE_MIRROR_MARGIN_CHUNKS` of a land chunk in view, carrying its map (`MobileOnMap`: drawn there
+  only, its ground and ceiling read there only); a teleport or a map switch despawns those the view left at once and
+  spawns them again on return. The 60 s idle despawn of mobiles is gone. Placed items and multis share the store.
 - **Lights**: the static lights are collected from the static chunks in view and the client light sprites keep only
   the view's blocks, so both are bounded by the view; the light materials are keyed by light, not by place.
 - **Caves** (`CavesRes::maps`, `CaveFinder`): since 2026-12-11 a map's caves are found from the view outward, not
@@ -188,7 +189,8 @@ other map's blocks (10,660 to 16,900 blocks a map). The allocator kept the freed
 (glibc's allocator, see the idle eviction below).
 
 **Idle eviction** (2026-12-10, release, 1280 x 800): Classic at night at the Minoc mine on map 1 with three test
-mobiles, two in view and one at Britain; still for 68 s, then 72 s at Malas's Luna, then back, at zooms 1 and 12.
+mobiles, two in view and one at Britain; still for 68 s, then 72 s at Malas's Luna, then back, at zooms 1 and 12. (The
+mobiles' idle despawn measured here is gone since 2026-12-23: the mobile mirror drops them as the view leaves them.)
 
 - Still, nothing in view goes: the captures before and after are identical, the two mobiles in view stay, and the one
   at Britain is despawned 60-65 s after it was spawned.

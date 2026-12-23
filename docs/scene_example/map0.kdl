@@ -18,3 +18,10 @@ multis {
         - 0x0064 0 0 0 0x0021          // another, at 1530,1620,0, hued
     }
 }
+mobiles {
+    - 0x0190 1412 1600 0               // a man facing north, on foot
+    - 0x0190 1413 1600 0 4 0x00C8      // a man facing south, riding a horse
+    at 1520 1620 7 {
+        - 0x0191 1 1 0 2 0 0x0021      // a woman on the first house's floor, at 1521,1621,7, facing east, hued
+    }
+}

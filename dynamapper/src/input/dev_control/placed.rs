@@ -1,6 +1,7 @@
-//! The control channel's placed objects (`world::placed`): `place_item`, `place_multi`, `move`, `remove` and
-//! `clear_placed`, and the scene folder (`world::scene_folder`): `load_scene` and `unload_scene`. They go through the
-//! store's API that every source shares, so they are checked as a scene file's objects are, with the same messages.
+//! The control channel's placed objects (`world::placed`): `place_item`, `place_multi`, `spawn_mobile`, `move`,
+//! `remove`, `clear_mobiles` and `clear_placed`, and the scene folder (`world::scene_folder`): `load_scene` and
+//! `unload_scene`. They go through the store's API that every source shares, so they are checked as a scene file's
+//! objects are, with the same messages.
 
 use std::path::Path;
 
@@ -74,7 +75,8 @@ fn scene_maps(scene: &SceneFolderRes) -> Vec<Value> {
 }
 
 /// The object of the kind `kind` the control channel places at `x`, `y`, `z` of the map `map`, hued `hue`, with the
-/// protocol's `flags` byte: an item (`place_item`) or a multi (`place_multi`, flags 0).
+/// protocol's `flags` byte: an item (`place_item`), a multi (`place_multi`, flags 0) or a mobile (`spawn_mobile`,
+/// flags 0).
 pub(super) fn control_object(kind: PlacedKind, (x, y, z, map): (u16, u16, i16, u8), hue: u16, flags: u8)
     -> PlacedObject {
     PlacedObject { source: PlacedSource::Control, map_id: map, x, y, z, hue, flags: ObjectFlags(flags), kind }
@@ -108,9 +110,16 @@ fn placed_id(id: u64) -> Result<PlacedId, String> {
     PlacedId::new(id).ok_or_else(|| PlacedError::UnknownId(id).to_string())
 }
 
-/// Removes every object the control channel placed, in one batch; the reply says how many.
+/// Removes every object the control channel placed, mobiles too, in one batch; the reply says how many.
 pub(super) fn clear_placed(placed: &mut PlacedObjects) -> Value {
     json!({"ok": true, "removed": placed.remove_source(PlacedSource::Control)})
+}
+
+/// Removes every mobile the control channel placed, in one batch, and nothing else; the reply says how many.
+pub(super) fn clear_mobiles(placed: &mut PlacedObjects) -> Value {
+    let removed = placed.remove_matching(|object|
+        object.source == PlacedSource::Control && matches!(object.kind, PlacedKind::Mobile { .. }));
+    json!({"ok": true, "removed": removed})
 }
 
 #[cfg(test)]
@@ -118,7 +127,8 @@ mod tests {
     use super::*;
     use crate::world::multis::MultiPart;
     use crate::world::placed::tests::{definitions, HOUSE};
-    use crate::world::placed::{PlacedContext, PlacedMapBounds, PlacedMapSlot, LOCAL_ID_BASE};
+    use crate::world::mobile_motion::DIRECTION_COUNT;
+    use crate::world::placed::{ClipSecs, PlacedContext, PlacedMapBounds, PlacedMapSlot, LOCAL_ID_BASE};
     use udd_assets::map_metadata::MapZBounds;
     use uocf::classic::map::MapSizeCells;
 
@@ -144,6 +154,38 @@ mod tests {
 
     fn control_multi(multi_id: u16, place: (u16, u16, i16, u8), hue: u16) -> PlacedObject {
         control_object(PlacedKind::Multi { multi_id }, place, hue, 0)
+    }
+
+    fn control_mobile(body: u16, facing: u8, mount: u16, clip_secs: f32, place: (u16, u16, i16, u8)) -> PlacedObject {
+        control_object(PlacedKind::Mobile { body, facing, mount, clip_secs: ClipSecs::new(clip_secs) }, place, 0, 0)
+    }
+
+    /// A mobile placed through the socket is checked as a scene file's is; `clear_mobiles` removes the control
+    /// channel's mobiles alone, in one revision.
+    #[test]
+    fn spawn_mobile_replies_with_the_id_and_clear_mobiles_removes_the_control_channels() {
+        let mut placed = store();
+        let at = (10, 20, 0, 0);
+        assert_eq!(place(&mut placed, control_mobile(0, 0, 0, 0.0, at)), Err(PlacedError::NoBody.to_string()));
+        assert_eq!(place(&mut placed, control_mobile(9, DIRECTION_COUNT, 0, 0.0, at)),
+            Err(PlacedError::NotAFacing(DIRECTION_COUNT).to_string()));
+        for refused in [-0.1, f32::INFINITY, f32::NAN] {
+            assert!(place(&mut placed, control_mobile(9, 0, 0, refused, at)).is_err(), "{refused}");
+        }
+        assert_eq!(place(&mut placed, control_mobile(9, 0, 0, 0.0, (10, 20, 128, 0))),
+            Err("z 128 is outside map 0's -128..=127".to_string()));
+        assert_eq!(place(&mut placed, control_mobile(9, 5, 200, 0.35, at)),
+            Ok(json!({"ok": true, "id": LOCAL_ID_BASE})));
+        place(&mut placed, control_item(0x0EED, at, 0, 0)).unwrap();
+        placed.place(PlacedObject { source: PlacedSource::Scene, ..control_mobile(9, 0, 0, 0.0, at) }).unwrap();
+        assert_eq!(placed_status(&placed),
+            json!({"objects": 3, "items": 1, "multis": 0, "mobiles": 2, "revision": placed.revision()}));
+        let revision = placed.revision();
+        assert_eq!(clear_mobiles(&mut placed), json!({"ok": true, "removed": 1}));
+        assert_eq!((placed.revision(), placed.counts()),
+            (revision + 1, PlacedCounts { items: 1, multis: 0, mobiles: 1 }));
+        assert_eq!(clear_mobiles(&mut placed), json!({"ok": true, "removed": 0}));
+        assert_eq!(clear_placed(&mut placed), json!({"ok": true, "removed": 1}), "the item; the scene's mobile stays");
     }
 
     #[test]

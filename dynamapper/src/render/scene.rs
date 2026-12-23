@@ -61,14 +61,6 @@ impl VisibleLandChunkTargets {
             .map(|target| crate::render::assets::land::chunk_read_blocks(target.gx, target.gy, target.scale))
             .collect()
     }
-
-    /// Whether the land in view covers the cell (`x`, `y`) of the map `map_id`.
-    pub fn covers_cell(&self, map_id: u32, x: u32, y: u32) -> bool {
-        let covers = |origin: u32, scale: u32, cell: u32|
-            (origin * TILE_NUM_PER_CHUNK_DIM..(origin + scale) * TILE_NUM_PER_CHUNK_DIM).contains(&cell);
-        self.targets.iter().any(|target| target.map_id == map_id
-            && covers(target.gx, target.scale, x) && covers(target.gy, target.scale, y))
-    }
 }
 
 #[derive(Message, Debug, Clone, PartialEq)]

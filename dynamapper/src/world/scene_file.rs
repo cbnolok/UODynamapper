@@ -1,7 +1,7 @@
-//! A scene's map file, `map0.kdl` to `map5.kdl` in a scene folder (`world::scene_folder`): the items and multis a
-//! scene places on one map and the base they stand on. The file is hand-written KDL read strictly (`uot_kdl::strict`):
-//! every error names its line and column, and the objects are checked against the maps as every source's are
-//! (`PlacedContext`), with the same messages. The format for users is docs/scene_files.md.
+//! A scene's map file, `map0.kdl` to `map5.kdl` in a scene folder (`world::scene_folder`): the items, multis and
+//! mobiles a scene places on one map and the base they stand on. The file is hand-written KDL read strictly
+//! (`uot_kdl::strict`): every error names its line and column, and the objects are checked against the maps as every
+//! source's are (`PlacedContext`), with the same messages. The format for users is docs/scene_files.md.
 
 use color_eyre::eyre;
 use uot_kdl::ast::{Node, SpannedNode, Value};
@@ -10,8 +10,8 @@ use uot_kdl::strict;
 use uocf::classic::map::MapSizeCells;
 
 use crate::content::MAX_MAP_INDEX;
-use crate::world::placed::{ObjectFlags, PlacedContext, PlacedError, PlacedKind, PlacedMapBounds, PlacedObject,
-    PlacedSource, MAX_PLACED_TILES_PER_MAP};
+use crate::world::placed::{ClipSecs, ObjectFlags, PlacedContext, PlacedError, PlacedKind, PlacedMapBounds,
+    PlacedObject, PlacedSource, MAX_PLACED_TILES_PER_MAP};
 
 /// The most cells one `fill` covers: a 64 x 64 floor.
 pub const MAX_FILL_CELLS: u32 = 4096;
@@ -25,8 +25,9 @@ pub const SCENE_MAP_FILE_COUNT: usize = MAX_MAP_INDEX as usize + 1;
 const BASE_NODE: &str = "base";
 const ITEMS_NODE: &str = "items";
 const MULTIS_NODE: &str = "multis";
-/// The top-level nodes, each at most once. The later phases add `lights` and `mobiles`.
-const SECTIONS: [&str; 3] = [BASE_NODE, ITEMS_NODE, MULTIS_NODE];
+const MOBILES_NODE: &str = "mobiles";
+/// The top-level nodes, each at most once. The next phase adds `lights`.
+const SECTIONS: [&str; 4] = [BASE_NODE, ITEMS_NODE, MULTIS_NODE, MOBILES_NODE];
 const ROW_NODE: &str = "-";
 const FILL_NODE: &str = "fill";
 const STACK_NODE: &str = "stack";
@@ -35,11 +36,15 @@ const ITEM_ROWS: [&str; 4] = [ROW_NODE, FILL_NODE, STACK_NODE, AT_NODE];
 const ITEM_AT_ROWS: [&str; 3] = [ROW_NODE, FILL_NODE, STACK_NODE];
 const MULTI_ROWS: [&str; 2] = [ROW_NODE, AT_NODE];
 const MULTI_AT_ROWS: [&str; 1] = [ROW_NODE];
+const MOBILE_ROWS: [&str; 2] = MULTI_ROWS;
+const MOBILE_AT_ROWS: [&str; 1] = MULTI_AT_ROWS;
 
 /// The values an item row may leave off from its end: the hue, then the flags.
 const ROW_OPTIONAL_VALUES: usize = 2;
 /// The value a multi row may leave off: the hue.
 const MULTI_ROW_OPTIONAL_VALUES: usize = 1;
+/// The values a mobile row may leave off from its end: the hue, then the mount, then the facing.
+const MOBILE_ROW_OPTIONAL_VALUES: usize = 3;
 /// The values before them: `-` id x y z, `fill` id x1 y1 x2 y2 z, `stack` id x y z1 z2 step.
 const ROW_VALUES: usize = 4;
 const FILL_VALUES: usize = 6;
@@ -112,6 +117,7 @@ struct Decoder<'a> {
 enum Section {
     Items,
     Multis,
+    Mobiles,
 }
 
 impl Section {
@@ -119,6 +125,7 @@ impl Section {
         match self {
             Section::Items => ITEMS_NODE,
             Section::Multis => MULTIS_NODE,
+            Section::Mobiles => MOBILES_NODE,
         }
     }
 
@@ -126,6 +133,7 @@ impl Section {
         match self {
             Section::Items => &ITEM_ROWS,
             Section::Multis => &MULTI_ROWS,
+            Section::Mobiles => &MOBILE_ROWS,
         }
     }
 
@@ -133,6 +141,7 @@ impl Section {
         match self {
             Section::Items => &ITEM_AT_ROWS,
             Section::Multis => &MULTI_AT_ROWS,
+            Section::Mobiles => &MOBILE_AT_ROWS,
         }
     }
 }
@@ -190,7 +199,8 @@ impl Decoder<'_> {
             match section {
                 BASE_NODE => self.scene.base = base(node)?,
                 ITEMS_NODE => self.objects(node, Section::Items)?,
-                _ => self.objects(node, Section::Multis)?,
+                MULTIS_NODE => self.objects(node, Section::Multis)?,
+                _ => self.objects(node, Section::Mobiles)?,
             }
         }
         Ok(())
@@ -242,7 +252,36 @@ impl Decoder<'_> {
         match section {
             Section::Items => self.item_row(node, corner),
             Section::Multis => self.multi_row(node, corner),
+            Section::Mobiles => self.mobile_row(node, corner),
         }
+    }
+
+    /// A mobile's `-` row, `body x y z [facing [mount [hue]]]`, its cell counted from `corner` inside an `at`:
+    /// facing north on foot when they are left off, at the start of its standing clip. The store's checks of a mobile
+    /// (`PlacedContext::check`) point at the facing for a facing past north-west, else at the body.
+    fn mobile_row(&mut self, node: &Node<LineSpan>, corner: Option<&Corner>) -> eyre::Result<()> {
+        let arguments = strict::arguments_between(node, ROW_VALUES, ROW_VALUES + MOBILE_ROW_OPTIONAL_VALUES)?;
+        let body_value = &arguments[0];
+        let body = strict::value_u16(body_value, "body")?;
+        let (x, y) = self.cell(&arguments[1], &arguments[2], corner)?;
+        let z = self.z(&arguments[3], corner)?;
+        let optional = &arguments[ROW_VALUES..];
+        let facing = optional.first().map_or(Ok(0), |value| strict::value_u8(value, "facing"))?;
+        let mount = optional.get(1).map_or(Ok(0), |value| strict::value_u16(value, "mount"))?;
+        let hue = optional.get(2).map_or(Ok(0), |value| strict::value_u16(value, "hue"))?;
+        let kind = PlacedKind::Mobile { body, facing, mount, clip_secs: ClipSecs::default() };
+        let object = PlacedObject { source: PlacedSource::Scene, map_id: self.map_id, x, y, z, hue,
+            flags: ObjectFlags::default(), kind };
+        self.context.check(&object).map_err(|error| {
+            let at = match (error, optional.first()) {
+                (PlacedError::NotAFacing(_), Some(facing)) => facing,
+                _ => body_value,
+            };
+            strict::error_at(at.literal.span(), error)
+        })?;
+        self.make_room(node, std::slice::from_ref(&object))?;
+        self.scene.objects.push(object);
+        Ok(())
     }
 
     /// A multi's `-` row, `multi_id x y z [hue]`, its anchor counted from `corner` inside an `at`: the definitions
@@ -492,6 +531,76 @@ mod tests {
         assert_eq!(multis("/- multis {\n    - 0x65 1 200 0\n}\nitems {\n}\n"), []);
     }
 
+    /// The mobiles' body, cell, z, facing, mount and hue, in order.
+    fn mobiles(text: &str) -> Vec<(u16, (u16, u16, i16), u8, u16, u16)> {
+        scene(text).unwrap_or_else(|error| panic!("{error:#}")).objects.iter()
+            .filter_map(|object| match object.kind {
+                PlacedKind::Mobile { body, facing, mount, .. } =>
+                    Some((body, (object.x, object.y, object.z), facing, mount, object.hue)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_mobiles_row_takes_its_body_cell_and_z_and_may_leave_off_its_facing_mount_and_hue() {
+        let text = "mobiles {
+    - 0x190 10 20 0
+    - 0x190 10 20 0 4
+    - 0x190 10 20 0 4 0xC8
+    \
+            at 100 200 7 {
+        - 0x191 1 -2 3 2 0 0x21
+    }
+}
+";
+        assert_eq!(mobiles(text), [(0x190, (10, 20, 0), 0, 0, 0), (0x190, (10, 20, 0), 4, 0, 0),
+            (0x190, (10, 20, 0), 4, 0xC8, 0), (0x191, (101, 198, 10), 2, 0, 0x21)]);
+        let decoded = scene("mobiles {
+    - 0x190 10 20 0
+}
+").unwrap();
+        assert_eq!(decoded.objects, [PlacedObject { source: PlacedSource::Scene, map_id: 0, x: 10, y: 20, z: 0,
+            hue: 0, flags: ObjectFlags::default(),
+            kind: PlacedKind::Mobile { body: 0x190, facing: 0, mount: 0, clip_secs: ClipSecs::default() } }]);
+        assert_eq!(decoded.objects[0].tile_count(None), 0);
+        fails("mobiles {
+    - 0 10 20 0
+}
+", (2, 7), &PlacedError::NoBody.to_string());
+        fails("mobiles {
+    - 0x190 10 20 0 8
+}
+", (2, 21), &PlacedError::NotAFacing(8).to_string());
+        let wide_facing = error("mobiles {
+    - 0x190 10 20 0 0x100
+}
+");
+        assert!(wide_facing.starts_with(&format!("{FILE}: line 2, column 21: facing: not a u8")), "{wide_facing}");
+        fails("mobiles {
+    - 0x190 6144 20 0
+}
+", (2, 13), "cell 6144,20 is outside the map's 6144x4096 cells");
+        fails("mobiles {
+    - 0x190 10 20 300
+}
+", (2, 19), &format!("z 300 is outside {BAND}"));
+        fails("mobiles {
+    - 1 2 3 4 0 0 0 0
+}
+", (2, 21), "`-` takes 4 to 7 arguments, found 8");
+        fails("mobiles {
+    fill 1 2 3 4 5 6
+}
+", (2, 5),
+            "unknown node `fill` in `mobiles`: expected `-` or `at`");
+        fails("mobiles {
+}
+mobiles {
+}
+", (3, 1), "`mobiles` is given already, on line 1");
+    }
+
     #[test]
     fn a_row_takes_its_id_cell_and_z_and_may_leave_off_its_hue_and_flags() {
         let decoded = scene("items {\n    - 0x0EED 10 20 0\n    - 1 2 3 4 0x21\n    - 1 2 3 4 0x21 0x80\n}\n").unwrap();
@@ -564,7 +673,7 @@ mod tests {
     #[test]
     fn the_shape_is_checked_with_the_names_allowed() {
         fails("lights {\n}\n", (1, 1),
-            "unknown node `lights` at the top level: expected one of `base`, `items`, `multis`");
+            "unknown node `lights` at the top level: expected one of `base`, `items`, `multis`, `mobiles`");
         fails("multis {\n}\nmultis {\n}\n", (3, 1), "`multis` is given already, on line 1");
         fails("items {\n}\nbase \"land\"\nitems {\n}\n", (4, 1), "`items` is given already, on line 1");
         fails("items {\n    - 1 2 3 4 hue=5\n}\n", (2, 15), "`-` takes no properties, found `hue`");
@@ -612,12 +721,16 @@ mod tests {
         const FLOOR: usize = 36;
         const AT_FLOOR: usize = 25;
         const ITEMS: usize = 2 + FLOOR + 4 + 2 + AT_FLOOR;
+        const MULTIS: usize = 2;
+        const MOBILES: usize = 3;
         let decoded = scene(EXAMPLE).unwrap_or_else(|error| panic!("{error:#}"));
         assert_eq!(decoded.base, SceneBase::World);
-        assert_eq!(decoded.objects.len(), ITEMS + 2);
+        assert_eq!(decoded.objects.len(), ITEMS + MULTIS + MOBILES);
         assert_eq!((decoded.objects[1].hue, decoded.objects[1].flags), (0x0021, ObjectFlags(0x20)));
         let last_item = decoded.objects[ITEMS - 1];
         assert_eq!((last_item.x, last_item.y, last_item.z), (1502, 1602, 10));
         assert_eq!(multis(EXAMPLE), [(HOUSE, (1520, 1620, 0), 0), (HOUSE, (1530, 1620, 0), 0x0021)]);
+        assert_eq!(mobiles(EXAMPLE), [(0x0190, (1412, 1600, 0), 0, 0, 0), (0x0190, (1413, 1600, 0), 4, 0x00C8, 0),
+            (0x0191, (1521, 1621, 7), 2, 0, 0x0021)]);
     }
 }

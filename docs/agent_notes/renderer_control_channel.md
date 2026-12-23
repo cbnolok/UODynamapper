@@ -9,8 +9,8 @@ main ECS thread in `MovementActions`.
 Commands include `teleport`, `status`, `frame_times`, `capture` and app-only
 keyboard/pointer input (`key`, `text`, `pointer`, `click`, `scroll`, `reset_input`),
 and the typed runtime switches `preset`, `sources` and `set`, the `reload_land`
-check, the test mobiles `spawn_mobile` and `clear_mobiles`, the placed objects
-`place_item`, `place_multi`, `move`, `remove` and `clear_placed` and the free camera's
+check, the placed objects `place_item`, `place_multi`, `spawn_mobile`, `move`,
+`remove`, `clear_mobiles` and `clear_placed` and the free camera's
 `free_camera_pose` (see below). There is no shell/code
 execution or generic settings setter. The owner-only socket refuses occupied
 paths; normal resource cleanup only removes the bound inode. Forced termination
@@ -250,32 +250,42 @@ identical frames, as after a launch.
 
 The player is the one mobile the app draws, and the regression harness hides it.
 For draw-order checks of other bodies at chosen cells (`input/dev_control.rs`,
-2026-11-26):
+2026-11-26; through the placed objects' store since 2026-12-23):
 
 - `{"command":"spawn_mobile","x":1409,"y":1596,"z":30,"body":12,"mount":0,"facing":3}`:
-  a standing mobile of `body` on the mount body `mount` (0 for none), facing 0
-  (north, UO y - 1) clockwise to 7 (north-west), drawn with the player's art
-  source, sharpening and upscale settings. The reply gives its entity bits. It
-  stands on the map the player is on, so spawn it after the teleport: it is
-  drawn there only, and despawned once out of view for 60 s
-  (`IDLE_WORLD_DATA_TIMEOUT`, [map_switch.md](map_switch.md)), as on a
-  teleport away. A body of 0 or a facing past 7 is refused.
+  places a standing mobile of `body` on the mount body `mount` (0 for none),
+  facing 0 (north, UO y - 1) clockwise to 7 (north-west), drawn with the player's
+  art source, sharpening and upscale settings. Optional `hue` (0 for none; kept,
+  not drawn yet) and `map` (the player's when left out). The reply is
+  `{"ok":true,"id":N}`, the placed id `move` and `remove` take. The mobile is an
+  object of the store, as a scene file's `mobiles` row is (see Placed objects
+  below): the mobile mirror (`render::mobiles::mirror`) keeps an entity for it
+  while its cell lies within a chunk (`MOBILE_MIRROR_MARGIN_CHUNKS`) of the land
+  in view on the map shown, and spawns it again when the view comes back after a
+  teleport away. A body of 0, a facing past 7, a cell outside the map or a z
+  outside its band is refused with the store's message.
   Optional `"clip_secs": 0.35` holds it that many seconds into its standing clip
-  (0 when left out; negative or infinite is refused). A spawned mobile is held
-  (`MobileHeldClip`): its clock never runs, so every capture shows one frame, and
-  each layer shows its 2x frames as soon as they are ready, where a playing body
-  switches only as its sequence starts over. A mobile kept across a source or
-  preset switch keeps the cycle and 2x choices it made before: clear and spawn
-  again for a capture that must match a fresh launch.
-- `{"command":"clear_mobiles"}`: removes every spawned mobile.
+  (0 when left out; negative or infinite is refused). The store
+  keeps the clip time with the mobile (`PlacedKind::Mobile`), so a `move` keeps
+  it. A placed mobile is held (`MobileHeldClip`): its clock never runs, so every
+  capture shows one frame, and each layer shows its 2x frames as soon as they are
+  ready, where a playing body switches only as its sequence starts over. A mobile
+  kept across a source or preset switch keeps the cycle and 2x choices it made
+  before: clear and spawn again for a capture that must match a fresh launch.
+- `{"command":"clear_mobiles"}`: removes every mobile the control channel placed,
+  in one change, and nothing else. The reply is `{"ok":true,"removed":N}`.
 
 At most `MAX_MOBILE_INSTANCES` frames (64; a mount and its rider are two, an
 upscaled frame wider than a page one per part) are drawn at once, the player's
-first when it is drawn; frames past the cap are left out.
+first when it is drawn; the mobiles past the cap are left out, with a warning in
+the log and the game window as a frame first leaves some out ("N mobiles in view
+are not drawn: at most 64 frames are drawn at once"), again only after a frame
+that left out none.
 
 `status.mobiles` (`MobileDrawProgress`, 2026-11-27) reports the last draw:
 `mobiles` (those with an appearance, the player's when shown), `instances` (the
-frames drawn) and `waiting_layers` (layers whose clip still decodes, whose
+frames drawn), `dropped` (the mobiles left out past the cap), `mirrored` (the
+store's mobiles the mirror keeps as entities) and `waiting_layers` (layers whose clip still decodes, whose
 in-between sequence is still to come, or that want 2x frames not shown yet).
 `wait-ready` waits for `waiting_layers` 0 and keeps `mobiles` in its stable
 fingerprint. The status can be a frame old: after a spawn, wait for
@@ -303,8 +313,9 @@ messages:
 - `{"command":"move","id":N,"x":2112,"y":790,"z":0}`: moves the object `id`, of any kind and source; optional `map`
   (its own when left out). It goes on top of its cell's equals, even where it was. The reply is `{"ok":true}`.
 - `{"command":"remove","id":N}`: removes the object `id`, of any kind and source. The reply is `{"ok":true}`.
-- `{"command":"clear_placed"}`: removes every object the control channel placed, in one change. The reply is
-  `{"ok":true,"removed":N}`.
+- `spawn_mobile` and `clear_mobiles` place and clear mobiles, objects without tiles (see Test mobiles above).
+- `{"command":"clear_placed"}`: removes every object the control channel placed, its mobiles too, in one change. The
+  reply is `{"ok":true,"removed":N}`.
 - `{"command":"load_scene","path":"/abs/scene"}`: loads a scene folder at once, in place of the one loaded
   ([docs/scene_files.md](../scene_files.md)). The reply lists each map file of it:
   `{"ok":true,"maps":[{"map":0,"objects":42,"base":"world"},{"map":1,"error":"..."}]}`. A folder that is not one, or
@@ -321,15 +332,18 @@ the map or its band, more than 2,097,152 placed tiles on the map (`MAX_PLACED_TI
 multi one per part, every source's together, a scene's included), an unknown id. Of equal tiles on one cell and z, the
 one placed or moved last draws on top.
 
-`status.placed` gives `objects`, how many are placed, `items` and `multis`, how many of each kind, and `revision`, which
-each change moves on, a scene file's save included. `status.scene` gives `folder`, the folder loaded (null for none),
-`errors`, each map file's, and `maps`, each map file with its `objects` and `base`, or its `error`, as `load_scene`
-replies; a refused `load_scene` says why in its reply alone.
-A change shows once the chunks reading its cells are built again:
+`status.placed` gives `objects`, how many are placed, `items`, `multis` and `mobiles`, how many of each kind, and
+`revision`, which each change moves on, a scene file's save included. `status.scene` gives `folder`, the folder loaded
+(null for none), `errors`, each map file's, and `maps`, each map file with its `objects` and `base`, or its `error`, as
+`load_scene` replies; a refused `load_scene` says why in its reply alone.
+A change of an item or a multi shows once the chunks reading its cells are built again:
 until then they draw as they were, so a moved object can show in both places, or in neither, for a few frames. After a
 change, wait for its revision to show in `status.placed`, then for `control.py wait-ready`, which waits for those
 builds as for any other; capture after it, not after the reply. A scene's `land` base, switched by a save, rebuilds
 every chunk of its map the same way; it moves no placed revision, so wait for the map's `base` in `status.scene.maps`.
+A mobile's change shows from the next frame's mirror; wait for `status.mobiles` as after a `spawn_mobile`. A mobile's
+place, move or removal still marks its block in the map's change log, so the static chunks over that block are built
+again too (docs/TODO.md, Placed Objects).
 
 ## Free camera poses
 

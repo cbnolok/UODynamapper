@@ -241,9 +241,9 @@ pub struct MobileShownLayers {
     upscales: MobileUpscaleSwitches,
 }
 
-/// A mobile held at one point of its clip, whose clock never runs: the control channel's test mobiles
-/// (`spawn_mobile`). A held clip never starts over, so each of its layers shows its 2x frames as soon as they are
-/// ready, where a playing one switches only as its sequence starts over (`UpscaleSwitch::next`).
+/// A mobile held at one point of its clip, whose clock never runs: the placed objects' mobiles (`mirror`), which a
+/// scene file or `spawn_mobile` places. A held clip never starts over, so each of its layers shows its 2x frames as
+/// soon as they are ready, where a playing one switches only as its sequence starts over (`UpscaleSwitch::next`).
 #[derive(Component, Debug, Default)]
 pub struct MobileHeldClip;
 
