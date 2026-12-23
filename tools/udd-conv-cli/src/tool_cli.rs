@@ -11,7 +11,7 @@ use color_eyre::eyre::{self, WrapErr};
 use csv::{ReaderBuilder, StringRecord, Trim, WriterBuilder};
 use udd_assets::paperdoll_overrides::{export_dress_decisions, PAPERDOLL_OVERRIDES_FILE_NAME};
 use udd_assets::{PaperdollEcPackage, TexArtCcPackage, TexArtEcPackage, TexLandEcPackage, TileMetaPackage};
-use udd_assets::tex_art_cc::TexArtCcSlotRecord;
+use udd_assets::tex_art_cc::{AtlasPackingMode, PagePixelFormat, TexArtCcSlotRecord};
 use udd_assets::tex_art_ec::TexArtEcSlotRecord;
 use udd_assets::tex_land_ec::{TexLandEcSlotRecord, TexLandEcTerrainProvenanceRecord};
 use uocf::enhanced::terrain_definition::{TerrainLayerClass, TerrainLayerRole};
@@ -464,6 +464,14 @@ fn no_slot_csv_error(file: &Path, action: &str) -> eyre::Report {
     }
 }
 
+/// The page format whose packages are packed in `mode`, the reverse of `udd_conv::texture_atlas_packing_mode`.
+fn packed_page_format(mode: AtlasPackingMode) -> PagePixelFormat {
+    match mode {
+        AtlasPackingMode::MaximumPacking => PagePixelFormat::Rgba8888,
+        AtlasPackingMode::Bc7Oriented => PagePixelFormat::Bc7,
+    }
+}
+
 fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre::Result<()> {
     if let Ok(package) = TexArtCcPackage::load(file) {
         let rows = read_atlas_slot_csv(csv)?;
@@ -496,6 +504,7 @@ fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre
             package.atlas_width(),
             package.atlas_height(),
             package.gutter(),
+            packed_page_format(package.packing_mode()),
         )?;
         let output = output
             .map(Path::to_path_buf)
@@ -544,6 +553,7 @@ fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre
             package.atlas_width(),
             package.atlas_height(),
             package.gutter(),
+            packed_page_format(package.packing_mode()),
         )?;
         let output = output
             .map(Path::to_path_buf)
@@ -588,6 +598,7 @@ fn import_slots_csv_auto(file: &Path, csv: &Path, output: Option<&Path>) -> eyre
             package.atlas_width(),
             package.atlas_height(),
             package.gutter(),
+            packed_page_format(package.packing_mode()),
         )?;
         let output = output
             .map(Path::to_path_buf)
@@ -1622,6 +1633,14 @@ fn optional_u32_string(value: u32, missing: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use udd_assets::tex_art_ec::{PAGE_MANIFEST_ENTRY_PATH, SPRITE_GEOMETRY_ENTRY_PATH};
+    use udd_container::{AddFileRequest, CompressionFlag, DataType, UddpBuilder};
+    use udd_conv::bc7::{DEFAULT_BC7_RDO_LAMBDA, DEFAULT_BC7_RDO_LOOKBACK_BLOCKS};
+    use udd_conv::tex_art_ec::{
+        pack_tiles_into_pages, serialize_page_manifest, serialize_slot_manifest, ArtTileKind, DecodedArtTile,
+        TexArtEcAtlasOptions,
+    };
+    use udd_conv::upscale::UpscaleFilter;
 
     fn temp_csv_path(name: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -1645,7 +1664,7 @@ mod tests {
     fn a_package_without_a_csv_is_refused_by_name() {
         let dir = temp_csv_path("no_csv").with_extension("");
         std::fs::create_dir(&dir).expect("create the test's folder");
-        let empty = udd_container::UddpBuilder::new(LookupMode::VirtualPathHash).build().expect("an empty package");
+        let empty = UddpBuilder::new(LookupMode::VirtualPathHash).build().expect("an empty package");
         let write = |name: &str| {
             let path = dir.join(name);
             std::fs::write(&path, &empty).expect("write the package");
@@ -1663,6 +1682,75 @@ mod tests {
             CSV export"), "{export}");
         assert!(import.ends_with("packages have a CSV import"), "{import}");
         assert!(damaged.ends_with(&reader), "{damaged}");
+    }
+
+    /// A package's own slot CSV goes back into it, and the written package opens, in either page format.
+    #[test]
+    fn an_exported_slot_csv_imports_into_a_package_that_opens() {
+        const ATLAS_SIDE: u32 = 64;
+        const TILE_SIDE: u16 = 8;
+        const RGBA_BYTES: usize = 4;
+        const SPRITE_GEOMETRY: &str = r#"{"0":{"texture_id":1,"descriptor":{"source_tile_id":0,"world_art_scale":1.0,
+            "legacy_art_scale":1.0,"world_window":[0,0,8,8,0,0],"legacy_window":[0,0,8,8,0,0]}}}"#;
+        let dir = temp_csv_path("slot_round_trip").with_extension("");
+        std::fs::create_dir(&dir).expect("create the test's folder");
+        let (csv, imported) = (dir.join("slots.csv"), dir.join("imported.uddp"));
+        for pixel_format in [PagePixelFormat::Rgba8888, PagePixelFormat::Bc7] {
+            let options = TexArtEcAtlasOptions {
+                atlas_width: ATLAS_SIDE,
+                atlas_height: ATLAS_SIDE,
+                gutter: 1,
+                compression: CompressionFlag::None,
+                upscale: UpscaleFilter::default(),
+                upscale_passes: Vec::new(),
+                upscale_profile: None,
+                pixel_format,
+                bc7_rdo_lambda: DEFAULT_BC7_RDO_LAMBDA,
+                bc7_rdo_lookback_blocks: DEFAULT_BC7_RDO_LOOKBACK_BLOCKS,
+            };
+            let tile = DecodedArtTile {
+                art_id: 0,
+                kind: ArtTileKind::Static,
+                width: TILE_SIDE,
+                height: TILE_SIDE,
+                upscale_factor: 1,
+                upscale_algorithm: 0,
+                draw_offset_x: 0,
+                draw_offset_y: 0,
+                rgba: vec![u8::MAX; usize::from(TILE_SIDE) * usize::from(TILE_SIDE) * RGBA_BYTES],
+            };
+            let (pages, slots) = pack_tiles_into_pages(vec![tile], 1, &options, &|_| {}).expect("pack the tile");
+            let page_manifest = serialize_page_manifest(&pages, &options).expect("page manifest");
+            let slot_manifest = serialize_slot_manifest(&slots, &options).expect("slot manifest");
+            let entries = [
+                (PAGE_MANIFEST_ENTRY_PATH, page_manifest),
+                (TEX_ART_EC_SLOT_MANIFEST_ENTRY_PATH, slot_manifest),
+                (SPRITE_GEOMETRY_ENTRY_PATH, SPRITE_GEOMETRY.as_bytes().to_vec()),
+            ];
+            let mut builder = UddpBuilder::new(LookupMode::VirtualPathHash);
+            for (virtual_path, data) in &entries {
+                builder
+                    .add_file(AddFileRequest {
+                        data_type: DataType::Metadata as u8,
+                        compression: CompressionFlag::None,
+                        width: 0,
+                        height: 0,
+                        virtual_path: Some(virtual_path),
+                        path_hash64: None,
+                        id: None,
+                        data,
+                    })
+                    .expect("add a manifest");
+            }
+            let package = dir.join("tex_art_ec.uddp");
+            std::fs::write(&package, builder.build().expect("build the package")).expect("write the package");
+
+            export_csv_auto(&package, Some(&csv)).expect("export");
+            import_slots_csv_auto(&package, &csv, Some(&imported)).expect("import");
+            let reopened = TexArtEcPackage::load(&imported).expect("the written package opens");
+            assert_eq!(reopened.slots(), slots, "{pixel_format:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
