@@ -74,19 +74,20 @@ Builds, releases and platforms:
   (under Wine, 2026-12-21): art/main's fragment with MOBILE_FRAMES about 9, with STATIC_PICK too about 4, land/main's
   fragment 1.5 to 2, all 273 entry points about 18 on 8 threads. The cost is `sprite_page_client_filtered`
   (art/main.wesl), inlined at every tap.
-  In uot-gpu-compute (CI's WARP, 2026-12-21) the warm-up takes about 5 minutes (RIFE's 20 convolutions 9 to 12 s each,
-  the upscaler's 8 from 6 to 16 s) and the BC7 encoder at UltraFast, the default, 48 s more. FXC refuses VeryFast and
-  the slower qualities after about 8 minutes (X4505: more temporary registers than it allows; modes 1, 3 and 7 call the
-  partition encoder three times, and each inlined call brings its arrays of its own). Chosen in the app, the encoder
-  ready goes on encoding since be69fa1a, where Bevy quit the app before; udd-conv's page encoder offers VeryFast and
-  Fast too (`bc_encode_device.rs`, which falls back to the CPU when the GPU fails; unchecked for a refusal). DXC
-  v1.10.2611 (its Linux build, 2026-12-22) took every entry point of the unchecked HLSL, for shader model 6.6, in 20 s
-  on 8 threads and 112 s one at a time, the slowest (art/main's fragment with MOBILE_FRAMES) in 7 s; FXC, under Wine
-  the same day, took the same entry points in 584 s on 8 threads (3642 s of CPU), that fragment in 557 s. On CI's WARP
-  the pipeline test (124 pipelines) took 709 s through FXC and 56 s through DXC. Open: prereleases keep FXC's minutes
-  (restructure the client filter's taps and the BC7 mode calls if they matter); the uot-gpu-compute warm-up and the BC7
-  qualities FXC refuses are untried with DXC; under DXC wgpu lists no DX12 adapter whose driver stops at shader model
-  5.1 (Vulkan stays); DXIL's speed on a real GPU is unmeasured.
+  In uot-gpu-compute on CI's WARP through FXC (2026-12-23, run 51244042248) the warm-up takes 9.8 s since the zeroing
+  was turned off (below; about 5 minutes on 2026-12-21), and the BC7 encoder at UltraFast, the default, 52.8 s more.
+  FXC refuses VeryFast and the slower qualities after about 14 minutes (X4505: more temporary registers than it allows;
+  modes 1, 3 and 7 call the partition encoder three times, and each inlined call brings its arrays of its own). Through
+  DXC (the same run) the warm-up takes 2.0 s, UltraFast 1.8 s, and every quality compiles: VeryFast in 4.2 s, Basic
+  4.9 s, Slow 6.1 s. Chosen in the app, the encoder ready goes on encoding since be69fa1a, where Bevy quit the app
+  before; udd-conv's page encoder offers VeryFast and Fast too (`bc_encode_device.rs`, which falls back to the CPU when
+  the GPU fails; unchecked for a refusal). DXC v1.10.2611 (its Linux build, 2026-12-22) took every entry point of the
+  unchecked HLSL, for shader model 6.6, in 20 s on 8 threads and 112 s one at a time, the slowest (art/main's fragment
+  with MOBILE_FRAMES) in 7 s; FXC, under Wine the same day, took the same entry points in 584 s on 8 threads (3642 s of
+  CPU), that fragment in 557 s. On CI's WARP the pipeline test (124 pipelines) took 709 s through FXC and 56 s through
+  DXC. Open: prereleases keep FXC's minutes; the maintainer sees no benefit in keeping FXC (2026-12-23), so FXC is to go
+  rather than the shaders be restructured for it; under DXC wgpu lists no DX12 adapter whose driver stops at shader
+  model 5.1 (Vulkan stays); DXIL's speed on a real GPU is unmeasured.
 - uot-gpu-compute's shaders are outside the pipeline test and the skill: most are templates its Rust fills in. In CI
   only sprite_stats' and tile_levels' GPU tests run (the others are ignored without a GPU). All of them ran on WARP in a temporary job
   (2026-12-21), which found, fixed since: sprite_stats and the BC7 RDO walk returned before a workgroup barrier, which
@@ -97,14 +98,26 @@ Builds, releases and platforms:
   binary (0xc0000409, all its output lost), as sprite_stats' did in CI run 51131974240, where WARP compiled the shader
   during the poll for over 60 s: the buffer dropped as the test unwound called the map callback with an error, and the
   callback panicked. Fixed 2026-12-22: the GPU tests read back through `test_readback` (lib.rs), whose callback only
-  passes the result on and whose wait allows 600 s, as the page encoder's does, so a timeout is an ordinary failure.
-  Untried on WARP since. The strides, in-betweens and frame upscales still wait 60 s (an error there, no abort).
+  passes the result on and whose wait allows 600 s, as the page encoder's does, so a timeout is an ordinary failure:
+  on WARP since, the panic is reported, but the test binary then hung until killed (3600 s).
+  The strides, in-betweens and frame upscales still wait 60 s (an error there, no abort).
+  Through DXC on WARP (2026-12-23, runs 51244042248 and 51255405690: the seventeen GPU tests that need no reference data
+  and time no GPU, one at a time in a release build) every test passes in 0 to 23 s,
+  `tiles_stitch_into_the_whole_canvas` in 211 s, but one: `uniform_and_opaque_blocks_are_the_cpu_encoders` at VeryFast
+  (UltraFast 14.1 s for its 320 blocks, VeryFast 134.9 s) encodes its block 0, of one colour (0, 0, 0, 0), as the word
+  0xFEFF7FFF four times, where the CPU's solid block is 32, 0, 0, 0, 0, 0, 0, 0, 172, 170, 170, 170, 86, 85, 85, 85
+  (bytes). That block takes `code_solid_block` in bc7.wgsl, the same code in every quality: only the modes compiled in
+  differ. On RADV through Vulkan the test passes at every quality in 0.27 s. Unknown which of naga's HLSL, DXC and WARP
+  is at fault (a DirectX 12 GPU would tell WARP apart); until then the app's VeryFast mobile encoding may draw wrong
+  blocks on DirectX 12. In the first run its wait outlasted the 600 s instead, at the same quality or a slower one (no
+  timing then). Through FXC only the first four ran (the warm-up above, sprite_stats 10 s), a fault of the temporary
+  job, not rerun.
   Since 2026-12-22 sprite_stats is compiled without zeroing its workgroup memory (FXC under Wine: 40.6 s with it,
   0.63 s without): the app compiles it on the render thread as the first art page arrives, so with FXC every launch
   froze there (Not Responding); about 0.6 s remain. The same day the zeroing was turned off in the SPAN and RIFE
   convolutions and RIFE's pixel corner sums, which write every element before they read it, as a GPU test of each checks
   (under Wine, one SPAN convolution 27.6 s with it, 0.48 s without; one of RIFE's 22.4 and 0.46 s; the corner sums 22.0
-  and 0.23 s). The warm-up's 5 minutes on WARP (above) were with the zeroing; unmeasured since. The BC7 RDO walk keeps
+  and 0.23 s). The warm-up's 5 minutes on WARP (above) were with the zeroing; without it, 9.8 s. The BC7 RDO walk keeps
   it, its arrays being small (about 4 s either way), and so do the cooperative-matrix convolutions, which Direct3D 12
   never compiles.
 
