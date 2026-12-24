@@ -19,7 +19,8 @@
 //!
 //! A placed light (`PlacedKind::Light`, a scene's or the control socket's) draws a sprite through the same path: its
 //! own texture and scale, or else its light.mul id's (`lighting::light_id_sprites`, LightIdSprites.kdl), its light on
-//! its cell (`placed_light_sprite_quad`), hidden by the same covers and caves as a static's. Its hue tints the sprite
+//! its cell (`placed_light_sprite_quad`), hidden by the same covers and caves as a static's. A dark light id's sprite
+//! is its light.mul shape, which takes light away (`ClientLightSpriteInstance::dark`). Its hue tints the sprite
 //! and its intensity scales it (`ClientLightSpriteInstance::tint`, `ClientLightSpriteInstance::intensity`), which
 //! the clients never do: their light textures keep their colour.
 //!
@@ -33,6 +34,7 @@ use crate::app::background::{background_pool, Priority};
 use super::light_cover::{light_read_cells, static_light_ceiling_z, static_light_is_hidden, LightCoverRule, PlacedCover};
 use crate::world::block_change_log::map_block_cells;
 use crate::world::caves::{CavesRes, MOBILE_TILE_FLAGS, MOBILE_TILE_HEIGHT};
+use crate::content::WorldLightsPackageRes;
 use crate::world::placed::{PlacedId, PlacedLight, NEUTRAL_LIGHT_INTENSITY};
 use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
 use super::static_lights::{light_hue_rgb, StaticLightInstance, StaticLightKey, StaticLightTarget,
@@ -51,7 +53,7 @@ use crate::render::uniform_state::UniformState;
 use crate::settings::{ClientTextureSource, Settings};
 use super::light_id_sprites::LightIdSprites;
 use super::light_scale::ItemLightScales;
-use super::light_sprite_draw::LightTextures;
+use super::light_sprite_draw::{dark_light_shape_key, LightTextures};
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::world::placed::{block_objects, PlacedObjectsRes};
 use crate::render::terrain::{LCMesh, CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM};
@@ -167,6 +169,9 @@ pub struct ClientLightSpriteInstance {
     /// Outside the player's cave (caves.rs `CaveSurroundings::Dimmed`): its colour fades as the scene's there
     /// (`light_scene::light_clip_tag`).
     pub cave_outside: bool,
+    /// A dark light's light.mul shape (`light_sprite_draw::dark_light_shape_key`), drawn in
+    /// `light_sprite_draw::DARK_LIGHT_TINT`: it takes light away, and gives the ground no local light.
+    pub dark: bool,
 }
 
 /// What `sys_collect_client_light_sprites` collected each map block's sprites from, besides the resources it watches
@@ -209,8 +214,9 @@ pub struct RenderClientLightSprites {
 }
 
 impl RenderClientLightSprites {
-    /// A hash of every sprite's key, texture, quad, colour, intensity, ceiling and cave, in scan order: two runs that
-    /// collected the same sprites report the same digest (`status.client_light_sprites.digest` on the control socket).
+    /// A hash of every sprite's key, texture, quad, colour, intensity, ceiling, cave and darkness, in scan order: two
+    /// runs that collected the same sprites report the same digest (`status.client_light_sprites.digest` on the control
+    /// socket).
     pub fn digest(&self) -> u64 {
         let mut hasher = std::hash::DefaultHasher::new();
         for instance in &self.instances {
@@ -222,6 +228,7 @@ impl RenderClientLightSprites {
             }
             instance.ceiling.hash(&mut hasher);
             instance.cave_outside.hash(&mut hasher);
+            instance.dark.hash(&mut hasher);
         }
         hasher.finish()
     }
@@ -680,12 +687,15 @@ fn placed_light_sprite_quad(key: ClientLightSpriteKey, texture_entry: u32, (widt
 }
 
 /// The light texture and scale a placed light's sprite draws: its own where it has them, else its light id's
-/// (`LightIdSprites`). `None` when it lacks one of them and the table does not list its light id.
+/// (`LightIdSprites`), a dark light id's light.mul shape (`dark_light_shape_key`) among them. `None` when it lacks one
+/// of them and the table does not list its light id.
 fn placed_light_sprite_texture(light: &PlacedLight, light_id_sprites: &LightIdSprites) -> Option<(u32, f32)> {
     let listed = light_id_sprites.get(light.light_id);
-    let texture = light.texture.or(listed.map(|sprite| sprite.texture))?;
+    let listed_texture =
+        listed.map(|sprite| sprite.texture.map_or_else(|| dark_light_shape_key(light.light_id), u32::from));
+    let texture = light.texture.map(u32::from).or(listed_texture)?;
     let scale = light.scale.map(|scale| scale.get()).or(listed.map(|sprite| sprite.scale))?;
-    Some((u32::from(texture), scale))
+    Some((texture, scale))
 }
 
 /// A light texture's glow colour `glow_rgb` as a sprite tinted `tint` draws it: the tint at the glow's brightest
@@ -748,6 +758,7 @@ pub(super) fn client_light_sprite_static_light(sprite: &ClientLightSpriteInstanc
         height_world: sprite.size.y / CC_WORLD_Y_PER_PIXEL / LIGHT_PIXELS_PER_WORLD_TILE,
         ceiling: sprite.ceiling,
         cave_outside: sprite.cave_outside,
+        dark: sprite.dark,
     }
 }
 
@@ -866,21 +877,23 @@ pub fn sys_collect_client_light_sprites(
     settings: Res<Settings>,
     uniform_state: Res<UniformState>,
     light_scales: Res<ItemLightScales>,
-    (scene_state, art_source, hues, light_id_sprites): (Res<SceneStateData>, Res<StaticArtSourceState>,
-        Option<Res<HuesPackageRes>>, Res<LightIdSprites>),
+    (scene_state, art_source, hues, light_id_sprites, world_lights): (Res<SceneStateData>, Res<StaticArtSourceState>,
+        Option<Res<HuesPackageRes>>, Res<LightIdSprites>, Option<Res<WorldLightsPackageRes>>),
     chunks_q: Query<&LCMesh>,
     view_cuts: (Res<ZViewLimit>, Res<CavesRes>),
     mut images: ResMut<Assets<Image>>,
     mut cache: ResMut<ClientLightSpriteCache>,
     mut output: ResMut<RenderClientLightSprites>,
 ) {
-    // The light textures, the lit items' art and the scan reach are read from the packages, the item light scales and
-    // the light id sprites. Not the map planes' change: land drawing changes their loaded blocks, while the scan reads
-    // the land z from the map package (`PackageLand`), whatever blocks are loaded.
+    // The light textures, the lit items' art and the scan reach are read from the packages, the dark lights' shapes
+    // among them, the item light scales and the light id sprites. Not the map planes' change: land drawing changes
+    // their loaded blocks, while the scan reads the land z from the map package (`PackageLand`), whatever blocks are
+    // loaded.
     let changed = |resource: Option<bool>| resource.unwrap_or(false);
     let sources_changed = changed(tilemeta_res.as_ref().map(|res| res.is_changed()))
         || changed(tex_aux_res.as_ref().map(|res| res.is_changed()))
         || changed(tex_art_cc_res.as_ref().map(|res| res.is_changed()))
+        || changed(world_lights.as_ref().map(|res| res.is_changed()))
         || light_scales.is_changed()
         || light_id_sprites.is_changed();
     if sources_changed {
@@ -959,7 +972,8 @@ pub fn sys_collect_client_light_sprites(
     let cache = &mut *cache;
     let textures = cache
         .textures
-        .get_or_insert_with(|| LightTextures::load(&tilemeta_res, &tex_aux, &light_id_sprites, &mut images));
+        .get_or_insert_with(|| LightTextures::load(&tilemeta_res, &tex_aux, &light_id_sprites,
+            world_lights.as_deref().map(|world_lights| &*world_lights.0), &mut images));
     let statics_reach_blocks = *cache
         .reach_blocks
         .get_or_insert_with(|| client_light_sprite_reach_blocks(&tilemeta_res, textures, &light_scales));
@@ -1107,7 +1121,7 @@ pub fn sys_collect_client_light_sprites(
                 };
                 block_sprites.push(ClientLightSpriteInstance { key, texture_entry: entry, center, size,
                     glow_rgb: tinted_glow_rgb(texture.glow_rgb, tint), tint, intensity, ceiling,
-                    cave_outside: cave_light.outside });
+                    cave_outside: cave_light.outside, dark: texture.dark });
             }
         }
     }
@@ -1207,7 +1221,7 @@ mod tests {
         let (center, size) = client_light_sprite_quad(origin, bounds);
         let glow_rgb = [1.0, 0.5, 0.25];
         let sprite = ClientLightSpriteInstance { key, texture_entry: LANTERN_LIGHT.light_texture_entry, center, size,
-            glow_rgb, tint: None, intensity: NEUTRAL_LIGHT_INTENSITY, ceiling: None, cave_outside: false };
+            glow_rgb, tint: None, intensity: NEUTRAL_LIGHT_INTENSITY, ceiling: None, cave_outside: false, dark: false };
         let light = client_light_sprite_static_light(&sprite);
         // The centre, 0.697 above the base, shows over the ground 0.697 back along the (1, 1, 1) view ray.
         let lift = center.y - origin.y;
@@ -1525,6 +1539,7 @@ mod tests {
             intensity: NEUTRAL_LIGHT_INTENSITY,
             ceiling: None,
             cave_outside: false,
+            dark: false,
         };
         let light = client_light_sprite_static_light(&sprite);
         assert!((light.world_x - (key.tile_x as f32 + TILE_CENTRE_OFFSET)).abs() < EPSILON, "{light:?}");
@@ -1613,6 +1628,13 @@ mod tests {
         let both =
             PlacedLight { texture: Some(OWN_TEXTURE), scale: Some(LightSpriteScale::new(OWN_SCALE)), ..unlisted };
         assert_eq!(placed_light_sprite_texture(&both, &table), Some((u32::from(OWN_TEXTURE), OWN_SCALE)));
+        // A dark light id draws its light.mul shape, unless the light has a texture of its own.
+        let dark_table =
+            LightIdSprites::decode("LightIdSprites.kdl", "light 32 dark=true scale=1.5\n").expect("the table reads");
+        let dark = PlacedLight { light_id: 32, ..light };
+        assert_eq!(placed_light_sprite_texture(&dark, &dark_table), Some((dark_light_shape_key(32), 1.5)));
+        assert_eq!(placed_light_sprite_texture(&PlacedLight { texture: Some(OWN_TEXTURE), ..dark }, &dark_table),
+            Some((u32::from(OWN_TEXTURE), 1.5)));
 
         // Read by the caves as a mobile; with no hues package it keeps its texture's colour.
         let block_light = BlockLight::placed(1, &light, &table, None).expect("a sprite");
@@ -1639,7 +1661,7 @@ mod tests {
         let (center, size) = placed_light_sprite_quad(key, LANTERN_LIGHT.light_texture_entry, side, 2.0);
         let glow_rgb = tinted_glow_rgb(GLOW, Some(TINT));
         let sprite = ClientLightSpriteInstance { key, texture_entry: LANTERN_LIGHT.light_texture_entry, center, size,
-            glow_rgb, tint: Some(TINT), intensity: INTENSITY, ceiling: None, cave_outside: false };
+            glow_rgb, tint: Some(TINT), intensity: INTENSITY, ceiling: None, cave_outside: false, dark: false };
         let on_ground = client_light_sprite_static_light(&sprite);
         assert_eq!(on_ground.key.placed, Some(light.id));
         assert_eq!(on_ground.color_rgb, glow_rgb.map(|channel| channel * INTENSITY));
@@ -1686,6 +1708,7 @@ mod tests {
             intensity: NEUTRAL_LIGHT_INTENSITY,
             ceiling: None,
             cave_outside: false,
+            dark: false,
         }
     }
 

@@ -1,7 +1,8 @@
 // What KR-like, Enhanced and UOD-Painterly draw for a placed light of a light.mul id (a scene file's `lights` row,
 // the control socket's place_light): the light texture, a TerrainTexture.uop entry of the Enhanced client's light
 // textures packed in tex_aux_ec.uddp, and the scale it is drawn at, as an item's tileart names them for its light
-// sprite. Classic draws the light.mul light itself. A row's texture= and scale= take the place of its id's here.
+// sprite. Classic draws the light.mul light itself. A placed light's texture= and scale= take the place of its id's
+// here.
 // Dynamapper reads your copy, cache/runtime_specs/lights/LightIdSprites.kdl beside the assets folder, in place of this
 // file when it exists, at startup: copy this file there and edit the copy. A copy that does not read leaves this file
 // in force, with a warning naming the line, until it is fixed.
@@ -11,12 +12,17 @@
 //     pixels as the tileart's light scale: the generic glow, texture 1, is 256 pixels square, about 11 tiles wide at
 //     scale 2. A light is listed once; a light this file does not list draws no sprite.
 //
+//   light <id> dark=true scale=<scale>
+//     A dark light: the light.mul light <id> drawn as its own shape, which takes light away and makes the night darker
+//     under it, as Classic draws it. At scale 1.5 a light.mul pixel is a Classic art pixel, the size Classic draws it.
+//     A dark light takes no texture=. dark=false is a light as above.
+//
 // The light textures: 1 the generic warm glow, 2 the lamp posts' light, 3 and 4 the window beams (3 falling to the
 // lower left, 4 to the lower right), 6 red, 7 a candle's, 8 and 9 the sconces', 10 a fire field's, 11 to 15 green and
 // cyan, 17 a faint gold, 23 and 29 grey, 25 to 28 the coloured lanterns' (purple, blue, red, green), 32 to 35 small
 // stained glass, 36 to 40 coloured glows.
 //
-// Lights 31 to 36 darken in Classic; no light texture darkens, so they light here.
+// Lights 31 to 36 darken in Classic, and no light texture darkens: they draw their light.mul shapes, dark.
 
 // The ids the items use: the texture and scale most of their items have in the Enhanced tileart.
 light 0 texture=1 scale=2
@@ -71,11 +77,11 @@ light 15 texture=1 scale=2.22
 light 17 texture=1 scale=1.6
 light 18 texture=1 scale=1.6
 light 21 texture=1 scale=1.6
-light 31 texture=1 scale=2
-light 32 texture=1 scale=1.56
-light 33 texture=1 scale=2
-light 34 texture=1 scale=2
-light 35 texture=1 scale=1.56
-light 36 texture=1 scale=2.67
+light 31 dark=true scale=1.5
+light 32 dark=true scale=1.5
+light 33 dark=true scale=1.5
+light 34 dark=true scale=1.5
+light 35 dark=true scale=1.5
+light 36 dark=true scale=1.5
 light 49 texture=1 scale=2.67
 light 50 texture=1 scale=2.49

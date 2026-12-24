@@ -1,6 +1,6 @@
 // The clients' light sprites (lighting/light_sprite_draw.rs, LightSpriteMaterial): one mesh draws them all, each of its
 // quads placed from a sprite's record, in the records' order. A sprite blends over those drawn before it. A placed
-// light's sprite may be tinted by its hue and scaled by its intensity.
+// light's sprite may be tinted by its hue and scaled by its intensity; a dark light's takes light away.
 import bevy_pbr::render::view_transformations;
 import package::shaders::world::art::art_bindings::BILLBOARD_RIGHT_XZ;
 import package::shaders::world::art::batch_mesh::art_batch_vertex;
@@ -19,7 +19,8 @@ struct LightSprite {
     layer: u32,
     extent: u32,
     // A placed light's hue colour, which the sprite draws at the texel's brightest channel in place of the texel's
-    // colour; zero keeps the texture's colour.
+    // colour; zero keeps the texture's colour. A dark light's is -1 (DARK_LIGHT_TINT in light_sprite_draw.rs): its
+    // shape lerps the light buffer towards -1, which effects/client_night_composite.wesl reads as a deeper night.
     tint: vec3<f32>,
     // Below 1 the sprite fades as at a lower opacity, lifting less of the night and adding less light; above 1 its
     // colour brightens, lifting the same night. 1 for a static's sprite.
@@ -79,6 +80,6 @@ fn fragment(in: LightSpriteVertex) -> @location(0) vec4<f32> {
         texel / vec2<f32>(textureDimensions(light_textures)), in.layer, 0.0);
     let tint = in.tint_intensity.rgb;
     let intensity = in.tint_intensity.a;
-    let tinted = select(color.rgb, max(color.r, max(color.g, color.b)) * tint, any(tint > vec3<f32>(0.0)));
+    let tinted = select(color.rgb, max(color.r, max(color.g, color.b)) * tint, any(tint != vec3<f32>(0.0)));
     return vec4<f32>(light_clip_rgb(tinted * max(intensity, 1.0), in.tag), color.a * min(intensity, 1.0));
 }

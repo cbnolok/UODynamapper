@@ -37,6 +37,16 @@
 // L, the lights lerped over black with L.a their coverage, so B = L.rgb + N' * (1 - L.a) is the client's sequential
 // lerp of the sprites over the night map.
 //
+// Dark lights (light.mul 31 to 36, which the Classic client takes off the light it gives, below) have no light
+// texture in the clients. Their sprites are their light.mul shapes lerped towards -1 (`light_sprite_draw`
+// `DARK_LIGHT_TINT`), each pixel's alpha its darkening v / 31, which leaves B below zero where they outweigh the
+// night map and the lights under them. The composite reads a negative B as a deeper night, as many light levels as
+// 31 * -B, with no night map nor light left; a B of 0 or more composites as the clients do:
+//
+//     level' = max(level + min(B, 0), 0),  out = clamp(4 * (c * level' + max(B, 0) * (1 - level')) * scene, 0, 1)
+//
+// A dark light's darkening of 17 at light level 12 then darkens as light level 29 does with no light.
+//
 // KR-like's static shadows (the KR client's shadow effect, research P3.4) composite in the same pass, first, as the
 // client runs its shadow effect before its lighting effect. The shadow quads of `art::client_shadow.wesl` leave the
 // shadow buffer S in the frame's alpha (1 outside shadows, times 1 - a per shadow texel), and per channel on the
@@ -222,9 +232,12 @@ pub fn light_sprite_glow(lights: Vec4, strength: f32) -> Vec3 {
     colour.map(Srgba::gamma_function) * lights.w * strength
 }
 
-/// The client composite on 8-bit (sRGB-encoded) values.
+/// The client composite on 8-bit (sRGB-encoded) values; a light buffer below zero, a dark light's, deepens the night
+/// (see the module notes).
 pub fn client_composite(scene: Vec3, light_buffer: Vec3, level: f32) -> Vec3 {
-    let multiplier = CLIENT_COMPOSITE_GAIN * (Vec3::splat(CLIENT_AMBIENT_TERM * level) + light_buffer * (1.0 - level));
+    let level = (Vec3::splat(level) + light_buffer.min(Vec3::ZERO)).max(Vec3::ZERO);
+    let lit = light_buffer.max(Vec3::ZERO);
+    let multiplier = CLIENT_COMPOSITE_GAIN * (CLIENT_AMBIENT_TERM * level + lit * (Vec3::ONE - level));
     (multiplier * scene).clamp(Vec3::ZERO, Vec3::ONE)
 }
 
@@ -962,6 +975,23 @@ mod tests {
             let light_buffer = light_buffer_over_night(Vec4::new(0.3, 0.2, 0.1, 0.4), NIGHT_MAP_MEAN);
             assert_eq!(client_composite(scene, light_buffer, uniform.level), scene);
         }
+    }
+
+    /// A dark light leaves the light buffer below zero, each 1/31 a light level deeper with no light: its darkest 17
+    /// at light level 12 darkens as light level 29 does. Over a lit buffer it takes that light away first.
+    #[test]
+    fn a_dark_light_deepens_the_night_by_its_darkening() {
+        const NIGHT_LIGHT_LEVEL: u32 = 12;
+        const DARKENING: u32 = 17;
+        let scene = Vec3::splat(FLAT_GREY);
+        let night = client_light_level_weight(NIGHT_LIGHT_LEVEL);
+        let darkness = Vec3::splat(-(DARKENING as f32) / CLIENT_LIGHT_LEVEL_DIVISOR);
+        let deeper = client_light_level_weight(NIGHT_LIGHT_LEVEL + DARKENING);
+        assert!(client_composite(scene, darkness, night)
+            .abs_diff_eq(client_composite(scene, Vec3::ZERO, deeper), 1e-6));
+        assert!(client_composite(scene, darkness, night).max_element() < client_composite(scene, Vec3::ZERO, night).x);
+        // Darker than the night at most to black.
+        assert_eq!(client_composite(scene, Vec3::splat(-1.0), night), Vec3::ZERO);
     }
 
     #[test]

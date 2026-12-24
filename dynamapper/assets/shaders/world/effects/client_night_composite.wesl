@@ -11,6 +11,10 @@
 //     B   = lights.rgb + N' * (1 - lights.a)
 //     N'  = clamp(luma(T) * (1 - strength) + T * strength, 0, 1),  T = N * color_ratio
 //
+// A dark light's sprite (art/light_sprites.wesl, a negative tint) leaves B below
+// zero: a deeper night, level' = max(level + min(B, 0), 0) in place of level,
+// and max(B, 0) in place of B, which changes nothing while B is 0 or more.
+//
 // KR-like's static shadows composite first, as the KR client's shadow effect
 // runs before its lighting effect: the shadow buffer S is the frame's alpha
 // (art/client_shadow.wesl), and scene' = scene * clamp(S + 1 - s, 0, 1),
@@ -109,7 +113,9 @@ fn night_composite(in: FullscreenVertexOutput, encoded: vec3<f32>, lights: vec4<
         night_texel = textureSampleLevel(night_map, night_map_sampler, uv, 0.0).rgb;
     }
     let light_buffer_rgb = lights.rgb + night_overlay(night_texel) * (1.0 - lights.a);
-    let multiplier = CLIENT_COMPOSITE_GAIN * (vec3<f32>(CLIENT_AMBIENT_TERM * level) + light_buffer_rgb * (1.0 - level));
+    let local_level = max(vec3<f32>(level) + min(light_buffer_rgb, vec3<f32>(0.0)), vec3<f32>(0.0));
+    let lit = max(light_buffer_rgb, vec3<f32>(0.0));
+    let multiplier = CLIENT_COMPOSITE_GAIN * (CLIENT_AMBIENT_TERM * local_level + lit * (1.0 - local_level));
     return clamp(multiplier * encoded, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
