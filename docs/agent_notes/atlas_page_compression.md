@@ -412,6 +412,50 @@ textured bodies at 3x.
 fail the 5-bit test after BC7, 42.8 % after BC1, while 2.7 to 2.9 % of the coloured ones pass it. No 8-bit tolerance
 separates them: 8 still loses 7.5 % of the greys and takes 12.3 % of the others, 16 takes 26.2 %.
 
+## Lossless or blocks, collection by collection
+
+Evaluated 2026-12-24, after the user kept the paperdolls lossless and asked whether other collections should follow. **The
+user decides; nothing here is built.** Sizes are whole packages at Zstd 19 (the mobiles at 17), lossy as packed
+by default, each pair from the same client files. VRAM is worked out from the code and the pages a view needs, not read from a card.
+
+| Collection | Disk, lossy → lossless | VRAM if lossless | What the blocks lose | Proposed |
+|---|---|---|---|---|
+| `gumps_cc`, single gumps (BC1) | 24.7 → 47.8 MB | none, decoded on the CPU | 28 % of the greys fail the client's 5-bit test; flat greys turn purple, small buttons and icons blur at 1x | lossless, lossy refused |
+| `mobile_anim_cc`, wearers and equipment (BC7) | 713.6 → about 738 MB | +32 MiB (a second atlas), +96 more under SPAN | 3.8 % of the wearers' greys and 24.8 % of the equipment's fail the 5-bit test: undyed blocks across a hued dress at 1x | lossless, lossy refused; before mobiles are hued |
+| `mobile_anim_cc`, creatures (BC7) | about +194 MB | in the same atlas | 33 % of their few greys (3.7 % of the texels) fail; not visible unhued | BC7, plus a grey mask (about 13 MB) when mobiles are hued |
+| `tex_art_cc` (BC7 and a grey mask) | 44.1 → 48.8 MB | +52 to 96 MiB in Britain, +120 on a tour of 12 towns, +324 for all of Britannia's graphics | which texels are grey is exact; the level moves by more than one of 32 steps on 1.6 % | BC7 |
+| `gumps_ec`, sharing with `gumps_cc` (BC7) | 32.8 → 82.3 MB | none | 5.6 % of the greys fail; no loss seen at 1x | BC7 |
+| `tex_art_ec` (BC7) | 39.9 → 56.2 MB | +120 MiB on the same tour | nothing seen at 1x; the client's own art is DXT | BC7 |
+| `tex_land_ec` (BC7) | 10.9 → 21.6 MB | up to +96 MiB | nothing seen at 3x; the client's own land is DXT | BC7 |
+| `tex_aux_ec` (BC7; lights and maps lossless) | 4.0 → 6.2 MB | +76.5 MiB, always resident | nothing seen at 3x; DXT sources | BC7 |
+| `mobile_anim_ec` (BC7 and a hue mask) | 2249 → about 3150 MB | +32 MiB, +96 more under SPAN | the mask is exact; no difference seen at 3x | BC7 |
+| `effects_ec` (BC7) | 3.8 → 7.4 MB | nothing draws them | noise in a few glow masks; uncompressed sources | BC7 until something draws them |
+
+**The rule behind the proposals:** lossless where a hue needs exact greys and the video memory it costs is nothing or
+bounded; blocks where the GPU holds more pages the longer one plays, or where the client's own art is block-compressed.
+
+- **`tex_art_cc` differs from the wearers** because its atlas has no byte budget: it evicts only when it holds every page of
+  the package (`art.rs`), so lossless grows by hundreds of MiB in a session. The mobile atlas has a fixed number of pages.
+- **Wearers and equipment, the other ways,** for the equipment's frames: lossless 166.7 MB, BC7 144.4, BC7 with a grey mask
+  161.0 (exact greys, inexact level), palette indices 136.5 (lossless, 8 bits a texel, a new page format and a shader
+  path). Lossless needs a pixel format per page and pages of one class; the mobile materials already bind an RGBA8 and a
+  BC7 atlas (`draw.rs`). A clip took 2.2 to 2.9 times as long to read, on a busy machine. No tolerance on BC7 colours works:
+  8 levels still lose 8.6 % of the equipment's greys and dye 27 % of its coloured texels.
+- **A size limit for the gumps** (lossless up to 128x128 texels, +4.1 MB in `gumps_cc`) protects the buttons and icons, but
+  87 % of the greys are in the larger gumps.
+- **The purple flat greys are the BC1 encoder's doing:** a block of one colour takes the nearest RGB565 colour
+  (`block_encode/bc1.wgsl`), so (96,96,96) becomes (99,97,99). Two end points mixed one to two would come within one level;
+  worked out, not built.
+- **A repack of `gumps_cc` in another format needs `gumps_ec` repacked too:** the shared gumps are checked by a hash.
+- **SSIMULACRA2,** median and share under 80: `tex_art_cc` 79.0 and 53 % (weighted by the placed statics 73.2 and 68 %),
+  `tex_art_ec` 94.9 and 12 %, `tex_land_ec` 94.0 and none, `tex_aux_ec` 97.8 and none, `effects_ec` 92.6 and 14 %, `gumps_cc`
+  78.9 and 54 %, `gumps_ec` 90.1 and 29 %, Classic wearers 86.9 and none, equipment 89.3 and 15 %. Hued without a mask,
+  the wearers fall to 58.8 and 90 % by the 5-bit test.
+- **The Enhanced sources' own blocks,** stored as they are, would be exact and smaller than BC7 (`tex_art_ec` about 21 to 23 MB,
+  `tex_land_ec` about 6, estimated). That is a format change, and a quarter of the art crops do not start on the 4x4 grid.
+- **Not measured:** the renderer on both sets, VRAM on a card, packages at 2x, and whole lossless packs of the creatures and of
+  `mobile_anim_ec` (scaled from a tenth of the bodies).
+
 ## Atmosphere maps and light textures
 
 **They stay lossless** (the user, 2026-11-22), whatever format the rest of `tex_aux_ec.uddp` takes: the day, night and

@@ -1,5 +1,5 @@
-//! The single (non-paperdoll) gumps of `gumps_cc` and `gumps_ec`, one entry each: lossless RGBA8888 by default; when
-//! packing lossy, BC1 for Classic gumps and BC7 for Enhanced ones (the user, 2026-11-06,
+//! The single (non-paperdoll) gumps of `gumps_cc` and `gumps_ec`, one entry each: RGBA8888 in a lossless pack; in a
+//! lossy one, the packers' default, BC1 for Classic gumps and BC7 for Enhanced ones (the user, 2026-11-06,
 //! `docs/agent_notes/uddp_anim_format_requirements.md` section 8). A lossy `gumps_ec` stores its gumps in the Classic
 //! colour space ([`is_in_classic_colour_space`]), the Classic gumps Interface.uop repeats, as BC1 too (the user,
 //! 2026-11-06).

@@ -126,8 +126,22 @@ What the user sees, or loses:
   is written into the new atlas, whose format may differ (`RenderArtPageWork`, `render/assets/art.rs`), and the export's
   readiness does not count such pages.
 
+In the packages:
+
+- **Seven worn Classic items have no frames, because `anim3.mul`'s bodies 400 to 451 are packed under other ids** (found
+  and checked against `anim3.idx`, 2026-12-24). The file's creature group (300 to 399, from index 33000) and its people
+  group (from 35000) overlap in the index formula, and the packer tries the creatures first
+  (`animation_layout_from_source_index`, `lib/udd-conv/src/animation/mobile_anim_cc.rs`; the same order in
+  `classic_animation_layout_groups`, `lib/uocf/src/classic/animation/anim.rs`). Bodies 400 and 401 become
+  318 and 319, and 432 to 441 and 444 become 369 to 384, 388 and 389. `Bodyconv.def` sends 1261, 1267, 1271, 1273, 1275, 1278 and 1284 there: a robe,
+  jester shoes, three kilts and two dresses. Try the people group first from index 35000, then repack
+  `mobile_anim_cc`.
+
 Costs that need not be (small, or not measured):
 
+- The art page upload cap (`MAX_PAGE_UPLOAD_BYTES_PER_FRAME`, `render/assets/art.rs`) was one Enhanced page, 32 MiB. Pages
+  are 1024x1024 since 2026-11-20 (1 MiB as BC7, 4 as RGBA8), so it now lets 32 through in a frame; the comments there
+  still give the old sizes.
 - `get_texture_size_layer` (`render/assets/land/cache.rs`) decodes a texture on the calling thread.
 - With no cave mouth in view, every change of the land material is still copied into the two veil materials
   (`render/terrain/cave_mouth_veil.rs`).
@@ -338,8 +352,14 @@ Pictures:
 - The land page atlas never shrinks ([map_switch.md](agent_notes/map_switch.md#the-land-page-atlas)); growing it to the
   wanted pages plus a margin, instead of doubling, would save memory for more rebuilds. Its water pages always stay,
   since no statics build asks for its pages (at most 10 MiB).
-- A question for the user: was BC7 as the default (2026-11-22) meant to replace the lossless Classic equipment and wearers
-  of 2026-11-05 ([needs](agent_notes/uddp_anim_format_requirements.md))?
+- **A decision for the user: which collections stay lossless, as the paperdolls do** (evaluated 2026-12-24,
+  [table](agent_notes/atlas_page_compression.md#lossless-or-blocks-collection-by-collection)). Proposed: the single gumps
+  of `gumps_cc`, and Classic wearers and equipment, which would confirm the decision of 2026-11-05 over the BC7 default
+  of 2026-11-22. The latter needs a pixel format per page, and must be in before mobiles are hued.
+- Creatures in `mobile_anim_cc` need a grey mask, or partly hued ones lose a third of their greys, once mobiles are hued.
+- The BC1 encoder gives a block of one colour the nearest RGB565 colour, which tints flat greys purple
+  (`lib/support/uot-gpu-compute/shaders/block_encode/bc1.wgsl`). Two end points mixed one to two would come within one
+  level.
 - New pictures of the converter's window for `tools/README.md`: the old ones showed buttons that are gone.
 - An atlas page that cannot be read is logged and draws transparent; a visible placeholder would show it.
 - Client files without a reader or a writer yet: `Macros.txt`, `desktop.nwb`, writing `mobtypes.txt`

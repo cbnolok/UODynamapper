@@ -190,7 +190,8 @@ gargoyle bodies 666 and 667. No PartialHue tile of `tiledata.mul` reaches a body
 
 **Decided on this rule, not built: Classic equipment and wearers lossless in every pack** (2026-11-05), so that block
 formats reach only creatures. Today a package has one pixel format, and `MobileAnimCcAtlasOptions::default` packs every
-body as BC7. Whether the BC7 default of 2026-11-22 was meant to override this decision is a question for the user.
+body as BC7. Whether the BC7 default of 2026-11-22 was meant to override this decision is a question for the user, asked
+again on 2026-12-24 with [figures per class](atlas_page_compression.md#lossless-or-blocks-collection-by-collection).
 
 ### Exact greys and partial hue
 
@@ -281,6 +282,10 @@ wear tile=5141 on=2100 body=2200 gump=72200
 | Every single gump BC7 (rejected) | 84.15 MB | 40.49 MB | no |
 | B: the repeated gumps as BC1 inside, the default | 84.15 MB | 34.35 MB | no |
 | C: left out, `pack-ec-gumps --share-with`; `uddconv.py` does this unless `--no-gump-sharing` | 69.69 MB | 27.82 MB | yes |
+
+The lossless sizes are near today's packs at Zstd 7; at Zstd 19 the same client files give 39.45 MB for `gumps_cc` and
+77.07 for B. Whether single gumps should stay lossless too is [evaluated](atlas_page_compression.md#lossless-or-blocks-collection-by-collection);
+the user decides.
 
 C leaves out 2212 gumps, not 2216: the body gumps 12–15 must match byte for byte, because the Enhanced paperdoll keys
 each layer on its first texel's colour whatever its alpha, and their transparent texels differ.
