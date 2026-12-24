@@ -1,0 +1,81 @@
+// What KR-like, Enhanced and UOD-Painterly draw for a placed light of a light.mul id (a scene file's `lights` row,
+// the control socket's place_light): the light texture, a TerrainTexture.uop entry of the Enhanced client's light
+// textures packed in tex_aux_ec.uddp, and the scale it is drawn at, as an item's tileart names them for its light
+// sprite. Classic draws the light.mul light itself. A row's texture= and scale= take the place of its id's here.
+// Dynamapper reads your copy, cache/runtime_specs/lights/LightIdSprites.kdl beside the assets folder, in place of this
+// file when it exists, at startup: copy this file there and edit the copy. A copy that does not read leaves this file
+// in force, with a warning naming the line, until it is fixed.
+//
+//   light <id> texture=<entry> scale=<scale>
+//     The light.mul light <id> drawn as the light texture <entry> at <scale> (0.25 to 8), texture pixels to sprite
+//     pixels as the tileart's light scale: the generic glow, texture 1, is 256 pixels square, about 11 tiles wide at
+//     scale 2. A light is listed once; a light this file does not list draws no sprite.
+//
+// The light textures: 1 the generic warm glow, 2 the lamp posts' light, 3 and 4 the window beams (3 falling to the
+// lower left, 4 to the lower right), 6 red, 7 a candle's, 8 and 9 the sconces', 10 a fire field's, 11 to 15 green and
+// cyan, 17 a faint gold, 23 and 29 grey, 25 to 28 the coloured lanterns' (purple, blue, red, green), 32 to 35 small
+// stained glass, 36 to 40 coloured glows.
+//
+// Lights 31 to 36 darken in Classic; no light texture darkens, so they light here.
+
+// The ids the items use: the texture and scale most of their items have in the Enhanced tileart.
+light 0 texture=1 scale=2
+light 1 texture=1 scale=2
+light 2 texture=1 scale=2
+light 5 texture=8 scale=1.5
+light 6 texture=10 scale=2
+light 7 texture=1 scale=2
+light 8 texture=9 scale=1.5
+light 16 texture=1 scale=2
+light 19 texture=1 scale=2
+light 20 texture=1 scale=2
+light 26 texture=1 scale=2
+light 27 texture=1 scale=2
+light 29 texture=7 scale=2
+light 30 texture=1 scale=2
+light 40 texture=4 scale=1
+light 42 texture=1 scale=2
+light 44 texture=1 scale=2
+light 47 texture=1 scale=2
+light 48 texture=1 scale=2
+light 51 texture=1 scale=2
+light 52 texture=1 scale=2
+light 53 texture=1 scale=2
+light 54 texture=1 scale=2
+light 55 texture=1 scale=2
+
+// Window shapes no item uses: the window beam falling the way the shape does, at the shape's width over light 40's
+// (110 pixels, drawn at scale 1).
+light 3 texture=4 scale=1.64
+light 4 texture=3 scale=1.64
+light 22 texture=3 scale=1
+light 23 texture=4 scale=1
+light 24 texture=3 scale=1
+light 25 texture=4 scale=1
+light 28 texture=3 scale=1
+light 37 texture=3 scale=2.73
+light 38 texture=4 scale=2.73
+light 39 texture=4 scale=1
+light 41 texture=3 scale=1
+light 45 texture=4 scale=1
+light 46 texture=4 scale=1
+
+// The other ids no item uses: the generic glow at the shape's width over light 1's (225 pixels, drawn at scale 2).
+light 9 texture=1 scale=3.11
+light 10 texture=1 scale=3.11
+light 11 texture=1 scale=2.22
+light 12 texture=1 scale=2.22
+light 13 texture=1 scale=2.22
+light 14 texture=1 scale=2.22
+light 15 texture=1 scale=2.22
+light 17 texture=1 scale=1.6
+light 18 texture=1 scale=1.6
+light 21 texture=1 scale=1.6
+light 31 texture=1 scale=2
+light 32 texture=1 scale=1.56
+light 33 texture=1 scale=2
+light 34 texture=1 scale=2
+light 35 texture=1 scale=1.56
+light 36 texture=1 scale=2.67
+light 49 texture=1 scale=2.67
+light 50 texture=1 scale=2.49

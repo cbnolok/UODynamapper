@@ -17,6 +17,12 @@
 //! that art (`client_light_sprite_centred`).
 //! `lighting::light_scale` (LightScale.kdl) enlarges chosen items' sprites.
 //!
+//! A placed light (`PlacedKind::Light`, a scene's or the control socket's) draws a sprite through the same path: its
+//! own texture and scale, or else its light.mul id's (`lighting::light_id_sprites`, LightIdSprites.kdl), its light on
+//! its cell (`placed_light_sprite_quad`), hidden by the same covers and caves as a static's. Its hue tints the sprite
+//! and its intensity scales it (`ClientLightSpriteInstance::tint`, `ClientLightSpriteInstance::intensity`), which
+//! the clients never do: their light textures keep their colour.
+//!
 //! The clients light the terrain and the statics through the composite alone: their sprites are unlit and their
 //! terrain has no other light. The optional land light decals and static local lights (Light/Static Interaction,
 //! off in the KR-like and Enhanced presets, on in UOD-Painterly's) read these sprites in these styles
@@ -26,11 +32,11 @@
 use crate::app::background::{background_pool, Priority};
 use super::light_cover::{light_read_cells, static_light_ceiling_z, static_light_is_hidden, LightCoverRule, PlacedCover};
 use crate::world::block_change_log::map_block_cells;
-use crate::world::caves::CavesRes;
-use crate::world::placed::NEUTRAL_LIGHT_INTENSITY;
+use crate::world::caves::{CavesRes, MOBILE_TILE_FLAGS, MOBILE_TILE_HEIGHT};
+use crate::world::placed::{PlacedId, PlacedLight, LIGHT_SPRITE_SCALE_RANGE, NEUTRAL_LIGHT_INTENSITY};
 use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
-use super::static_lights::{StaticLightInstance, StaticLightKey, StaticLightTarget, LIGHT_PIXELS_PER_WORLD_TILE,
-    STATIC_LIGHT_Y_BIAS};
+use super::static_lights::{light_hue_rgb, StaticLightInstance, StaticLightKey, StaticLightTarget,
+    LIGHT_PIXELS_PER_WORLD_TILE, PLACED_LIGHT_GRAPHIC, STATIC_LIGHT_Y_BIAS};
 use crate::render::statics::static_placement::{
     apply_cc_static_world_anchor_translation, apply_static_world_anchor_translation, resolve_static_billboard_bounds,
     StaticBillboardBounds, CC_TILE_PIXEL_WIDTH, CC_WORLD_XZ_PER_PIXEL, CC_WORLD_Y_PER_PIXEL, STATIC_BILLBOARD_RIGHT_XZ,
@@ -42,6 +48,7 @@ use crate::render::statics::static_batches::StaticChunkBatchKey;
 use crate::render::view::camera::PlayerCamera;
 use crate::render::uniform_state::UniformState;
 use crate::settings::{ClientTextureSource, Settings};
+use super::light_id_sprites::LightIdSprites;
 use super::light_scale::ItemLightScales;
 use super::light_sprite_draw::LightTextures;
 use crate::console_logger::{self, LogAbout, LogSev};
@@ -49,7 +56,7 @@ use crate::world::placed::{block_objects, PlacedObjectsRes};
 use crate::render::terrain::{LCMesh, CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM};
 use crate::render::scene::SceneStateData;
 use crate::world::statics::StaticsStoreRes;
-use crate::content::{MapPlanesRes, TexArtCcPackageRes, TexAuxEcPackageRes, TileMetaPackageRes};
+use crate::content::{HuesPackageRes, MapPlanesRes, TexArtCcPackageRes, TexAuxEcPackageRes, TileMetaPackageRes};
 use crate::world::coords::scale_uo_z_to_bevy_units;
 use bevy::prelude::*;
 use std::cell::RefCell;
@@ -122,14 +129,17 @@ const LIGHT_TEXTURE_CHANNEL_MAX: f32 = 255.0;
 /// The bytes of one RGBA8888 texel.
 pub(super) const RGBA_TEXEL_BYTES: usize = 4;
 
-/// One static's light sprite. The key holds everything its placement and texture follow from.
+/// One static's or placed light's light sprite. The key holds everything its placement and texture follow from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ClientLightSpriteKey {
     pub map_id: u32,
     pub tile_x: u32,
     pub tile_y: u32,
     pub z: i16,
+    /// `PLACED_LIGHT_GRAPHIC` for a placed light.
     pub graphic: u16,
+    /// The placed light it is the sprite of; `None` for a static's or a placed item's.
+    pub placed: Option<PlacedId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,8 +151,15 @@ pub struct ClientLightSpriteInstance {
     pub center: Vec3,
     pub size: Vec2,
     /// The light texture's colour where it shows, the mean of its texels weighted by alpha (`light_texture_glow_rgb`),
-    /// which the land light decals and the static local lights take as the light's colour.
+    /// tinted by `tint` (`tinted_glow_rgb`), which the land light decals and the static local lights take as the
+    /// light's colour.
     pub glow_rgb: [f32; 3],
+    /// A placed light's hue colour (`static_lights::light_hue_rgb`), which the sprite draws at its texture's brightness
+    /// in place of the texture's colour (art/light_sprites.wesl); `None` keeps the texture's colour.
+    pub tint: Option<[f32; 3]>,
+    /// A placed light's intensity (`LightIntensity`), `NEUTRAL_LIGHT_INTENSITY` for a static's: below it the sprite
+    /// fades as at a lower opacity, above it its colour brightens (art/light_sprites.wesl).
+    pub intensity: f32,
     /// Under `LightCover::Uod`, the z of the lowest floor or roof over the light (`static_light_ceiling_z`), which its
     /// glow does not light walls from; `None` under the other covers and with nothing over it.
     pub ceiling: Option<i16>,
@@ -191,14 +208,15 @@ pub struct RenderClientLightSprites {
 }
 
 impl RenderClientLightSprites {
-    /// A hash of every sprite's key, texture, quad, ceiling and cave, in scan order: two runs that collected the same
-    /// sprites report the same digest (`status.client_light_sprites.digest` on the control socket).
+    /// A hash of every sprite's key, texture, quad, colour, intensity, ceiling and cave, in scan order: two runs that
+    /// collected the same sprites report the same digest (`status.client_light_sprites.digest` on the control socket).
     pub fn digest(&self) -> u64 {
         let mut hasher = std::hash::DefaultHasher::new();
         for instance in &self.instances {
             instance.key.hash(&mut hasher);
             instance.texture_entry.hash(&mut hasher);
-            for value in instance.center.to_array().into_iter().chain(instance.size.to_array()).chain(instance.glow_rgb) {
+            for value in instance.center.to_array().into_iter().chain(instance.size.to_array()).chain(instance.glow_rgb)
+                .chain(instance.tint.into_iter().flatten()).chain([instance.intensity]) {
                 value.to_bits().hash(&mut hasher);
             }
             instance.ceiling.hash(&mut hasher);
@@ -208,7 +226,8 @@ impl RenderClientLightSprites {
     }
 }
 
-/// What the scan reads from the packages and the item light scales, which a change of them empties.
+/// What the scan reads from the packages, the item light scales and the light id sprites, which a change of them
+/// empties.
 #[derive(Resource, Default)]
 pub struct ClientLightSpriteCache {
     /// Read at the first scan.
@@ -217,7 +236,9 @@ pub struct ClientLightSpriteCache {
     art_by_graphic: HashMap<u16, Option<ClientLightSpriteArt>>,
     /// `art_by_graphic` for every lit item, read by a background job (`warm_client_light_sprite_art`).
     art_warmup: ArtWarmup,
-    reach_blocks: Option<u32>,
+    /// The scan margin of the statics' sprites and that of the placed lights' (`client_light_sprite_reach_blocks`,
+    /// `placed_light_sprite_reach_blocks`).
+    reach_blocks: Option<(u32, u32)>,
     warned_no_package: bool,
 }
 
@@ -603,14 +624,11 @@ pub(super) fn client_light_sprite_centred(
     texture_entry: u32,
     art: Option<ClientLightSpriteArt>,
 ) -> Vec3 {
-    let origin = client_light_sprite_origin(key.tile_x, key.tile_y, key.z);
-    let right = billboard_right();
-    let local = Vec2::new((center - origin).dot(right), center.y - origin.y);
-    let source_uv = light_texture_source_uv(texture_entry);
-    let source = local + (source_uv - LIGHT_TEXTURE_CENTRE_UV) * size * Vec2::new(1.0, -1.0);
+    let source = client_light_sprite_source(center, size, key, texture_entry);
     let box_min = |bounds: StaticBillboardBounds| Vec2::new(bounds.local_min_x, bounds.local_min_y);
     let box_max = |bounds: StaticBillboardBounds| Vec2::new(bounds.local_max_x, bounds.local_max_y);
-    let flame = art.and_then(|art| art.flame).filter(|_| source_uv == LIGHT_TEXTURE_CENTRE_UV);
+    let flame =
+        art.and_then(|art| art.flame).filter(|_| light_texture_source_uv(texture_entry) == LIGHT_TEXTURE_CENTRE_UV);
     let target = if let Some(flame) = flame {
         flame
     } else if client_light_sprite_has_default_offsets(center, key) {
@@ -621,8 +639,60 @@ pub(super) fn client_light_sprite_centred(
     } else {
         source
     };
-    let shift = target - source;
-    center + right * shift.x + Vec3::Y * shift.y
+    client_light_sprite_shifted(center, target - source)
+}
+
+/// Where the sprite centred on `center`, `size` large and drawing `texture_entry`, shows its light
+/// (`light_texture_source_uv`), in the sprite's local coordinates around its item's base point
+/// (`client_light_sprite_origin`): along the billboard's right and world Y.
+fn client_light_sprite_source(center: Vec3, size: Vec2, key: ClientLightSpriteKey, texture_entry: u32) -> Vec2 {
+    let origin = client_light_sprite_origin(key.tile_x, key.tile_y, key.z);
+    let local = Vec2::new((center - origin).dot(billboard_right()), center.y - origin.y);
+    local + (light_texture_source_uv(texture_entry) - LIGHT_TEXTURE_CENTRE_UV) * size * Vec2::new(1.0, -1.0)
+}
+
+/// The sprite centre `center` moved along the sprite's plane by `shift`, along the billboard's right and world Y.
+fn client_light_sprite_shifted(center: Vec3, shift: Vec2) -> Vec3 {
+    center + billboard_right() * shift.x + Vec3::Y * shift.y
+}
+
+/// A placed light's quad, centre and size, of the `width` x `height` light texture `texture_entry` at `scale`: its
+/// light (`light_texture_source_uv`) where a tile-sized item on its cell shows its centre, over the cell centre on the
+/// ground, as `centre_on_items` places the light of an item without art. A placed light has no tileart offsets to
+/// keep, so it is placed so whatever that setting.
+fn placed_light_sprite_quad(key: ClientLightSpriteKey, texture_entry: u32, (width, height): (u32, u32), scale: f32)
+    -> (Vec3, Vec2) {
+    let light = TileMetaItemLight {
+        tile_id: u32::from(key.graphic),
+        light_texture_entry: texture_entry,
+        scale,
+        offset_x: 0.0,
+        offset_y: 0.0,
+    };
+    let origin = client_light_sprite_origin(key.tile_x, key.tile_y, key.z);
+    let (center, size) = client_light_sprite_quad(origin, client_light_sprite_bounds(&light, width, height));
+    let tile = client_light_sprite_tile_bounds();
+    let target = Vec2::new(tile.local_min_x + tile.local_max_x, tile.local_min_y + tile.local_max_y) * 0.5;
+    (client_light_sprite_shifted(center, target - client_light_sprite_source(center, size, key, texture_entry)), size)
+}
+
+/// The light texture and scale a placed light's sprite draws: its own where it has them, else its light id's
+/// (`LightIdSprites`). `None` when it lacks one of them and the table does not list its light id.
+fn placed_light_sprite_texture(light: &PlacedLight, light_id_sprites: &LightIdSprites) -> Option<(u32, f32)> {
+    let listed = light_id_sprites.get(light.light_id);
+    let texture = light.texture.or(listed.map(|sprite| sprite.texture))?;
+    let scale = light.scale.map(|scale| scale.get()).or(listed.map(|sprite| sprite.scale))?;
+    Some((u32::from(texture), scale))
+}
+
+/// A light texture's glow colour `glow_rgb` as a sprite tinted `tint` draws it: the tint at the glow's brightest
+/// channel, as art/light_sprites.wesl draws each texel. Unchanged without a tint.
+fn tinted_glow_rgb(glow_rgb: [f32; 3], tint: Option<[f32; 3]>) -> [f32; 3] {
+    let Some(tint) = tint else {
+        return glow_rgb;
+    };
+    let brightest = glow_rgb.into_iter().fold(0.0, f32::max);
+    tint.map(|channel| channel * brightest)
 }
 
 /// A light texture's colour where it shows: the mean of its RGBA8888 texels' colour weighted by their alpha. `None`
@@ -647,8 +717,8 @@ pub(super) fn light_texture_glow_rgb(rgba: &[u8]) -> Option<[f32; 3]> {
 ///   light.mul lights sit at their static's z.
 /// - **Size:** the sprite's size in legacy pixels over `LIGHT_PIXELS_PER_WORLD_TILE`, as the light.mul lights give
 ///   their mask's.
-/// - **Colour:** the texture's glow colour, with no hue, as the sprite draws.
-/// - **Key:** the light id is the light texture's `TerrainTexture.uop` entry.
+/// - **Colour:** the texture's glow colour, tinted by a placed light's hue as the sprite draws it, times its intensity.
+/// - **Key:** the light id is the light texture's `TerrainTexture.uop` entry; a placed light's id comes along.
 pub(super) fn client_light_sprite_static_light(sprite: &ClientLightSpriteInstance) -> StaticLightInstance {
     let key = sprite.key;
     let base_y = client_light_sprite_origin(key.tile_x, key.tile_y, key.z).y;
@@ -662,12 +732,12 @@ pub(super) fn client_light_sprite_static_light(sprite: &ClientLightSpriteInstanc
             graphic: key.graphic,
             light_id: sprite.texture_entry,
             hue_id: 0,
-            placed: None,
+            placed: key.placed,
         },
         light_id: sprite.texture_entry,
         hue_id: 0,
-        color_rgb: sprite.glow_rgb,
-        intensity: NEUTRAL_LIGHT_INTENSITY,
+        color_rgb: sprite.glow_rgb.map(|channel| channel * sprite.intensity),
+        intensity: sprite.intensity,
         world_x: ground.x,
         world_z: ground.z,
         world_y: base_y + STATIC_LIGHT_Y_BIAS,
@@ -713,6 +783,68 @@ fn client_light_sprite_reach_blocks(
     (reach * light_scales.largest() / MAP_STORAGE_BLOCK_TILE_DIM as f32).ceil() as u32
 }
 
+/// The scan margin in map blocks around the visible chunks for the placed lights' sprites: the reach of the largest
+/// one a placed light may have, each of the loaded light `textures` (entry and size) at the largest scale
+/// (`LIGHT_SPRITE_SCALE_RANGE`) placed on its cell (`placed_light_sprite_quad`), so no placed light's sprite pops in
+/// at the view's edge whatever its scale.
+fn placed_light_sprite_reach_blocks(textures: impl Iterator<Item = (u32, UVec2)>) -> u32 {
+    let key =
+        ClientLightSpriteKey { map_id: 0, tile_x: 0, tile_y: 0, z: 0, graphic: PLACED_LIGHT_GRAPHIC, placed: None };
+    let origin = client_light_sprite_origin(key.tile_x, key.tile_y, key.z);
+    let reach = textures
+        .map(|(entry, texture_size)| {
+            let (center, size) =
+                placed_light_sprite_quad(key, entry, (texture_size.x, texture_size.y), *LIGHT_SPRITE_SCALE_RANGE.end());
+            let local = Vec2::new((center - origin).dot(billboard_right()), center.y - origin.y);
+            client_light_sprite_reach(StaticBillboardBounds {
+                local_min_x: local.x - size.x * 0.5,
+                local_max_x: local.x + size.x * 0.5,
+                local_min_y: local.y - size.y * 0.5,
+                local_max_y: local.y + size.y * 0.5,
+            })
+        })
+        .fold(0.0, f32::max);
+    (reach / MAP_STORAGE_BLOCK_TILE_DIM as f32).ceil() as u32
+}
+
+/// A light a block's scan draws a sprite of (`sys_collect_client_light_sprites`).
+struct BlockLight {
+    key: ClientLightSpriteKey,
+    /// The tile flags and height the caves read it with (`CavesRes::light_view`).
+    flags: u64,
+    height: i8,
+    /// Its light texture and scale, and its tileart offsets; a placed light's has none (`placed_light_sprite_quad`).
+    light: TileMetaItemLight,
+    tint: Option<[f32; 3]>,
+    intensity: f32,
+}
+
+impl BlockLight {
+    /// The placed light `light`: its sprite's texture and scale (`placed_light_sprite_texture`), its hue's colour as
+    /// its tint, read by the caves as a mobile, with no floor and no height, as Classic reads it. `None` for a light
+    /// without a sprite.
+    fn placed(map_id: u32, light: &PlacedLight, light_id_sprites: &LightIdSprites, hues: Option<&HuesPackageRes>)
+        -> Option<Self> {
+        let (texture_entry, scale) = placed_light_sprite_texture(light, light_id_sprites)?;
+        let key = ClientLightSpriteKey { map_id, tile_x: light.x, tile_y: light.y, z: light.z,
+            graphic: PLACED_LIGHT_GRAPHIC, placed: Some(light.id) };
+        Some(Self {
+            key,
+            flags: MOBILE_TILE_FLAGS,
+            height: MOBILE_TILE_HEIGHT,
+            light: TileMetaItemLight {
+                tile_id: u32::from(PLACED_LIGHT_GRAPHIC),
+                light_texture_entry: texture_entry,
+                scale,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            },
+            tint: hues.and_then(|hues| light_hue_rgb(light.hue, hues)),
+            intensity: light.intensity.get(),
+        })
+    }
+}
+
 /// The sprites of the map blocks `blocks`, in their order, from the sprites `cached` holds for each block it has
 /// read, which keeps only those of `blocks`. A block it has not read gives none.
 fn assemble_block_sprites(
@@ -733,25 +865,29 @@ pub fn sys_collect_client_light_sprites(
     settings: Res<Settings>,
     uniform_state: Res<UniformState>,
     light_scales: Res<ItemLightScales>,
-    (scene_state, art_source): (Res<SceneStateData>, Res<StaticArtSourceState>),
+    (scene_state, art_source, hues, light_id_sprites): (Res<SceneStateData>, Res<StaticArtSourceState>,
+        Option<Res<HuesPackageRes>>, Res<LightIdSprites>),
     chunks_q: Query<&LCMesh>,
     view_cuts: (Res<ZViewLimit>, Res<CavesRes>),
     mut images: ResMut<Assets<Image>>,
     mut cache: ResMut<ClientLightSpriteCache>,
     mut output: ResMut<RenderClientLightSprites>,
 ) {
-    // The light textures, the lit items' art and the scan reach are read from the packages and the item light scales.
-    // Not the map planes' change: land drawing changes their loaded blocks, while the scan reads the land z from the
-    // map package (`PackageLand`), whatever blocks are loaded.
+    // The light textures, the lit items' art and the scan reach are read from the packages, the item light scales and
+    // the light id sprites. Not the map planes' change: land drawing changes their loaded blocks, while the scan reads
+    // the land z from the map package (`PackageLand`), whatever blocks are loaded.
     let changed = |resource: Option<bool>| resource.unwrap_or(false);
     let sources_changed = changed(tilemeta_res.as_ref().map(|res| res.is_changed()))
         || changed(tex_aux_res.as_ref().map(|res| res.is_changed()))
         || changed(tex_art_cc_res.as_ref().map(|res| res.is_changed()))
-        || light_scales.is_changed();
+        || light_scales.is_changed()
+        || light_id_sprites.is_changed();
     if sources_changed {
         *cache = ClientLightSpriteCache::default();
     }
-    let resources_changed = sources_changed || statics_res.is_changed();
+    // The hues tint the placed lights' sprites.
+    let resources_changed =
+        sources_changed || statics_res.is_changed() || changed(hues.as_ref().map(|res| res.is_changed()));
 
     let drawn = settings.world_rendering.enable_static_lights
         && StaticLightTarget::for_uniform_state(&uniform_state) == StaticLightTarget::ClientLightBuffer;
@@ -820,11 +956,16 @@ pub fn sys_collect_client_light_sprites(
     (state.caves_revision, state.placed_revision) = revisions;
 
     let cache = &mut *cache;
-    let textures =
-        cache.textures.get_or_insert_with(|| LightTextures::load(&tilemeta_res, &tex_aux, &mut images));
-    let reach_blocks = *cache
-        .reach_blocks
-        .get_or_insert_with(|| client_light_sprite_reach_blocks(&tilemeta_res, textures, &light_scales));
+    let textures = cache
+        .textures
+        .get_or_insert_with(|| LightTextures::load(&tilemeta_res, &tex_aux, &light_id_sprites, &mut images));
+    let (statics_reach_blocks, placed_reach_blocks) = *cache.reach_blocks.get_or_insert_with(|| {
+        let statics = client_light_sprite_reach_blocks(&tilemeta_res, textures, &light_scales);
+        (statics, placed_light_sprite_reach_blocks(textures.entries().map(|(entry, texture)| (entry, texture.size))))
+    });
+    // The placed lights' margin only while there are any, so a scene without lights scans as the map alone.
+    let reach_blocks =
+        if placed.counts().lights > 0 { statics_reach_blocks.max(placed_reach_blocks) } else { statics_reach_blocks };
     // The tile data of the art the statics are drawn with: an item drawn with Classic art keeps the clients' lights.
     let tilemeta = tilemeta_res.for_art(art_source.active_source).as_ref();
 
@@ -877,24 +1018,29 @@ pub fn sys_collect_client_light_sprites(
         let mut seen = HashSet::new();
         let land = RefCell::new(PackageLand::default());
         for (gy, gx) in unread {
-            // Copied out of the store, which `static_light_is_hidden` reads again for the cover cells.
-            let lit_tiles = block_objects(&mut statics_store, placed, map_id, (gx, gy), show_hidden_multi_parts)
-                .filter(|tile| tilemeta.item_light(u32::from(tile.graphic)).is_some())
+            // The statics' and placed items' lights, then the placed lights. Copied out of the store, which
+            // `static_light_is_hidden` reads again for the cover cells.
+            let item_lights = block_objects(&mut statics_store, placed, map_id, (gx, gy), show_hidden_multi_parts)
+                .filter_map(|tile| {
+                    let light = tilemeta.item_light(u32::from(tile.graphic)).filter(|light| has_drawable_scale(light))?;
+                    let (flags, height) =
+                        tilemeta.item_tile(u32::from(tile.graphic)).map_or((0, 0), |meta| (meta.flags, meta.height));
+                    let key = ClientLightSpriteKey { map_id, tile_x: tile.x, tile_y: tile.y, z: tile.z,
+                        graphic: tile.graphic, placed: None };
+                    Some(BlockLight { key, flags, height, light: *light, tint: None,
+                        intensity: NEUTRAL_LIGHT_INTENSITY })
+                })
                 .collect::<Vec<_>>();
+            let placed_lights = placed.lights_in(map_id, map_block_cells(gx, gy)).into_iter().filter_map(|light| {
+                BlockLight::placed(map_id, &light, &light_id_sprites, hues.as_deref())
+            });
             let block_sprites = state.blocks.entry((gy, gx)).or_default();
-            for tile in lit_tiles {
-                let Some(light) = tilemeta.item_light(u32::from(tile.graphic)) else {
-                    continue;
-                };
-                if !has_drawable_scale(light) {
-                    continue;
-                }
+            let lights = item_lights.into_iter().chain(placed_lights);
+            for BlockLight { key, flags, height, light, tint, intensity } in lights {
                 let entry = light.light_texture_entry;
                 let Some(texture) = cache.textures.as_ref().and_then(|textures| textures.get(entry)) else {
                     continue;
                 };
-                let key =
-                    ClientLightSpriteKey { map_id, tile_x: tile.x, tile_y: tile.y, z: tile.z, graphic: tile.graphic };
                 let land_z = |x: u32, y: u32| static_land_z(&land, map_planes.as_deref(), map_id, (x as i32, y as i32));
                 if !seen.insert(key) {
                     continue;
@@ -902,9 +1048,7 @@ pub fn sys_collect_client_light_sprites(
                 // The player's cave hides it, or draws it whatever the view's limit (caves.rs). Outside it the sprite
                 // is not darkened itself, the light buffer multiplying the scene, darkened already, but its colour
                 // fades as the scene's (`cave_outside`).
-                let flags_height =
-                    tilemeta.item_tile(u32::from(key.graphic)).map_or((0, 0), |meta| (meta.flags, meta.height));
-                let Some(cave_light) = caves.light_view(key.tile_x, key.tile_y, key.z, flags_height.0, flags_height.1,
+                let Some(cave_light) = caves.light_view(key.tile_x, key.tile_y, key.z, flags, height,
                     || land_z(key.tile_x, key.tile_y).map(i32::from), z_cut.max_z_at(key.tile_x as i32, key.tile_y as i32))
                 else {
                     continue;
@@ -939,18 +1083,23 @@ pub fn sys_collect_client_light_sprites(
                         )
                     })
                     .flatten();
-                let bounds = client_light_sprite_bounds(light, texture.size.x, texture.size.y);
-                let (center, size) =
-                    client_light_sprite_quad(client_light_sprite_origin(key.tile_x, key.tile_y, key.z), bounds);
-                let size = size * light_scales.scale(key.graphic);
-                let center = if centre_on_items {
-                    let art = cache.art_by_graphic.get(&key.graphic).copied().flatten();
-                    client_light_sprite_centred(center, size, key, entry, art)
+                let (center, size) = if key.placed.is_some() {
+                    placed_light_sprite_quad(key, entry, (texture.size.x, texture.size.y), light.scale)
                 } else {
-                    center
+                    let bounds = client_light_sprite_bounds(&light, texture.size.x, texture.size.y);
+                    let (center, size) =
+                        client_light_sprite_quad(client_light_sprite_origin(key.tile_x, key.tile_y, key.z), bounds);
+                    let size = size * light_scales.scale(key.graphic);
+                    if centre_on_items {
+                        let art = cache.art_by_graphic.get(&key.graphic).copied().flatten();
+                        (client_light_sprite_centred(center, size, key, entry, art), size)
+                    } else {
+                        (center, size)
+                    }
                 };
                 block_sprites.push(ClientLightSpriteInstance { key, texture_entry: entry, center, size,
-                    glow_rgb: texture.glow_rgb, ceiling, cave_outside: cave_light.outside });
+                    glow_rgb: tinted_glow_rgb(texture.glow_rgb, tint), tint, intensity, ceiling,
+                    cave_outside: cave_light.outside });
             }
         }
     }
@@ -1044,12 +1193,12 @@ mod tests {
     #[test]
     fn the_land_light_sits_on_the_ground_under_the_glow() {
         let bounds = client_light_sprite_bounds(&LANTERN_LIGHT, LIGHT_GENERIC_SIDE, LIGHT_GENERIC_SIDE);
-        let key = ClientLightSpriteKey { map_id: 0, tile_x: 2507, tile_y: 560, z: 12, graphic: 2594 };
+        let key = ClientLightSpriteKey { map_id: 0, tile_x: 2507, tile_y: 560, z: 12, graphic: 2594, placed: None };
         let origin = client_light_sprite_origin(key.tile_x, key.tile_y, key.z);
         let (center, size) = client_light_sprite_quad(origin, bounds);
         let glow_rgb = [1.0, 0.5, 0.25];
-        let sprite = ClientLightSpriteInstance { key, texture_entry: LANTERN_LIGHT.light_texture_entry, center, size, glow_rgb, ceiling: None,
-            cave_outside: false };
+        let sprite = ClientLightSpriteInstance { key, texture_entry: LANTERN_LIGHT.light_texture_entry, center, size,
+            glow_rgb, tint: None, intensity: NEUTRAL_LIGHT_INTENSITY, ceiling: None, cave_outside: false };
         let light = client_light_sprite_static_light(&sprite);
         // The centre, 0.697 above the base, shows over the ground 0.697 back along the (1, 1, 1) view ray.
         let lift = center.y - origin.y;
@@ -1067,7 +1216,8 @@ mod tests {
     /// Where the clients show a light's glow centre, on the ground, against its item's cell centre: the distance
     /// `centre_on_items` classifies by.
     fn glow_distance_from_cell(light: &TileMetaItemLight, side: u32) -> (f32, Vec3, ClientLightSpriteKey) {
-        let key = ClientLightSpriteKey { map_id: 0, tile_x: 4622, tile_y: 3560, z: 30, graphic: light.tile_id as u16 };
+        let key = ClientLightSpriteKey { map_id: 0, tile_x: 4622, tile_y: 3560, z: 30, graphic: light.tile_id as u16,
+            placed: None };
         let origin = client_light_sprite_origin(key.tile_x, key.tile_y, key.z);
         let (center, _) = client_light_sprite_quad(origin, client_light_sprite_bounds(light, side, side));
         let cell = client_light_sprite_cell_centre(key.tile_x, key.tile_y, key.z);
@@ -1362,6 +1512,8 @@ mod tests {
             center: client_light_sprite_centred(center, size, key, lava.light_texture_entry, None),
             size,
             glow_rgb: [1.0; 3],
+            tint: None,
+            intensity: NEUTRAL_LIGHT_INTENSITY,
             ceiling: None,
             cave_outside: false,
         };
@@ -1400,14 +1552,124 @@ mod tests {
         assert!((client_light_sprite_reach(bounds) - 6.428).abs() < EPSILON);
     }
 
+    /// A placed light of light id 2 on (2111, 790, 5): the tests' placed light.
+    fn placed_light() -> PlacedLight {
+        use crate::world::placed::{LightIntensity, LOCAL_ID_BASE};
+        PlacedLight { id: PlacedId::new(LOCAL_ID_BASE).expect("an id"), x: 2111, y: 790, z: 5, hue: 0, light_id: 2,
+            intensity: LightIntensity::default(), texture: None, scale: None }
+    }
+
+    /// A placed light's light shows over its cell centre on the ground whatever its texture's source (the glow's
+    /// centre, the window beam's pane) and its scale; its sprite is as large as an item's light of that texture and
+    /// scale.
+    #[test]
+    fn a_placed_lights_sprite_shows_its_light_over_its_cell() {
+        let light = placed_light();
+        let key = ClientLightSpriteKey { map_id: 1, tile_x: light.x, tile_y: light.y, z: light.z,
+            graphic: PLACED_LIGHT_GRAPHIC, placed: Some(light.id) };
+        let origin = client_light_sprite_origin(key.tile_x, key.tile_y, key.z);
+        let cell = client_light_sprite_cell_centre(key.tile_x, key.tile_y, key.z);
+        for (entry, scale) in [(LANTERN_LIGHT.light_texture_entry, 2.0), (SOUTH_WINDOW_BEAM_TEXTURE_ENTRY, 1.0),
+            (EAST_WINDOW_BEAM_TEXTURE_ENTRY, 2.7), (LAMP_POST_LIGHT_TEXTURE_ENTRY, *LIGHT_SPRITE_SCALE_RANGE.end())] {
+            let (center, size) = placed_light_sprite_quad(key, entry, (LIGHT_GENERIC_SIDE, LIGHT_GENERIC_SIDE), scale);
+            let source = client_light_sprite_source(center, size, key, entry);
+            let shown = origin + billboard_right() * source.x + Vec3::Y * source.y;
+            assert!(ground_under(shown, cell.y).abs_diff_eq(cell, EPSILON), "{entry}: {shown}");
+            let item = TileMetaItemLight { light_texture_entry: entry, scale, offset_x: 0.0, offset_y: 0.0,
+                ..LANTERN_LIGHT };
+            let item_bounds = client_light_sprite_bounds(&item, LIGHT_GENERIC_SIDE, LIGHT_GENERIC_SIDE);
+            let (_, item_size) = client_light_sprite_quad(origin, item_bounds);
+            assert_eq!(size, item_size, "{entry}");
+        }
+    }
+
+    /// A placed light's own texture and scale take the place of its light id's, each apart; a light id the table does
+    /// not list gives no sprite unless the light has both of its own.
+    #[test]
+    fn a_placed_light_takes_its_own_texture_and_scale_or_its_light_ids() {
+        use crate::world::placed::LightSpriteScale;
+        const OWN_TEXTURE: u16 = 27;
+        const OWN_SCALE: f32 = 3.5;
+        let table =
+            LightIdSprites::decode("LightIdSprites.kdl", "light 2 texture=1 scale=2\n").expect("the table reads");
+        let light = placed_light();
+        let own_texture = PlacedLight { texture: Some(OWN_TEXTURE), ..light };
+        let own_scale = PlacedLight { scale: Some(LightSpriteScale::new(OWN_SCALE)), ..light };
+        let unlisted = PlacedLight { light_id: 3, ..light };
+        assert_eq!(placed_light_sprite_texture(&light, &table), Some((1, 2.0)));
+        assert_eq!(placed_light_sprite_texture(&own_texture, &table), Some((u32::from(OWN_TEXTURE), 2.0)));
+        assert_eq!(placed_light_sprite_texture(&own_scale, &table), Some((1, OWN_SCALE)));
+        assert_eq!(placed_light_sprite_texture(&unlisted, &table), None);
+        assert_eq!(placed_light_sprite_texture(&PlacedLight { texture: Some(OWN_TEXTURE), ..unlisted }, &table), None);
+        let both =
+            PlacedLight { texture: Some(OWN_TEXTURE), scale: Some(LightSpriteScale::new(OWN_SCALE)), ..unlisted };
+        assert_eq!(placed_light_sprite_texture(&both, &table), Some((u32::from(OWN_TEXTURE), OWN_SCALE)));
+
+        // Read by the caves as a mobile; with no hues package it keeps its texture's colour.
+        let block_light = BlockLight::placed(1, &light, &table, None).expect("a sprite");
+        assert_eq!(block_light.key, ClientLightSpriteKey { map_id: 1, tile_x: light.x, tile_y: light.y, z: light.z,
+            graphic: PLACED_LIGHT_GRAPHIC, placed: Some(light.id) });
+        assert_eq!((block_light.flags, block_light.height), (MOBILE_TILE_FLAGS, MOBILE_TILE_HEIGHT));
+        assert_eq!((block_light.light.light_texture_entry, block_light.light.scale), (1, 2.0));
+        assert_eq!((block_light.tint, block_light.intensity), (None, NEUTRAL_LIGHT_INTENSITY));
+    }
+
+    /// A tinted sprite draws its tint at its texture's brightest channel; the light on the ground takes that colour
+    /// times its intensity, and its placed light's id.
+    #[test]
+    fn a_placed_lights_tint_and_intensity_reach_the_light_on_the_ground() {
+        const GLOW: [f32; 3] = [0.8, 0.6, 0.4];
+        const TINT: [f32; 3] = [0.0, 0.5, 1.0];
+        const INTENSITY: f32 = 2.0;
+        assert_eq!(tinted_glow_rgb(GLOW, None), GLOW);
+        assert_eq!(tinted_glow_rgb(GLOW, Some(TINT)), [0.0, 0.4, 0.8]);
+        let light = placed_light();
+        let key = ClientLightSpriteKey { map_id: 1, tile_x: light.x, tile_y: light.y, z: light.z,
+            graphic: PLACED_LIGHT_GRAPHIC, placed: Some(light.id) };
+        let side = (LIGHT_GENERIC_SIDE, LIGHT_GENERIC_SIDE);
+        let (center, size) = placed_light_sprite_quad(key, LANTERN_LIGHT.light_texture_entry, side, 2.0);
+        let glow_rgb = tinted_glow_rgb(GLOW, Some(TINT));
+        let sprite = ClientLightSpriteInstance { key, texture_entry: LANTERN_LIGHT.light_texture_entry, center, size,
+            glow_rgb, tint: Some(TINT), intensity: INTENSITY, ceiling: None, cave_outside: false };
+        let on_ground = client_light_sprite_static_light(&sprite);
+        assert_eq!(on_ground.key.placed, Some(light.id));
+        assert_eq!(on_ground.color_rgb, glow_rgb.map(|channel| channel * INTENSITY));
+        assert_eq!(on_ground.intensity, INTENSITY);
+        let cell = client_light_sprite_cell_centre(key.tile_x, key.tile_y, key.z);
+        assert!((on_ground.world_x - cell.x).abs() < EPSILON && (on_ground.world_z - cell.z).abs() < EPSILON);
+    }
+
+    /// The placed lights' scan margin holds the largest sprite a placed light may have, and not a block more.
+    #[test]
+    fn the_placed_lights_margin_holds_their_largest_sprite() {
+        const SMALL_SIDE: u32 = 128;
+        let textures = [(LANTERN_LIGHT.light_texture_entry, UVec2::splat(LIGHT_GENERIC_SIDE)),
+            (SOUTH_WINDOW_BEAM_TEXTURE_ENTRY, UVec2::splat(LIGHT_GENERIC_SIDE)), (11, UVec2::splat(SMALL_SIDE))];
+        let key = ClientLightSpriteKey { map_id: 0, tile_x: 0, tile_y: 0, z: 0, graphic: PLACED_LIGHT_GRAPHIC,
+            placed: None };
+        let origin = client_light_sprite_origin(0, 0, 0);
+        let farthest = textures.iter().map(|(entry, side)| {
+            let largest = *LIGHT_SPRITE_SCALE_RANGE.end();
+            let (center, size) = placed_light_sprite_quad(key, *entry, (side.x, side.y), largest);
+            let local = Vec2::new((center - origin).dot(billboard_right()), center.y - origin.y);
+            (local.abs() + size * 0.5).max_element()
+        }).fold(0.0, f32::max);
+        let blocks = placed_light_sprite_reach_blocks(textures.into_iter());
+        let block = MAP_STORAGE_BLOCK_TILE_DIM as f32;
+        assert!(blocks as f32 * block >= farthest && (blocks - 1) as f32 * block < farthest, "{blocks}: {farthest}");
+        assert_eq!(placed_light_sprite_reach_blocks(std::iter::empty()), 0);
+    }
+
     /// A sprite of the item `graphic` on the cell (`tile_x`, `tile_y`).
     fn sprite(tile_x: u32, tile_y: u32, graphic: u16) -> ClientLightSpriteInstance {
         ClientLightSpriteInstance {
-            key: ClientLightSpriteKey { map_id: 1, tile_x, tile_y, z: 0, graphic },
+            key: ClientLightSpriteKey { map_id: 1, tile_x, tile_y, z: 0, graphic, placed: None },
             texture_entry: LANTERN_LIGHT.light_texture_entry,
             center: Vec3::ZERO,
             size: Vec2::ONE,
             glow_rgb: [1.0; 3],
+            tint: None,
+            intensity: NEUTRAL_LIGHT_INTENSITY,
             ceiling: None,
             cave_outside: false,
         }

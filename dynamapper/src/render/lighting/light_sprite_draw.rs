@@ -12,6 +12,7 @@ use super::client_light_sprites::{
 };
 use super::client_night::{LightBufferCamera, LIGHT_BUFFER_LAYER};
 use super::light_scene::{light_clip_tag, specialize_light_clip, LightClipMode, LightScene};
+use super::light_id_sprites::LightIdSprites;
 use crate::content::{TexAuxEcPackageRes, TileMetaPackageRes};
 use crate::render::statics::statics_draw::build_art_batch_mesh;
 use crate::render::uniform_state::UniformState;
@@ -37,7 +38,8 @@ use bytemuck::{Pod, Zeroable};
 use std::collections::BTreeSet;
 
 const LIGHT_SPRITES_SHADER: &str = "shaders/world/art/light_sprites.wesl";
-/// The most light textures loaded: the layers wgpu allows a texture by default. The clients' items name 30.
+/// The most light textures loaded: the layers wgpu allows a texture by default. The clients' items name 30, the ones
+/// `tex_aux_ec.uddp` holds.
 const MAX_LIGHT_TEXTURES: usize = 256;
 /// Where a record's texture height starts in its `extent` (art/light_sprites.wesl).
 const RECORD_HEIGHT_SHIFT: u32 = 16;
@@ -55,22 +57,27 @@ pub(super) struct LightTexture {
     pub glow_rgb: [f32; 3],
 }
 
-/// The light textures of every item light, by their `TerrainTexture.uop` entry: each lies in the first corner of its own
-/// layer of `image`, whose layers are as large as the largest of them.
+/// The light textures of every item light, of the placed lights and of the light id sprites, by their
+/// `TerrainTexture.uop` entry: each lies in the first corner of its own layer of `image`, whose layers are as large as
+/// the largest of them.
 pub(super) struct LightTextures {
     image: Handle<Image>,
     by_entry: HashMap<u32, LightTexture>,
 }
 
 impl LightTextures {
-    /// Reads them from `tex_aux`. The sprites of a texture that is missing or cannot be read, which a warning names, or
-    /// that has no visible texel are not drawn.
-    pub(super) fn load(tilemeta: &TileMetaPackageRes, tex_aux: &TexAuxEcPackageRes, images: &mut Assets<Image>) -> Self {
+    /// Reads them from `tex_aux`: those the items' lights name, every light texture it holds, which a placed light may
+    /// pick, and those of `light_id_sprites`. The sprites of a texture that is missing or cannot be read, which a
+    /// warning names, or that has no visible texel are not drawn.
+    pub(super) fn load(tilemeta: &TileMetaPackageRes, tex_aux: &TexAuxEcPackageRes, light_id_sprites: &LightIdSprites,
+        images: &mut Assets<Image>) -> Self {
         // An item may have another light drawn with Classic art than with Enhanced art.
         let entries = ClientTextureSource::ALL
             .into_iter()
             .flat_map(|art| tilemeta.for_art(Some(art)).item_lights())
             .map(|light| light.light_texture_entry)
+            .chain(tex_aux.0.light_texture_entries())
+            .chain(light_id_sprites.iter().map(|(_, sprite)| u32::from(sprite.texture)))
             .collect::<BTreeSet<_>>();
         if entries.len() > MAX_LIGHT_TEXTURES {
             log::warn!("The items name {} light textures: the lights of those past {MAX_LIGHT_TEXTURES} are not drawn",
@@ -92,6 +99,11 @@ impl LightTextures {
 
     pub(super) fn get(&self, entry: u32) -> Option<LightTexture> {
         self.by_entry.get(&entry).copied()
+    }
+
+    /// The loaded textures and their entries.
+    pub(super) fn entries(&self) -> impl Iterator<Item = (u32, LightTexture)> + '_ {
+        self.by_entry.iter().map(|(entry, texture)| (*entry, *texture))
     }
 }
 
@@ -144,6 +156,10 @@ struct LightSpriteRecord {
     layer: u32,
     /// The light texture's width, and its height from `RECORD_HEIGHT_SHIFT`.
     extent: u32,
+    /// `ClientLightSpriteInstance::tint`, zero for none.
+    tint: [f32; 3],
+    /// `ClientLightSpriteInstance::intensity`.
+    intensity: f32,
 }
 
 impl LightSpriteRecord {
@@ -155,6 +171,8 @@ impl LightSpriteRecord {
             size: sprite.size.to_array(),
             layer: texture.layer,
             extent: texture.size.x | texture.size.y << RECORD_HEIGHT_SHIFT,
+            tint: sprite.tint.unwrap_or_default(),
+            intensity: sprite.intensity,
         }
     }
 }
@@ -180,7 +198,8 @@ fn light_sprite_records(
     records
 }
 
-/// The light sprites' material: the textures' own colour and alpha, unlit, clipped as `mode` gives.
+/// The light sprites' material: the textures' own colour, or a placed light's tint, and alpha, scaled by the sprite's
+/// intensity, unlit, clipped as `mode` gives.
 #[derive(Asset, AsBindGroup, TypePath, Clone, PartialEq)]
 #[bind_group_data(LightClipMode)]
 pub(crate) struct LightSpriteMaterial {
@@ -351,6 +370,7 @@ mod tests {
     use super::super::client_light_sprites::ClientLightSpriteKey;
     use super::super::light_cover::LightCover;
     use super::*;
+    use crate::world::placed::NEUTRAL_LIGHT_INTENSITY;
     use crate::util_lib::wesl_source::wesl_const;
     use bevy::camera::CameraProjection;
 
@@ -367,11 +387,13 @@ mod tests {
     /// A sprite one world unit wide and high.
     fn sprite(center: Vec3) -> ClientLightSpriteInstance {
         ClientLightSpriteInstance {
-            key: ClientLightSpriteKey { map_id: 1, tile_x: 0, tile_y: 0, z: 0, graphic: 1 },
+            key: ClientLightSpriteKey { map_id: 1, tile_x: 0, tile_y: 0, z: 0, graphic: 1, placed: None },
             texture_entry: ENTRY,
             center,
             size: Vec2::ONE,
             glow_rgb: [1.0; 3],
+            tint: None,
+            intensity: NEUTRAL_LIGHT_INTENSITY,
             ceiling: None,
             cave_outside: false,
         }
@@ -398,14 +420,18 @@ mod tests {
     /// As art/light_sprites.wesl lays a record out and reads it.
     #[test]
     fn a_record_carries_its_light_and_its_texture() {
-        // A vec3, the tag in its padding, a vec2 and two words.
-        const WGSL_LIGHT_SPRITE_SIZE: usize = 32;
+        // A vec3, the tag in its padding, a vec2 and two words, then a vec3 and the intensity in its padding.
+        const WGSL_LIGHT_SPRITE_SIZE: usize = 48;
+        const TINT: [f32; 3] = [0.25, 1.0, 0.5];
+        const INTENSITY: f32 = 2.5;
         assert_eq!(size_of::<LightSpriteRecord>(), WGSL_LIGHT_SPRITE_SIZE);
         assert_eq!(wesl_const(LIGHT_SPRITES_WESL, "RECORD_HEIGHT_SHIFT"), format!("{RECORD_HEIGHT_SHIFT}u"));
 
         let center = Vec3::new(8.5, 2.0, 12.5);
         let light = ClientLightSpriteInstance {
-            key: ClientLightSpriteKey { map_id: 1, tile_x: 7, tile_y: 11, z: -3, graphic: 1 },
+            key: ClientLightSpriteKey { map_id: 1, tile_x: 7, tile_y: 11, z: -3, graphic: 1, placed: None },
+            tint: Some(TINT),
+            intensity: INTENSITY,
             ceiling: Some(20),
             cave_outside: true,
             ..sprite(center)
@@ -418,7 +444,11 @@ mod tests {
             size: [1.0; 2],
             layer: 3,
             extent: width + height * (1 << RECORD_HEIGHT_SHIFT),
+            tint: TINT,
+            intensity: INTENSITY,
         });
+        // A sprite without a tint keeps its texture's colour.
+        assert_eq!(LightSpriteRecord::new(&sprite(center), texture).tint, [0.0; 3]);
     }
 
     /// As many as the buffer holds: an array in a storage buffer ends with the buffer.

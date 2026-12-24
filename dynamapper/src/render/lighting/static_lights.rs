@@ -54,6 +54,8 @@ pub(super) const PLACED_LIGHT_GRAPHIC: u16 = 0;
 /// The steps of a unit Classic draws a light's intensity in (`StaticLightMaterialKey`): the lights share their
 /// materials by key, and a scene uses few intensities.
 const LIGHT_INTENSITY_STEPS: f32 = 16.0;
+/// The level of a hue's lookup a light's colour is read at (`hue_response_color`): near its brightest.
+const LIGHT_HUE_SAMPLE_LUMA: u8 = 248;
 pub(super) const LIGHT_PIXELS_PER_WORLD_TILE: f32 = 44.0;
 pub(super) const STATIC_LIGHT_Y_BIAS: f32 = 0.012;
 const STATIC_LIGHT_ALPHA: f32 = 0.65;
@@ -1095,8 +1097,22 @@ fn package_hue_response_color(
         return None;
     };
 
-    let color = sample_hue_lookup(texture_bytes, hue_id, 248)?;
-    normalized_response_color_from_rgba(color)
+    hue_response_color(texture_bytes, hue_id)
+}
+
+/// The colour `hue_id` gives a light: its colour in `hues.uddp` near its brightest, its largest channel 1. `None` for
+/// no hue, a hue the package does not hold, or a black one. The light sprites of placed lights take it.
+pub(super) fn light_hue_rgb(hue_id: u16, hues_package: &HuesPackageRes) -> Option<[f32; 3]> {
+    if hue_id == 0 {
+        return None;
+    }
+    hues_package.0.texture_coord_for_hue(hue_id)?;
+    hue_response_color(hues_package.0.texture_bytes(), hue_id)
+}
+
+/// The colour of `hue_id` in the hue lookup `texture_bytes`, at `LIGHT_HUE_SAMPLE_LUMA`, its largest channel 1.
+fn hue_response_color(texture_bytes: &[u8], hue_id: u16) -> Option<[f32; 3]> {
+    normalized_response_color_from_rgba(sample_hue_lookup(texture_bytes, hue_id, LIGHT_HUE_SAMPLE_LUMA)?)
 }
 
 fn normalized_response_color_from_rgba(color: [u8; 4]) -> Option<[f32; 3]> {

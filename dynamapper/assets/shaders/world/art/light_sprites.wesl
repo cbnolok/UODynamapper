@@ -1,5 +1,6 @@
 // The clients' light sprites (lighting/light_sprite_draw.rs, LightSpriteMaterial): one mesh draws them all, each of its
-// quads placed from a sprite's record, in the records' order. A sprite blends over those drawn before it.
+// quads placed from a sprite's record, in the records' order. A sprite blends over those drawn before it. A placed
+// light's sprite may be tinted by its hue and scaled by its intensity.
 import bevy_pbr::render::view_transformations;
 import package::shaders::world::art::art_bindings::BILLBOARD_RIGHT_XZ;
 import package::shaders::world::art::batch_mesh::art_batch_vertex;
@@ -17,6 +18,12 @@ struct LightSprite {
     // corner.
     layer: u32,
     extent: u32,
+    // A placed light's hue colour, which the sprite draws at the texel's brightest channel in place of the texel's
+    // colour; zero keeps the texture's colour.
+    tint: vec3<f32>,
+    // Below 1 the sprite fades as at a lower opacity, lifting less of the night and adding less light; above 1 its
+    // colour brightens, lifting the same night. 1 for a static's sprite.
+    intensity: f32,
 }
 
 // Keep in sync with RECORD_HEIGHT_SHIFT in lighting/light_sprite_draw.rs.
@@ -36,6 +43,8 @@ struct LightSpriteVertex {
     @location(3) @interpolate(flat) tag: u32,
     // The cell under the quad's centre, from which the tag counts the light's.
     @location(4) @interpolate(flat) cell: vec2<i32>,
+    // The sprite's tint and intensity.
+    @location(5) @interpolate(flat) tint_intensity: vec4<f32>,
 }
 
 @vertex
@@ -53,6 +62,7 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
     out.layer = sprite.layer;
     out.tag = sprite.tag;
     out.cell = vec2<i32>(floor(sprite.centre.xz));
+    out.tint_intensity = vec4<f32>(sprite.tint, sprite.intensity);
     return out;
 }
 
@@ -67,5 +77,8 @@ fn fragment(in: LightSpriteVertex) -> @location(0) vec4<f32> {
     let texel = clamp(in.texel, vec2<f32>(0.5), in.extent - 0.5);
     let color = textureSampleLevel(light_textures, light_textures_sampler,
         texel / vec2<f32>(textureDimensions(light_textures)), in.layer, 0.0);
-    return vec4<f32>(light_clip_rgb(color.rgb, in.tag), color.a);
+    let tint = in.tint_intensity.rgb;
+    let intensity = in.tint_intensity.a;
+    let tinted = select(color.rgb, max(color.r, max(color.g, color.b)) * tint, any(tint > vec3<f32>(0.0)));
+    return vec4<f32>(light_clip_rgb(tinted * max(intensity, 1.0), in.tag), color.a * min(intensity, 1.0));
 }
