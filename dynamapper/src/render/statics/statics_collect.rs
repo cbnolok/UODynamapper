@@ -1237,8 +1237,9 @@ fn wall_up_to_next_piece(
     (is_stand_in && is_short).then(|| StaticRenderTile { z: next_z - FALL_WALL_RISE_Z as i16, ..tile })
 }
 
-/// Whether `tile` is drawn as the foot of a waterfall, or the water before it, on a cell of liquid land whose four
-/// corners all lie just above it: only the spikes of its spray would stand out of that liquid.
+/// Whether `tile` is drawn as the foot of a fall, or the water before it, on a cell whose liquid land hides it: its
+/// four corners all lie just above it, so that only the spikes of its spray would stand out of that liquid, or it rises
+/// from the foot so steeply that it faces away from the viewer, and the foot lies behind it (map 5 at 903,535).
 fn is_sunk_foot(
     tile: StaticRenderTile,
     frame: StaticCollectFrameConfig,
@@ -1254,11 +1255,14 @@ fn is_sunk_foot(
     let Some(land_z) = liquid_land_z(tile, resources, build) else { return false };
     let cell = UVec2::new(tile.world_x as u32, tile.world_z as u32);
     build.read_land(AtlasCells::new(cell, cell + UVec2::ONE));
-    let other_corners = [UVec2::X, UVec2::Y, UVec2::ONE].map(|corner| cell + corner);
-    let lowest = other_corners.into_iter()
-        .filter_map(|corner| Some(i32::from(resources.land.read_cell(corner.x, corner.y)?.land_z())))
-        .fold(land_z, i32::min);
+    let corner_z = |corner: UVec2| {
+        let UVec2 { x, y } = cell + corner;
+        resources.land.read_cell(x, y).map(|land| i32::from(land.land_z()))
+    };
+    let lowest = [UVec2::X, UVec2::Y, UVec2::ONE].into_iter().filter_map(corner_z).fold(land_z, i32::min);
+    let faces_away = corner_z(UVec2::ONE).is_some_and(|nearest| nearest - lowest >= CELL_BEHIND_RISE_Z.into());
     (DRAWN_LIQUID_REACH_Z + 1..=SUNK_FOOT_Z).contains(&(lowest - i32::from(tile.z)))
+        || faces_away && is_at_height_of(tile, lowest)
 }
 
 /// Whether `drawn`, how a static of `graphic` is drawn, is the picture that stands in for the effect the Enhanced
@@ -3972,6 +3976,8 @@ pub(crate) mod tests {
         /// The land falls between this row and the next, by `FALL_Z`.
         const FALL_Y: u16 = 40;
         const FALL_Z: i16 = 6;
+        /// Between this row and the next it rises, so that it faces away from the viewer.
+        const RISE_Y: u16 = 50;
         let shared = stand_in_packages();
         let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(PAGE_CELLS), max_layers: 1,
             world_pages_x: 1, ..Default::default() }, 1);
@@ -3979,7 +3985,11 @@ pub(crate) mod tests {
         atlas.cpu_mirror[layer as usize] = Some((0..PAGE_CELLS * PAGE_CELLS).map(|cell| {
             let is_dry = DRY_XS.contains(&((cell % PAGE_CELLS) as u16));
             let flags = if is_dry { 0 } else { TERRAIN_SHADER_FLAG_REVIEWED_LIQUID };
-            let z = if cell / PAGE_CELLS > FALL_Y.into() { -FALL_Z } else { 0 };
+            let z = match cell / PAGE_CELLS {
+                y if y > RISE_Y.into() => CELL_BEHIND_RISE_Z - FALL_Z,
+                y if y > FALL_Y.into() => -FALL_Z,
+                _ => 0,
+            };
             Rg16u::pack(LAND_ID, z, LAND_SOURCE_EC_ATLAS as u16, false, flags)
         }).collect());
         let land = LandSnapshot::new(&atlas, AtlasCells::new(UVec2::ZERO, UVec2::splat(PAGE_CELLS - 1)));
@@ -4055,6 +4065,9 @@ pub(crate) mod tests {
         assert!(!sunk(0, 0, -(SUNK_FOOT_Z as i16) - 1), "far below");
         assert!(!sunk(DRY_XS.start, 0, -2), "dry land");
         assert!(!sunk(0, FALL_Y, -FALL_Z), "where the liquid falls to it");
+        assert!(sunk(0, RISE_Y, -FALL_Z), "behind rising liquid");
+        assert!(!sunk(DRY_XS.start, RISE_Y, -FALL_Z), "behind dry land");
+        assert!(!sunk(0, RISE_Y, -FALL_Z - SUNK_FOOT_Z as i16 - 1), "far below rising liquid");
     }
 
     /// Where the next piece of a fall stands a little higher over a wall than the wall reaches, in its cell or in the

@@ -269,7 +269,8 @@ the style.
     (map 5 at 929,469), or that in the cell diagonally behind, which the screen shows 11 z higher (map 0 at 6271,1783).
   - A foot or stirred water of the map 2 to 8 z under all four corners of its cell's liquid land is left out: only the
     teeth of its spray stood out of the liquid (map 5 at 945,480 and, of lava, 984,310). Where that land slopes down to
-    it, it shows (map 1 at 5190,789).
+    it, it shows (map 1 at 5190,789), unless the land rises from it by 11 z or more to the cell's nearest corner: that
+    slope faces away, and the foot lies behind it (map 5 at 903–909,535).
   - At night they are no static to the lights (the light scene leaves them out), so a light falls on all of a fall and
     is not cut along the wall behind it.
 
