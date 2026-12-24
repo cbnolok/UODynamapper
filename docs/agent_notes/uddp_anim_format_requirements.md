@@ -249,9 +249,25 @@ wear tile=5141 on=2100 body=2200 gump=72200
   `SelectPaperdollBodyGumpForBody` 0x0050d1c0, Classic 7.0.102.3 `DrawPaperdollGumpLayers` 0x0051a4a0). The Enhanced
   client hues every paperdoll layer that way (`UOPaperdoll::DrawGumpLayer` 0x00509b30,
   [traced](../client_research/ghidra-paperdoll/results/uosa_paperdoll.md)).
-- **Open, for the user: BC7 on the Enhanced paperdoll's atlas pages,** which the words above ask for. They stay lossless
-  for now, on the evidence of the greys: BC7 would move the hue on most grey texels and drop it on a few, and
-  Dynamapper's partial-hue test would need a tolerance the client lacks.
+- **BC7 on the Enhanced paperdoll's atlas pages, with a mask of the hueable greys: measured, not built.** The mask is the
+  user's answer to the lost greys (2026-12-24): store which texels are grey before encoding, as `tex_art_cc` does for
+  PartialHue items (`SLOT_FLAG_GREY_MASK`). It works, but the paperdolls are hued and composed on the CPU
+  (`ui/dialogs/gump.rs`), so BC7 saves disk only, no video memory:
+
+  | Pictures | Now, Zstd 19 | BC7 + mask, Zstd 19 | Hued, median SSIMULACRA2 with the mask / without |
+  |---|---:|---:|---|
+  | `gumps_ec` pages, 1306 gumps | 2.53 MB | 1.39 + 0.10 MB | 79.8 / 61.3 (not hued: 79.7) |
+  | `gumps_cc` pages, 1298 gumps | 1.67 MB | 1.35 + 0.12 MB | 79.2 / 59.8 (not hued: 79.0) |
+  | `paperdoll_ec` frames, 1441, masked already | 9.43 MB | 10.50 + 0.33 MB | 85.0 / not measured (not hued: 80.0) |
+
+  - Sizes are the stored rectangles without page gutters, from the packages of 2026-11-23; 25 hues of 3000.
+  - The mask doesn't keep the grey's level, which picks the hue's colour. In `gumps_ec` 25 % of the hueable texels keep
+    their red byte, 95 % stay within 8 (one of Classic's 32 steps), and 1 % of the hued pictures score under 20.
+  - The frames come from palettes, which Zstd packs better than BC7.
+  - Lossless planes with a Paeth predictor give 2.27 MB for `gumps_ec`, and 21.8 MB, far worse, for the frames.
+  - An upscaled package would gain a mask even without BC7: an upscaler blends the greys away, and the paperdoll tests
+    the stored texel.
+  - Program: `tools/udd-devtools-cli/examples/paperdoll_bc7.rs` (features `dev-tool-tests,bc7-supercompress`).
 - **Two ways to pack the repeated gumps, both supported** ("i'd keep the ability to both share cc gumps and pack them
   into ec gumps file"). Dynamapper looks an Enhanced gump up in `gumps_ec` and falls back to the Classic source
   (`content/gumps.rs`).

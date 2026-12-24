@@ -45,6 +45,10 @@ guillotiere = { version = "0.7", optional = true }
 uot-texture-codecs = { path = "../../lib/support/uot-texture-codecs", features = ["bc7-encode"], optional = true }
 uot-gpu-compute = { path = "../../lib/support/uot-gpu-compute", optional = true }
 
+[[example]]
+name = "paperdoll_bc7"
+required-features = ["dev-tool-tests", "bc7-supercompress"]
+
 [[bin]]
 name = "udd-devtools-cli"
 path = "src/main.rs"

@@ -18,6 +18,7 @@ Every program needs the feature `dev-tool-tests`; some need a second one.
 | `udd-gpu-cost` | `gpu-bench` | [Shader and upload costs](#gpu-experiments) |
 | `udd-bc7-supercompress` | `bc7-supercompress` | [Compression of animation pages](#animation-page-compression) |
 | `udd-webmap-codecs` | `web-codecs` | [WebP and AVIF](#web-map-codec-experiments) |
+| `--example paperdoll_bc7 -- PACKAGES OUTPUT` | `bc7-supercompress` | Paperdoll pictures as BC7 with a mask of the hueable greys: sizes and quality ([results](../../docs/agent_notes/uddp_anim_format_requirements.md#gumps)) |
 
 ## Compare packages
 
