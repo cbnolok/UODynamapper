@@ -1,6 +1,6 @@
 ---
 name: renderer-scripted-capture
-description: Drive one launch of Dynamapper through a written plan (teleport, zoom, walk, free camera, style, time, settings, clicks) and keep pictures, sweeps, real-time recordings, status and what lies under given pixels; then make labelled lossless side-by-side clips, flipping pictures and shimmer figures. Use for a view or a movement the fixed regression fixtures do not cover, and for before/after clips the user should judge.
+description: Drive one launch of Dynamapper through a written plan (teleport, zoom, walk, free camera, style, time, settings, clicks, a scene folder) and keep pictures, sweeps, recordings (real time, or 120 fps and more in exact slow motion), status and what lies under given pixels; then make labelled lossless side-by-side clips, flipping pictures and shimmer figures. Use for a view or a movement the fixed regression fixtures do not cover, and for before/after clips the user should judge.
 ---
 
 # Scripted captures of the renderer
@@ -18,6 +18,7 @@ Run every command from the root of your checkout or worktree. The scripts take t
 | to know whether a change broke any known view | [visual_harness.py](../renderer-reference-validation/SKILL.md#regression-harness), not this |
 | a view, a state or a sequence of my own | a plan with `capture` steps |
 | to see a movement: walking, crawl, shimmer, a pop | a plan with `record` steps and `--virtual` |
+| the same at 120 fps, every frame once | that, with `recording = { fps = 120, slow_motion = 8 }` ([slow motion](#120-fps-and-more-slow-motion)) |
 | a slow zoom or camera move, frame by frame | a `sweep` step |
 | to know which static or land cell is under a pixel | a `pick` step with `inspect = true` |
 | a screenshot of another GUI (`uocf-editor-gui`, `udd-conv-gui` ...) | [kde-x11-preview](../kde-x11-preview/SKILL.md) |
@@ -53,6 +54,10 @@ Choices that matter:
   [world-data-probe](../world-data-probe/SKILL.md), which finds statics by flag, name or height.
 - **Walking.** Use the open field on map 1 at 2111,790, z 0: nothing blocks the player for 27 cells in any of the eight
   directions. To walk east start at 2084,790. Never walk in Britain around 1495,1697: a statue stops the player.
+  For art moving under the camera, Minoc at 2453,417, z 15, walking west (`KeyA`): roofs, plank and stone walls, trees
+  and cobbles, free for 22 cells, with nothing tall in front of the player.
+- **Scene.** `scene = "DIR"` launches the build with `--scene DIR` (a folder of scene files: placed items, lights,
+  multis), relative to the plan's folder.
 - **Player.** It is hidden by default, and then moves 20 cells a second, which suits streaming tests. For a walk that
   looks like the game's, show it: `player = { body = 9 }` (the daemon) walks 2.5 cells a second. Hold `ShiftLeft`
   too to run.
@@ -115,7 +120,38 @@ steps = [
 
 The recording is lossless, 30 fps, and starts one second before the keys go down (`lead`). It is large, about 50 MB a
 second at 1280 x 800: keep it short and delete it after the clip is made. Recordings show how motion looks, not how fast a
-build is.
+build is. `recording = { box = [left, top, width, height] }` grabs only that part of the window, and makes it smaller.
+
+### 120 fps and more: slow motion
+
+`recording = { fps = 120 }` grabs 120 times a second, but this shared machine does not draw 120 even frames a second:
+with its frame limit at 120 the build averaged 114, with hitches of 58 ms, and one grab in fifteen of the walk repeated
+the frame before it; with no frame limit the window changed at uneven times (177 different pictures in 600 grabs). For a clip
+that holds every frame once, slow the build down:
+
+```toml
+recording = { fps = 120, slow_motion = 8, box = [160, 100, 960, 600] }
+```
+
+With `slow_motion = 8` the build draws 15 frames a second (its frame limit, fps / slow_motion) and the player walks and
+runs 8 times slower, so each frame moves as far as a frame at 120 fps. `hold` and `record` take 8 times as long: a
+`record` of 4 seconds with its second of lead grabs for 40 s. The grabs come at 120 a second, about 8 of each frame;
+the script folds each run of equal grabs into one frame (two for a run of 16: a frame drawn twice the same, which a
+camera snapped to whole pixels makes) and writes `name.mkv` at 120 fps. `name.json` then holds the proof:
+
+| Key | Means | Good |
+|---|---|---|
+| `grabs`, `grab_fps`, `longest_grab_gap_ms` | what ffmpeg took | 120.0; gaps far under a frame of the build, 66 ms |
+| `walk_runs` | the grabs each frame of the walk lasted, by length | all near 8 |
+| `walk_frames`, `drawn_in_walk_span` | the clip's frames from the set-off to the release, against the least and most the build drew in a span as long (its `frame_times`) | equal, give or take one; else a `PROBLEM` line |
+| `drawn_frame_ms` | the build's frames: mean, spread, longest | spread small against the mean: each frame moves as far as it lasts |
+
+Only the walk slows. What runs on the clock (the player's limbs, which slow to a third at most, other mobiles, the
+idle stance, `animate_static_items`) plays up to 8 times fast in the clip: use slow motion for the world moving under
+the camera, not for animation. Two builds' clips start on the same frame, but the camera can stand up to a pixel apart
+later on, as each frame moves by its own length: compare them side by side, not pixel by pixel. `slow_motion` is a
+whole 2 to 10 (the walker's speed goes down to 0.1), fps a multiple of it, and vsync stays off. A 960 x 600 box makes
+75 to 110 MB a second of clip, and a launch with two such recordings takes about 4 minutes.
 
 ## 4. Make something the user can judge
 
@@ -136,7 +172,9 @@ python3 -I -B $CL stats --box 700,300,300,300 before=$OUT/before/walk.mkv after=
 | a few pixels, or a slight change of colour | `flip`, with a small `--box` and `--scale 3` or 4 |
 | "does it shimmer more?" | `stats`, and a `side` clip for the user |
 
-`side` lines recordings up on the moment the keys went down. If it prints two parts, make the box or the time smaller.
+`side` lines recordings up on the moment the keys went down, and keeps their fps. If it prints two parts, make the box or
+the time smaller: a 120 fps clip of two 440 x 240 panels and 2 s is about 23 MiB. When the plan's `recording` has a
+`box`, the frames are that box, and the clip's `--box` counts from its corner.
 `stats` prints:
 
 ```text

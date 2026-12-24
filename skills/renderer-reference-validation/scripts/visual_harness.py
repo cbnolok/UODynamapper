@@ -834,6 +834,8 @@ class Launch:
     # launch of another kind (night_steps.py) sets them.
     plan = staticmethod(plan_launches)
     env = {}
+    # The app's own arguments after its path, such as ('--scene', FOLDER) (scripted_capture.py's scene).
+    arguments = ()
 
     def __init__(self, ctx, launch_id, captures, live=False):
         self.ctx = ctx
@@ -864,7 +866,7 @@ class Launch:
         env['TMPDIR'] = str(self.dir)
         command = [sys.executable, '-I', '-B', str(PREVIEW), '--desktop', DESKTOP, '--cwd', str(self.dir),
                    '--display', env['DISPLAY'], '--seconds', str(PREVIEW_SECONDS),
-                   '--placement-timeout', str(PLACEMENT_TIMEOUT_SECONDS), '--', str(self.ctx.binary)]
+                   '--placement-timeout', str(PLACEMENT_TIMEOUT_SECONDS), '--', str(self.ctx.binary), *self.arguments]
         if LOWPRIO.is_file():
             command = [str(LOWPRIO)] + command
         self.out = open(self.dir / 'preview.out', 'w')

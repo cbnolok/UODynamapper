@@ -4,6 +4,7 @@
   clips.py side OUT.mp4 [--box L,T,W,H] [--scale N] [--start S] [--seconds S] [--repeat N] LABEL=PATH ...
       The panels side by side. PATH is a recording (name.mkv) or a folder of frames (a sweep). Recordings with a
       name.json start at the same moment, the one the keys went down; --start counts from it and may be negative.
+      The clip has the recordings' fps (their name.json; all the same), 30 for frames.
   clips.py flip OUT.png [--box L,T,W,H] [--scale N] [--ms MS] LABEL=PICTURE.png ...
       A picture that flips between the panels (APNG): for differences of a few pixels, which side by side hides.
   clips.py stats [--box L,T,W,H] LABEL=PATH ...
@@ -11,7 +12,7 @@
       two frames once the whole-pixel movement is taken out. For "does it shimmer more than before".
 
 The box is in window pixels, the same for every panel; scaling is nearest neighbour, so a pixel stays a pixel. Clips are
-x264 qp 0 in yuv444p at 30 fps. One over 30 MiB is cut into parts (NAME-1of2.mp4): make the box or the time smaller
+x264 qp 0 in yuv444p. One over 30 MiB is cut into parts (NAME-1of2.mp4): make the box or the time smaller
 rather than send parts.
 """
 import argparse
@@ -89,8 +90,9 @@ def frames(path, start=0.0, seconds=None):
     command = ['ffmpeg', '-v', 'error', '-ss', f'{max(pressed + start, 0):.3f}', '-i', str(path)]
     if seconds is not None:
         command += ['-t', f'{seconds:.3f}']
-    process = subprocess.Popen([*command, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE,
-                               stdin=subprocess.DEVNULL)
+    # Passthrough: each frame of the recording once, never doubled or dropped to an even rate.
+    process = subprocess.Popen([*command, '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                               stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
     try:
         while len(data := process.stdout.read(width * height * 3)) == width * height * 3:
             yield Image.frombytes('RGB', (width, height), data)
@@ -99,6 +101,17 @@ def frames(path, start=0.0, seconds=None):
         process.kill()
         process.stdout.close()
         process.wait()
+
+
+def panel_fps(paths):
+    """The frames a second of the panels' recordings, as their name.json give it; FPS for folders of frames."""
+    found = set()
+    for path in paths:
+        notes = path.with_suffix('.json')
+        found.add(json.loads(notes.read_text()).get('fps', bav.FPS) if path.is_file() and notes.is_file() else bav.FPS)
+    if len(found) != 1:
+        raise ClipError(f'the panels differ in fps: {", ".join(map(str, sorted(found)))}')
+    return found.pop()
 
 
 def side_by_side(images, labels):
@@ -114,6 +127,7 @@ def side_by_side(images, labels):
 
 def command_side(args):
     labels = [label for label, _ in args.panels]
+    fps = panel_fps([path for _, path in args.panels])
 
     def sheets():
         sources = [frames(path, args.start, args.seconds) for _, path in args.panels]
@@ -125,7 +139,7 @@ def command_side(args):
         raise ClipError('a panel has no frame in that time')
     count = sum(1 for _ in sheets())
     # A unit, the least that a split keeps together, is a second of the clip.
-    unit_frames = max(1, bav.FPS // args.repeat)
+    unit_frames = max(1, fps // args.repeat)
 
     def unit(begin):
         return lambda: ((sheet.tobytes(), args.repeat)
@@ -133,8 +147,8 @@ def command_side(args):
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     units = [unit(begin) for begin in range(0, count, unit_frames)]
-    bav.encode_limited(args.out.parent, args.out.stem, first.size, units, bav.DEFAULT_MAX_MIB * bav.MIB)
-    print(f'{count} frames, {count * args.repeat / bav.FPS:.1f} s, {first.width}x{first.height}')
+    bav.encode_limited(args.out.parent, args.out.stem, first.size, units, bav.DEFAULT_MAX_MIB * bav.MIB, fps)
+    print(f'{count} frames, {count * args.repeat / fps:.1f} s at {fps} fps, {first.width}x{first.height}')
 
 
 def command_flip(args):
