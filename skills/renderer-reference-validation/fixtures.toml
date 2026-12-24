@@ -1341,6 +1341,56 @@ y = 650
 z = 0
 
 [[fixture]]
+name = "waterfall-tiers"
+guards = """A waterfall over the tiers of a rock (map 1): its painted pieces join from tile to tile and from step to \
+step and blend into the water and the rock beside them, by day and at night, when the lights leave them whole. Still \
+water lies under its feet and the stirred water, with no hole and no dark diamond. The falls and the ripples need a \
+tex_art_ec.uddp packed since 2026-12-24 (udd-conv `stand_in_repair`); an older one shows their Classic art."""
+tier = "full"
+tags = ["effect-stand-ins", "liquids", "water", "statics"]
+map = 1
+x = 1319
+y = 534
+z = 0
+times = ["afternoon", "night"]
+
+[[fixture]]
+name = "waterfall-fountain-basin"
+guards = """Two falls into the basin of a fountain in Ilshenar (map 2): water stands under the stirred water to the \
+wall of the basin, 0x02D7. The bare stone of the basin showed there (statics_collect.rs `still_liquid_under`, \
+2026-12-24)."""
+tier = "full"
+tags = ["effect-stand-ins", "liquids", "water", "statics"]
+map = 2
+x = 1762
+y = 41
+z = -28
+
+[[fixture]]
+name = "lava-falls-lower-walls"
+guards = """Lava falls down a cliff of several steps (map 2): the crust runs on from wall to wall down to the lava \
+land and over it, the lower walls 0x1A2D and 0x1A32 painted as the others are, though the client gives them pictures \
+of their own."""
+tier = "full"
+tags = ["effect-stand-ins", "lava", "statics"]
+map = 2
+x = 971
+y = 490
+z = -56
+tolerance = { pixel_threshold = 6, changed_pct = 0.05 }
+
+[[fixture]]
+name = "ripples-pool"
+guards = """A dungeon pool of swamp under ripples 0x3213 (map 1): still swamp lies under each of them, and their rings \
+are light and shade over one closed pool, with no tile's edge."""
+tier = "full"
+tags = ["effect-stand-ins", "liquids", "swamp", "statics"]
+map = 1
+x = 5181
+y = 729
+z = 0
+
+[[fixture]]
 name = "ankh-of-sacrifice-light"
 guards = """The ankh of sacrifice 0x1D97/0x1D98 (map 0) glows at night: Kingdom Reborn's LightSource flag and light \
 sprite (TilemetaOverrides.kdl, 2026-11-17), which the Enhanced tileart lacks; Classic draws its light.mul light from \
