@@ -8,11 +8,11 @@ use crate::render::lighting::light_scale::{ItemLightScales, NEUTRAL_LIGHT_SCALE}
 use crate::render::uniform_state::UniformState;
 use crate::settings::{ClientTextureSource, Settings};
 use crate::console_logger::{self, LogAbout, LogSev};
-use crate::world::placed::{block_objects, PlacedObjectsRes};
+use crate::world::placed::{block_objects, PlacedId, PlacedLight, PlacedObjectsRes, NEUTRAL_LIGHT_INTENSITY};
 use crate::render::terrain::mesh_material::{ClientLocalLights, ClientNightLighting};
 use crate::render::terrain::CHUNK_STORAGE_BLOCKS_DIM;
 use crate::world::block_change_log::map_block_cells;
-use crate::world::caves::CavesRes;
+use crate::world::caves::{CavesRes, MOBILE_TILE_FLAGS, MOBILE_TILE_HEIGHT};
 use crate::render::lighting::client_night::{
     client_night_dimming, CLIENT_FULL_DAY_LEVEL, LIGHT_BUFFER_LAYER,
 };
@@ -47,6 +47,13 @@ pub enum ClientLocalLightSource {
 }
 
 const TILE_FLAG_LIGHT_SOURCE: u64 = 0x00800000;
+/// The graphic a placed light's key and colour are read with (`StaticLightKey::graphic`): item 0, which has no
+/// ClassicUO light colour (`classicuo_light_shader_id`), so the light takes its hue's colour or its light.mul shape's,
+/// as a light source static of a graphic without one does.
+pub(super) const PLACED_LIGHT_GRAPHIC: u16 = 0;
+/// The steps of a unit Classic draws a light's intensity in (`StaticLightMaterialKey`): the lights share their
+/// materials by key, and a scene uses few intensities.
+const LIGHT_INTENSITY_STEPS: f32 = 16.0;
 pub(super) const LIGHT_PIXELS_PER_WORLD_TILE: f32 = 44.0;
 pub(super) const STATIC_LIGHT_Y_BIAS: f32 = 0.012;
 const STATIC_LIGHT_ALPHA: f32 = 0.65;
@@ -185,12 +192,32 @@ struct StaticLightStyleProfile {
     mottle_strength: f32,
 }
 
+/// What a light's texture is made from: its light.mul shape, its colour and the style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct StaticLightMaterialKey {
+struct StaticLightMaskKey {
     light_id: u32,
     hue_id: u16,
     hue_source: StaticLightHueSourceKind,
     style: StaticLightRenderStyle,
+}
+
+/// A light's material: its texture (`mask`) and its intensity in `LIGHT_INTENSITY_STEPS` per unit, which its alpha
+/// is multiplied by. The intensities of one texture share it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct StaticLightMaterialKey {
+    mask: StaticLightMaskKey,
+    intensity_steps: u16,
+}
+
+impl StaticLightMaterialKey {
+    fn new(mask: StaticLightMaskKey, intensity: f32) -> Self {
+        Self { mask, intensity_steps: (intensity * LIGHT_INTENSITY_STEPS).round() as u16 }
+    }
+
+    /// The intensity its alpha is multiplied by: 1 exactly for a light as it comes.
+    fn intensity(self) -> f32 {
+        f32::from(self.intensity_steps) / LIGHT_INTENSITY_STEPS
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,7 +225,11 @@ pub struct StaticLightInstance {
     pub key: StaticLightKey,
     pub light_id: u32,
     pub hue_id: u16,
+    /// Its colour times `intensity`, which the land and static local lights read.
     pub color_rgb: [f32; 3],
+    /// How bright it is, a multiple of its light as it comes (`NEUTRAL_LIGHT_INTENSITY`): a placed light's
+    /// (`PlacedKind::Light`); Classic's quad is drawn this many times as strongly (`StaticLightMaterialKey`).
+    pub intensity: f32,
     pub world_x: f32,
     pub world_z: f32,
     pub world_y: f32,
@@ -224,6 +255,9 @@ pub struct StaticLightKey {
     pub graphic: u16,
     pub light_id: u32,
     pub hue_id: u16,
+    /// The placed light it is (`PlacedKind::Light`), none for a static's: placed lights alike on one cell stay
+    /// apart.
+    pub placed: Option<PlacedId>,
 }
 
 impl Hash for StaticLightKey {
@@ -237,6 +271,7 @@ impl Hash for StaticLightKey {
         state.write_u64(map_tile_x);
         state.write_u64(tile_y_graphic_hue);
         state.write_u64(light_z);
+        state.write_u64(self.placed.map_or(0, PlacedId::get));
     }
 }
 
@@ -245,14 +280,14 @@ impl Hash for StaticLightKey {
 pub struct RenderStaticLightInstances(pub Vec<StaticLightInstance>);
 
 impl RenderStaticLightInstances {
-    /// A hash of every light's key, colour, placement, size, ceiling and cave, in collection order: two runs that
-    /// collected the same lights report the same digest (`status.static_lights.digest` on the control socket).
+    /// A hash of every light's key, colour, intensity, placement, size, ceiling and cave, in collection order: two runs
+    /// that collected the same lights report the same digest (`status.static_lights.digest` on the control socket).
     pub fn digest(&self) -> u64 {
         let mut hasher = std::hash::DefaultHasher::new();
         for light in &self.0 {
             light.key.hash(&mut hasher);
-            let values = light.color_rgb.into_iter().chain([light.world_x, light.world_z, light.world_y,
-                light.width_world, light.height_world]);
+            let values = light.color_rgb.into_iter().chain([light.intensity, light.world_x, light.world_z,
+                light.world_y, light.width_world, light.height_world]);
             for value in values {
                 value.to_bits().hash(&mut hasher);
             }
@@ -311,6 +346,8 @@ pub struct StaticLightDrawDebugState {
 #[derive(Resource, Default)]
 pub struct StaticLightMaterialCache {
     materials_by_key: HashMap<StaticLightMaterialKey, Handle<LightClipMaterial>>,
+    /// The light textures, which the materials of their intensities share.
+    images_by_mask: HashMap<StaticLightMaskKey, Handle<Image>>,
     /// Each light mask's sampled colour (`sampled_static_light_mask_color`), `None` where it has none: reading a mask
     /// unpacks it, too slow for every visible light on every frame.
     mask_color_by_light: HashMap<u32, Option<[f32; 3]>>,
@@ -385,6 +422,62 @@ fn static_light_billboard_rotation() -> Quat {
         STATIC_LIGHT_BILLBOARD_UP,
         STATIC_LIGHT_BILLBOARD_NORMAL,
     ))
+}
+
+/// A light the scan found: a light source static's, its tile data's `quality` its light.mul id, or a placed light's
+/// (`ScannedLight::placed`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ScannedLight {
+    x: u32,
+    y: u32,
+    z: i16,
+    graphic: u16,
+    hue: u16,
+    light_id: u32,
+    /// The tile flags and height the caves read it with (`CavesRes::light_view`).
+    flags: u64,
+    height: i8,
+    /// Its item light scale (`ItemLightScales`), which enlarges its light.mul shape.
+    scale: f32,
+    intensity: f32,
+    placed: Option<PlacedId>,
+}
+
+impl ScannedLight {
+    /// The placed light `light`, as a light source static of its light.mul id on its cell and z, of a graphic without
+    /// a ClassicUO light colour (`PLACED_LIGHT_GRAPHIC`): its light.mul shape at its own size, whatever the style, as
+    /// no item's light scale is its; read by the caves as a mobile, with no floor and no height; its hue tinting it as
+    /// a static's, and its intensity multiplying it.
+    fn placed(light: PlacedLight) -> Self {
+        Self { x: light.x, y: light.y, z: light.z, graphic: PLACED_LIGHT_GRAPHIC, hue: light.hue,
+            light_id: u32::from(light.light_id), flags: MOBILE_TILE_FLAGS, height: MOBILE_TILE_HEIGHT,
+            scale: NEUTRAL_LIGHT_SCALE, intensity: light.intensity.get(), placed: Some(light.id) }
+    }
+
+    fn key(&self, map_id: u32) -> StaticLightKey {
+        StaticLightKey { map_id, tile_x: self.x, tile_y: self.y, z: self.z, graphic: self.graphic,
+            light_id: self.light_id, hue_id: self.hue, placed: self.placed }
+    }
+
+    /// Its light, keyed `key`, of the light.mul shape of `size` pixels coloured `color_rgb`, at the middle of its cell
+    /// a little above its z.
+    fn instance(&self, key: StaticLightKey, (width, height): (u16, u16), color_rgb: [f32; 3], ceiling: Option<i16>,
+        cave_outside: bool) -> StaticLightInstance {
+        StaticLightInstance {
+            key,
+            light_id: self.light_id,
+            hue_id: self.hue,
+            color_rgb: color_rgb.map(|channel| channel * self.intensity),
+            intensity: self.intensity,
+            world_x: self.x as f32 + 0.5,
+            world_z: self.y as f32 + 0.5,
+            world_y: scale_uo_z_to_bevy_units(self.z as f32) + STATIC_LIGHT_Y_BIAS,
+            width_world: f32::from(width) / LIGHT_PIXELS_PER_WORLD_TILE * self.scale,
+            height_world: f32::from(height) / LIGHT_PIXELS_PER_WORLD_TILE * self.scale,
+            ceiling,
+            cave_outside,
+        }
+    }
 }
 
 pub fn sys_collect_visible_static_lights(
@@ -512,46 +605,40 @@ pub fn sys_collect_visible_static_lights(
 
         for gy in start_gy..end_gy {
             for gx in start_gx..end_gx {
-                // Copied out of the store, which `static_light_is_hidden` reads again for the cover cells.
-                let lit_tiles = block_objects(&mut statics_store, placed, map_id, (gx, gy),
+                // The light source statics and the placed lights of the block, copied out of the store, which
+                // `static_light_is_hidden` reads again for the cover cells.
+                let block_lights = block_objects(&mut statics_store, placed, map_id, (gx, gy),
                         settings.world_rendering.show_hidden_multi_parts)
-                    .filter(|tile| {
-                        tilemeta.item_tile(tile.graphic as u32).is_some_and(|meta| meta.flags & TILE_FLAG_LIGHT_SOURCE != 0)
+                    .filter_map(|tile| {
+                        let meta = tilemeta.item_tile(tile.graphic as u32)
+                            .filter(|meta| meta.flags & TILE_FLAG_LIGHT_SOURCE != 0)?;
+                        let scale = if scaled { light_scales.scale(tile.graphic) } else { NEUTRAL_LIGHT_SCALE };
+                        Some(ScannedLight { x: tile.x, y: tile.y, z: tile.z, graphic: tile.graphic, hue: tile.hue,
+                            light_id: meta.quality as u32, flags: meta.flags, height: meta.height, scale,
+                            intensity: NEUTRAL_LIGHT_INTENSITY, placed: None })
                     })
+                    .chain(placed.lights_in(map_id, map_block_cells(gx, gy)).into_iter().map(ScannedLight::placed))
                     .collect::<Vec<_>>();
-                if !lit_tiles.is_empty() {
+                if !block_lights.is_empty() {
                     scan.lit_blocks.insert((gx, gy));
                 }
 
-                for tile in lit_tiles {
-                    let Some(meta) = tilemeta.item_tile(tile.graphic as u32) else {
-                        continue;
-                    };
-
-                    let light_id = meta.quality as u32;
-                    let Some(slot) = world_lights.0.present_slot(light_id) else {
+                for light in block_lights {
+                    let Some(slot) = world_lights.0.present_slot(light.light_id) else {
                         continue;
                     };
                     if slot.width == 0 || slot.height == 0 {
                         continue;
                     }
 
-                    let (tile_x, tile_y) = (tile.x, tile.y);
-                    let key = StaticLightKey {
-                        map_id,
-                        tile_x,
-                        tile_y,
-                        z: tile.z,
-                        graphic: tile.graphic,
-                        light_id,
-                        hue_id: tile.hue,
-                    };
+                    let (tile_x, tile_y) = (light.x, light.y);
+                    let key = light.key(map_id);
                     let land_z =
                         |x: u32, y: u32| static_land_z(&land, map_planes.as_deref(), map_id, (x as i32, y as i32));
                     // The player's cave hides it, or draws it whatever the view's limit (caves.rs). Outside it the
                     // light is not darkened itself, the light buffer multiplying the scene, darkened already, but its
                     // colour fades as the scene's (`cave_outside`).
-                    let Some(cave_light) = caves.light_view(tile_x, tile_y, tile.z, meta.flags, meta.height,
+                    let Some(cave_light) = caves.light_view(tile_x, tile_y, light.z, light.flags, light.height,
                         || land_z(tile_x, tile_y).map(i32::from), z_view.0.max_z_at(tile_x as i32, tile_y as i32))
                     else {
                         continue;
@@ -566,7 +653,7 @@ pub fn sys_collect_visible_static_lights(
                             &land_z,
                             tile_x,
                             tile_y,
-                            tile.z,
+                            light.z,
                             max_z,
                             z_view.0.roof_layer_at(tile_x as i32, tile_y as i32),
                         )
@@ -582,34 +669,22 @@ pub fn sys_collect_visible_static_lights(
                                 &land_z,
                                 tile_x,
                                 tile_y,
-                                tile.z,
+                                light.z,
                                 max_z,
                                 z_view.0.roof_layer_at(tile_x as i32, tile_y as i32),
                             )
                         })
                         .flatten();
 
-                    let scale = if scaled { light_scales.scale(tile.graphic) } else { NEUTRAL_LIGHT_SCALE };
-                    lights.push(StaticLightInstance {
-                        key,
-                        light_id,
-                        hue_id: tile.hue,
-                        color_rgb: static_light_response_color_from_sources(
-                            tile.graphic,
-                            tile.hue,
-                            light_id,
-                            &world_lights.0,
-                            hues_package_res.as_deref(),
-                            &mut material_cache,
-                        ),
-                        world_x: tile_x as f32 + 0.5,
-                        world_z: tile_y as f32 + 0.5,
-                        world_y: scale_uo_z_to_bevy_units(tile.z as f32) + STATIC_LIGHT_Y_BIAS,
-                        width_world: slot.width as f32 / LIGHT_PIXELS_PER_WORLD_TILE * scale,
-                        height_world: slot.height as f32 / LIGHT_PIXELS_PER_WORLD_TILE * scale,
-                        ceiling,
-                        cave_outside: cave_light.outside,
-                    });
+                    let color_rgb = static_light_response_color_from_sources(
+                        light.graphic,
+                        light.hue,
+                        light.light_id,
+                        &world_lights.0,
+                        hues_package_res.as_deref(),
+                        &mut material_cache,
+                    );
+                    lights.push(light.instance(key, (slot.width, slot.height), color_rgb, ceiling, cave_light.outside));
                 }
             }
         }
@@ -718,6 +793,7 @@ pub fn sys_sync_static_light_entities(
             instance.key.graphic,
             instance.light_id,
             instance.hue_id,
+            instance.intensity,
             render_style,
             material_alpha,
             &world_lights.0,
@@ -756,9 +832,9 @@ pub fn sys_sync_static_light_entities(
     }
 
     if target == StaticLightTarget::ClassicLightBuffer && *last_alpha != Some(material_alpha) {
-        for handle in material_cache.materials_by_key.values() {
+        for (key, handle) in &material_cache.materials_by_key {
             if let Some(mut material) = materials.get_mut(handle) {
-                material.base.base_color = static_light_base_color(material_alpha);
+                material.base.base_color = static_light_base_color(material_alpha * key.intensity());
             }
         }
         *last_alpha = Some(material_alpha);
@@ -777,10 +853,13 @@ pub fn sys_sync_static_light_entities(
     }
 }
 
+/// The material of a light of `light_id`'s shape coloured by `graphic` and `hue_id`, `intensity` times as strong
+/// (`StaticLightMaterialKey`); none while its shape cannot be read.
 fn static_light_material(
     graphic: u16,
     light_id: u32,
     hue_id: u16,
+    intensity: f32,
     render_style: StaticLightRenderStyle,
     material_alpha: f32,
     world_lights: &udd_assets::world_lights::WorldLightsPackage,
@@ -796,16 +875,60 @@ fn static_light_material(
         hues_package,
         material_cache,
     );
-    let material_key = StaticLightMaterialKey {
+    let mask_key = StaticLightMaskKey {
         light_id,
         hue_id: static_light_material_color_key(graphic, hue_id, hue_source_kind),
         hue_source: hue_source_kind,
         style: render_style,
     };
+    let material_key = StaticLightMaterialKey::new(mask_key, intensity);
     if let Some(handle) = material_cache.materials_by_key.get(&material_key) {
         return Some(handle.clone());
     }
+    let image_handle = match material_cache.images_by_mask.get(&mask_key) {
+        Some(image) => image.clone(),
+        None => {
+            let image = static_light_image(graphic, light_id, hue_id, render_style, world_lights, hues_package,
+                material_cache)?;
+            let image = images.add(image);
+            material_cache.images_by_mask.insert(mask_key, image.clone());
+            image
+        }
+    };
 
+    // The lights add into the light buffer with their values unchanged (not sRGB): light.mul's value over 31, which
+    // the Classic rule takes off the darkness (`client_night::classic_composite`). Signed: the darkening pixels add a
+    // negative value and deepen the darkness, as the client's do.
+    let (base_color, alpha_mode) = (static_light_base_color(material_alpha * material_key.intensity()), AlphaMode::Add);
+    let base = StandardMaterial {
+        base_color,
+        base_color_texture: Some(image_handle),
+        alpha_mode,
+        cull_mode: None,
+        unlit: true,
+        fog_enabled: false,
+        depth_bias: STATIC_LIGHT_DEPTH_BIAS,
+        ..default()
+    };
+    let extension = LightClipExtension { scene: light_scene.image.clone(), mode: clip_mode };
+    let material_handle = materials.add(LightClipMaterial { base, extension });
+    material_cache
+        .materials_by_key
+        .insert(material_key, material_handle.clone());
+    Some(material_handle)
+}
+
+/// The texture of a light of `light_id`'s shape coloured by `graphic` and `hue_id` in `render_style`
+/// (`StaticLightMaskKey`); none while its shape cannot be read.
+fn static_light_image(
+    graphic: u16,
+    light_id: u32,
+    hue_id: u16,
+    render_style: StaticLightRenderStyle,
+    world_lights: &udd_assets::world_lights::WorldLightsPackage,
+    hues_package: Option<&HuesPackageRes>,
+    material_cache: &mut StaticLightMaterialCache,
+) -> Option<Image> {
     let slot = world_lights.present_slot(light_id)?;
     let intensities = match world_lights.read_light_intensities(light_id) {
         Ok(intensities) => intensities,
@@ -827,11 +950,6 @@ fn static_light_material(
         apply_static_light_style(&mut rgba, slot.width as u32, slot.height as u32, render_style);
     }
 
-    // The lights add into the light buffer with their values unchanged (not sRGB): light.mul's value over 31, which
-    // the Classic rule takes off the darkness (`client_night::classic_composite`). Signed: the darkening pixels add a
-    // negative value and deepen the darkness, as the client's do.
-    let (format, base_color, alpha_mode) =
-        (STATIC_LIGHT_TEXTURE_FORMAT, static_light_base_color(material_alpha), AlphaMode::Add);
     let mut image = Image::new(
         Extent3d {
             width: slot.width as u32,
@@ -840,27 +958,11 @@ fn static_light_material(
         },
         TextureDimension::D2,
         static_light_texels(&intensities, &rgba),
-        format,
+        STATIC_LIGHT_TEXTURE_FORMAT,
         bevy::asset::RenderAssetUsages::default(),
     );
     image.sampler = bevy::image::ImageSampler::linear();
-    let image_handle = images.add(image);
-    let base = StandardMaterial {
-        base_color,
-        base_color_texture: Some(image_handle),
-        alpha_mode,
-        cull_mode: None,
-        unlit: true,
-        fog_enabled: false,
-        depth_bias: STATIC_LIGHT_DEPTH_BIAS,
-        ..default()
-    };
-    let extension = LightClipExtension { scene: light_scene.image.clone(), mode: clip_mode };
-    let material_handle = materials.add(LightClipMaterial { base, extension });
-    material_cache
-        .materials_by_key
-        .insert(material_key, material_handle.clone());
-    Some(material_handle)
+    Some(image)
 }
 
 impl StaticLightRenderStyle {
@@ -1497,6 +1599,7 @@ mod tests {
             graphic: 0x0e31,
             light_id: 40,
             hue_id: 12,
+            placed: None,
         };
         let base_hash = static_light_key_hash(base);
 
@@ -1508,6 +1611,7 @@ mod tests {
             StaticLightKey { graphic: 0x0e32, ..base },
             StaticLightKey { light_id: 41, ..base },
             StaticLightKey { hue_id: 13, ..base },
+            StaticLightKey { placed: PlacedId::new(crate::world::placed::LOCAL_ID_BASE), ..base },
         ] {
             assert_ne!(base_hash, static_light_key_hash(changed));
         }
@@ -1523,10 +1627,12 @@ mod tests {
                 graphic: 0x0e31,
                 light_id: 40,
                 hue_id: 4,
+                placed: None,
             },
             light_id: 40,
             hue_id: 4,
             color_rgb: [1.0, 0.5, 0.25],
+            intensity: NEUTRAL_LIGHT_INTENSITY,
             world_x: 10.5,
             world_z: 20.5,
             world_y: 0.3,
@@ -1535,6 +1641,60 @@ mod tests {
             ceiling: None,
             cave_outside: false,
         }
+    }
+
+    /// A placed light unhued at intensity 1 is the light of a light source static of its light.mul id on its cell and
+    /// z, of a graphic without a ClassicUO light colour: the same place, size and colour, its key its own, and read by
+    /// the caves as a mobile. Its intensity multiplies the colour the local lights read.
+    #[test]
+    fn a_placed_light_is_the_light_of_a_static_of_its_light_id() {
+        use crate::world::placed::{LightIntensity, LOCAL_ID_BASE};
+        const MAP_ID: u32 = 0;
+        const UNCOLOURED_LAMP: u16 = 0x1234;
+        const LAMP_HEIGHT: i8 = 10;
+        const SHAPE: (u16, u16) = (150, 150);
+        const COLOUR: [f32; 3] = [1.0, 0.72, 0.42];
+        const BRIGHTER: f32 = 2.0;
+        let placed = PlacedLight { id: PlacedId::new(LOCAL_ID_BASE).unwrap(), x: 100, y: 200, z: 5, hue: 0,
+            light_id: 2, intensity: LightIntensity::default(), texture: None, scale: None };
+        let light = ScannedLight::placed(placed);
+        let lamp = ScannedLight { graphic: UNCOLOURED_LAMP, flags: TILE_FLAG_LIGHT_SOURCE, height: LAMP_HEIGHT,
+            placed: None, ..light };
+        let [of_light, of_lamp] = [light, lamp].map(|scanned| scanned.instance(scanned.key(MAP_ID), SHAPE, COLOUR,
+            None, false));
+        assert_eq!(StaticLightInstance { key: of_lamp.key, ..of_light }, of_lamp);
+        assert_eq!(of_light.key, StaticLightKey { graphic: PLACED_LIGHT_GRAPHIC, placed: Some(placed.id),
+            ..of_lamp.key });
+        assert_eq!((light.flags, light.height, light.scale),
+            (MOBILE_TILE_FLAGS, MOBILE_TILE_HEIGHT, NEUTRAL_LIGHT_SCALE));
+        // Neither graphic has a ClassicUO light colour, so an unhued light keeps its shape's colour.
+        let mut cache = StaticLightMaterialCache::default();
+        for graphic in [PLACED_LIGHT_GRAPHIC, UNCOLOURED_LAMP] {
+            assert_eq!(classicuo_light_shader_id(graphic), None);
+            assert_eq!(resolve_static_light_hue_source_kind(graphic, 0, None, &mut cache),
+                StaticLightHueSourceKind::StoredRgb);
+        }
+
+        let bright = ScannedLight::placed(PlacedLight { intensity: LightIntensity::new(BRIGHTER), ..placed });
+        let of_bright = bright.instance(bright.key(MAP_ID), SHAPE, COLOUR, None, false);
+        assert_eq!((of_bright.color_rgb, of_bright.intensity), (COLOUR.map(|channel| channel * BRIGHTER), BRIGHTER));
+    }
+
+    /// Classic draws a light's intensity in `LIGHT_INTENSITY_STEPS` per unit, one material per step and texture: a
+    /// light as it comes has its alpha unchanged.
+    #[test]
+    fn classic_draws_a_lights_intensity_in_steps() {
+        use crate::world::placed::MAX_LIGHT_INTENSITY;
+        let mask = StaticLightMaskKey { light_id: 2, hue_id: 0, hue_source: StaticLightHueSourceKind::StoredRgb,
+            style: StaticLightRenderStyle::Classic };
+        let key = |intensity| StaticLightMaterialKey::new(mask, intensity);
+        for (intensity, drawn) in [(NEUTRAL_LIGHT_INTENSITY, 1.0), (1.5, 1.5), (0.3, 0.3125),
+            (MAX_LIGHT_INTENSITY, MAX_LIGHT_INTENSITY)] {
+            assert_eq!(key(intensity).intensity(), drawn, "{intensity}");
+        }
+        assert_eq!(key(1.01), key(NEUTRAL_LIGHT_INTENSITY), "one step");
+        assert_ne!(key(1.1), key(NEUTRAL_LIGHT_INTENSITY));
+        assert_eq!(key(1.1).mask, mask);
     }
 
     /// A light image one tile width square covers a tile's diamond on the screen, as the Classic client draws it at

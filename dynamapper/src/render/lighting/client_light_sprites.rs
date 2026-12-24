@@ -27,6 +27,7 @@ use crate::app::background::{background_pool, Priority};
 use super::light_cover::{light_read_cells, static_light_ceiling_z, static_light_is_hidden, LightCoverRule, PlacedCover};
 use crate::world::block_change_log::map_block_cells;
 use crate::world::caves::CavesRes;
+use crate::world::placed::NEUTRAL_LIGHT_INTENSITY;
 use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
 use super::static_lights::{StaticLightInstance, StaticLightKey, StaticLightTarget, LIGHT_PIXELS_PER_WORLD_TILE,
     STATIC_LIGHT_Y_BIAS};
@@ -661,10 +662,12 @@ pub(super) fn client_light_sprite_static_light(sprite: &ClientLightSpriteInstanc
             graphic: key.graphic,
             light_id: sprite.texture_entry,
             hue_id: 0,
+            placed: None,
         },
         light_id: sprite.texture_entry,
         hue_id: 0,
         color_rgb: sprite.glow_rgb,
+        intensity: NEUTRAL_LIGHT_INTENSITY,
         world_x: ground.x,
         world_z: ground.z,
         world_y: base_y + STATIC_LIGHT_Y_BIAS,

@@ -170,6 +170,21 @@ impl ClipSecs {
     }
 }
 
+/// A placed light as the light collectors read it (`PlacedObjects::lights_in`): its object's id, cell, z and hue,
+/// and the fields of its kind (`PlacedKind::Light`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedLight {
+    pub id: PlacedId,
+    pub x: u32,
+    pub y: u32,
+    pub z: i16,
+    pub hue: u16,
+    pub light_id: u16,
+    pub intensity: LightIntensity,
+    pub texture: Option<u16>,
+    pub scale: Option<LightSpriteScale>,
+}
+
 /// The brightest a placed light is drawn, as a multiple of its light as it comes.
 pub const MAX_LIGHT_INTENSITY: f32 = 4.0;
 /// The intensity of a light as it comes, the default.
@@ -810,6 +825,16 @@ impl PlacedObjects {
             cells.contains(UVec2::new(u32::from(object.x), u32::from(object.y))).then_some((*id, object))
         })));
         found
+    }
+
+    /// The lights (`PlacedKind::Light`) on the `cells` of the map `map_id`, in `tileless_in`'s order, as the light
+    /// collectors read them.
+    pub fn lights_in(&self, map_id: u32, cells: AtlasCells) -> Vec<PlacedLight> {
+        self.tileless_in(map_id, cells).into_iter().filter_map(|(id, object)| match object.kind {
+            PlacedKind::Light { light_id, intensity, texture, scale } => Some(PlacedLight { id, x: u32::from(object.x),
+                y: u32::from(object.y), z: object.z, hue: object.hue, light_id, intensity, texture, scale }),
+            _ => None,
+        }).collect()
     }
 
     fn map(&self, map_id: u32) -> Option<&PlacedMap> {
@@ -1655,6 +1680,24 @@ pub(crate) mod tests {
             (0, PlacedCounts { items: 0, multis: 0, mobiles: 0, lights: 1 }));
         assert!(!PlacedKind::Light { light_id: 2, intensity: LightIntensity::default(), texture: None, scale: None }
             .has_tiles());
+    }
+
+    /// The light collectors read the lights of some cells alone, with their objects' places and hues; a mobile among
+    /// them is left out.
+    #[test]
+    fn lights_in_gives_the_cells_lights_alone() {
+        let mut store = store();
+        let hued = PlacedObject { hue: 0x0021, kind: PlacedKind::Light { light_id: 29, intensity:
+            LightIntensity::new(2.0), texture: Some(25), scale: Some(LightSpriteScale::new(1.5)) },
+            ..light(0, 10, 11, 5, 29) };
+        let [lamp, _, glow] = [light(0, 9, 10, 7, 2), mobile(0, 9, 10, 7, 400), hued]
+            .map(|object| store.place(object).unwrap());
+        assert_eq!(store.lights_in(0, cell(9, 10)), [PlacedLight { id: lamp, x: 9, y: 10, z: 7, hue: 0, light_id: 2,
+            intensity: LightIntensity::default(), texture: None, scale: None }]);
+        assert_eq!(store.lights_in(0, AtlasCells::new(UVec2::new(8, 8), UVec2::new(15, 15))).last(),
+            Some(&PlacedLight { id: glow, x: 10, y: 11, z: 5, hue: 0x0021, light_id: 29,
+                intensity: LightIntensity::new(2.0), texture: Some(25), scale: Some(LightSpriteScale::new(1.5)) }));
+        assert!(store.lights_in(0, cell(100, 100)).is_empty() && store.lights_in(1, cell(9, 10)).is_empty());
     }
 
     /// A move takes a light out of its block's index and last into its new one's, across maps too, recording both
