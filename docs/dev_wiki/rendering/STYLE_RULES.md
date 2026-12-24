@@ -261,6 +261,8 @@ the style.
     the land's liquid has not, so a dyed foot on liquid land has none (map 1 at 6332,468).
   - The still water is 0x3494 and not 0x1798, which looks the same, for its height: with it, it lies over a floor at its
     z in the draw order, such as the pavers of a basin (map 0 at 5447,3121).
+  - The walls of a fall are painted for steps of 10 z. Where the next piece of the fall stands 11 to 13 z over a wall in
+    its cell, the wall is drawn once more right under that piece, or a dark line crosses the fall (map 5 at 929,469).
   - A foot or stirred water of the map 2 to 8 z under all four corners of its cell's liquid land is left out: only the
     teeth of its spray stood out of the water (map 5 at 945,480). Where that land slopes down to it, it shows (map 1 at
     5190,789).
@@ -290,12 +292,12 @@ the style.
   Source: user decision (2026-12-23) and the client study above. Code: `static_visual_kind`,
   `effect_shows_enhanced_item`, `stand_in_light`, `liquid_under_stand_in` (`art/static_source.rs`),
   `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid`, `still_liquid_under`, `stands_in_water`,
-  `STAND_IN_FLAGS` (`art/statics_collect.rs`), `light_scene_fragment`
+  `wall_up_to_next_piece`, `STAND_IN_FLAGS` (`art/statics_collect.rs`), `light_scene_fragment`
   (`sh/art/main.wesl`); the pictures: `effect_stand_ins.rs`, their repair `stand_in_repair.rs` (`udd-conv`). Tests:
   `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
   `canonical_items_an_effect_alone_shows_take_sprites`, `canonical_effect_items_are_picked_as_the_sprites_they_show`,
   `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`,
-  `still_liquid_lies_under_a_stand_in_where_none_is_drawn`,
+  `still_liquid_lies_under_a_stand_in_where_none_is_drawn`, `a_wall_reaches_up_to_the_piece_above_it`,
   `canonical_still_water_is_that_of_the_shores_over_a_floor`; in `udd-conv`
   `a_real_client_paints_its_lava_waterfalls_and_swamps`, `neighbouring_tiles_of_a_fall_join` and the other tests of
   `stand_in_repair.rs`.

@@ -100,6 +100,8 @@ const STIRRED_WATER_HEIGHT_Z: i32 = 3;
 /// How far the land blends one ground into another, in cells: a mask between the centres of two cells, spread by one
 /// cell more (land/coverage.wesl).
 const LAND_BLEND_REACH: UVec2 = UVec2::splat(2);
+/// How far up the painted walls of a fall reach, in z, to the piece above (udd-conv `stand_in_repair`).
+const FALL_WALL_RISE_Z: i32 = 10;
 /// A painted picture that stands in for an effect fades into the land by its own alpha and is graded as the land is. It
 /// is shaded evenly, as flat art: a foot and a top of its own would show at every step of a fall.
 const STAND_IN_FLAGS: u32 = BLEND_BY_OWN_ALPHA | STATIC_FLAG_LAND_GRADE | STATIC_FLAG_FLAT_ART;
@@ -906,8 +908,10 @@ pub(super) fn build_static_chunk(
                 let block_tiles = || block_statics().chain(block_placed.iter().map(|tile| placed_render_tile(tile)));
                 let liquid = still_liquid_under(render_tile, || block_tiles().chain(statics_beside.iter().copied()),
                     frame, resources, surface_resolution_cache, &mut build);
+                let wall_top = wall_up_to_next_piece(render_tile, block_tiles(), frame, resources,
+                    surface_resolution_cache);
                 let first_pick = build.pick_tiles.len();
-                for drawn in liquid.into_iter().chain([render_tile]) {
+                for drawn in liquid.into_iter().chain([render_tile]).chain(wall_top) {
                     emit_static_render_tile_on_surfaces(
                         drawn,
                         owner,
@@ -1155,6 +1159,26 @@ fn stands_in_water<Statics: Iterator<Item = StaticRenderTile>>(
             || is_stirred && is_on(behind, &other) && is_piece_within(&other, STIRRED_WATER_HEIGHT_Z))
         || [Some(ahead), is_stirred.then_some(behind)].into_iter().flatten().any(|cell|
             lies_on_drawn_liquid(cell, statics(), frame, resources, surface_resolution_cache, build))
+}
+
+/// The wall of a fall `tile` once more, on top of itself, where the next piece of the fall above it in its cell stands
+/// higher than the wall reaches: the walls are painted for steps of `FALL_WALL_RISE_Z`, and the maps have some a little
+/// higher, across which a dark line showed (map 5 at 929,469). It ends right under that piece, so that where nothing
+/// stands above a wall, no water rises over the rock.
+fn wall_up_to_next_piece(
+    tile: StaticRenderTile,
+    statics: impl Iterator<Item = StaticRenderTile>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> Option<StaticRenderTile> {
+    let fall = fall_of(tile.graphic).filter(|fall| fall.walls.contains(&tile.graphic))?;
+    let next_z = statics.filter(|other| (other.world_x, other.world_z) == (tile.world_x, tile.world_z)
+        && fall.pieces.contains(&other.graphic) && other.z > tile.z).map(|other| other.z).min()?;
+    let is_stand_in = matches!(collected_visual_kind(frame, tile.graphic, resources, surface_resolution_cache),
+        Some(StaticVisualKind::EffectStandIn { .. }));
+    let is_short = (FALL_WALL_RISE_Z + 1..=FALL_STEP_REACH_Z).contains(&(i32::from(next_z) - i32::from(tile.z)));
+    (is_stand_in && is_short).then(|| StaticRenderTile { z: next_z - FALL_WALL_RISE_Z as i16, ..tile })
 }
 
 /// Whether `tile` is drawn as the foot of a waterfall, or the water before it, on a cell of liquid land whose four
@@ -3898,6 +3922,38 @@ pub(crate) mod tests {
         assert!(!sunk(0, 0, -(SUNK_FOOT_Z as i16) - 1), "far below");
         assert!(!sunk(DRY_XS.start, 0, -2), "dry land");
         assert!(!sunk(0, FALL_Y, -FALL_Z), "where the liquid falls to it");
+    }
+
+    /// Where the next piece of a fall stands a little higher over a wall than the wall reaches, the wall is drawn once
+    /// more right under that piece; where nothing of the fall stands over it, no water rises over the rock.
+    #[test]
+    fn a_wall_reaches_up_to_the_piece_above_it() {
+        const CELL: [u16; 2] = [20, 9];
+        const BESIDE: [u16; 2] = [21, 9];
+        const RISE: i16 = FALL_WALL_RISE_Z as i16;
+        const REACH: i16 = FALL_STEP_REACH_Z as i16;
+        let shared = stand_in_packages();
+        let land = LandSnapshot::new(&TileAtlas::new(Default::default(), 1), AtlasCells::new(UVec2::ZERO, UVec2::ONE));
+        let wall = (WALL, CELL, 0);
+        for (others, source, expected, place) in [
+            (&[][..], ClientTextureSource::Ec, &[0][..], "alone"),
+            (&[(CREST, CELL, RISE)], ClientTextureSource::Ec, &[0], "right under a crest"),
+            (&[(CREST, CELL, RISE + 1)], ClientTextureSource::Ec, &[0, 1], "1 z under a crest"),
+            (&[(FOOT, CELL, REACH)], ClientTextureSource::Ec, &[0, REACH - RISE], "under a foot"),
+            (&[(WALL, CELL, REACH)], ClientTextureSource::Ec, &[0, REACH - RISE], "under a wall"),
+            (&[(CREST, CELL, REACH + 1)], ClientTextureSource::Ec, &[0], "far under a crest"),
+            (&[(WALL, CELL, RISE), (CREST, CELL, REACH)], ClientTextureSource::Ec, &[0], "under the next wall"),
+            (&[(CREST, BESIDE, REACH)], ClientTextureSource::Ec, &[0], "beside a crest"),
+            (&[(CREST_FACING_Y, CELL, REACH)], ClientTextureSource::Ec, &[0], "under a crest facing the other way"),
+            (&[(CREST, CELL, REACH)], ClientTextureSource::Cc, &[0], "in Classic art"),
+        ] {
+            let tiles: Vec<_> = std::iter::once(wall).chain(others.iter().copied()).collect();
+            let chunk = chunk_of_placed(&tiles, source, true, &shared, &land,
+                &mut crate::world::statics::tests::store_of_statics(&[]));
+            let walls: Vec<_> = chunk.pick_tiles.iter().filter(|pick| pick.owner == Some(owner_of(0)))
+                .map(|pick| (pick.tile.graphic, pick.tile.z)).collect();
+            assert_eq!(walls, expected.iter().map(|&z| (WALL, z)).collect::<Vec<_>>(), "{place}");
+        }
     }
 
     #[test]
