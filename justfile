@@ -152,7 +152,9 @@ cargo_profile_stable    :=\
 # --- Release Package Contents ---
 # The app package: UODynamapper/ holds dynamapper, the assets/ tree it reads (settings, shaders, fonts, the KDL
 # tables), README.md and docs/. The tools package: UODynamapper-tools/ holds bin/, shared/ and docs/.
-app_docs := "docs/keybindings.md docs/USER_TROUBLESHOOTING.md"
+app_docs := "docs/USER_GUIDE.md docs/keybindings.md docs/scene_files.md docs/USER_TROUBLESHOOTING.md"
+# The folders those pages link, copied whole into docs/.
+app_doc_folders := "docs/scene_example"
 # Left out of the app's assets/ copy, as nothing reads them at run time: these folders and files below assets/ (the
 # conversion tables are read by the packers, which embed what the app needs in the .uddp files; the tools package
 # ships them in shared/), and the notes (the files with this extension, beside the shaders). A folder they leave
@@ -382,7 +384,7 @@ package-release name="dynamapper-pkg" target="":
             missing=1
         fi
     done
-    for input in dynamapper/assets {{tool_shared}}; do
+    for input in dynamapper/assets {{app_doc_folders}} {{tool_shared}}; do
         if [ ! -e "$input" ]; then
             echo "missing file or directory: $input"
             missing=1
@@ -408,6 +410,7 @@ package-release name="dynamapper-pkg" target="":
     for doc in {{app_docs}}; do
         [ -f "$doc" ] && cp "$doc" "$APP_DIR/docs/"
     done
+    cp -r {{app_doc_folders}} "$APP_DIR/docs/"
 
     for util in {{tool_launchers}}; do
         cp "$RELEASE_DIR/{{tool_launcher_prefix}}$util" "$TOOLS_DIR/bin/$util"
@@ -441,7 +444,7 @@ package-release name="dynamapper-pkg" target="":
         "$releaseDir/dynamapper.exe"
         foreach ($util in $toolLaunchers) { "$releaseDir/{{tool_launcher_prefix}}$util.exe" }
         foreach ($runtime in $toolRuntimes) { "$releaseDir/$runtime" }
-        '{{app_docs}} {{tool_docs}} dynamapper/assets {{tool_shared}}'.Split(' ')
+        '{{app_docs}} {{app_doc_folders}} {{tool_docs}} dynamapper/assets {{tool_shared}}'.Split(' ')
     )
     $missing = @($inputs | Where-Object { -not (Test-Path -Path $_) })
     $missing += @($gpuModels | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
@@ -461,6 +464,7 @@ package-release name="dynamapper-pkg" target="":
     Copy-Item -LiteralPath $gpuModels -Destination "$appDir/assets/models/"
     if (Test-Path 'README.md') { Copy-Item 'README.md' "$appDir/" }
     foreach ($doc in '{{app_docs}}'.Split(' ')) { if (Test-Path $doc) { Copy-Item $doc "$appDir/docs/" } }
+    foreach ($folder in '{{app_doc_folders}}'.Split(' ')) { Copy-Item -Recurse $folder "$appDir/docs/" }
     foreach ($util in $toolLaunchers) { Copy-Item -LiteralPath "$releaseDir/{{tool_launcher_prefix}}$util.exe" -Destination "$toolsDir/bin/$util.exe" }
     foreach ($runtime in $toolRuntimes) { Copy-Item -LiteralPath "$releaseDir/$runtime" -Destination "$toolsDir/bin/" }
     foreach ($item in '{{tool_shared}}'.Split(' ')) { if (Test-Path $item) { Copy-Item -Recurse $item "$toolsDir/shared/" } }
