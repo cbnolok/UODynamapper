@@ -1429,6 +1429,17 @@ z = 0
 sources = ["cc/cc", "ec/ec", "ec/kr", "ec/cc"]
 
 [[fixture]]
+name = "open-swamp-tile-left-out"
+guards = """Whole swamp tiles 0x3241 of the map on the swamp's land (map 4), left out in Enhanced art: each showed as a \
+diamond of an even green on the land's liquid (statics_collect.rs `is_pictured_liquid_tile`, 2026-12-24)."""
+tier = "full"
+tags = ["liquids", "swamp", "surfaces"]
+map = 4
+x = 269
+y = 1125
+z = 10
+
+[[fixture]]
 name = "sea-shore-foam-over-land"
 guards = """The sea's foam lines along the rock channels at 4340,3258 (map 1), by day and at night: the foam \
 statics 0x1796-0x17B2 and 0x346E-0x34D2 lie flat at the depth of the land beneath them and are blended. A strict \

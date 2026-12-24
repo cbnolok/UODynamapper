@@ -345,7 +345,7 @@ pub(crate) mod tests {
     }
 
     /// `store_of_chunks`, but with the bytes of one chunk (its index first) replaced.
-    fn store_of_chunks_but(side: u32, replaced: Option<(u32, &[u8])>) -> LazyStaticsStore {
+    pub(crate) fn store_of_chunks_but(side: u32, replaced: Option<(u32, &[u8])>) -> LazyStaticsStore {
         use udd_container::{AddFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder};
         let mut builder = UddpBuilder::new(LookupMode::DenseId);
         let block_cells = PACKAGE_CHUNK_TILE_DIM / PACKAGE_CHUNK_BLOCK_DIM as u8;
