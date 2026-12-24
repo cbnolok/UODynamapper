@@ -1256,6 +1256,8 @@ fn emit_static_render_tile(
             covering
         });
     let buried_by_land_z = covering.filter(|_| buried);
+    let stands_in_for_effect =
+        stands_in_for_effect(render_tile.graphic, visual_kind, frame, resources, surface_resolution_cache);
     let cut = StaticCut {
         flags,
         z: render_tile.z,
@@ -1264,16 +1266,13 @@ fn emit_static_render_tile(
         x: cell_x,
         y: cell_y,
         buried_by_land_z,
+        stands_in_for_effect,
     };
     let cave_flags = cave_instance_flags(cave, player_cave.is_some());
     // A static drawn from the Kingdom Reborn packages renders wet by its Kingdom Reborn material.
     let renders_wet = visual_kind.map_or_else(|| static_tile_renders_wet(tilemeta, tilemeta_package,
         u32::from(render_tile.graphic), frame.art_source), |kind|
         static_visual_renders_wet(kind, tilemeta, tilemeta_package, u32::from(render_tile.graphic)));
-    // The effect it stands in for casts no shadow: neither the KR client's, a copy of its own picture of the item and
-    // not of this one, nor a projected one (art/projected_shadow.wesl reads the same flags).
-    let casts_shadow =
-        !stands_in_for_effect(render_tile.graphic, visual_kind, frame, resources, surface_resolution_cache);
     let info = StaticTileRenderInfo {
         tile: render_tile,
         tilemeta,
@@ -1290,7 +1289,9 @@ fn emit_static_render_tile(
             | if matches!(visual_kind, Some(StaticVisualKind::EffectStandIn { .. })) { STAND_IN_FLAGS } else { 0 },
         light: stand_in_light(visual_kind, frame.land_style, render_tile.graphic),
         base_world_y: (render_tile.z as f32) * frame.height_scale,
-        client_shadow_flags: if casts_shadow { client_shadow_flags(tilemeta) } else { 0 },
+        // The effect it stands in for casts no shadow: neither the KR client's, a copy of its own picture of the item
+        // and not of this one, nor a projected one (art/projected_shadow.wesl reads the same flags).
+        client_shadow_flags: if stands_in_for_effect { 0 } else { client_shadow_flags(tilemeta) },
         client_shadow_height: (i32::from(render_tile.z) - ground_z) as f32,
         client_grunge_flags: client_grunge_flags(tilemeta_package, render_tile.graphic, flags),
     };

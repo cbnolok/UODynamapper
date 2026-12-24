@@ -87,7 +87,7 @@ pub(super) struct StaticAssembly {
     pub(super) z_view: ZViewCut,
 }
 
-/// What the z-view's cut (`ZViewCut`) reads of a static, which assembling its chunk tests (`hides`).
+/// What the z-view's cut (`ZViewCut`) reads of a static, which assembling its chunk tests (`hides`), and its covers.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct StaticCut {
     /// The static's tile flags and z.
@@ -103,6 +103,9 @@ pub(super) struct StaticCut {
     /// For a cave's floor buried under its cell's land outside the caves, that land's z: the floor is covered while the
     /// cut draws that land (`max_ground_z`), and shows when the cut leaves the land out (`caves::is_buried_floor`).
     pub(super) buried_by_land_z: Option<i32>,
+    /// The picture that stands in for an effect (`stands_in_for_effect`), which covers nothing, whatever its tile
+    /// flags say (`static_cover::chunk_covers`).
+    pub(super) stands_in_for_effect: bool,
 }
 
 impl StaticCut {

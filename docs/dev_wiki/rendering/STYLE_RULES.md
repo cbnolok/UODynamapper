@@ -275,7 +275,9 @@ the style.
 
   These sprites cast no shadow, neither KR-like's nor UOD-Painterly's projected one (`client_shadow_flags` decides
   both), as the effect they stand in for casts none. The KR client's own shadow is a copy of its picture of the item:
-  blank for all but the 12 above, whose still picture's shadow is left out with that picture.
+  blank for all but the 12 above, whose still picture's shadow is left out with that picture. Nor do they darken what
+  lies under them, as a floor or a roof over it does in UOD-Painterly (`chunk_covers`), though the lava bubble 0x3459
+  has the Surface flag in the EC tile data (map 2 at 979,493).
 
   Source: user decision (2026-12-23) and the client study above. Code: `static_visual_kind`,
   `effect_shows_enhanced_item`, `stand_in_light`, `liquid_under_stand_in` (`art/static_source.rs`),
