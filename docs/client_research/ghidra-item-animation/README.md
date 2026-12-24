@@ -49,7 +49,8 @@ one, 595 world textures of the Enhanced 4.0.102.3 client are named through more 
 3,139 in 4.0.115.0; texture 2 by the items 0x2 and 0x3), so only a record's own window tells an item's part. None of
 these pictures is such a sheet; the bubbles 6774-6779 are shared whole, by two ids each. In `LegacyTexture.uop` the
 first frame of an animated item can be a sheet of all its frames (13555 is 512x128), cut by the record's window.
-`tex_art_ec.uddp` packs these pictures as stand-ins (`lib/udd-conv/src/textures/effect_stand_ins.rs`).
+`tex_art_ec.uddp` packs these pictures as stand-ins (`lib/udd-conv/src/textures/effect_stand_ins.rs`), those of the
+falls, the bursts and the ripples repaired, as they do not join (`stand_in_repair.rs`).
 
 ## Programs
 

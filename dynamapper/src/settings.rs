@@ -143,9 +143,10 @@ pub struct SectWorldRendering {
     /// The torches, fountains and other animated items among the statics play their frames, as in the clients
     /// (render/statics/item_frames.rs); off, each shows its own picture.
     pub animate_static_items: bool,
-    /// In Enhanced and Kingdom Reborn art, the items the Enhanced Client shows by a particle effect alone (fires,
-    /// waterfalls, lava falls) show their Classic art (render/statics/static_source.rs, `static_visual_kind`); off,
-    /// their Enhanced art, blank for most, as no particle effects are drawn.
+    /// In Enhanced and Kingdom Reborn art, the items the Enhanced Client shows by a particle effect alone show the
+    /// painted pictures `tex_art_ec.uddp` holds for them (waterfalls, lava falls, swamp ripples and bubbles) or their
+    /// Classic art (fires; render/statics/static_source.rs, `static_visual_kind`); off, their Enhanced art, blank for
+    /// most, as no particle effects are drawn.
     pub effect_items_as_sprites: bool,
     pub enable_static_lights: bool,
     pub enable_static_art_local_lights: bool,

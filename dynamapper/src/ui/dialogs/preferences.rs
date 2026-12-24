@@ -568,9 +568,10 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
                         "Sprites Instead of Particle Effects"))
                     .on_hover_text(
                         "Fires, waterfalls, lava falls and the other items the Enhanced Client draws only as a \
-                         particle effect show a picture, which moves with \"Animate Them\": an unused one of that \
-                         client for lava falls and for lava and swamp bubbles, for the others their Classic art. Off, \
-                         most show nothing until particle effects are supported. Classic art always shows them.",
+                         particle effect show a picture, which moves with \"Animate Them\": one made from unused art \
+                         of that client for waterfalls, lava falls, swamp ripples and bubbles, for the others their \
+                         Classic art. Off, most show nothing until particle effects are supported. Classic art always \
+                         shows them.",
                     );
             });
             ui.checkbox(&mut draft.world_rendering.enable_static_lights, "Render Static Light Decals");

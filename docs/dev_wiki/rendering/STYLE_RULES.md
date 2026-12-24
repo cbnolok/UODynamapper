@@ -190,7 +190,7 @@ the style.
   which the pictures line up. Our clock is one for all; the Enhanced Client's starts with each object.
   `world_rendering.animate_static_items` turns it off.
   An item the Enhanced Client shows by an effect alone has a blank picture in EC art (`00005703_blank.tga`): the
-  waterfall 0x3517 is still and blank there, and plays in CC art, which it is drawn from by default in every style (the
+  fire 0x19AB is still and blank there, and plays in CC art, which it is drawn from by default in every style (the
   next rule). In EC art an item whose own picture is blank stays so, even if its frames have pictures: most of these,
   such as the lava fall 0x1A47, have the Animation flag in tileart's `flags2` alone, by which the client plays
   Classic-style art, not the art we draw. The torch 0x0A07 has it there alone too, and plays, as its EC art has a
