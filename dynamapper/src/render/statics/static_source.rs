@@ -359,14 +359,16 @@ pub(crate) fn shown_item(graphic: u16, art_source: Option<ClientTextureSource>) 
     if graphic == TEAL_SWAMP_TILE && art_source == Some(ClientTextureSource::Ec) { SWAMP_TILE } else { graphic }
 }
 
-/// Statics of still liquid, in the texture of the land's own. This water has a height, unlike 0x1798, so in the draw
-/// order it lies over a floor at its z, such as the pavers of a basin (map 0 at 5447,3121).
+/// Statics of still liquid that draw the land's own. The water has a height, unlike 0x1798 that looks the same, so in the
+/// draw order it lies over a floor at its z, such as the pavers of a basin (map 0 at 5447,3121). The lava has none: the
+/// one with a height, 0x3296, has a crust of rock and would lie over the foot of a fall, and no map has a floor there.
 const STILL_WATER: u16 = 0x3494;
+pub(super) const STILL_LAVA: u16 = 0x12EE;
 const STILL_SWAMP: u16 = 0x326A;
 /// A stand-in that is seen through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SeenThrough {
-    /// The foot of a waterfall, which faces this way, by cell.
+    /// The foot of a waterfall or of a lava fall, which faces this way, by cell.
     Foot(IVec2),
     /// The stirred water before a waterfall that faces this way, by cell.
     StirredWater(IVec2),
@@ -379,11 +381,13 @@ const STAND_INS_OVER_LIQUID: &[(std::ops::RangeInclusive<u16>, u16, SeenThrough)
     (0x3505..=0x350A, STILL_WATER, SeenThrough::StirredWater(IVec2::X)),
     (0x351D..=0x3522, STILL_WATER, SeenThrough::Foot(IVec2::Y)),
     (0x3523..=0x3528, STILL_WATER, SeenThrough::StirredWater(IVec2::Y)),
+    (0x1A37..=0x1A42, STILL_LAVA, SeenThrough::Foot(IVec2::X)),
+    (0x1A65..=0x1A70, STILL_LAVA, SeenThrough::Foot(IVec2::Y)),
     (0x3213..=0x3213, STILL_SWAMP, SeenThrough::Ripples),
 ];
 
 /// The static of still liquid the stand-in of `graphic` belongs on, where nothing below it draws that liquid, as on
-/// the tiers of a waterfall and in the pools of the dungeons; and what the stand-in is.
+/// the tiers of a fall and in the pools of the dungeons; and what the stand-in is.
 pub(super) fn liquid_under_stand_in(graphic: u16) -> Option<(u16, SeenThrough)> {
     STAND_INS_OVER_LIQUID.iter().find(|(items, ..)| items.contains(&graphic)).map(|&(_, liquid, kind)| (liquid, kind))
 }

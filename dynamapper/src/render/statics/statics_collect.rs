@@ -45,7 +45,7 @@ use super::static_placement::{
     surface_like_static_world_anchor,
 };
 use super::static_source::{
-    KrStaticPackages, KrStaticSources, SWAMP_TILES, SeenThrough, StaticArtSourceState, StaticLandStyle,
+    KrStaticPackages, KrStaticSources, STILL_LAVA, SWAMP_TILES, SeenThrough, StaticArtSourceState, StaticLandStyle,
     StaticSurfaceLikeResolutionCache, StaticVisualKind, classic_static_visual_kind, drawn_tile_data, fall_of,
     land_grade_flag, liquid_under_stand_in, resolve_effective_art_source, shown_item, stand_in_light,
     static_tile_renders_wet, static_visual_kind, static_visual_renders_wet, surface_like_ground_material_payload,
@@ -92,7 +92,10 @@ const RADAR_DOT_ROOF_STEP_Z: f32 = 3.0;
 const DRAWN_LIQUID_REACH_Z: i32 = 1;
 /// The opaque pieces that make up the pools of swamp in the dungeons: its water, whole or mixed with its plants.
 const OPAQUE_SWAMP_PIECES: std::ops::RangeInclusive<u16> = 0x3258..=0x326F;
-/// How far under liquid land the foot of a waterfall is still of that water, in z, and not of a cave below it.
+/// The pieces of lava without a height, whole or painted with the rock of a shore beside them. Those of a shore are
+/// pictures of their own, not drawn from the liquid of the land.
+const FLAT_LAVA_PIECES: std::ops::RangeInclusive<u16> = 0x12EE..=0x134D;
+/// How far under liquid land the foot of a fall is still of that liquid, in z, and not of a cave below it.
 const SUNK_FOOT_Z: i32 = 8;
 /// The most z between two pieces of a fall that follow each other: a foot and the crest or the wall of the next step
 /// below it, a wall and the piece on top of it. Most steps are 10 z.
@@ -867,7 +870,7 @@ pub(super) fn build_static_chunk(
             }
             let block_placed = placed_in((gx, gy));
             // The statics of the blocks beside this one, which hold the cells before and behind the pieces of a fall at
-            // its ends (`stands_in_water`, `wall_up_to_next_piece`) and those around a swamp tile
+            // its ends (`stands_in_liquid`, `wall_up_to_next_piece`) and those around a swamp tile
             // (`joins_a_swamp_pool`). Their placed tiles are not read (`chunk_placed_cells`).
             let looks_beside = |graphic| fall_of(graphic).is_some() || SWAMP_TILES.contains(&graphic);
             let mut statics_beside = Vec::new();
@@ -903,7 +906,7 @@ pub(super) fn build_static_chunk(
                 let block_statics = || tiles.iter().map(|tile| static_cell_tile(gx, gy, *tile));
                 let nearby_statics = || block_statics().chain(statics_beside.iter().copied());
                 // The liquid below shows instead of a map static of liquid (`lies_on_drawn_liquid`), and that above
-                // instead of a waterfall's foot just under it.
+                // instead of the foot of a fall just under it.
                 if owner.is_none()
                     && ((is_effect_liquid_tile(render_tile.graphic, frame, resources, surface_resolution_cache)
                             || is_pictured_liquid_tile(render_tile.graphic, frame, resources, surface_resolution_cache)
@@ -1130,10 +1133,10 @@ fn joins_a_swamp_pool(tile: StaticRenderTile, mut statics: impl Iterator<Item = 
 }
 
 /// The static of still liquid drawn under `tile`: that its painted stand-in, which is seen through, belongs on
-/// (`liquid_under_stand_in`). The ripples of a pool have it wherever the style draws no liquid. The foot of a waterfall
-/// and the stirred water before it have it unless the way ahead is open and dry (`stands_in_water`), and on liquid land
-/// that other land is blended into. `statics` gives those of the tile's block and, for a waterfall's pieces, of the
-/// blocks beside it.
+/// (`liquid_under_stand_in`). The ripples of a pool have it wherever the style draws no liquid. The foot of a fall and
+/// the stirred water before it have it unless the way ahead is open and dry (`stands_in_liquid`), and on liquid land
+/// that other land is blended into. `statics` gives those of the tile's block and, for a fall's pieces, of the blocks
+/// beside it.
 fn still_liquid_under<Statics: Iterator<Item = StaticRenderTile>>(
     tile: StaticRenderTile,
     statics: impl Fn() -> Statics,
@@ -1155,19 +1158,21 @@ fn still_liquid_under<Statics: Iterator<Item = StaticRenderTile>>(
     let needs_liquid = match kind {
         SeenThrough::Ripples => !is_on_liquid_land,
         _ if is_dyed_on_liquid_land => false,
-        _ if is_on_liquid_land => !is_amid_liquid_land(tile, resources, build),
+        // The rock blended into the land is a dark hole in the foam of a waterfall's foot. In that of a lava fall it
+        // glows, and still lava would end in a hard corner on the rock beside it (map 2 at 862,509).
+        _ if is_on_liquid_land => liquid != STILL_LAVA && !is_amid_liquid_land(tile, resources, build),
         SeenThrough::Foot(way) | SeenThrough::StirredWater(way) =>
-            stands_in_water(tile, way, statics, frame, resources, surface_resolution_cache, build),
+            stands_in_liquid(tile, way, statics, frame, resources, surface_resolution_cache, build),
     };
     needs_liquid.then_some(StaticRenderTile { graphic: liquid, ..tile })
 }
 
-/// Whether `tile`, the foot of a waterfall that faces `way` or the stirred water before it, stands in water: it does
-/// unless the way ahead is open and dry, on a ledge or on dry land, where still water would show as a dark diamond. The
-/// water runs on where there is liquid ahead, or where the next step of the fall begins, ahead or down from the tile's
-/// own cell; and it stays where something stands ahead that holds it in, as the wall of a basin does. Stirred water is
-/// itself the water ahead of the fall behind it.
-fn stands_in_water<Statics: Iterator<Item = StaticRenderTile>>(
+/// Whether `tile`, the foot of a fall that faces `way` or the stirred water before it, stands in its liquid: it does
+/// unless the way ahead is open and dry, on a ledge or on dry land, where still liquid would show as a dark diamond.
+/// The liquid runs on where there is liquid ahead, a piece of a lava shore too (map 0 at 6667,129), or where the next
+/// step of the fall begins, ahead or down from the tile's own cell; and it stays where something stands ahead that
+/// holds it in, as the wall of a basin does. Stirred water is itself the water ahead of the fall behind it.
+fn stands_in_liquid<Statics: Iterator<Item = StaticRenderTile>>(
     tile: StaticRenderTile,
     way: IVec2,
     statics: impl Fn() -> Statics,
@@ -1191,10 +1196,12 @@ fn stands_in_water<Statics: Iterator<Item = StaticRenderTile>>(
         let height = tilemeta.and_then(|meta| meta.item_tile(other.graphic.into())).map_or(0, |meta| meta.height);
         other.z <= tile.z && other.z + i16::from(height) > tile.z
     };
+    let is_lava = |other: &StaticRenderTile|
+        FLAT_LAVA_PIECES.contains(&other.graphic) && is_at_height_of(tile, other.z.into());
     let is_wall = |graphic| fall_of(graphic).is_some_and(|fall| fall.walls.contains(&graphic));
     let (ahead, behind) = (beside(way), beside(-way));
     let is_stirred = matches!(liquid_under_stand_in(tile.graphic), Some((_, SeenThrough::StirredWater(_))));
-    statics().any(|other| is_on(ahead, &other) && (is_next_step(&other) || rises(&other))
+    statics().any(|other| is_on(ahead, &other) && (is_next_step(&other) || rises(&other) || is_lava(&other))
             || is_on(tile, &other) && is_next_step(&other) && is_wall(other.graphic)
             || is_stirred && is_on(behind, &other) && is_piece_within(&other, STIRRED_WATER_HEIGHT_Z))
         || [Some(ahead), is_stirred.then_some(behind)].into_iter().flatten().any(|cell|
@@ -3901,9 +3908,13 @@ pub(crate) mod tests {
     const CREST_FACING_Y: u16 = 0x350B;
     const FOOT_FACING_Y: u16 = 0x351D;
     const STIRRED_FACING_Y: u16 = 0x3523;
+    const LAVA_FOOT: u16 = 0x1A3B;
+    const LAVA_FOOT_FACING_Y: u16 = 0x1A69;
     /// The items the tests of the stand-ins place, each with a painted stand-in.
-    const EFFECT_ITEMS: [u16; 8] =
-        [RIPPLES, CREST, WALL, FOOT, STIRRED, CREST_FACING_Y, FOOT_FACING_Y, STIRRED_FACING_Y];
+    const EFFECT_ITEMS: [u16; 10] = [LAVA_FOOT, LAVA_FOOT_FACING_Y, RIPPLES, CREST, WALL, FOOT, STIRRED,
+        CREST_FACING_Y, FOOT_FACING_Y, STIRRED_FACING_Y];
+    /// A piece of lava painted with a shore.
+    const LAVA_SHORE: u16 = 0x1330;
     /// The wall of a basin and its height.
     const BASIN_WALL: u16 = 0x01E9;
     const BASIN_WALL_HEIGHT: i8 = 3;
@@ -3917,7 +3928,7 @@ pub(crate) mod tests {
         const SIZE: [u16; 2] = [44, 44];
         let mut sprites = EFFECT_ITEMS.map(|item| (item, udd_assets::tex_art_ec::BLANK_WORLD_ART_TEXTURE, [8, 8]))
             .to_vec();
-        sprites.extend([RIPPLES, FOOT].map(still_liquid_of).map(|item| (item, item.into(), SIZE)));
+        sprites.extend([RIPPLES, FOOT, LAVA_FOOT].map(still_liquid_of).map(|item| (item, item.into(), SIZE)));
         let art = enhanced_art_package(&sprites, &EFFECT_ITEMS.map(|item| (item, SIZE, [0; 2])));
         let classic_art = classic_art_package(&sprites.iter().map(|&(item, ..)| (item, SIZE)).collect::<Vec<_>>());
         let height = |tile_id: u32| if tile_id == u32::from(BASIN_WALL) { BASIN_WALL_HEIGHT } else { 0 };
@@ -3948,7 +3959,7 @@ pub(crate) mod tests {
 
     /// Under a picture that stands in for an effect and is seen through, still liquid is drawn where the style draws
     /// none on the cell, and is picked as that item; not with the setting off, nor in Classic art. Liquid land near
-    /// other land has some of that land in it. The foot of a waterfall and stirred water with no fall behind it have
+    /// other land has some of that land in it. The foot of a fall and stirred water with no fall behind it have
     /// none where the way ahead is open and dry; just under liquid land a foot is not drawn.
     #[test]
     fn still_liquid_lies_under_a_stand_in_where_none_is_drawn() {
@@ -4022,6 +4033,12 @@ pub(crate) mod tests {
             (&[(FOOT, [BLOCK_END, CREST_Y], 0)], true, "over the next crest, in another block"),
             (&[(FOOT_FACING_Y, [X, Y], 0), (STIRRED_FACING_Y, [X, Y + 1], 0)], true, "facing the other way"),
             (&[(FOOT_FACING_Y, [X, Y], 0), (STIRRED, [X + 1, Y], 0)], false, "facing the other way, beside water"),
+            (&[(LAVA_FOOT, [X, Y], 0)], false, "alone"),
+            (&[(LAVA_FOOT, near_dry_land, 0)], false, "on liquid land near other land"),
+            (&[(LAVA_FOOT, [DRY_XS.end - 1, Y], 0)], true, "before liquid land"),
+            (&[(LAVA_FOOT, [X, Y], 0), (LAVA_SHORE, [X + 1, Y], 0)], true, "before a lava shore"),
+            (&[(LAVA_FOOT, [X, Y], 2), (LAVA_SHORE, [X + 1, Y], 0)], false, "over a lava shore"),
+            (&[(LAVA_FOOT_FACING_Y, [X, Y], 0), (LAVA_SHORE, [X, Y + 1], 0)], true, "facing the other way"),
         ] {
             let item = tiles[0].0;
             let expected = if has_liquid { pool(item) } else { vec![(item.into(), item)] };
@@ -4374,13 +4391,16 @@ pub(crate) mod tests {
         assert!(!classic.is_kingdom_reborn());
     }
 
-    /// The still water under the stand-ins is drawn as the water of the shores, over the Enhanced land and the Kingdom
-    /// Reborn, but lies over a floor at its height, whose place in the draw order that water shares.
+    /// The still water and lava under the stand-ins draw the liquid of the land and nothing else, the Enhanced and the
+    /// Kingdom Reborn, and lie under the foot of a fall; the water lies over a floor at its height.
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
-    fn canonical_still_water_is_that_of_the_shores_over_a_floor() {
+    fn canonical_still_liquid_is_that_of_the_land_and_lies_under_the_foot() {
         const PAVER: u32 = 0x0524;
-        const SHORE_WATER: u16 = 0x1798;
+        /// The feet of a waterfall and of a lava fall, and the land of their liquid.
+        const FEET: [(u16, u32); 2] = [(FOOT, 0x00A8), (LAVA_FOOT, 0x01F4)];
+        /// The position of the picture that an item lays over the land's liquid, as the crust of the lava 0x3296.
+        const OVERLAY_POSITION: u8 = 3;
         let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
             .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
         let ec = udd_assets::tex_art_ec::TexArtEcPackage::load(root.join("tex_art_ec.uddp")).unwrap();
@@ -4396,13 +4416,21 @@ pub(crate) mod tests {
             let mut cache = StaticSurfaceLikeResolutionCache::default();
             let mut kind = |graphic| static_visual_kind(ClientTextureSource::Ec, style, true, graphic, Some(&meta),
                 None, Some(&ec), Some(&land), kr, &mut cache);
-            let still_water = kind(still_liquid_of(FOOT));
-            assert!(matches!(still_water, StaticVisualKind::TexLandEc { resolution }
-                if resolution.liquid_payload.is_some()), "{style:?} {still_water:?}");
-            assert_eq!(still_water, kind(SHORE_WATER), "{style:?}");
+            for (foot, liquid) in FEET {
+                let still = kind(still_liquid_of(foot));
+                assert!(matches!(still, StaticVisualKind::TexLandEc { resolution }
+                    if resolution.liquid_payload == Some(liquid)), "{foot:#x} {style:?} {still:?}");
+            }
+        }
+        for meta in [&meta, &kr_meta] {
+            assert!(FEET.iter().flat_map(|&(foot, _)| meta.item_texture_refs(still_liquid_of(foot).into()))
+                .all(|texture| texture.item_index != OVERLAY_POSITION));
         }
         let priority_z = |graphic: u32| resolve_priority_z_units(0, meta.item_tile(graphic));
-        assert_eq!(priority_z(SHORE_WATER.into()), priority_z(PAVER));
+        // Of an upright sprite and a flat tile of the same priority the sprite is in front.
+        for (foot, _) in FEET {
+            assert!(priority_z(still_liquid_of(foot).into()) <= priority_z(foot.into()), "{foot:#x}");
+        }
         assert!(priority_z(still_liquid_of(FOOT).into()) > priority_z(PAVER));
     }
 

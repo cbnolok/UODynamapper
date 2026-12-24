@@ -248,25 +248,28 @@ the style.
     shaded evenly, as flat art: a foot and a top of their own would show at every step of a fall.
   - Over KR land a light for the waterfalls and one for the lava falls (`STAND_IN_LIGHT_OVER_KR_LAND`) bring them to
     its darker water and lava.
-  - A waterfall's foot, the stirred water before it and the ripples are seen through. Where the style draws no liquid on
-    their cell, as on the tiers of a fall and in the dungeon pools, the land's still water (0x3494) or swamp (0x326A) is
-    drawn under them as a tile of its own, and picked as the item (`still_liquid_under`).
-  - **Still water lies under a foot and the stirred water unless the way ahead of them is open and dry**: there, on a
+  - The foot of a waterfall or a lava fall, the stirred water before a waterfall and the ripples are seen through. Where
+    the style draws no liquid on their cell, as on the tiers of a fall and in the dungeon pools, the land's still water
+    (0x3494), lava (0x12EE) or swamp (0x326A) is drawn under them as a tile of its own, and picked as the item
+    (`still_liquid_under`).
+  - **Still liquid lies under a foot and the stirred water unless the way ahead of them is open and dry**: there, on a
     ledge or on dry land, it would show as a dark diamond (map 3 at 330,1880). The way is not dry where liquid or the
-    next step of the fall is ahead, or that step begins in the cell itself; it is not open where something rises ahead
-    over the piece's z, as the wall of a basin does (map 2 at 1762,41). Stirred water with its fall behind it is itself
-    the water ahead of that fall.
+    next step of the fall is ahead, or that step begins in the cell itself; a piece of a lava shore (0x12EE–0x134D) is
+    liquid too (maps 0 and 1 at 6667,129). It is not open where something rises ahead over the piece's z, as the wall of
+    a basin does (map 2 at 1762,41). Stirred water with its fall behind it is itself the water ahead of that fall.
   - Two things about the land under them. Liquid land within two cells of other land has some of its rock or sand
-    blended into it, so still water covers it too (map 5 at 1175,1069). Still water takes the dye of the item, which
-    the land's liquid has not, so a dyed foot on liquid land has none (map 1 at 6332,468).
+    blended into it, so still water covers it too (map 5 at 1175,1069); under the foot of a lava fall that rock glows,
+    and still lava would end in a hard corner beside it, so lava land gets none (map 2 at 862,509). Still liquid takes
+    the dye of the item, which the land's has not, so a dyed foot on liquid land has none (map 1 at 6332,468).
   - The still water is 0x3494 and not 0x1798, which looks the same, for its height: with it, it lies over a floor at its
-    z in the draw order, such as the pavers of a basin (map 0 at 5447,3121).
+    z in the draw order, such as the pavers of a basin (map 0 at 5447,3121). The still lava is the plain 0x12EE: the one
+    with a height, 0x3296, has a crust of rock and would lie over the foot.
   - The walls of a fall are painted for steps of 10 z. Where the next piece of the fall begins 11 to 13 z over a wall,
     the wall is drawn once more right under that piece, or a line of rock crosses the fall: the next piece in its cell
     (map 5 at 929,469), or that in the cell diagonally behind, which the screen shows 11 z higher (map 0 at 6271,1783).
   - A foot or stirred water of the map 2 to 8 z under all four corners of its cell's liquid land is left out: only the
-    teeth of its spray stood out of the water (map 5 at 945,480). Where that land slopes down to it, it shows (map 1 at
-    5190,789).
+    teeth of its spray stood out of the liquid (map 5 at 945,480 and, of lava, 984,310). Where that land slopes down to
+    it, it shows (map 1 at 5190,789).
   - At night they are no static to the lights (the light scene leaves them out), so a light falls on all of a fall and
     is not cut along the wall behind it.
 
@@ -303,14 +306,14 @@ the style.
 
   Source: user decision (2026-12-23) and the client study above. Code: `static_visual_kind`,
   `effect_shows_enhanced_item`, `stand_in_light`, `liquid_under_stand_in` (`art/static_source.rs`),
-  `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid`, `still_liquid_under`, `stands_in_water`,
+  `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid`, `still_liquid_under`, `stands_in_liquid`,
   `wall_up_to_next_piece`, `STAND_IN_FLAGS` (`art/statics_collect.rs`), `light_scene_fragment`
   (`sh/art/main.wesl`); the pictures: `effect_stand_ins.rs`, their repair `stand_in_repair.rs` (`udd-conv`). Tests:
   `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
   `canonical_items_an_effect_alone_shows_take_sprites`, `canonical_effect_items_are_picked_as_the_sprites_they_show`,
   `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`,
   `still_liquid_lies_under_a_stand_in_where_none_is_drawn`, `a_wall_reaches_up_to_the_piece_above_it`,
-  `canonical_still_water_is_that_of_the_shores_over_a_floor`; in `udd-conv`
+  `canonical_still_liquid_is_that_of_the_land_and_lies_under_the_foot`; in `udd-conv`
   `a_real_client_paints_its_lava_waterfalls_and_swamps`, `neighbouring_tiles_of_a_fall_join` and the other tests of
   `stand_in_repair.rs`.
 
