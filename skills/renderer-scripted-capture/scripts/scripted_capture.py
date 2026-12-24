@@ -26,7 +26,9 @@ A plan (read strictly: an unknown key is an error):
   { teleport = [x, y, z, map] }      { zoom = 2.0 }      { style = "kr" }      { time = "night" }
   { sources = ["cc", "ec"] }         { set = { show_only_player_floor = true } }
   { pose = { position = [x, height, y], turn = [yaw, pitch, roll] } }
-  { mobiles = [ { x = 1409, y = 1596, z = 30, body = 12, facing = 3 } ] }   test mobiles, instead of those before
+  { mobiles = [ { x = 1409, y = 1596, z = 30, body = 12, facing = 3 } ] }   test mobiles, instead of those before:
+                                     within the land chunks in view and a chunk past them (MOBILE_MIRROR_MARGIN_CHUNKS),
+                                     as only those are drawn and counted
   { hold = { keys = ["KeyD"], seconds = 3 } }                       walk, then wait for the new place
   { tap = "F2" }                     { click = [250, 350] }         { wait = 1.5 }
   { capture = "name" }                                              a stable picture: name.png (with player, one picture)

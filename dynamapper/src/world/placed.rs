@@ -5,7 +5,8 @@
 //! kept by the 8x8 map block of their own cell, each block's in arrival order, with a change log per map
 //! (`BlockChangeLog`) so a cache rebuilds only what read the blocks changed. The objects of the kinds without tiles
 //! (`PlacedKind::has_tiles`; mobiles now, lights next) are kept by id in an index of their own by the same blocks
-//! (`PlacedObjects::tileless_in`), their changes recorded in the same log.
+//! (`PlacedObjects::tileless_in`), their changes recorded in the same log when the block readers read them
+//! (`PlacedKind::read_by_block_readers`: lights, not mobiles).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -103,6 +104,14 @@ impl PlacedKind {
     /// Whether it expands to tiles, which the static readers see. An object of a kind without (a mobile) is kept by
     /// id in an index of its own, by the block of its cell (`PlacedObjects::tileless_in`).
     pub fn has_tiles(self) -> bool {
+        !matches!(self, PlacedKind::Mobile { .. })
+    }
+
+    /// Whether the readers of the change log (`PlacedObjects::changed_after`: the static chunks, the static lights and
+    /// light sprites, the z-view and the mobiles' ground and ceiling) read it, so a change of an object of it records
+    /// its blocks there: every kind with tiles, and the lights to come. A mobile's change moves the revision alone,
+    /// which the mobile mirror follows, so it makes nothing that reads its block stale.
+    pub fn read_by_block_readers(self) -> bool {
         !matches!(self, PlacedKind::Mobile { .. })
     }
 }
@@ -447,15 +456,18 @@ struct PlacedMap {
     changes: BlockChangeLog,
 }
 
-/// Puts the object `id` last in its blocks of `maps`, which join `touched`: its tiles, `object` expanded with
-/// `multis`, or the id of an object without tiles.
+/// Puts the object `id` last in its blocks of `maps`, which join `touched` when the block readers read its kind
+/// (`PlacedKind::read_by_block_readers`): its tiles, `object` expanded with `multis`, or the id of an object without
+/// tiles.
 fn index_object(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, multis: Option<&MultiDefinitions>,
     touched: &mut [HashSet<(u32, u32)>]) {
     let map = usize::from(object.map_id);
     if !object.kind.has_tiles() {
         let block = cell_block(object.x, object.y);
         maps[map].tileless.entry(block).or_default().push(id);
-        touched[map].insert(block);
+        if object.kind.read_by_block_readers() {
+            touched[map].insert(block);
+        }
         return;
     }
     for tile in object.tiles(id, multis) {
@@ -465,8 +477,8 @@ fn index_object(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, mul
     }
 }
 
-/// Takes the object `id` out of its blocks of `maps`, which join `touched`: its tiles, `object` expanded with
-/// `multis`, or the id of an object without tiles; the others keep their order.
+/// Takes the object `id` out of its blocks of `maps`, which join `touched` when the block readers read its kind: its
+/// tiles, `object` expanded with `multis`, or the id of an object without tiles; the others keep their order.
 fn unindex_object(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, multis: Option<&MultiDefinitions>,
     touched: &mut [HashSet<(u32, u32)>]) {
     let map = usize::from(object.map_id);
@@ -479,7 +491,9 @@ fn unindex_object(maps: &mut [PlacedMap], id: PlacedId, object: &PlacedObject, m
                 placed_map.tileless.remove(&block);
             }
         }
-        touched[map].insert(block);
+        if object.kind.read_by_block_readers() {
+            touched[map].insert(block);
+        }
         return;
     }
     for block in object.tiles(id, multis).map(|tile| tile.block()).collect::<HashSet<_>>() {
@@ -639,9 +653,9 @@ impl PlacedObjects {
         self.revision
     }
 
-    /// Whether the placed tiles or objects without tiles of any of the cells `read` of the map `map_id` may have
-    /// changed after `revision` (`BlockChangeLog::changed_after`, whose answers hold only for revisions read on the
-    /// same map).
+    /// Whether the placed tiles, or the objects without tiles that the block readers read
+    /// (`PlacedKind::read_by_block_readers`), of any of the cells `read` of the map `map_id` may have changed after
+    /// `revision` (`BlockChangeLog::changed_after`, whose answers hold only for revisions read on the same map).
     pub fn changed_after(&self, map_id: u32, revision: u64, read: AtlasCells) -> bool {
         self.map(map_id).is_some_and(|map| map.changes.changed_after(revision, read))
     }
@@ -1365,12 +1379,13 @@ pub(crate) mod tests {
     }
 
     /// A mobile has no tiles, so no static reader sees it: the index of the objects without tiles holds it by its
-    /// cell's block, which the change log records, and the counts count it.
+    /// cell's block, the change log records no block of it (the revision moves alone), and the counts count it.
     #[test]
     fn a_mobile_has_no_tiles_and_is_indexed_by_its_block() {
         let mut statics = crate::world::statics::tests::store_of_chunks(1);
         let mut store = store();
         let walker = store.place(mobile(0, 9, 10, 7, 400)).unwrap();
+        assert!(store.revision() == 1 && !store.changed_after(0, 0, cell(9, 10)), "no block read changed");
         let chest = store.place(item(0, 9, 10, 7, 1)).unwrap();
         assert_eq!(owners(&store, 0, 9, 10), [chest]);
         assert_eq!(store.tiles_in(0, cell(9, 10)).iter().map(|tile| tile.owner).collect::<Vec<_>>(), [chest]);
@@ -1379,12 +1394,12 @@ pub(crate) mod tests {
         assert_eq!(store.tileless_in(0, cell(9, 10))[0].1, &mobile(0, 9, 10, 7, 400));
         assert!(tileless_ids(&store, 0, cell(10, 10)).is_empty(), "the cell's own only");
         assert!(tileless_ids(&store, 1, cell(9, 10)).is_empty(), "another map");
-        assert!(store.changed_after(0, 0, cell(9, 10)) && !store.changed_after(0, 0, cell(100, 100)));
+        assert!(store.changed_after(0, 1, cell(9, 10)) && !store.changed_after(0, 1, cell(100, 100)), "the chest's");
         assert_eq!((store.maps[0].tiles, store.counts()), (1, PlacedCounts { items: 1, multis: 0, mobiles: 1 }));
     }
 
-    /// A move takes a mobile out of its block's index and last into its new one's, across maps too, recording both
-    /// blocks; a remove takes it out, an emptied block going, the others keeping their order.
+    /// A move takes a mobile out of its block's index and last into its new one's, across maps too, recording neither
+    /// block; a remove takes it out, an emptied block going, the others keeping their order.
     #[test]
     fn a_mobile_moves_and_goes_through_the_index() {
         let mut store = store();
@@ -1396,19 +1411,19 @@ pub(crate) mod tests {
         assert_eq!(tileless_ids(&store, 0, cell(10, 10)), [second]);
         assert_eq!(tileless_ids(&store, 0, cell(100, 200)), [first]);
         assert_eq!(store.get(first).map(|object| (object.x, object.y, object.z)), Some((100, 200, 5)));
-        assert!(store.changed_after(0, placed_at, cell(10, 10)) && store.changed_after(0, placed_at, cell(100, 200)));
+        assert!(!store.changed_after(0, placed_at, cell(10, 10)) && !store.changed_after(0, placed_at, cell(100, 200)));
 
         let moved_at = store.revision();
         store.move_to(first, WIDE_MAP, 300, 400, 300).unwrap();
         assert!(tileless_ids(&store, 0, cell(100, 200)).is_empty() && store.maps[0].tileless.len() == 1);
         assert_eq!(tileless_ids(&store, u32::from(WIDE_MAP), cell(300, 400)), [first]);
-        assert!(store.changed_after(0, moved_at, cell(100, 200)));
-        assert!(store.changed_after(u32::from(WIDE_MAP), moved_at, cell(300, 400)));
+        assert!(!store.changed_after(0, moved_at, cell(100, 200)));
+        assert!(!store.changed_after(u32::from(WIDE_MAP), moved_at, cell(300, 400)));
 
         let removed_at = store.revision();
         store.remove(second).unwrap();
         assert!(store.maps[0].tileless.is_empty(), "an emptied block goes");
-        assert!(store.changed_after(0, removed_at, cell(10, 10)));
+        assert!(store.revision() > removed_at && !store.changed_after(0, removed_at, cell(10, 10)));
         assert_eq!(store.counts().mobiles, 1);
     }
 

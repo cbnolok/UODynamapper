@@ -121,13 +121,15 @@ and places these. It is an object of the placed store, as a scene file's `mobile
   spawn again when the capture must match a fresh launch.
 - **It exists near the view only.** The mirror (`render::mobiles::mirror`) keeps an entity while the cell lies within one
   chunk (`MOBILE_MIRROR_MARGIN_CHUNKS`) of the land in view, and spawns it again when the view returns.
-- **At most 64 frames are drawn at once** (`MAX_MOBILE_INSTANCES`), the player's first. A mount and its rider are two, an
-  upscaled frame wider than a page is one per part. The mobiles past the cap are left out, with one warning per crowding.
+- **At most 64 frames are drawn at once** (`MAX_MOBILE_INSTANCES`). A mount and its rider are two, an upscaled frame wider
+  than a page is one per part. The player's mobile takes its frames first, then the mobiles on the land chunks in view,
+  nearest the player first, then those of the mirror's margin; each is drawn whole or not at all. The mobiles past the cap
+  are left out, with one warning per crowding.
 
-`status.mobiles` reports the last draw: `mobiles` with an appearance, `instances` drawn, `dropped` past the cap,
-`mirrored` entities, and `waiting_layers`, whose clip, in-betweens or 2x frames are still to come. **It can be one frame
-old.** After a spawn, wait until `total_frames` has moved on and `mobiles` counts the new ones, then discard the first
-capture.
+`status.mobiles` reports the last draw: `mobiles` with
+an appearance, `instances` drawn, `dropped` (on the land in view, past the cap), `mirrored` entities, and
+`waiting_layers`, whose clip, in-betweens or 2x frames are still to come. **It can be one frame old.** After a spawn,
+wait until `total_frames` has moved on and `mobiles` counts the new ones, then discard the first capture.
 
 ## Placed objects
 
@@ -154,8 +156,7 @@ a refused load shows only in its reply.
 **A reply does not mean the change is drawn.** The chunks over an item or multi are rebuilt in the background, and until
 then a moved one can show in both places or in neither. Wait for the new `status.placed.revision`, then for `wait-ready`.
 A scene's `base`, switched by a save, moves no revision: wait for the map's `base` in `status.scene.maps`. A mobile shows
-from the next frame's mirror: wait as after a spawn. Its changes still rebuild the statics over its block (docs/TODO.md,
-Placed Objects).
+from the next frame's mirror: wait as after a spawn. Its changes move the store's revision and rebuild nothing else.
 
 ## Free camera poses
 
