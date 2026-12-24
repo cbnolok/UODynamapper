@@ -109,6 +109,11 @@ The reply's `switch_serial` counts the changes; a value already in force counts 
   thread, and frames already made keep theirs.
 - `reload_land` drops the cached map blocks, as 60 idle seconds do, and the cached statics. A correct cache shows the same
   `status.art.digest` once the scene is ready again; the regression harness checks that with `--reload-land-check`.
+- `whole_pixel_camera` (`[world_rendering]`, on by default, the Options' "Move the Map in Whole Pixels") moves the
+  orthographic view by under a pixel each frame so the map's origin falls on a pixel corner; the camera's transform stays
+  as the follow or a `free_camera_pose` sets it. The follow camera's player is drawn with the view, and picking reads the
+  view drawn. Set it to `false` to compare against the smooth view, for example in recordings of the walking shimmer
+  (`skills/renderer-scripted-capture`). Views already on whole pixels, as zoom 1 at a cell's centre, draw the same.
 
 ## Test mobiles
 
