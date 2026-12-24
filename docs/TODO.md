@@ -138,9 +138,6 @@ Builds, releases and platforms:
     lava falls, swamp ripples and bubbles from painted pictures of the EC art, repaired as `tex_art_ec.uddp` is
     packed, the others from their Classic art. The later frames of these others placed as statics of their own, such as
     26 of the fire 0x19AC, have neither a picture nor an effect in the Enhanced Client, and show nothing.
-  - For the user to judge in the painted ones ([STYLE_RULES](dev_wiki/rendering/STYLE_RULES.md) §1): the light of the
-    waterfalls and the lava falls over KR land (`STAND_IN_LIGHT_OVER_KR_LAND`, `render/statics/static_source.rs`),
-    where the KR-like grade dulls the lava land itself.
   - Some items hop by one to three pixels, as their frames differ in size: the skull candle 0x1858 and 0x34B0, 0x34B1
     and 0x34B4 (54 statics), the rocks 0x3486-0x3489 and 0x34AC-0x34AF (48), the floor spikes and saw 0x119B, 0x11A1
     and 0x11AD (5). Unread: where the client's quad holds a smaller picture.
