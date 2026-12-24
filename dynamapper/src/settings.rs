@@ -160,6 +160,10 @@ pub struct SectWorldRendering {
     /// is in (`z_view::building_area`): the multi's footprint, or the cells covered over the player connected to the
     /// player's. The buildings around keep their roofs. Off: hidden over the whole view, as the client does.
     pub player_floor_building_only: bool,
+    /// Under a roof or upper floor that is drawn, the parts of a mobile above it that would show past its edge, as a
+    /// daemon's wing tips over the ridge, are left out (render/mobiles/ceiling.rs). Off: they show, as in the Classic
+    /// clients. A view setting shared by every render style.
+    pub clip_mobiles_under_roofs: bool,
     /// How the caves buried under the land show: hidden until the player enters one (with `show_only_player_floor`),
     /// as the client does, or drawn over the map, those connected to a cave mouth (caves.rs). A view setting shared by
     /// every render style.
@@ -1606,6 +1610,7 @@ mod tests {
         assert!(!settings.show_hidden_multi_parts);
         assert!(!settings.show_only_player_floor);
         assert!(!settings.player_floor_building_only);
+        assert!(settings.clip_mobiles_under_roofs);
         assert_eq!(settings.caves, CaveView::HiddenUntilEntered);
         assert_eq!(settings.cave_surroundings, CaveSurroundings::Dimmed);
         assert_eq!(settings.mobile_in_between_frames, MobileInBetweenFrames::Crossfade);
@@ -1632,6 +1637,29 @@ mod tests {
         let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &written, &bundled).expect("lenient load");
         assert!(load.warnings.is_empty(), "{:?}", load.warnings);
         assert!(load.value.show_only_player_floor);
+    }
+
+    /// A cache copy written before mobiles were clipped under roofs loads with the clip on, and turning it off
+    /// round-trips.
+    #[test]
+    fn world_rendering_cache_without_the_roof_clip_loads_it_on() {
+        let bundled: SectWorldRendering =
+            parse_strict(WORLD_RENDERING_CONFIG_FILE, BUNDLED_WORLD_RENDERING).expect("bundled");
+        let older = BUNDLED_WORLD_RENDERING
+            .lines()
+            .filter(|line| !line.starts_with("clip_mobiles_under_roofs"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_ne!(older, BUNDLED_WORLD_RENDERING.trim_end());
+        let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &older, &bundled).expect("lenient load");
+        assert!(load.value.clip_mobiles_under_roofs);
+
+        let mut picked = bundled.clone();
+        picked.clip_mobiles_under_roofs = false;
+        let written = toml::to_string_pretty(&picked).expect("serialize");
+        let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &written, &bundled).expect("lenient load");
+        assert!(load.warnings.is_empty(), "{:?}", load.warnings);
+        assert!(!load.value.clip_mobiles_under_roofs);
     }
 
     /// A cache copy written before the items animated, or before the sprites that stand in for effects, loads with them

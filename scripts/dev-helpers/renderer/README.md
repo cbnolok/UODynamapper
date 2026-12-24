@@ -102,7 +102,7 @@ working directory. The reply's `changed` is false when the value was already in 
 | `hide_player` | true, false |
 | `player_body`, `player_mount_body` | a body number, 0 for none |
 | `enable_statics`, `animate_static_items`, `effect_items_as_sprites`, `enable_static_lights`, `show_hidden_multi_parts` | true, false |
-| `show_only_player_floor`, `player_floor_building_only` | true, false |
+| `show_only_player_floor`, `player_floor_building_only`, `clip_mobiles_under_roofs` | true, false |
 | `caves` | `hidden_until_entered`, `drawn_over_map` |
 | `cave_surroundings` | `dimmed`, `black` |
 | `cc_terrain_transitions`, `ec_terrain_transitions` | true, false |

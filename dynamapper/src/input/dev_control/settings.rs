@@ -41,6 +41,7 @@ pub(super) enum ControlSetting {
     /// Preferences, world: world_rendering.toml.
     ShowOnlyPlayerFloor(bool),
     PlayerFloorBuildingOnly(bool),
+    ClipMobilesUnderRoofs(bool),
     Caves(CaveView),
     CaveSurroundings(CaveSurroundings),
     MobileInBetweenFrames(MobileInBetweenFrames),
@@ -149,8 +150,8 @@ impl ControlSettings<'_> {
         use ControlSetting as S;
         match setting {
             S::HidePlayer(_) | S::PlayerBody(_) | S::PlayerMountBody(_)
-            | S::ShowOnlyPlayerFloor(_) | S::PlayerFloorBuildingOnly(_) | S::Caves(_) | S::CaveSurroundings(_)
-            | S::EnableStatics(_) | S::AnimateStaticItems(_) | S::EffectItemsAsSprites(_)
+            | S::ShowOnlyPlayerFloor(_) | S::PlayerFloorBuildingOnly(_) | S::ClipMobilesUnderRoofs(_) | S::Caves(_)
+            | S::CaveSurroundings(_) | S::EnableStatics(_) | S::AnimateStaticItems(_) | S::EffectItemsAsSprites(_)
             | S::MobileInBetweenFrames(_) | S::MobileUpscale(_) | S::MobileOutlineWidth(_) | S::MobileBc7Quality(_)
             | S::MobileStop(_) | S::MobileWalkPace(_) | S::EnableStaticLights(_) | S::ShowHiddenMultiParts(_)
             | S::CcTerrainTransitions(_) | S::EcTerrainTransitions(_) => {
@@ -168,6 +169,7 @@ impl ControlSettings<'_> {
                     S::PlayerMountBody(value) => player.player_mount_body = value,
                     S::ShowOnlyPlayerFloor(value) => world.show_only_player_floor = value,
                     S::PlayerFloorBuildingOnly(value) => world.player_floor_building_only = value,
+                    S::ClipMobilesUnderRoofs(value) => world.clip_mobiles_under_roofs = value,
                     S::Caves(value) => world.caves = value,
                     S::CaveSurroundings(value) => world.cave_surroundings = value,
                     S::MobileInBetweenFrames(value) => world.mobile_in_between_frames = value,
@@ -244,6 +246,7 @@ impl ControlSettings<'_> {
             ControlSetting::PlayerMountBody(value) => player.player_mount_body != value,
             ControlSetting::ShowOnlyPlayerFloor(value) => world.show_only_player_floor != value,
             ControlSetting::PlayerFloorBuildingOnly(value) => world.player_floor_building_only != value,
+            ControlSetting::ClipMobilesUnderRoofs(value) => world.clip_mobiles_under_roofs != value,
             ControlSetting::Caves(value) => world.caves != value,
             ControlSetting::CaveSurroundings(value) => world.cave_surroundings != value,
             ControlSetting::MobileInBetweenFrames(value) => world.mobile_in_between_frames != value,
@@ -274,7 +277,8 @@ impl ControlSettings<'_> {
                 "player_mount_body": player.player_mount_body,
                 "art_texture_source": graphics.art_texture_source, "land_texture_source": graphics.land_texture_source,
                 "show_only_player_floor": world.show_only_player_floor,
-                "player_floor_building_only": world.player_floor_building_only, "caves": world.caves,
+                "player_floor_building_only": world.player_floor_building_only,
+                "clip_mobiles_under_roofs": world.clip_mobiles_under_roofs, "caves": world.caves,
                 "cave_surroundings": world.cave_surroundings, "enable_statics": world.enable_statics,
                 "animate_static_items": world.animate_static_items,
                 "effect_items_as_sprites": world.effect_items_as_sprites,
@@ -311,6 +315,8 @@ mod tests {
             ControlSetting::ShowOnlyPlayerFloor(true));
         assert_eq!(ControlSetting::parse("player_floor_building_only", json!(true)).unwrap(),
             ControlSetting::PlayerFloorBuildingOnly(true));
+        assert_eq!(ControlSetting::parse("clip_mobiles_under_roofs", json!(false)).unwrap(),
+            ControlSetting::ClipMobilesUnderRoofs(false));
         assert_eq!(ControlSetting::parse("animate_static_items", json!(false)).unwrap(),
             ControlSetting::AnimateStaticItems(false));
         assert_eq!(ControlSetting::parse("effect_items_as_sprites", json!(false)).unwrap(),

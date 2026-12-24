@@ -16,9 +16,14 @@
 // The pixel lies on the cell it meets at the mobile's priority z, or at the lowest priority z of a static standing on
 // that cell if that is lower (a Background static with height, a post or a tree, at its own z, or a tower's top
 // rising out of a pit in front, however deep it stands): under the static.
+//
+// With world_rendering.clip_mobiles_under_roofs, a pixel above the ceiling over the mobile is left out where its line
+// of sight meets the ceiling's plane on a cell where none of the ceiling is drawn (mobile_ceiling_clips): past the
+// eaves of the roof over a daemon, its wing tips would show over the ridge. The ceiling's cells lie in the same words.
 // ============================================================================
 
-import package::shaders::world::art::art_bindings::{MobileGroundHeader, mobile_ground_words, HEIGHT_SCALE};
+import package::shaders::world::art::art_bindings::{MobileCeiling, MobileGroundHeader, mobile_ground_words,
+    HEIGHT_SCALE};
 import package::shaders::world::art::depth::{sight_plane_hit, MOBILE_GROUND_REACH_Z, MOBILE_GROUND_TIE_Z};
 
 // The bits of a cell's code and of its standing code, and how many of each a word holds (ground.rs).
@@ -42,30 +47,36 @@ const MOBILE_GROUND_FLOOR_OVERHANG: f32 = (0.7671049 / 0.707105 - 1.0) * 0.5;
 // The most cells the line crosses between the two heights before it is taken to meet the ground where it is a tie
 // over the base: 3 in the isometric camera, more in a perspective one looking near the horizon.
 const MOBILE_GROUND_MAX_CELLS: i32 = 8;
+// The bits of a cell of the ceiling over a mobile, 1 where the ceiling is drawn, and how many a word holds
+// (ceiling.rs).
+const MOBILE_CEILING_CELL_BITS: u32 = 1u;
+const MOBILE_CEILING_CELLS_PER_WORD: u32 = 32u;
 
-// The code `bits` wide of the cell `cell` of the ground `ground`, `per_word` to a word, among those from the word
-// `start` of the mobiles' ground words: 0 outside the cells read, flat land at the base, no floor and nothing standing.
-fn mobile_ground_code_of(ground: MobileGroundHeader, cell: vec2<i32>, start: u32, bits: u32, per_word: u32) -> u32 {
-    let local = cell - ground.first_cell;
-    let dim = i32(ground.dim);
-    if (any(local < vec2<i32>(0)) || any(local >= vec2<i32>(dim))) {
+// The code `bits` wide of the cell `cell` among the `dim` x `dim` cells from `first_cell`, `per_word` to a word, from
+// the word `start` of the mobiles' ground words: 0 outside them (of a ground, flat land at the base, no floor and
+// nothing standing; of a ceiling, none of it drawn).
+fn mobile_window_code(first_cell: vec2<i32>, dim: u32, cell: vec2<i32>, start: u32, bits: u32, per_word: u32) -> u32 {
+    let local = cell - first_cell;
+    let side = i32(dim);
+    if (any(local < vec2<i32>(0)) || any(local >= vec2<i32>(side))) {
         return 0u;
     }
-    let index = u32(local.y * dim + local.x);
+    let index = u32(local.y * side + local.x);
     let packed = mobile_ground_words[start + index / per_word];
     return (packed >> ((index % per_word) * bits)) & ((1u << bits) - 1u);
 }
 
 // The code of the cell `cell`: its land and floors.
 fn mobile_ground_code(ground: MobileGroundHeader, cell: vec2<i32>) -> u32 {
-    return mobile_ground_code_of(ground, cell, ground.cells, MOBILE_GROUND_CELL_BITS, MOBILE_GROUND_CELLS_PER_WORD);
+    return mobile_window_code(ground.first_cell, ground.dim, cell, ground.cells, MOBILE_GROUND_CELL_BITS,
+        MOBILE_GROUND_CELLS_PER_WORD);
 }
 
 // The priority z a pixel lying on the cell `cell` takes, the mobile's priority z being `priority_z`: the lowest
 // priority z of the statics standing on it, how far under the base the standing code says (+ 1, 0 for none), when
 // that is lower, so they cover the pixel at their tie levels (1 and up) over its 0.
 fn mobile_ground_priority_z(ground: MobileGroundHeader, cell: vec2<i32>, priority_z: f32) -> f32 {
-    let standing = mobile_ground_code_of(ground, cell, ground.standing, MOBILE_GROUND_STANDING_BITS,
+    let standing = mobile_window_code(ground.first_cell, ground.dim, cell, ground.standing, MOBILE_GROUND_STANDING_BITS,
         MOBILE_GROUND_STANDING_PER_WORD);
     if (standing == 0u) {
         return priority_z;
@@ -144,4 +155,21 @@ fn mobile_ground_hit(card_point: vec3<f32>, base_world_y: f32, priority_z: f32, 
         cell += select(vec2<i32>(0), step, leaves <= vec2<f32>(t));
     }
     return vec4<f32>(far.x, mobile_ground_priority_z(ground, vec2<i32>(floor(far.xz)), priority_z), far.z, 1.0);
+}
+
+// Whether the pixel at `card_point` of a mobile under the ceiling `ceiling` is left out: above the ceiling's plane, its
+// line of sight meets the plane on a cell where none of the ceiling is drawn, or past the cells read. None is without
+// the clip (`dim` 0) or a ceiling, below the plane (the legs under a porch's roof), or when the line runs too level to
+// meet the plane near (sight_plane_hit).
+fn mobile_ceiling_clips(card_point: vec3<f32>, ceiling: MobileCeiling) -> bool {
+    let plane_y = ceiling.z * HEIGHT_SCALE;
+    if (ceiling.present == 0u || ceiling.dim == 0u || card_point.y <= plane_y) {
+        return false;
+    }
+    let hit = sight_plane_hit(card_point, plane_y);
+    if (hit.w == 0.0) {
+        return false;
+    }
+    return mobile_window_code(ceiling.first_cell, ceiling.dim, vec2<i32>(floor(hit.xz)), ceiling.cells,
+        MOBILE_CEILING_CELL_BITS, MOBILE_CEILING_CELLS_PER_WORD) == 0u;
 }

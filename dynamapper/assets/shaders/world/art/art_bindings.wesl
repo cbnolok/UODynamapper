@@ -117,11 +117,16 @@ struct FrameCrossfade {
     next_layer: u32,
 }
 
-// The roof or upper floor drawn over a mobile (`MobileCeiling`, render/mobiles/draw.rs and ceiling.rs;
-// art/depth.wesl mobile_fragment_view_z): its z, when `present` is not 0.
+// The roof or upper floor drawn over a mobile (`MobileCeiling`, render/mobiles/ceiling.rs; art/depth.wesl
+// mobile_fragment_view_z): its z, when `present` is not 0. With the clip on (art/mobile_ground.wesl
+// mobile_ceiling_clips), `dim` is not 0: the first of its `dim` x `dim` cells about the mobile (`first_cell`) and the
+// word of `mobile_ground_words` where their bits start, along x then y, 1 where the ceiling is drawn (`cells`).
 struct MobileCeiling {
     z: f32,
     present: u32,
+    first_cell: vec2<i32>,
+    dim: u32,
+    cells: u32,
     _pad: vec2<u32>,
 }
 
@@ -205,8 +210,8 @@ struct SpriteParams {
 @group(3) @binding(113) var item_surface_sampler: sampler;
 @group(3) @binding(114) var client_grunge_texture: texture_2d<f32>;
 @group(3) @binding(115) var client_grunge_sampler: sampler;
-// The codes of the cells of the mobiles' grounds, each mobile's from where its `MobileGroundHeader` says
-// (render/mobiles/draw.rs `sys_draw_mobiles`).
+// The codes of the cells of the mobiles' grounds and the bits of the cells of their ceilings, each mobile's from
+// where its `MobileGroundHeader` and its `MobileCeiling` say (render/mobiles/draw.rs `sys_draw_mobiles`).
 @if(MOBILE_FRAMES)
 @group(3) @binding(116) var<storage, read> mobile_ground_words: array<u32>;
 // The frames the statics' animated items show, a record each (item_frames.rs ITEM_FRAMES_BUFFER).

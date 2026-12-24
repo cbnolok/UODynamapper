@@ -38,7 +38,7 @@ use super::upscales::{atlas_pages_wanted, upscale_key, MobileUpscale, MobileUpsc
     MobileUpscales, UpscalePriority, UpscaleSwitch};
 use super::{MobileClipChoice, MobileOnMap};
 use super::pace::MobileCycleClock;
-use super::ceiling::MobileCeilingCache;
+use super::ceiling::{MobileCeiling, MobileCeilingCache};
 use super::ground::{MobileGroundCache, MobileGroundHeader};
 use crate::world::z_view::ZViewLimit;
 use crate::console_logger::{self, LogAbout, LogSev};
@@ -130,8 +130,8 @@ const DEPTH_CELL_SLIDE_EPSILON: f32 = 1.0 / 1024.0;
 const OPAQUE_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 /// A mobile frame's instance, as the art sprite shader reads it with `MOBILE_FRAMES` (art/art_bindings.wesl): the
-/// statics' sprite instance, the crossfade of its frames, the ceiling drawn over it, the ground around it (where its
-/// codes lie in `MobileDrawAssets::ground_words`) and its body's frame filter.
+/// statics' sprite instance, the crossfade of its frames, the ceiling drawn over it and the ground around it (where
+/// their cells lie in `MobileDrawAssets::ground_words`) and its body's frame filter.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct MobileSpriteInstance {
@@ -140,24 +140,6 @@ pub struct MobileSpriteInstance {
     pub ceiling: MobileCeiling,
     pub ground: MobileGroundHeader,
     pub frame_filter: MobileFrameFilter,
-}
-
-/// The roof or upper floor drawn over a mobile (ceiling.rs `MobileCeilingCache`), as the art sprite shader reads it
-/// (art/depth.wesl `mobile_fragment_view_z`): the z of its plane, when `present` is not 0. The mobile's pixels above
-/// it are ordered under it there, so the roof tiles cover a head poking through them.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct MobileCeiling {
-    pub z: f32,
-    pub present: u32,
-    pub _pad: [u32; 2],
-}
-
-impl MobileCeiling {
-    /// The ceiling at the plane z `plane_z`, or none.
-    pub fn at(plane_z: Option<i32>) -> Self {
-        plane_z.map_or_else(Self::default, |z| Self { z: z as f32, present: 1, _pad: [0; 2] })
-    }
 }
 
 /// What a mobile looks like: its body, and the body of its mount, if it rides one, and the actions they show.
@@ -175,7 +157,8 @@ pub struct MobileActions {
 }
 
 /// The mobiles' draw state: their materials, instance buffer, the buffer of the codes of their grounds' cells
-/// (ground.rs `MobileGround`) and draw entities.
+/// (ground.rs `MobileGround`) and of the bits of their ceilings' cells (ceiling.rs `MobileCeilingCache::place`), and
+/// draw entities.
 #[derive(Resource)]
 pub struct MobileDrawAssets {
     opaque: Handle<ArtSpriteMaterial>,
@@ -388,6 +371,7 @@ pub fn sys_draw_mobiles(
         .filter(|_| settings.world_rendering.enable_static_art_local_lights)
         .map(|lights| (lights, scene_state.map_id));
     let in_between_mode = settings.world_rendering.mobile_in_between_frames;
+    let clip_under_roofs = settings.world_rendering.clip_mobiles_under_roofs;
     let evicted = clips.place_decoded(&mut atlas, now);
     in_betweens.forget(&evicted);
     upscales.forget(&evicted);
@@ -420,7 +404,8 @@ pub fn sys_draw_mobiles(
         })
         .collect::<Vec<_>>();
     in_order.sort_by(|(a, _), (b, _)| draw_order(a, b));
-    for (order, (transform, motion, appearance, choice, mut clock, mut shown, ceiling, ground, held, ..)) in in_order {
+    for (order, (transform, motion, appearance, choice, mut clock, mut shown, ceiling_cache, ground, held, ..))
+        in in_order {
         mobiles += 1;
         let (Some(source), Some(actions)) = (choice.source, choice.actions) else { continue };
         let mut frames = Vec::with_capacity(2);
@@ -449,8 +434,6 @@ pub fn sys_draw_mobiles(
             continue;
         }
         let cave_flags = mobile_cave_flags(&caves, transform.translation);
-        // The roof or upper floor over it, while the z-view's cut draws it.
-        let ceiling = MobileCeiling::at(ceiling.drawn_plane_z(&z_view.0));
         // The upscales of the nearest the player go first.
         let distance = order.distance;
         let mut switches = Vec::with_capacity(frames.len());
@@ -511,9 +494,11 @@ pub fn sys_draw_mobiles(
             }
         }
         shown.upscales = MobileUpscaleSwitches(switches);
-        // The ground around it, its codes among the frame's ground words, once a card of it is drawn.
+        // The ground around it, its codes among the frame's ground words, once a card of it is drawn, and the roof or
+        // upper floor over it while the z-view's cut draws it, with the clip the cells where it is drawn after them.
         if budget.take(cards.len(), counted) && !cards.is_empty() {
             let ground_header = ground.ground.place(&mut ground_words);
+            let ceiling = ceiling_cache.place(&z_view.0, clip_under_roofs, &mut ground_words);
             instances.extend(cards.into_iter().map(|(frames, filter, mirrored, offset_px, tie_level)| mobile_instance(
                 transform.translation, frames, filter, mirrored, offset_px, tie_level, source, cave_flags, ceiling,
                 ground_header, local_lights)));
@@ -704,11 +689,11 @@ mod tests {
 
     #[test]
     fn the_shader_reads_a_mobile_instance_as_wgsl_lays_it_out() {
-        // A SpriteInstance (128 bytes, aligned to its vec4), a FrameCrossfade (48), a MobileCeiling (16), a
-        // MobileGroundHeader (32: ground.rs) and a MobileFrameFilter (48), on a 16-byte stride.
+        // A SpriteInstance (128 bytes, aligned to its vec4), a FrameCrossfade (48), a MobileCeiling (32: ceiling.rs),
+        // a MobileGroundHeader (32: ground.rs) and a MobileFrameFilter (48), on a 16-byte stride.
         const WGSL_SPRITE_INSTANCE_SIZE: usize = 128;
-        const WGSL_MOBILE_CEILING_SIZE: usize = 16;
-        const WGSL_MOBILE_SPRITE_INSTANCE_SIZE: usize = 272;
+        const WGSL_MOBILE_CEILING_SIZE: usize = 32;
+        const WGSL_MOBILE_SPRITE_INSTANCE_SIZE: usize = 288;
         assert_eq!(std::mem::size_of::<SpriteInstance>(), WGSL_SPRITE_INSTANCE_SIZE);
         assert_eq!(std::mem::size_of::<MobileCeiling>(), WGSL_MOBILE_CEILING_SIZE);
         assert_eq!(std::mem::size_of::<MobileSpriteInstance>(), WGSL_MOBILE_SPRITE_INSTANCE_SIZE);
@@ -811,6 +796,9 @@ mod tests {
     use super::super::placement::CELL_CENTRE_ABOVE_NEAR_VERTEX_PX;
     use super::super::ground::{read_mobile_ground, MobileGround, MobileGroundWindow, StandingStatic, MOBILE_GROUND_DIM};
     use super::super::ground::mirror::{ground_hit_cell, pixel_priority_z, FLOOR_OVERHANG};
+    use super::super::ceiling::mirror::{ceiling_among, clips, Cells};
+    use crate::world::z_view::{compute_z_view_cut, ZViewCut};
+    use uocf::enhanced::tileart::TaeFlag;
 
     /// The flat land, the Background floors and the flat items at the mobile's z never cover a pixel of its frame: the
     /// legs and a tail below the anchor lie on the cell they cover, over what lies flat on it, at rest and sliding.
@@ -1112,6 +1100,122 @@ mod tests {
             }
             assert!(under_the_roof > 0);
         }
+    }
+
+    /// The statics of a ceiling over a mobile, as the clip's tests place them (ceiling.rs `found_ceiling`).
+    const CEILING_FLOOR: u64 = TaeFlag::Surface.bits() | TaeFlag::Background.bits();
+    const CEILING_ROOF: u64 = TaeFlag::Roof.bits();
+
+    /// A ceiling at `z` over the cells from `behind` cells behind (x, y) to `in_front` cells in front, along x and y,
+    /// each a static with tile flags `flags`.
+    fn ceiling_block((x, y): (i32, i32), behind: i32, in_front: i32, flags: u64, z: i16) -> Cells {
+        (x - behind..=x + in_front).flat_map(|cell_x| (y - behind..=y + in_front).map(move |cell_y| (cell_x, cell_y)))
+            .fold(Cells::default(), |cells, (cell_x, cell_y)| cells.with(cell_x, cell_y, flags, z))
+    }
+
+    /// With the clip on, a pixel above the ceiling over a mobile is left out where its line of sight meets the
+    /// ceiling's plane on a cell where none of the ceiling is drawn, past its eaves, and kept where a tile of it is,
+    /// which covers it there; every pixel below the plane is kept. With the clip off none is left out.
+    #[test]
+    fn under_a_ceiling_the_clip_leaves_out_the_pixels_past_its_eaves() {
+        const Z: f32 = 20.0;
+        const CEILING_Z: i16 = 45;
+        // The storey above reaches 3 cells behind the mobile's cell and 1 in front.
+        const HOUSE_BEHIND: i32 = 3;
+        const HOUSE_IN_FRONT: i32 = 1;
+        // A Background floor's priority z over its z.
+        const BACKGROUND_PRIORITY_Z_OFFSET: f32 = -1.0;
+        let ceiling_z = f32::from(CEILING_Z);
+        let ceiling_y = scale_uo_z_to_bevy_units(ceiling_z);
+        for (x, y) in MOBILE_POSITIONS {
+            let (depth_x, depth_y) = mobile_depth_cell(x, y);
+            let cell = (depth_x as i32, depth_y as i32);
+            let house = ceiling_block(cell, HOUSE_BEHIND, HOUSE_IN_FRONT, CEILING_FLOOR, CEILING_Z);
+            let in_house = |(hit_x, hit_y): (f32, f32)| [(hit_x, cell.0), (hit_y, cell.1)].into_iter()
+                .all(|(hit, own)| (own - HOUSE_BEHIND..=own + HOUSE_IN_FRONT).contains(&(hit as i32)));
+            let ceiling = ceiling_among(cell.0, cell.1, Z as i32, &house);
+            let mut words = vec![];
+            let (on, off) = (ceiling.place(&ZViewCut::NONE, true, &mut words),
+                ceiling.place(&ZViewCut::NONE, false, &mut words));
+            assert_eq!((on.z, off.z, off.dim), (ceiling_z, ceiling_z, 0));
+            let (mut past_the_eaves, mut under_a_tile, mut below) = (0, 0, 0);
+            for pixel in frame_pixels() {
+                let point = card_point(x, y, Z, pixel.0, pixel.1);
+                assert!(!clips(point, &off, &words), "({x}, {y}): {pixel:?} with the clip off");
+                if point.y <= ceiling_y {
+                    assert!(!clips(point, &on, &words), "({x}, {y}): {pixel:?} below the plane");
+                    below += 1;
+                    continue;
+                }
+                let hit = plane_cell(point, ceiling_z);
+                if !in_house(hit) {
+                    assert!(clips(point, &on, &words), "({x}, {y}): {pixel:?} past the eaves, over {hit:?}");
+                    past_the_eaves += 1;
+                    continue;
+                }
+                assert!(!clips(point, &on, &words), "({x}, {y}): {pixel:?} under the tile on {hit:?}");
+                let roofed = mobile_pixel_distance(x, y, Z, pixel, RIDER_TIE_LEVEL, Some(ceiling_z));
+                assert!(cell_distance(hit, ceiling_z + BACKGROUND_PRIORITY_Z_OFFSET) > roofed,
+                    "({x}, {y}): the tile on {hit:?} covers {pixel:?}");
+                under_a_tile += 1;
+            }
+            assert!(past_the_eaves > 0 && under_a_tile > 0 && below > 0);
+        }
+    }
+
+    /// Under a porch's roof, drawn on the cells in front of the mobile, the clip leaves out the body above the roof's
+    /// plane, whose line of sight meets it behind the mobile, and keeps the legs below it.
+    #[test]
+    fn under_a_porch_roof_the_clip_keeps_the_legs_below_it() {
+        const Z: f32 = 0.0;
+        const PORCH_ROOF_Z: i16 = 20;
+        let plane_y = scale_uo_z_to_bevy_units(f32::from(PORCH_ROOF_Z));
+        for (x, y) in MOBILE_POSITIONS {
+            let (depth_x, depth_y) = mobile_depth_cell(x, y);
+            let (cell_x, cell_y) = (depth_x as i32, depth_y as i32);
+            // The porch's front row, through the cell (x+1, y+1).
+            let porch = Cells::default().with(cell_x + 1, cell_y + 1, CEILING_ROOF, PORCH_ROOF_Z)
+                .with(cell_x + 2, cell_y, CEILING_ROOF, PORCH_ROOF_Z)
+                .with(cell_x, cell_y + 2, CEILING_ROOF, PORCH_ROOF_Z);
+            let mut words = vec![];
+            let ceiling = ceiling_among(cell_x, cell_y, Z as i32, &porch).place(&ZViewCut::NONE, true, &mut words);
+            assert_eq!(ceiling.z, f32::from(PORCH_ROOF_Z));
+            let (mut legs, mut above) = (0, 0);
+            for pixel in frame_pixels() {
+                let point = card_point(x, y, Z, pixel.0, pixel.1);
+                if point.y <= plane_y {
+                    assert!(!clips(point, &ceiling, &words), "({x}, {y}): {pixel:?} under the porch's roof");
+                    legs += 1;
+                } else {
+                    assert!(clips(point, &ceiling, &words), "({x}, {y}): {pixel:?} above it");
+                    above += 1;
+                }
+            }
+            assert!(legs > 0 && above > 0);
+        }
+    }
+
+    /// While the z-view's cut hides the ceiling, the player under the same roof or the roofs hidden, the clip leaves
+    /// out no pixel.
+    #[test]
+    fn a_hidden_ceiling_clips_nothing() {
+        const Z: f32 = 20.0;
+        const ROOF_Z: i16 = 45;
+        const HOUSE_REACH: i32 = 3;
+        let (x, y) = MOBILE_POSITIONS[0];
+        let cell = (x as i32, y as i32);
+        let house = ceiling_block(cell, HOUSE_REACH, HOUSE_REACH, CEILING_ROOF, ROOF_Z);
+        let ceiling = ceiling_among(cell.0, cell.1, Z as i32, &house);
+        let clipped = |cut: &ZViewCut| {
+            let mut words = vec![];
+            let placed = ceiling.place(cut, true, &mut words);
+            frame_pixels().filter(|pixel| clips(card_point(x, y, Z, pixel.0, pixel.1), &placed, &words)).count()
+        };
+        assert!(clipped(&ZViewCut::NONE) > 0, "the roof drawn");
+        let inside = compute_z_view_cut(cell.0 - 1, cell.1 - 1, Z as i32, Some(0), &house);
+        assert!(inside.hide_roofs);
+        assert_eq!(clipped(&inside), 0, "the player under the same roof");
+        assert_eq!(clipped(&ZViewCut { hide_roofs: true, ..ZViewCut::NONE }), 0, "the roofs hidden");
     }
 
     #[test]

@@ -147,7 +147,7 @@ pub struct ArtSpriteMaterialExtension {
     pub client_grunge_texture: Handle<Image>,
     /// In the statics' materials the frames their animated items show (`item_frames::ITEM_FRAMES_BUFFER`,
     /// art/item_frames.wesl); in the mobiles', read with `MOBILE_FRAMES_SHADER_DEF`, the codes of the cells of their
-    /// grounds (render/mobiles/ground.rs, art/mobile_ground.wesl).
+    /// grounds and the bits of their ceilings' (render/mobiles/ground.rs and ceiling.rs, art/mobile_ground.wesl).
     #[storage(116, read_only, visibility(vertex, fragment))]
     pub item_frames_or_ground_words: Handle<ShaderBuffer>,
     /// The art sprites' statistics (`art::ART_STATS_BUFFER`, art/art_stats.wesl).

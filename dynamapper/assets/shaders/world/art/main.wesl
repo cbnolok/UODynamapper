@@ -74,7 +74,7 @@ import package::shaders::world::art::depth::{sprite_priority_view_z, cell_priori
     cave_lifted_view_z, cave_outside_rgb, wall_cap_may_move, wall_cap_may_come_nearer, wall_cap_row_shift,
     wall_cap_priority_z, WALL_CAP_TIE_LEVEL, mobile_fragment_view_z, clip_with_depth_bound, NEAREST_DEPTH,
     perspective_view, isometric_view};
-import package::shaders::world::art::mobile_ground::mobile_ground_hit;
+import package::shaders::world::art::mobile_ground::{mobile_ground_hit, mobile_ceiling_clips};
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
 import package::shaders::world::art::art_stats::{art_stats, art_stats_cutout, art_stats_dot_card, art_level_color,
@@ -679,9 +679,12 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     }
     @if(MOBILE_FRAMES) {
         // A mobile's pixels below its anchor lie on the ground they cover, those above the ceiling over it under that
-        // ceiling (art/depth.wesl).
+        // ceiling (art/depth.wesl), or with the clip on, past its eaves, are left out (art/mobile_ground.wesl).
         if (sprite_params.pass_mode != PASS_MODE_SHADOW && sprite_params.pass_mode != PASS_MODE_CLIENT_SHADOW) {
             let ceiling = mobile_instances[in.instance_index].ceiling;
+            if (mobile_ceiling_clips(in.world_pos, ceiling)) {
+                discard;
+            }
             let ground = mobile_ground_hit(in.world_pos, inst.base_world_y, inst.priority_z_units,
                 mobile_instances[in.instance_index].ground);
             out.depth = view_z_depth(cave_lifted_view_z(mobile_fragment_view_z(in.world_pos,
