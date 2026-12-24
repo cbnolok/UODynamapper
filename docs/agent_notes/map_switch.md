@@ -34,7 +34,7 @@ Each of these was a bug once.
 | Tile metadata atlas, EC terrain bases and stack cache | `begin_map` drops their entries. The atlas also clears the cells past the new map's edge ([tile_metadata_atlas.md](tile_metadata_atlas.md#past-the-maps-edge)). The bases texture is sized for the largest open map. |
 | Static lights, light sprites, light cover, z view, the mobiles' ground and ceiling | Their keys hold the map, so they scan again. |
 | Caves | Found per map, from the view outward. Those out of view for 60 s are dropped and found again on return. A job in flight for the old map finishes first. |
-| Placed items, multis and mobiles (`world::placed`) | Objects with a map of their own. Mobiles near the view are mirrored as entities; a switch despawns the ones left behind, and they return with the view. |
+| Placed items, multis, mobiles and lights (`world::placed`) | Objects with a map of their own. Mobiles near the view are mirrored as entities; a switch despawns the ones left behind, and they return with the view. |
 | Picking and the terrain cursor | Read only the land chunks of the player's map. |
 | Export | Counts only the land and art of the job's map, which is its startup map. |
 

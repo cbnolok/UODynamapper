@@ -112,7 +112,7 @@ impl MobileCrowding {
     fn note(&mut self, dropped: u32) -> Option<String> {
         let starts = dropped > 0 && !self.crowded;
         self.crowded = dropped > 0;
-        starts.then(|| format!("{dropped} mobiles in view are not drawn: at most {MAX_MOBILE_INSTANCES} frames are \
+        starts.then(|| format!("{dropped} mobiles near the view are not drawn: at most {MAX_MOBILE_INSTANCES} frames are \
             drawn at once"))
     }
 }
@@ -639,7 +639,7 @@ mod tests {
         let mut crowding = MobileCrowding::default();
         assert_eq!(crowding.note(0), None);
         assert_eq!(crowding.note(3).as_deref(),
-            Some("3 mobiles in view are not drawn: at most 64 frames are drawn at once"));
+            Some("3 mobiles near the view are not drawn: at most 64 frames are drawn at once"));
         assert_eq!((crowding.note(3), crowding.note(5), crowding.note(1)), (None, None, None));
         assert_eq!(crowding.note(0), None);
         assert!(crowding.note(2).is_some_and(|warning| warning.starts_with("2 mobiles ")));

@@ -1,7 +1,7 @@
 # Driving a running preview
 
 Scripts that steer a running Dynamapper over a local socket, compare its captures and time it. `control.py` moves
-the player, switches styles and settings, places items, multis and mobiles, sends keys and clicks and captures PNGs,
+the player, switches styles and settings, places items, multis, mobiles and lights, sends keys and clicks and captures PNGs,
 all without activating the window. This file lists every command; the
 [control channel note](../../../docs/agent_notes/renderer_control_channel.md) explains what the replies prove and
 where they mislead.
@@ -120,7 +120,7 @@ working directory. The reply's `changed` is false when the value was already in 
 
 A wrong key, type or range is refused, and the error names what is allowed.
 
-### Place items, multis and mobiles
+### Place items, multis, mobiles and lights
 
 Placed objects draw over the map until they are removed. `map` is the player's when left out, `hue` 0 for none.
 
@@ -129,6 +129,7 @@ Placed objects draw over the map until they are removed. `map` is the player's w
 | `place_item` `graphic x y z hue? flags? map?` | JSON only | places an item; `flags` is the protocol's byte (0x80: hidden) |
 | `place_multi` `id x y z hue? map?` | JSON only | places a multi of `multis.uddp`, anchored at the cell |
 | `spawn_mobile` `x y z body mount facing clip_secs? hue? map?` | `spawn-mobile X Y BODY [--z Z] [--mount BODY] [--facing 0..7] [--clip-secs S]` | places a standing mobile; `mount` 0 for none, `facing` 0 north, clockwise to 7 north-west; `hue` is kept but not drawn yet |
+| `place_light` `light_id x y z hue? intensity? texture? scale? map?` | JSON only | places a `light.mul` light; the fields are those of a [scene file's `lights` row](../../../docs/scene_files.md#lights) |
 | `move` `id x y z map?` | JSON only | moves an object of any kind; `map` is its own when left out |
 | `remove` `id` | JSON only | removes an object of any kind |
 | `clear_mobiles` | `clear-mobiles` | removes the mobiles this channel placed |

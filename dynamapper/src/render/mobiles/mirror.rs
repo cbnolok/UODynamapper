@@ -153,7 +153,7 @@ pub fn sys_mirror_placed_mobiles(
             mirror.mirrored.insert(id, Mirrored { entity, object });
         }
     }
-    console_logger::one(LogSev::Info, LogAbout::Renderer, &format!("Mobile mirror: {} spawned, {} updated, {} \
+    console_logger::one(LogSev::Debug, LogAbout::Renderer, &format!("Mobile mirror: {} spawned, {} updated, {} \
         despawned; {} mobiles of the store mirrored near the view on map {map_id}.", changes.spawn.len(),
         changes.update.len(), changes.despawn.len(), mirror.len()));
 }

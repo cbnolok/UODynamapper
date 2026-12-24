@@ -386,6 +386,16 @@ impl TexAuxEcPackage {
     pub fn slots(&self) -> &[TexAuxEcSlotRecord] {
         &self.slots
     }
+
+    /// The `TerrainTexture.uop` entries of the light textures it holds (the Light role), in order: the textures the
+    /// tilemeta's item lights name.
+    pub fn light_texture_entries(&self) -> impl Iterator<Item = u32> + '_ {
+        const LIGHT: u8 = crate::tilemeta::EcMaterialStableRole::Light as u8;
+        self.slots.iter()
+            .filter(|slot| slot.texture_id != TEX_AUX_EC_MISSING_TEXTURE_ID
+                && is_tex_aux_ec_reserved_key(slot.texture_id) && slot.stable_role == LIGHT && !slot.is_missing_source())
+            .map(|slot| slot.texture_id & !TEX_AUX_EC_TERRAIN_TEXTURE_KEY_BASE)
+    }
 }
 
 #[cfg(test)]
@@ -470,6 +480,22 @@ mod tests {
             })?;
         }
         Ok(builder.build()?)
+    }
+
+    /// The light textures are the reserved keys of the Light role, listed by their entry; the atmosphere maps are not.
+    #[test]
+    fn the_light_textures_are_the_terrain_textures_of_the_light_role() -> eyre::Result<()> {
+        const LIGHT: u8 = crate::tilemeta::EcMaterialStableRole::Light as u8;
+        const LIGHT_ENTRIES: [u32; 2] = [1, 40];
+        let lights = LIGHT_ENTRIES.map(|entry| TexAuxEcSlotRecord { stable_role: LIGHT,
+            ..slot(tex_aux_ec_terrain_texture_key(entry), TEXTURES) });
+        let reserved = reserved_slots();
+        let (missing, atmosphere) = reserved.split_last().expect("missing-texture slot");
+        let slots = [&[slot(PACKED_ID, WORLD_ART), lights[0]][..], atmosphere, &[lights[1], *missing]].concat();
+        let lit = package_of(&slots)?;
+        assert_eq!(lit.light_texture_entries().collect::<Vec<_>>(), LIGHT_ENTRIES);
+        assert_eq!(package(&[])?.light_texture_entries().count(), 0, "no light texture");
+        Ok(())
     }
 
     #[test]

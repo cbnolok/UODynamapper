@@ -140,10 +140,12 @@ draws them.
 
 - **Which statics:** a static draws a sprite when its tileart shader block 3 names a light texture
   (`TileMetaPackage::item_light`). The LightSource flag plays no part: an item with the flag and no texture gets no
-  light, as in the clients.
+  light, as in the clients. A [placed light](#placed-lights) has no static and draws a sprite of its own.
 - **Texture:** its `TerrainTexture.uop` entry in its own RGBA, uploaded as `Rgba8Unorm` (not sRGB, so B holds the
-  client's 8-bit values), linear, clamped, no mips. No hue, even on a hued item. The 30 textures are the layers of one
-  array; the five of 128 x 128 lie in the first corner of a 256 x 256 layer and the shader clamps its taps to them.
+  client's 8-bit values), linear, clamped, no mips. No hue, even on a hued item; only a
+  [placed light's](#placed-lights) hue tints its sprite. The 30 textures, all that `tex_aux_ec.uddp` holds, are the
+  layers of one array; the five of 128 x 128 lie in the first corner of a 256 x 256 layer and the shader clamps its taps
+  to them.
 - **Quad:** the EC static billboard (right = screen right, up = world Y) at the static's base point, the client's (x +
   0.5, y + 1.5) at its z. The sprite window is the texture at K * light_scale world units per pixel (K = sqrt(2) / 66),
   its left edge 22 - W/2 pixels right of the base and its bottom edge at the base; then the light offsets move it, in
@@ -168,7 +170,7 @@ draws them.
   the visible chunks by the largest reach of the loaded lights. It rescans when the visible chunks change and reads only
   blocks it has not read (`RenderClientLightSprites::blocks`); a change of the scan's key (map, centring, cover rule, z
   limit, drawn caves, art source and the like) reads them all again.
-- **Drawing:** one entity draws every sprite, a mesh with a quad for each and a storage buffer of 32-byte records
+- **Drawing:** one entity draws every sprite, a mesh with a quad for each and a storage buffer of 48-byte records
   (`art/light_sprites.wesl`). The sprites blend over one another, so the records lie farthest from the camera first,
   ties in scan order; they are written again when a scan changes them or the camera turns. As one entity each, tens of
   thousands at zoom 50 cost 20 ms of CPU a frame at night, against 5 now.
@@ -442,6 +444,8 @@ What the rules have in common:
 - **Placed objects** (`world::placed`) light and cover as statics do, items and the parts of multis alike
   (`block_objects`, `PlacedCover`). A part the client never draws (`MultiPart::drawn`) lights and covers only with
   `show_hidden_multi_parts`.
+- **Placed lights** have no tiles, so they cover nothing; they are covered as statics' lights are
+  ([Placed lights](#placed-lights)).
 - **Map statics are never multis**, whatever their graphic: the maps hold thousands of ordinary items at 0x4000 and
   above (map 0: 3706, map 1: 9469, map 5: 168922). 0x4000 marked a multi only in the legacy 0x1A WorldItem packet
   (ServUO's `WorldItem`, ClassicUO's `PacketHandlers.UpdateItem`), which Dynamapper does not support; ServUO's
@@ -460,6 +464,36 @@ What the rules have in common:
 - **The static local lights** are not clipped; they read the lights that are left, all of them with `"uod"`. Their
   falloff weighs world Y by 1.8 (`static_local_light_rgba` and the land shader), so a roof 20 z above a light is about
   3.3 world units from it, outside most lights' radius.
+
+### Placed lights
+
+`PlacedKind::Light`: a light.mul id, a hue, an intensity, and optionally a light texture and scale, from a scene file's
+`lights` rows or the control socket's `place_light`. The scans read them from the store's per-block index
+(`PlacedObjects::lights_in`) with the block's statics; the caves read them as a mobile, with no floor and no height.
+
+- **Classic** draws each as the light of a light source static of its light.mul id on its cell and z
+  (`ScannedLight::placed`, of graphic `PLACED_LIGHT_GRAPHIC`, which has no ClassicUO light colour), at the shape's own
+  size. The hue colours it as a static's. The intensity multiplies its alpha in `LIGHT_INTENSITY_STEPS` (16) steps a
+  unit, one material a step and texture.
+- **KR-like, Enhanced and UOD-Painterly** draw a light sprite: the row's texture and scale, or the light id's from
+  `assets/runtime_specs/lights/LightIdSprites.kdl` (`lighting::light_id_sprites`, strict, read at startup; a copy under
+  `cache/runtime_specs/lights/` takes its place). The 24 ids that items use take the texture and scale most of their
+  items have in the EC tileart. The 31 others take the generic glow (texture 1) at the light.mul shape's width over light
+  1's, or a window beam (3 or 4) at its width over light 40's. An id the file does not list draws no sprite. The light
+  goes over the cell's centre whatever `centre_on_items` says (`placed_light_sprite_quad`), as a placed light has no
+  tileart offsets to keep.
+- **Hue and intensity are Dynamapper's:** the clients never tint or scale their light textures. The tint is each texel's
+  brightest channel times the hue's colour, read from `hues.uddp` near its brightest (`static_lights::light_hue_rgb`). An
+  intensity below 1 blends the sprite in at that fraction of its alpha; above 1 it multiplies the colour and lifts the
+  same night (`art/light_sprites.wesl`). The light on the ground takes both (`client_light_sprite_static_light`).
+- **Lights 31 to 36** darken in Classic but light in these styles: no light texture darkens.
+- **Scan:** it reaches as far as the largest sprite of the placed lights on the map shown
+  (`placed_light_sprite_reach_blocks`, found again at each revision of the store), so none pops in at the view's edge.
+- **Static art local lights** (`enable_static_art_local_lights`, off by default) bake each static's light from the
+  lights' places (`static_light_signature`), so a light's edit rebuilds every visible chunk, as a walk does. Measured
+  2026-12-24 (Classic, Britain, zoom 1, a lamp placed): 42 chunks within 0.28 s, the longest frame 23.5 ms against about
+  17; with the setting off only the 3 chunks the lamp's art touches. Hashing only the shapes in use would leave the baked
+  glow where the light was.
 
 ## KR static shadows
 

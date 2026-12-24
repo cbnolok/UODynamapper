@@ -177,10 +177,10 @@ const BLOCK_CELLS: usize = (MAP_STORAGE_BLOCK_TILE_DIM * MAP_STORAGE_BLOCK_TILE_
 const CHUNK_CELLS: usize = (PACKAGE_CHUNK_CELL_DIM * PACKAGE_CHUNK_CELL_DIM) as usize;
 /// Surface statics no one stands on: roofs, and the impassable ones items are put on (tables, counters).
 const NOT_A_FLOOR_FLAGS: u64 = TaeFlag::Roof.bits() | TaeFlag::Impassable.bits();
-/// The tile flags and height a mobile is read with by the caves' static rules (`CavesRes::mobile_view`): no floor,
-/// no water, nothing the rules single out.
-const MOBILE_TILE_FLAGS: u64 = 0;
-const MOBILE_TILE_HEIGHT: i8 = 0;
+/// The tile flags and height a mobile is read with by the caves' static rules (`CavesRes::mobile_view`), and a placed
+/// light (`CavesRes::light_view`): no floor, no water, nothing the rules single out.
+pub(crate) const MOBILE_TILE_FLAGS: u64 = 0;
+pub(crate) const MOBILE_TILE_HEIGHT: i8 = 0;
 /// `ItemSurfaces` entry of a graphic that is no floor.
 const NOT_A_FLOOR: i16 = i16::MIN;
 

@@ -99,7 +99,7 @@ What the user sees, or loses:
   `dynamapper/assets/settings/core.toml` the first log filter matches before the ones meant to silence; no order is set
   between the saved zoom (`sys_apply`, `settings.rs`) and the camera's setup.
 - **Wrong texts and names in the programs:** the BLUR tooltip says "On in UOD-Painterly", and every preset has it off
-  (`ui/dialogs/shading/tips.rs`); the scene folder's tip leaves out the mobiles (`ui/dialogs/world_scene.rs`); several
+  (`ui/dialogs/shading/tips.rs`); the scene folder's tip leaves out the lights (`ui/dialogs/world_scene.rs`); several
   texts and table headers call the Options window "Preferences". The editor's "copy as CLI" writes filter names that
   `udd-cli` refuses, such as `scalefx2x` for `scale-fx2x` (`tools/uocf-editor-gui/src/app.rs`). The dictionary builder
   opens with table names that TOML reads as nested tables, so its own default text is refused
@@ -191,8 +191,12 @@ Dead code and structure, for a slice of its own:
 Every source places through one store (`world/placed.rs`): the control channel and the [scene files](scene_files.md).
 Left:
 
-- **Placed lights**, with a light.mul id and an intensity, in the same store and scene files, sharing the per-block
-  index of the objects without tiles.
+- **Lights:** the server's light byte of an item (`Item.light`), which replaces tiledata's quality as ClassicUO's
+  `Item.LightID` does, for the items a server places. A light's change marks its block in the map's change log
+  (`PlacedKind::read_by_block_readers`), so the static chunk, the z-view and the mobiles' ground build it again though a
+  light has no tiles, and with `enable_static_art_local_lights` on every visible static chunk
+  ([measured](dev_wiki/rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md#placed-lights)): lights that a server moves or the
+  user drags may want a change channel of their own.
 - **Mobiles:** the hue (`MobileAppearance` has none). Nothing bounds a map's mobiles, as `MAX_PLACED_TILES_PER_MAP`
   bounds its tiles. The mirror looks over the mobiles near the view again at every revision of the store: make that
   cheaper before server mobiles walk. With no frustum cull, mobiles just outside the window take some of the 64 drawn
@@ -215,6 +219,11 @@ Left:
 
 ### Visual Fidelity
 
+- The harness view `mobiles-ter-mur-dragon-behind-tall-building` (Enhanced art, in every style but Classic) draws a 1 to
+  2 px column at a wall's east edge (x 594 to 595, y 463 to 529 of the capture) in one of two ways, depending on the
+  captures before it in the same launch. Alone it always differs from the full-tier baseline (at most 83 levels), with or
+  without its mobile, and so does a build from before the placed mobiles (2026-12-24). Find what carries over (the order
+  the chunks are built in, the Enhanced art pages) before trusting that view.
 - Check the remaining static anchors, new-art scales, degenerate sprite windows and effect visibility against matched
   fixtures, by [the descriptor rules](agent_notes/ec_sprite_descriptor_geometry.md); keep the legacy crane and scaled
   plant as controls.

@@ -402,6 +402,12 @@ pub(super) fn should_skip_unchanged_incomplete_static_retry(
         && cache.last_assembly.is_some_and(|assembly| assembly.signature == atlas_retry_signature)
 }
 
+/// A hash of what the static art local lights bake into the chunks of the map `map_id` (`static_local_light_rgba`):
+/// every light's cell, shape, height, size, colour and intensity. It goes into the chunk cache's config, so a change of
+/// the lights (one coming into view, a placed light placed, moved or removed) builds every chunk again while those
+/// lights are on (`world_rendering.enable_static_art_local_lights`, off by default), as a walk does. It hashes the
+/// lights' places, not only the shapes in use, because the chunks bake each static's light from them: a chunk a moved
+/// light no longer reaches would keep its glow.
 pub(super) fn static_light_signature(
     lights: &super::static_lights::RenderStaticLightInstances,
     map_id: u32,
@@ -419,6 +425,7 @@ pub(super) fn static_light_signature(
             (light.color_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u32,
             (light.color_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u32,
             (light.color_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u32,
+            light.intensity.to_bits(),
         ] {
             signature ^= value as u64;
             signature = signature.wrapping_mul(0x100000001b3);

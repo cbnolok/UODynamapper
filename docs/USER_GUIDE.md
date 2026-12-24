@@ -83,7 +83,7 @@ What a game server or a player would change:
 - **Time and light:** morning, afternoon, night or cave, and the light level from 0 (full day) to 30 (dark). Buttons set the usual levels for day, night and dungeon.
 - **Player:** hidden, a marker, or a human on foot or on a horse. For another body, such as a creature, set `player_body` and `player_mount_body` in `core.toml` ([where](#settings-and-files)), with `hide_player = false`.
 - **Height:** the player's z, to look at the floors of a building or at a cave under a town. **Show Only the Player's Floor** hides what is above.
-- **Scene folder:** places your own items, houses, boats and creatures over the map from text files. See [Scene files](scene_files.md).
+- **Scene folder:** places your own items, houses, boats, creatures and lights over the map from text files. See [Scene files](scene_files.md).
 
 ### Gumps and paperdoll (Ctrl+U)
 
@@ -193,6 +193,7 @@ A mistake in a file under `assets/` stops the program with a message that names 
 | `land/LandRoutes.kdl` | which land or item is drawn for another, and the season profiles | when saved |
 | `land/LandTextureVariation.kdl` | which ground materials have their repetition broken up | at the next start |
 | `lights/LightScale.kdl` | the size of the light of chosen items | at the next start |
+| `lights/LightIdSprites.kdl` | how lights placed by a scene look outside Classic | at the next start |
 | `mobiles/Sharpening.kdl` | sharpness and outline of creatures | when saved |
 | `mobiles/Strides.kdl` | the length of a creature's step, where the measured one is wrong | when saved |
 | `mobiles/Upscale.kdl` | which creatures Mobile Upscale takes | at the next start |

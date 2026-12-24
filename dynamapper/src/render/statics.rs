@@ -61,6 +61,7 @@ impl Plugin for DrawStaticSpritesPlugin {
         app.init_resource::<client_light_sprites::RenderClientLightSprites>();
         app.init_resource::<client_light_sprites::ClientLightSpriteCache>();
         app.insert_resource(crate::render::lighting::light_scale::ItemLightScales::load());
+        app.insert_resource(crate::render::lighting::light_id_sprites::LightIdSprites::load());
         app.add_plugins(bevy::render::extract_component::ExtractComponentPlugin::<
             transparent_order::StaticTransparentBatchOrder,
         >::default());

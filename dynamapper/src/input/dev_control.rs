@@ -16,7 +16,7 @@ use crate::app::{app_states::AppState, system_sets::MovementSystems};
 use crate::render::scene::RecomputeVisibleChunksEvent;
 use crate::render::view::camera::PlayerCamera;
 use crate::world::player::Player;
-use crate::world::placed::{ClipSecs, PlacedKind};
+use crate::world::placed::{ClipSecs, LightIntensity, LightSpriteScale, PlacedKind};
 use crate::world::maps::WorldGeoData;
 use crate::render::mobiles::{draw::MobileDrawProgress, mirror::MobileMirror};
 use crate::prelude::*;
@@ -78,6 +78,12 @@ enum ControlCommand {
     /// `y` and `z`, every part hued `hue` (0 for none), on the map `map` (the player's when left out). The reply
     /// gives its placed `id`, which `move` and `remove` take.
     PlaceMulti { id: u16, x: u16, y: u16, z: i16, #[serde(default)] hue: u16, map: Option<u8> },
+    /// A light placed (`world::placed`): the light.mul light `light_id` at the cell `x`, `y` and `z`, tinted `hue`
+    /// (0 for none), `intensity` times as bright (1 when left out), drawn in the light sprite styles as the light
+    /// texture `texture` at the scale `scale` (each its light id's, `LightIdSprites.kdl`, when left out), on the map
+    /// `map` (the player's when left out). The reply gives its placed `id`, which `move` and `remove` take.
+    PlaceLight { light_id: u16, x: u16, y: u16, z: i16, #[serde(default)] hue: u16, intensity: Option<f32>,
+        texture: Option<u16>, scale: Option<f32>, map: Option<u8> },
     /// The placed object `id`, of any kind and source, moved to the cell `x`, `y` and `z` of the map `map` (its own
     /// when left out): it goes on top of its cell's equals, even where it was.
     Move { id: u64, x: u16, y: u16, z: i16, map: Option<u8> },
@@ -484,6 +490,13 @@ fn poll_control(
                     let object = placed::control_object(PlacedKind::Multi { multi_id: id }, (x, y, z, map), hue, 0);
                     placed::place(control_placed.objects(), object)
                 }
+                ControlCommand::PlaceLight { light_id, x, y, z, hue, intensity, texture, scale, map } => {
+                    let map = map_or_players(map, &player_query, "place_light")?;
+                    let intensity = intensity.map_or_else(LightIntensity::default, LightIntensity::new);
+                    let scale = scale.map(LightSpriteScale::new);
+                    let kind = PlacedKind::Light { light_id, intensity, texture, scale };
+                    placed::place(control_placed.objects(), placed::control_object(kind, (x, y, z, map), hue, 0))
+                }
                 ControlCommand::Move { id, x, y, z, map } =>
                     placed::move_object(control_placed.objects(), id, (x, y, z, map)),
                 ControlCommand::Remove { id } => placed::remove(control_placed.objects(), id),
@@ -589,6 +602,10 @@ mod tests {
             r#"{"command":"place_multi","id":100,"x":1,"y":2}"#,
             r#"{"command":"place_multi","id":70000,"x":1,"y":2,"z":0}"#,
             r#"{"command":"place_multi","id":100,"x":1,"y":2,"z":0,"flags":0}"#,
+            r#"{"command":"place_light","light_id":1,"x":1,"y":2}"#,
+            r#"{"command":"place_light","light_id":1,"x":1,"y":2,"z":0,"flags":0}"#,
+            r#"{"command":"place_light","light_id":1,"x":1,"y":2,"z":0,"intensity":"bright"}"#,
+            r#"{"command":"place_light","light_id":1,"x":1,"y":2,"z":0,"texture":-1}"#,
             r#"{"command":"move","id":4294967296,"x":1,"y":2}"#, r#"{"command":"move","x":1,"y":2,"z":0}"#,
             r#"{"command":"remove","id":-1}"#, r#"{"command":"remove","id":1,"all":true}"#,
             r#"{"command":"clear_placed","source":"scene"}"#, r#"{"command":"load_scene"}"#,
@@ -609,6 +626,15 @@ mod tests {
         assert!(matches!(serde_json::from_str::<ControlCommand>(
             r#"{"command":"place_multi","id":100,"x":1,"y":2,"z":-5,"hue":33,"map":1}"#).unwrap(),
             ControlCommand::PlaceMulti { id: 100, x: 1, y: 2, z: -5, hue: 33, map: Some(1) }));
+        assert!(matches!(serde_json::from_str::<ControlCommand>(
+            r#"{"command":"place_light","light_id":2,"x":1430,"y":1700,"z":0}"#).unwrap(),
+            ControlCommand::PlaceLight { light_id: 2, x: 1430, y: 1700, z: 0, hue: 0, intensity: None, texture: None,
+                scale: None, map: None }));
+        let ControlCommand::PlaceLight { hue, intensity, texture, scale, map, .. } = serde_json::from_str(concat!(
+            r#"{"command":"place_light","light_id":29,"x":1,"y":2,"z":0,"hue":33,"intensity":2,"texture":25,"#,
+            r#""scale":1.5,"map":1}"#)).unwrap()
+        else { panic!("place_light") };
+        assert_eq!((hue, intensity, texture, scale, map), (33, Some(2.0), Some(25), Some(1.5), Some(1)));
         assert!(matches!(serde_json::from_str::<ControlCommand>(
             r#"{"command":"move","id":4294967296,"x":1,"y":2,"z":3}"#).unwrap(),
             ControlCommand::Move { id: 4294967296, x: 1, y: 2, z: 3, map: None }));

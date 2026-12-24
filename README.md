@@ -66,7 +66,7 @@ Also in the program:
 - **Cameras:** the game's flat view or perspective, following the player or [free](docs/USER_GUIDE.md#cameras).
 - **Day, night and light level:** lamps, fires and windows light their surroundings, and roofs and walls can hold the light back. [World Scene](docs/USER_GUIDE.md#world-scene-f4)
 - **Seasons:** spring to winter, desolation, or [a profile of your own](docs/USER_GUIDE.md#seasons).
-- **Scene files:** place items, houses, boats and creatures from a text file, and see each save at once. [Scene files](docs/scene_files.md)
+- **Scene files:** place items, houses, boats, creatures and lights from a text file, and see each save at once. [Scene files](docs/scene_files.md)
 - **Tile inspector:** press **I** to read the land, the items and the object [under the cursor](docs/USER_GUIDE.md#overlays-and-the-tile-inspector).
 - **Script control:** on Linux and macOS, drive the program and take captures [from a script](scripts/dev-helpers/renderer/README.md).
 

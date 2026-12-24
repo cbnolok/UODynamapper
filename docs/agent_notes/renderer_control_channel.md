@@ -133,7 +133,7 @@ wait until `total_frames` has moved on and `mobiles` counts the new ones, then d
 
 ## Placed objects
 
-Items, multis and mobiles go through the one store every source shares (`world::placed`), so the commands are checked and
+Items, multis, mobiles and lights go through the one store every source shares (`world::placed`), so the commands are checked and
 refused as a scene file's rows are.
 
 - **Ids** of this channel count up from 2^32, past those a server gives. `move` and `remove` take an object of any source.
@@ -143,7 +143,7 @@ refused as a scene file's rows are.
   map and its z band.
 - **Refusals** change nothing: map data still loading, a map not open or without statics, a cell or z outside the map
   (`z 128 is outside map 0's -128..=127`), an unknown graphic, multi or id, a body of 0, a facing past 7, a negative
-  `clip_secs`, or more than 2,097,152 placed tiles on a map (`MAX_PLACED_TILES_PER_MAP`: one an item, one a multi's part,
+  `clip_secs`, a light that `world_lights.uddp` lacks, an intensity, texture or scale outside its range, or more than 2,097,152 placed tiles on a map (`MAX_PLACED_TILES_PER_MAP`: one an item, one a multi's part,
   all sources together).
 - **The inspector** lists the tiles as `placed #<id> <source> flags 0x<byte>`, and names a picked part's multi, in
   `status.cursor_inspect` too.
@@ -156,7 +156,8 @@ a refused load shows only in its reply.
 **A reply does not mean the change is drawn.** The chunks over an item or multi are rebuilt in the background, and until
 then a moved one can show in both places or in neither. Wait for the new `status.placed.revision`, then for `wait-ready`.
 A scene's `base`, switched by a save, moves no revision: wait for the map's `base` in `status.scene.maps`. A mobile shows
-from the next frame's mirror: wait as after a spawn. Its changes move the store's revision and rebuild nothing else.
+from the next frame's mirror: wait as after a spawn. Its changes move the store's revision and rebuild nothing else. A light's
+change marks its block as an item's does: wait as for an item.
 
 ## Free camera poses
 
