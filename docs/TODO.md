@@ -338,8 +338,6 @@ Pictures:
 - The land page atlas never shrinks ([map_switch.md](agent_notes/map_switch.md#the-land-page-atlas)); growing it to the
   wanted pages plus a margin, instead of doubling, would save memory for more rebuilds. Its water pages always stay,
   since no statics build asks for its pages (at most 10 MiB).
-- BC7 with a mask of the hueable greys on the Enhanced gump paperdoll's pages: it would save about 1 MB of the 36 MB of
-  `gumps_ec.uddp` and no video memory ([measured](agent_notes/uddp_anim_format_requirements.md#gumps)); the user decides.
 - A question for the user: was BC7 as the default (2026-11-22) meant to replace the lossless Classic equipment and wearers
   of 2026-11-05 ([needs](agent_notes/uddp_anim_format_requirements.md))?
 - New pictures of the converter's window for `tools/README.md`: the old ones showed buttons that are gone.

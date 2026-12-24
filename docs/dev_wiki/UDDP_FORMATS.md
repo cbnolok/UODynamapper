@@ -166,7 +166,7 @@ Every version is 1 today. The constants are next to the readers:
 | Mobile animation pages | BC7 | Field split and Zstd 17 (codec 4) | About 8 % smaller than plain Zstd, and a clip joins only its own blocks |
 | Single gumps, Classic | BC1 | Zstd 19 | Classic gumps have no soft alpha |
 | Single gumps, Enhanced | BC7; BC1 for those in Classic colours | Zstd 19 | BC7 keeps soft alpha |
-| Paperdoll gump pages, body gumps, `paperdoll_ec` frames | RGBA8888 | Zstd 19 (single body gumps too) | The clients hue exact greys, which block compression loses |
+| Paperdoll gump pages, body gumps, `paperdoll_ec` frames | RGBA8888 | Zstd 19 (single body gumps too) | The clients hue exact greys, which block compression loses. No option changes it, and the validator refuses a lossy one |
 | `effects_ec` textures | BC7; BC1 and BC3 sources as they are | Zstd 7 | |
 | `effects_ec` systems | Data | Automatic: Zstd, with a dictionary when one pays | Many small blobs |
 | Everything else | Data | Zstd 7 | |

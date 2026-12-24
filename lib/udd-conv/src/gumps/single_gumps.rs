@@ -8,8 +8,8 @@
 //! punch-through transparent black, and turns alpha below one half transparent, so the writer counts the gumps whose
 //! alpha isn't binary, which BC1 makes hard-edged. BC7 stores premultiplied colour and keeps soft alpha.
 //!
-//! The paperdoll's body gumps stay RGBA8888 in a lossy pack: both clients hue them on exact greys only, which a block
-//! codec doesn't keep (the user: "we can't lose exact grays").
+//! The paperdoll's gumps stay RGBA8888 in a lossy pack, with no option to change it ([`PAPERDOLL_LOSSY_REFUSAL`]): both
+//! clients hue them on exact greys only, which a block codec doesn't keep (the user: "we can't lose exact grays").
 //!
 //! A writer given a `gumps_cc` to share with ([`SingleGumpWriter::with_shared_classic_gumps`]) leaves out each gump that
 //! `gumps_cc` draws the same and lists it in the shared Classic gump table instead (the user, 2026-11-06: "i'd keep the
@@ -29,6 +29,7 @@ use udd_assets::gumps::{
 use uot_texture_codecs::bc7::ImageExtent;
 
 use crate::atlas::bc_encode_device::encode_bc1_on_device;
+use crate::gump_atlas::is_paperdoll_equipment_gump_id;
 
 /// The Zstd level of BC1 single gumps unless the packer is asked for another: the level of the measurements.
 pub const BC1_SINGLE_GUMP_ZSTD_LEVEL: i32 = 19;
@@ -73,6 +74,17 @@ pub const PAPERDOLL_BODY_GUMP_BY_BODY: [(u16, u32); 16] = [
 pub fn is_paperdoll_body_gump_id(gump_id: u32) -> bool {
     PAPERDOLL_BODY_GUMP_BY_BODY.iter().any(|&(_, body_gump)| body_gump == gump_id)
 }
+
+/// Whether `gump_id` is one of the paperdoll's gumps, equipment or body, which every package stores lossless: see
+/// [`PAPERDOLL_LOSSY_REFUSAL`].
+pub fn is_paperdoll_gump_id(gump_id: u32) -> bool {
+    is_paperdoll_equipment_gump_id(gump_id) || is_paperdoll_body_gump_id(gump_id)
+}
+
+/// Why no paperdoll gump takes a lossy format (the user, 2026-12-24, after the figures in
+/// `docs/agent_notes/uddp_anim_format_requirements.md` section 8): the validator's error.
+pub const PAPERDOLL_LOSSY_REFUSAL: &str = "the paperdoll stays lossless: both clients hue exact greys by their red \
+    byte, which BC7 changes on three greys in four, and it would save about 1 MB of gumps_ec.uddp and no video memory";
 
 /// How far the Classic gump decoder shifts each 5-bit colour channel left to make it 8 bits (`c << 3`, so 0, 8, ...,
 /// 248), which leaves the low 3 bits clear. uocf names no constant for it: the expansion is `rgba8888_word_from_bgra5551`
@@ -170,8 +182,8 @@ pub struct SingleGumpSummary {
     pub count: u32,
     /// Gumps with a texel whose alpha is neither 0 nor 255: BC1 rounds it to one or the other, BC7 keeps it.
     pub soft_alpha_count: u32,
-    /// Paperdoll body gumps kept RGBA8888 in a lossy pack.
-    pub lossless_body_count: u32,
+    /// Paperdoll gumps kept RGBA8888 in a lossy pack.
+    pub lossless_paperdoll_count: u32,
     /// Gumps stored in the writer's Classic colour space format, when it has one: BC1 in a lossy `gumps_ec`.
     pub classic_colour_space_count: u32,
     /// Gumps left out because the `gumps_cc` shared with draws them the same; `count` and the counts above leave them out.
@@ -289,7 +301,7 @@ impl SingleGumpWriter {
     }
 
     /// Stores the gumps in the Classic colour space ([`is_in_classic_colour_space`]) as `format`, and the others as the
-    /// writer's format; the paperdoll body gumps stay RGBA8888 either way. The rule sees the pixels as pushed, after any
+    /// writer's format; the paperdoll gumps stay RGBA8888 either way. The rule sees the pixels as pushed, after any
     /// upscale pass.
     pub fn with_classic_colour_space_format(mut self, format: GumpPixelFormat) -> Self {
         self.classic_colour_space_format = Some(format);
@@ -312,8 +324,8 @@ impl SingleGumpWriter {
     }
 
     /// Writes the gumps still waiting and, when gumps were left out or listed, the shared Classic gump table, sorted by
-    /// id, and logs how many have soft alpha when they went to BC1, how many body gumps stayed lossless, how many took
-    /// the Classic colour space format, and how many were shared.
+    /// id, and logs how many have soft alpha when they went to BC1, how many paperdoll gumps stayed lossless, how many
+    /// took the Classic colour space format, and how many were shared.
     pub fn finish(mut self, builder: &mut UddpBuilder) -> eyre::Result<SingleGumpSummary> {
         self.flush(builder)?;
         if self.shared_with.is_some() {
@@ -341,18 +353,18 @@ impl SingleGumpWriter {
         }
         if let Some(classic_colour_space_format) = self.classic_colour_space_format {
             log::info!(
-                "{} single gumps in the Classic colour space as {}, {} as {}, {} paperdoll body gumps RGBA8888: both \
+                "{} single gumps in the Classic colour space as {}, {} as {}, {} paperdoll gumps RGBA8888: both \
                  clients hue them on exact greys",
                 self.summary.classic_colour_space_count,
                 classic_colour_space_format.label(),
-                self.summary.count - self.summary.classic_colour_space_count - self.summary.lossless_body_count,
+                self.summary.count - self.summary.classic_colour_space_count - self.summary.lossless_paperdoll_count,
                 self.format.label(),
-                self.summary.lossless_body_count
+                self.summary.lossless_paperdoll_count
             );
         } else if self.format != GumpPixelFormat::Rgba8888 {
             log::info!(
-                "{} paperdoll body gumps stay RGBA8888 among {} {} single gumps: both clients hue them on exact greys",
-                self.summary.lossless_body_count,
+                "{} paperdoll gumps stay RGBA8888 among {} {} single gumps: both clients hue them on exact greys",
+                self.summary.lossless_paperdoll_count,
                 self.summary.count,
                 self.format.label()
             );
@@ -375,10 +387,10 @@ impl SingleGumpWriter {
             .into_par_iter()
             .map(|gump| {
                 let soft_alpha = has_soft_alpha(&gump.rgba);
-                let lossless_body = format != GumpPixelFormat::Rgba8888 && is_paperdoll_body_gump_id(gump.gump_id);
+                let lossless_paperdoll = format != GumpPixelFormat::Rgba8888 && is_paperdoll_gump_id(gump.gump_id);
                 let classic_format = classic_colour_space_format
-                    .filter(|_| !lossless_body && is_in_classic_colour_space(&gump.rgba));
-                let gump_format = match (lossless_body, classic_format) {
+                    .filter(|_| !lossless_paperdoll && is_in_classic_colour_space(&gump.rgba));
+                let gump_format = match (lossless_paperdoll, classic_format) {
                     (true, _) => GumpPixelFormat::Rgba8888,
                     (false, Some(classic_format)) => classic_format,
                     (false, None) => format,
@@ -391,10 +403,10 @@ impl SingleGumpWriter {
                         .wrap_err_with(|| format!("compare single gump {} with gumps_cc", gump.gump_id))?,
                     None => ClassicShare::Standalone,
                 };
-                Ok((gump.gump_id, gump.width, gump.height, soft_alpha, lossless_body, classic_colour_space, payload, share))
+                Ok((gump.gump_id, gump.width, gump.height, soft_alpha, lossless_paperdoll, classic_colour_space, payload, share))
             })
             .collect::<eyre::Result<Vec<_>>>()?;
-        for (gump_id, width, height, soft_alpha, lossless_body, classic_colour_space, payload, share) in encoded {
+        for (gump_id, width, height, soft_alpha, lossless_paperdoll, classic_colour_space, payload, share) in encoded {
             match share {
                 ClassicShare::Shared(image_hash) => {
                     self.shared.push(SharedClassicGump { gump_id, image_hash });
@@ -416,7 +428,7 @@ impl SingleGumpWriter {
             })?;
             self.summary.count += 1;
             self.summary.soft_alpha_count += u32::from(soft_alpha);
-            self.summary.lossless_body_count += u32::from(lossless_body);
+            self.summary.lossless_paperdoll_count += u32::from(lossless_paperdoll);
             self.summary.classic_colour_space_count += u32::from(classic_colour_space);
         }
         Ok(())
@@ -460,9 +472,19 @@ mod tests {
         gumps.sort_unstable();
         gumps.dedup();
         let (atlas, single): (Vec<u32>, Vec<u32>) =
-            gumps.into_iter().partition(|&gump| crate::gump_atlas::is_paperdoll_equipment_gump_id(gump));
+            gumps.into_iter().partition(|&gump| is_paperdoll_equipment_gump_id(gump));
         assert_eq!(single, SINGLE_BODY_GUMPS);
         assert_eq!(atlas.len(), 1);
+    }
+
+    #[test]
+    fn paperdoll_gumps_are_the_equipment_and_body_gumps() {
+        for gump_id in [12, 13, 14, 15, 665, 666, 50_001, 51_253, 60_322, 69_999] {
+            assert!(is_paperdoll_gump_id(gump_id), "{gump_id}");
+        }
+        for gump_id in [0, 11, 16, 664, 667, 50_000, 70_000] {
+            assert!(!is_paperdoll_gump_id(gump_id), "{gump_id}");
+        }
     }
 
     /// More gumps than one batch, in every format: each reads back at its id, in its format, with soft alpha counted;
@@ -494,13 +516,13 @@ mod tests {
                 writer.push(&mut builder, gump_id, WIDTH, HEIGHT, rgba_of(gump_id)).unwrap();
             }
             let summary = writer.finish(&mut builder).unwrap();
-            let lossless_body_count = if format == GumpPixelFormat::Rgba8888 { 0 } else { body_count };
+            let lossless_paperdoll_count = if format == GumpPixelFormat::Rgba8888 { 0 } else { body_count };
             assert_eq!(
                 summary,
                 SingleGumpSummary {
                     count: GUMP_COUNT,
                     soft_alpha_count: 1,
-                    lossless_body_count,
+                    lossless_paperdoll_count,
                     classic_colour_space_count: 0,
                     ..SingleGumpSummary::default()
                 }
@@ -559,8 +581,8 @@ mod tests {
     }
 
     /// A writer with a Classic colour space format, as a lossy `gumps_ec`'s: the gumps in the Classic colour space take
-    /// BC1, encoded as a `gumps_cc` BC1 gump is, the others BC7, and a body gump RGBA8888 even in the Classic colour
-    /// space; the summary counts each.
+    /// BC1, encoded as a `gumps_cc` BC1 gump is, the others BC7, and a paperdoll gump, body or equipment, RGBA8888 in
+    /// either colour space; the summary counts each.
     #[test]
     fn classic_colour_space_gumps_take_the_classic_colour_space_format() {
         const WIDTH: u32 = 5;
@@ -569,6 +591,7 @@ mod tests {
         const ENHANCED_GUMP_ID: u32 = 1001;
         const SOFT_GUMP_ID: u32 = 1002;
         const BODY_GUMP_ID: u32 = 12;
+        const EQUIPMENT_GUMP_ID: u32 = 50_001;
         const CLASSIC_OPAQUE: [u8; 4] = [248, 128, 8, 255];
         const ENHANCED_OPAQUE: [u8; 4] = [250, 129, 9, 255];
         const CLASSIC_SOFT: [u8; 4] = [248, 128, 8, 200];
@@ -583,8 +606,9 @@ mod tests {
             (ENHANCED_GUMP_ID, with_clear_texel(ENHANCED_OPAQUE), GumpPixelFormat::Bc7),
             (SOFT_GUMP_ID, with_clear_texel(CLASSIC_SOFT), GumpPixelFormat::Bc7),
             (BODY_GUMP_ID, with_clear_texel(CLASSIC_OPAQUE), GumpPixelFormat::Rgba8888),
+            (EQUIPMENT_GUMP_ID, with_clear_texel(ENHANCED_OPAQUE), GumpPixelFormat::Rgba8888),
         ];
-        assert!(is_paperdoll_body_gump_id(BODY_GUMP_ID));
+        assert!(is_paperdoll_body_gump_id(BODY_GUMP_ID) && is_paperdoll_equipment_gump_id(EQUIPMENT_GUMP_ID));
 
         let mut builder = UddpBuilder::new(LookupMode::SparseId);
         let mut writer = SingleGumpWriter::new(GumpPixelFormat::Bc7, default_single_gump_compression(GumpPixelFormat::Bc7))
@@ -598,7 +622,7 @@ mod tests {
             SingleGumpSummary {
                 count: gumps.len() as u32,
                 soft_alpha_count: 1,
-                lossless_body_count: 1,
+                lossless_paperdoll_count: 2,
                 classic_colour_space_count: 1,
                 ..SingleGumpSummary::default()
             }

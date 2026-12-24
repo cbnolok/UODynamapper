@@ -243,16 +243,20 @@ wear tile=5141 on=2100 body=2200 gump=72200
   Classic one, and reads no Classic file, so `gumps_ec` stays self-contained.
 - **Block formats store premultiplied gumps** (2026-11-05), which removes the edge bias of filtered straight alpha at no
   cost: at zoom 1.0114 it darkened the edges by 1.5–2 points.
-- **The paperdoll's body gumps stay lossless.** Both clients hue them on exact greys only, indexed by the red byte ("we
-  can't lose exact grays"): BC7 kept the red byte on only 20.7–25.7 % of the greys. They are gumps 12–15, 665 and
+- **The paperdoll stays lossless, and nothing can store it lossy** (2026-12-24: "let's keep it lossless and block lossy
+  compressions for paperdolls"). Atlas pages and `paperdoll_ec` frames have no other format, the single-gump writer
+  keeps every paperdoll gump RGBA8888 (`is_paperdoll_gump_id`), and `udd-cli tool validate` fails a gumps package that
+  holds one as BC1 or BC7 (`PAPERDOLL_LOSSY_REFUSAL`).
+- **Why:** both clients hue the paperdoll on exact greys only, indexed by the red byte ("we can't lose exact grays"), and
+  BC7 kept the red byte of the body gumps on only 20.7–25.7 % of the greys. These are gumps 12–15, 665 and
   666 as single gumps and 51253 on an atlas page (`PAPERDOLL_BODY_GUMP_BY_BODY`; Enhanced
   `SelectPaperdollBodyGumpForBody` 0x0050d1c0, Classic 7.0.102.3 `DrawPaperdollGumpLayers` 0x0051a4a0). The Enhanced
   client hues every paperdoll layer that way (`UOPaperdoll::DrawGumpLayer` 0x00509b30,
   [traced](../client_research/ghidra-paperdoll/results/uosa_paperdoll.md)).
-- **BC7 on the Enhanced paperdoll's atlas pages, with a mask of the hueable greys: measured, not built.** The mask is the
-  user's answer to the lost greys (2026-12-24): store which texels are grey before encoding, as `tex_art_cc` does for
-  PartialHue items (`SLOT_FLAG_GREY_MASK`). It works, but the paperdolls are hued and composed on the CPU
-  (`ui/dialogs/gump.rs`), so BC7 saves disk only, no video memory:
+- **BC7 on the paperdoll's pages with a mask of the hueable greys: measured and declined** (2026-12-24). The mask stores
+  which texels are grey before encoding, as `tex_art_cc` does for PartialHue items (`SLOT_FLAG_GREY_MASK`). It works, but
+  the paperdolls are hued and composed on the CPU (`ui/dialogs/gump.rs`), so BC7 saves about 1 MB of disk and no video
+  memory:
 
   | Pictures | Now, Zstd 19 | BC7 + mask, Zstd 19 | Hued, median SSIMULACRA2 with the mask / without |
   |---|---:|---:|---|

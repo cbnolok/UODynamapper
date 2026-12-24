@@ -20,7 +20,7 @@ use crate::package_progress::{
 };
 use crate::page_compression::LOSSLESS_PAGE_COMPRESSION;
 use crate::single_gumps::{
-    default_single_gump_compression, ensure_single_gump_format_for_package, is_paperdoll_body_gump_id, GumpPixelFormat,
+    default_single_gump_compression, ensure_single_gump_format_for_package, is_paperdoll_gump_id, GumpPixelFormat,
     SingleGumpWriter,
 };
 use crate::source_paths::source_path_label_from_dirs;
@@ -320,7 +320,7 @@ fn convert_ec_gumps_from_interface_uop(
                     continue;
                 }
                 // Baked before the upscale passes, on the texels the client reads.
-                if is_enhanced_paperdoll_gump_id(gump_id) {
+                if is_paperdoll_gump_id(gump_id) {
                     bake_enhanced_paperdoll_rule(&mut decoded);
                 }
                 if is_paperdoll_equipment_gump_id(gump_id) {
@@ -445,7 +445,7 @@ fn convert_ec_gumps_from_extracted_dir(
                     continue;
                 }
                 // Baked before the upscale passes, on the texels the client reads.
-                if is_enhanced_paperdoll_gump_id(gump_id) {
+                if is_paperdoll_gump_id(gump_id) {
                     bake_enhanced_paperdoll_rule(&mut decoded);
                 }
                 if is_paperdoll_equipment_gump_id(gump_id) {
@@ -561,11 +561,6 @@ fn unpack_ec_gump_payload(
         return Ok(Some((infer_ec_image_format(&payload, format), payload)));
     }
     Ok(None)
-}
-
-/// The gumps the Enhanced paperdoll composes: the equipment gumps on atlas pages and the body gumps under them.
-fn is_enhanced_paperdoll_gump_id(gump_id: u32) -> bool {
-    is_paperdoll_equipment_gump_id(gump_id) || is_paperdoll_body_gump_id(gump_id)
 }
 
 /// Bakes the Enhanced paperdoll's drawn rule into a paperdoll gump's alpha at packing time (the user, 2026-11-06), so a
@@ -907,16 +902,6 @@ mod tests {
         };
         bake_enhanced_paperdoll_rule(&mut gump);
         assert_eq!(gump.rgba, rgba);
-    }
-
-    #[test]
-    fn enhanced_paperdoll_gumps_are_the_equipment_and_body_gumps() {
-        for gump_id in [12, 13, 14, 15, 665, 666, 50_001, 51_253, 60_322, 69_999] {
-            assert!(is_enhanced_paperdoll_gump_id(gump_id), "{gump_id}");
-        }
-        for gump_id in [0, 11, 16, 664, 667, 50_000, 70_000] {
-            assert!(!is_enhanced_paperdoll_gump_id(gump_id), "{gump_id}");
-        }
     }
 
     #[test]

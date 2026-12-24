@@ -42,6 +42,7 @@ use udd_assets::tex_aux_ec::{tex_aux_ec_terrain_texture_key, TexAuxEcPackage};
 use udd_assets::tilemeta::TileMetaOverridesRecord;
 use udd_assets::tilemeta_overrides::TilemetaOverrides;
 use udd_conv::conversion_tables::TILEMETA_OVERRIDES_KDL;
+use udd_conv::single_gumps::{is_paperdoll_gump_id, GumpPixelFormat, PAPERDOLL_LOSSY_REFUSAL};
 use udd_assets::{
     AtlasCacheOptions, EffectsEcPackage, GumpsPackage, HuesPackage, MobileAnimCcPackage, MobileAnimEcPackage,
     MultisPackage, PaperdollEcPackage, TexArtCcPackage, TexArtEcPackage, TexLandCcPackage, TexLandEcPackage,
@@ -403,7 +404,7 @@ pub fn validate_package(path: &Path) -> PackageReport {
             Ok(summary) => {
                 report.reader_summary = Some(summary);
                 if kind == PackageKind::Gumps {
-                    check_shared_classic_gumps(path, &package, &mut report);
+                    check_gumps(path, &package, &mut report);
                 }
                 if kind == PackageKind::TexAuxEc {
                     check_item_light_textures(path, &package, &mut report);
@@ -426,13 +427,40 @@ pub fn validate_package(path: &Path) -> PackageReport {
     report
 }
 
-/// A gumps package that shares gumps with `gumps_cc`: each shared gump's listed hash against the image of the
-/// `gumps_cc.uddp` beside it, or a note that the package depends on one when none is there.
-fn check_shared_classic_gumps(path: &Path, package: &UddpReader, report: &mut PackageReport) {
+/// A gumps package's paperdoll gumps, and the gumps it shares with `gumps_cc`.
+fn check_gumps(path: &Path, package: &UddpReader, report: &mut PackageReport) {
     let gumps = match GumpsPackage::from_uddp_package(package.clone()) {
         Ok(gumps) => gumps,
         Err(error) => return report.failures.push(format!("gumps reader: {error:#}")),
     };
+    check_lossless_paperdoll_gumps(&gumps, report);
+    check_shared_classic_gumps(path, &gumps, report);
+}
+
+/// The paperdoll gumps stored as single gumps, each of which must be lossless ([`PAPERDOLL_LOSSY_REFUSAL`]). Those on
+/// the atlas pages are: the reader takes RGBA8888 pages only.
+fn check_lossless_paperdoll_gumps(gumps: &GumpsPackage, report: &mut PackageReport) {
+    let lossy = gumps
+        .available_gump_ids()
+        .into_iter()
+        .filter(|&gump_id| is_paperdoll_gump_id(gump_id))
+        .filter_map(|gump_id| match gumps.single_gump_pixel_format(gump_id) {
+            Ok(None | Some(GumpPixelFormat::Rgba8888)) => None,
+            Ok(Some(format)) => Some(format!("paperdoll gump {gump_id} is stored as {}", format.label())),
+            Err(error) => Some(format!("paperdoll gump {gump_id}: {error:#}")),
+        })
+        .collect::<Vec<_>>();
+    if lossy.is_empty() {
+        return;
+    }
+    let lossy_count = lossy.len();
+    report.failures.extend(lossy.into_iter().take(MAX_LISTED_ENTRY_FAILURES));
+    report.failures.push(format!("{lossy_count} paperdoll gumps are not lossless: {PAPERDOLL_LOSSY_REFUSAL}"));
+}
+
+/// A gumps package that shares gumps with `gumps_cc`: each shared gump's listed hash against the image of the
+/// `gumps_cc.uddp` beside it, or a note that the package depends on one when none is there.
+fn check_shared_classic_gumps(path: &Path, gumps: &GumpsPackage, report: &mut PackageReport) {
     let shared_count = gumps.shared_classic_gump_count();
     if shared_count == 0 {
         return;
@@ -1322,6 +1350,63 @@ mod tests {
         udd_conv::gump_atlas::add_gump_atlas_files(&mut builder, Vec::new(), &Default::default())
             .expect("add the atlas manifests");
         fs::write(path, builder.build().expect("build package")).expect("write package");
+    }
+
+    /// A gumps package fails when it holds a paperdoll gump in a lossy format, which no packer writes, and passes with
+    /// any other gump in one.
+    #[test]
+    fn a_lossy_paperdoll_gump_fails() {
+        use udd_assets::gumps::encode_single_gump_payload;
+        use udd_container::{AddFileRequest, CompressionFlag};
+        const BODY_GUMP: u32 = 12;
+        const EQUIPMENT_GUMP: u32 = 50_001;
+        const PLAIN_GUMP: u32 = 1000;
+        const SIDE: u32 = 4;
+        const GREY: [u8; 4] = [128, 128, 128, 255];
+        let dir = scratch_dir("lossy_paperdoll_gump");
+        let path = dir.join("gumps_ec.uddp");
+        let write_package = |gumps: &[(u32, GumpPixelFormat)]| {
+            let rgba = GREY.repeat((SIDE * SIDE) as usize);
+            let mut builder = UddpBuilder::new(LookupMode::SparseId);
+            for &(gump_id, format) in gumps {
+                let payload = encode_single_gump_payload(SIDE, SIDE, &rgba, format).expect("encode the gump");
+                builder
+                    .add_file(AddFileRequest {
+                        data_type: DataType::Gump as u8,
+                        compression: CompressionFlag::None,
+                        width: SIDE,
+                        height: SIDE,
+                        virtual_path: None,
+                        path_hash64: None,
+                        id: Some(gump_id),
+                        data: &payload,
+                    })
+                    .expect("add the gump");
+            }
+            udd_conv::gump_atlas::add_gump_atlas_files(&mut builder, Vec::new(), &Default::default())
+                .expect("add the atlas manifests");
+            fs::write(&path, builder.build().expect("build package")).expect("write package");
+        };
+
+        write_package(&[(BODY_GUMP, GumpPixelFormat::Rgba8888), (PLAIN_GUMP, GumpPixelFormat::Bc7)]);
+        let report = validate_package(&path);
+        assert!(report.passed(), "{:?}", report.failures);
+
+        write_package(&[
+            (BODY_GUMP, GumpPixelFormat::Bc7),
+            (PLAIN_GUMP, GumpPixelFormat::Bc7),
+            (EQUIPMENT_GUMP, GumpPixelFormat::Bc1),
+        ]);
+        let report = validate_package(&path);
+        assert_eq!(
+            report.failures,
+            [
+                format!("paperdoll gump {BODY_GUMP} is stored as BC7"),
+                format!("paperdoll gump {EQUIPMENT_GUMP} is stored as BC1"),
+                format!("2 paperdoll gumps are not lossless: {PAPERDOLL_LOSSY_REFUSAL}"),
+            ]
+        );
+        fs::remove_dir_all(&dir).ok();
     }
 
     /// A gumps_ec that shares gumps passes against the gumps_cc.uddp it was packed against, passes with a note when

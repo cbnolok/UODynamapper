@@ -266,8 +266,8 @@ udd-cli tool validate uddp
 
 A folder is searched with its subfolders. For each package the command checks the container and its hash, decodes every
 entry, and opens the package with the reader Dynamapper uses. It also compares packages in the same folder: shared gumps
-with `gumps_cc`, item lights and multis with `tilemeta`, animated items with `tex_art_cc`. It exits with an error when
-any package fails.
+with `gumps_cc`, item lights and multis with `tilemeta`, animated items with `tex_art_cc`. A paperdoll gump stored as BC1
+or BC7 fails. The command exits with an error when any package fails.
 
 The kind comes from the file name up to the first dot, so `tex_land_ec.rebuilt.uddp` is checked as `tex_land_ec`.
 
