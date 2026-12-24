@@ -141,8 +141,6 @@ Builds, releases and platforms:
   - For the user to judge in the painted ones ([STYLE_RULES](dev_wiki/rendering/STYLE_RULES.md) §1): the light of the
     waterfalls and the lava falls over KR land (`STAND_IN_LIGHT_OVER_KR_LAND`, `render/statics/static_source.rs`),
     where the KR-like grade dulls the lava land itself.
-  - For the user to judge in the pools of swamp (map 1 at 5181,729 and 5185,650), closed since 2026-12-24: the swamp
-    tile 0x3236, which the Enhanced Client gives a teal picture of its own, shows as a diamond among the green pieces.
   - Some items hop by one to three pixels, as their frames differ in size: the skull candle 0x1858 and 0x34B0, 0x34B1
     and 0x34B4 (54 statics), the rocks 0x3486-0x3489 and 0x34AC-0x34AF (48), the floor spikes and saw 0x119B, 0x11A1
     and 0x11AD (5). Unread: where the client's quad holds a smaller picture.

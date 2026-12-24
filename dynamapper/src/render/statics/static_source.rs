@@ -345,6 +345,18 @@ pub(super) fn stand_in_light(drawn: Option<StaticVisualKind>, land_style: Static
         .map_or([1.0; 3], |&(_, light)| light)
 }
 
+/// The two whole, animated tiles of swamp the maps place.
+const SWAMP_TILE: u16 = 0x3241;
+const TEAL_SWAMP_TILE: u16 = 0x3236;
+
+/// The item whose picture a static of `graphic` shows in the art of `art_source`: its own, but the swamp tile 0x3236
+/// shows that of 0x3241 in Enhanced art, as in Kingdom Reborn's records. The Enhanced ones give it a teal picture,
+/// which nothing else in a pool has. Its further frames 0x3237-0x323F keep theirs: no map places them, and Kingdom
+/// Reborn gives them the pictures of the further frames of 0x3241, not that of 0x3241.
+pub(crate) fn shown_item(graphic: u16, art_source: Option<ClientTextureSource>) -> u16 {
+    if graphic == TEAL_SWAMP_TILE && art_source == Some(ClientTextureSource::Ec) { SWAMP_TILE } else { graphic }
+}
+
 /// Statics of still liquid, in the texture of the land's own.
 const STILL_WATER: u16 = 0x1798;
 const STILL_SWAMP: u16 = 0x326A;

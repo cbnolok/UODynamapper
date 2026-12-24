@@ -47,8 +47,8 @@ use super::static_placement::{
 use super::static_source::{
     KrStaticPackages, KrStaticSources, StaticArtSourceState, StaticLandStyle, StaticSurfaceLikeResolutionCache,
     StaticVisualKind, classic_static_visual_kind, drawn_tile_data, is_waterfall_crest, land_grade_flag,
-    liquid_under_stand_in, resolve_effective_art_source, stand_in_light, static_tile_renders_wet, static_visual_kind,
-    static_visual_renders_wet, surface_like_ground_material_payload, valid_texture_repetition,
+    liquid_under_stand_in, resolve_effective_art_source, shown_item, stand_in_light, static_tile_renders_wet,
+    static_visual_kind, static_visual_renders_wet, surface_like_ground_material_payload, valid_texture_repetition,
 };
 use super::static_batches::{
     CLIENT_SHADOW_FLAG_CASTS, CLIENT_SHADOW_FLAG_WALL, GroundTileInstance, RenderStaticChunkBatches,
@@ -1181,6 +1181,9 @@ fn emit_static_render_tile(
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
     build: &mut StaticChunkBuildState,
 ) {
+    // Whatever item's picture it shows, it is picked as itself.
+    let picked_tile = render_tile;
+    let render_tile = StaticRenderTile { graphic: shown_item(render_tile.graphic, frame.art_source), ..render_tile };
     let enhanced_package = resources.tilemeta_package();
     let graphic = u32::from(render_tile.graphic);
     let enhanced_tilemeta = enhanced_package.and_then(|meta| meta.item_tile(graphic));
@@ -1315,7 +1318,7 @@ fn emit_static_render_tile(
     // Every instance has its pick tile and its cut, the dots' too.
     if before != (build.sprite_instances.len(), build.ground_instances.len()) {
         let index = build.pick_tiles.len();
-        build.pick_tiles.push(StaticPickTile { tile: render_tile, is_wet: info.is_wet_flags & 1 != 0, owner });
+        build.pick_tiles.push(StaticPickTile { tile: picked_tile, is_wet: info.is_wet_flags & 1 != 0, owner });
         build.cuts.push(cut);
         build.heights.push(tilemeta.map_or(0, |meta| meta.height));
         if before.0 < build.sprite_instances.len() {
@@ -3090,6 +3093,66 @@ pub(crate) mod tests {
         for instance in &mixed.sprite_instances {
             assert!(!super::super::item_frames::played_frames(instance.layer, &mixed.animated_items).is_empty());
         }
+    }
+
+    /// The swamp tile 0x3236 shows the picture of 0x3241 in Enhanced art, and is picked as itself; in Classic art, and
+    /// its further frames, each its own.
+    #[test]
+    fn the_teal_swamp_tile_shows_the_picture_of_the_other_in_enhanced_art() {
+        const TEAL: u16 = 0x3236;
+        const SWAMP: u16 = 0x3241;
+        const TILE_SIZE: [u16; 2] = [44, 44];
+        let sprites = [TEAL, TEAL + 1, SWAMP].map(|item| (item, item.into(), TILE_SIZE));
+        let art = enhanced_art_package(&sprites, &[]);
+        let classic_art = classic_art_package(&sprites.map(|(item, _, size)| (item, size)));
+        let items = (0..=u32::from(SWAMP))
+            .map(|tile_id| udd_assets::tilemeta::TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
+            .collect::<Vec<_>>();
+        let tilemeta = TileMetaPackageRes::new(Arc::new(
+            animated_tilemeta_package(&items, None, &Default::default(), &[]))).unwrap();
+        let land = TileAtlas::new(Default::default(), 0);
+        let resources = StaticCollectResources { tex_art_cc: Some(&classic_art), tex_art_ec: Some(&art),
+            tex_land_ec: None, tilemeta: Some(&tilemeta), tex_aux_ec: None, static_lights: &Default::default(),
+            land: &land, terrain: None, caves: None, player_cave: None, kingdom_reborn: None };
+        for (item, source, shown) in [(TEAL, ClientTextureSource::Ec, SWAMP), (SWAMP, ClientTextureSource::Ec, SWAMP),
+            (TEAL + 1, ClientTextureSource::Ec, TEAL + 1), (TEAL, ClientTextureSource::Cc, TEAL)] {
+            let chunk = chunk_of(&[item], source, resources, TEST_PAGE_SIZE);
+            let [pick] = &chunk.pick_tiles[..] else { panic!("{item:#x}: one static, one pick") };
+            assert_eq!(pick.tile.graphic, item);
+            // Each picture is on the page of its place in `sprites`.
+            let page = sprites.iter().position(|&(sprite, ..)| sprite == shown).unwrap() as u32;
+            let expected = match source {
+                ClientTextureSource::Ec => ArtPageKey::Enhanced(page),
+                ClientTextureSource::Cc => ArtPageKey::Classic(page),
+            };
+            assert_eq!(chunk.sprite_pages, [expected], "{item:#x} {source:?}");
+        }
+    }
+
+    /// Why 0x3236 alone, of the swamp tiles 0x3236-0x323F, shows the picture of 0x3241 (`shown_item`): the Enhanced
+    /// records give each a picture of its own, and Kingdom Reborn's give the first the picture of 0x3241, laid out
+    /// alike, but the others, its further frames, those of the further frames of 0x3241.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_kingdom_reborn_gives_one_teal_swamp_tile_the_picture_of_the_other() {
+        const TEAL: u32 = 0x3236;
+        const SWAMP: u32 = 0x3241;
+        const FRAMES: u32 = 10;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let enhanced = udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
+        let kr = enhanced.kr_tilemeta().unwrap().expect("the Kingdom Reborn tile data");
+        // The texture a record draws, and how often it repeats.
+        let picture = |package: &udd_assets::tilemeta::TileMetaPackage, item: u32| package.item_texture_refs(item)
+            .iter().find(|texture_ref| texture_ref.is_world_art() && texture_ref.is_primary_selected())
+            .map(|texture_ref| (texture_ref.texture_id, texture_ref.texture_stretch, texture_ref.uv_set))
+            .expect("a picture");
+        for frame in 0..FRAMES {
+            assert_ne!(picture(&enhanced, TEAL + frame).0, picture(&enhanced, SWAMP).0, "frame {frame}");
+            assert_eq!(picture(&kr, TEAL + frame), picture(&kr, SWAMP + frame), "frame {frame}");
+            assert_eq!(picture(&kr, TEAL + frame) == picture(&kr, SWAMP), frame == 0, "frame {frame}");
+        }
+        assert_eq!(picture(&kr, TEAL), picture(&enhanced, SWAMP));
     }
 
     /// With `effect_items_as_sprites`, the items the Enhanced Client shows by an effect alone are drawn as the painted

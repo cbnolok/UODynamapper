@@ -457,6 +457,15 @@ applied when `tilemeta.uddp` is packed, each from a KR-values comparison of 2026
 Code: `lib/udd-assets/src/overrides/tilemeta_overrides.rs` (strict KDL), `lib/udd-conv/src/metadata/tilemeta_overrides.rs`.
 Tests `the_bundled_file_parses`, `applies_flags_and_kr_lights_and_records_what_it_replaced`, `rejects_what_it_does_not_know`.
 
+**One colour for a pool of swamp.** With EC or KR art the swamp tile 0x3236 is drawn by the record of 0x3241, with its
+picture, and picked as itself. The EC record gives 0x3236 a teal picture of its own, which stood out as a diamond among
+the green pieces of a pool; the KR record gives it the picture of 0x3241. Its further frames 0x3237–0x323F keep their
+own records: no map places them, and KR gives them the pictures of the further frames of 0x3241. Source: Dynamapper
+(2026-12-24), after the KR records. Code `shown_item` (`art/static_source.rs`). Tests
+`the_teal_swamp_tile_shows_the_picture_of_the_other_in_enhanced_art`,
+`canonical_kingdom_reborn_gives_one_teal_swamp_tile_the_picture_of_the_other`; fixtures `deceit-swamp-pool-closed`,
+`deceit-swamp-rotated`.
+
 **KR delta threshold.** A KR texture counts as the EC one re-encoded, and is not packed, when it differs by at most
 `KR_SPRITE_EQUIVALENCE_THRESHOLD` (17 levels, `visible_difference`, measured through the windows the items draw) for
 sprites, or `KR_IMAGE_EQUIVALENCE_THRESHOLD` (8, `image_difference`, whole image) for terrain, material, land and light
