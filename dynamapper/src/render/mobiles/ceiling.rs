@@ -5,7 +5,8 @@
 //! its own cell leaves out its pixels above the ceiling's plane (art/main.wesl): the ceiling covers those that lie under
 //! it, and a daemon's wing tips no longer show over the ridge or past the gable of the roof it stands under. A mobile
 //! behind a porch's roof, whose ceiling is on the next cell alone, keeps them: its body rises over the roof in front.
-//! The Classic clients clip nothing.
+//! So does a mobile under an eave or a porch's front row, whose ceiling the player's rule does not find: the roof's
+//! tiles cover what lies under them, and its body in front of the wall below shows. The Classic clients clip nothing.
 //!
 //! The ceiling is the player's (z_view.rs `ceiling_over`, ClassicUO's `GameScene.UpdateMaxDrawZ`): a floor on the
 //! mobile's cell more than `PLAYER_CEILING_MIN_RISE` above it, or a roof on the cell (x+1, y+1), which caps at the
@@ -16,8 +17,9 @@
 //! shader only while the z-view's cut draws the static that found it: with the player in the same building the roof
 //! goes, and the mobile draws whole.
 //!
-//! The clip reads the statics on the mobile's cell at the ceiling's z or above, found with it (`found_ceiling`); each
-//! frame it takes the ceiling while the z-view's cut draws one of them (`MobileCeilingCache::place`).
+//! The clip reads the statics on the mobile's cell at the ceiling's z or above, found with it (`found_ceiling`), for
+//! the player's ceiling alone; each frame it takes the ceiling while the z-view's cut draws one of them
+//! (`MobileCeilingCache::place`).
 
 use bevy::prelude::*;
 use bytemuck::{Pod, Zeroable};
@@ -80,7 +82,8 @@ struct FoundCeiling {
     /// The averaged land z of the cell of a roof that found it, which KR's cut counts the roof's layer from.
     own_land_z: Option<i32>,
     /// The statics on the mobile's cell at the ceiling's z or above, but see-through ones: the ceiling over the mobile
-    /// itself, while one of them is drawn (`MobileCeilingCache::place`).
+    /// itself, while one of them is drawn (`MobileCeilingCache::place`). None for a roof the player's rule skips
+    /// (`own_cell_roof`), which clips nothing.
     over_mobile: Vec<CeilingStatic>,
 }
 
@@ -114,7 +117,9 @@ impl MobileCeilingCache {
 
     /// The ceiling as the mobile's instances carry it, while `cut` draws the static that found it (`drawn_plane_z`):
     /// with `clip` (`clips_under_roofs`) it clips the mobile while `cut` draws a static of it on the mobile's own
-    /// cell. A roof on the next cell alone, the one in front of a mobile behind a porch, orders its pixels but clips none.
+    /// cell. A roof on the next cell alone, the one in front of a mobile behind a porch, orders its pixels but clips
+    /// none, and so does a roof on the mobile's own cell that the player's rule skips, under an eave or a porch's front
+    /// row.
     pub fn place(&self, cut: &ZViewCut, clip: bool) -> MobileCeiling {
         let Some(found) = self.drawn(cut) else { return MobileCeiling::default() };
         let over_mobile = clip && found.over_mobile.iter().any(|item| !item.hidden_by(cut));
@@ -156,16 +161,22 @@ fn own_cell_roof(x: i32, y: i32, z: i32, cells: &impl ZViewCells) -> Option<Ceil
 }
 
 /// The ceiling over a mobile on (`x`, `y`) at `z` (`mobile_ceiling`) with the statics on its cell the clip reads, from
-/// `cells`: those at the ceiling's z or above but see-through ones (`CEILING_SKIP_FLAGS`), `land_z` giving the averaged
-/// land z of a roof's cell.
+/// `cells`: those at the ceiling's z or above but see-through ones (`CEILING_SKIP_FLAGS`), and none when the player's
+/// rule does not find the ceiling, `land_z` giving the averaged land z of a roof's cell.
 fn found_ceiling(x: i32, y: i32, z: i32, cells: &impl ZViewCells, mut land_z: impl FnMut(i32, i32) -> Option<i32>)
     -> Option<FoundCeiling> {
     let (ceiling, plane_z) = mobile_ceiling(x, y, z, cells)?;
     let mut roof_land_z = |flags: u64, x, y| (flags & TaeFlag::Roof.bits() != 0).then(|| land_z(x, y)).flatten();
-    let over_mobile = cells.objects(x, y).iter()
-        .filter(|&&(flags, object_z)| i32::from(object_z) >= ceiling.z && flags & CEILING_SKIP_FLAGS == 0)
-        .map(|&(flags, object_z)| CeilingStatic { x, y, flags, z: object_z, own_land_z: roof_land_z(flags, x, y) })
-        .collect();
+    // A roof on the mobile's cell that the player's rule skips covers the edge of a roof, an eave or a porch's front
+    // row: clipped to it, the body in front of the wall below would be cut flat at its height.
+    let over_mobile = if players_ceiling(x, y, z, cells) == Some(ceiling) {
+        cells.objects(x, y).iter()
+            .filter(|&&(flags, object_z)| i32::from(object_z) >= ceiling.z && flags & CEILING_SKIP_FLAGS == 0)
+            .map(|&(flags, object_z)| CeilingStatic { x, y, flags, z: object_z, own_land_z: roof_land_z(flags, x, y) })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let own_land_z = roof_land_z(ceiling.flags, ceiling.x, ceiling.y);
     Some(FoundCeiling { ceiling, plane_z, own_land_z, over_mobile })
 }
@@ -271,6 +282,25 @@ mod tests {
     const ROOF: u64 = TaeFlag::Roof.bits();
     const FOLIAGE: u64 = TaeFlag::Foliage.bits();
     const TRANSPARENT_ROOF: u64 = TaeFlag::Roof.bits() | TaeFlag::Transparent.bits();
+    /// The z of an eave (`eave`), how much its roof rises a cell westwards up to the ridge, and how many cells.
+    const EAVE_Z: i16 = 27;
+    const ROOF_RISE: i16 = 3;
+    const RIDGE_CELLS: i32 = 3;
+    /// A porch's roof, and a house's roof over the cell in front of it.
+    const PORCH_Z: i16 = 20;
+    const HOUSE_ROOF_Z: i16 = 40;
+
+    /// A roof whose eave is on (`x`, `y`) and the cells north and south of it, rising westwards to the ridge: none is
+    /// on the cell (x+1, y+1).
+    fn eave(x: i32, y: i32) -> Cells {
+        let mut eave = Cells::default();
+        for cell_x in x - RIDGE_CELLS..=x {
+            for cell_y in y - RIDGE_CELLS..=y + RIDGE_CELLS {
+                eave = eave.with(cell_x, cell_y, ROOF, EAVE_Z + ROOF_RISE * (x - cell_x) as i16);
+            }
+        }
+        eave
+    }
 
     fn cache(found: Option<(Ceiling, i32)>) -> MobileCeilingCache {
         MobileCeilingCache { inputs: None, placed_revision: 0, found: found.map(|(ceiling, plane_z)| FoundCeiling {
@@ -306,31 +336,18 @@ mod tests {
     }
 
     /// Under an eave the roof is on the mobile's own cell and on none in front, where the player's rule looks for one:
-    /// the lowest roof on the mobile's cell more than 14 above it is its ceiling, at its own z, and clips it, while
-    /// the player's cut there hides nothing. A lower roof on its cell beats the player's ceiling (a porch's roof under
-    /// a house's), a higher one leaves it (in a house, the roof in front caps at the eaves). A walkable roof is the
-    /// player's rule's own; a see-through one, or one no higher than 14, is none.
+    /// the lowest roof on the mobile's cell more than 14 above it is its ceiling, at its own z, while the player's cut
+    /// there hides nothing. A lower roof on its cell beats the player's ceiling (a porch's roof under a house's), a
+    /// higher one leaves it (in a house, the roof in front caps at the eaves). A walkable roof is the player's rule's
+    /// own; a see-through one, or one no higher than 14, is none.
     #[test]
     fn a_roof_on_the_mobiles_own_cell_is_its_ceiling() {
-        const EAVE_Z: i16 = 27;
-        // The roof rises this much a cell westwards from the eave on the mobile's cell, up to the ridge.
-        const ROOF_RISE: i16 = 3;
-        const RIDGE_CELLS: i32 = 3;
-        const PORCH_Z: i16 = 20;
-        const HOUSE_ROOF_Z: i16 = 40;
         const LOW_ROOF_Z: i16 = 14;
         let (x, y) = (10, 10);
-        let mut eave = Cells::default();
-        for cell_x in x - RIDGE_CELLS..=x {
-            for cell_y in y - RIDGE_CELLS..=y + RIDGE_CELLS {
-                eave = eave.with(cell_x, cell_y, ROOF, EAVE_Z + ROOF_RISE * (x - cell_x) as i16);
-            }
-        }
+        let eave = eave(x, y);
         assert_eq!(players_ceiling(x, y, 0, &eave), None, "the player's rule finds none");
         let (roof, plane_z) = mobile_ceiling(x, y, 0, &eave).unwrap();
         assert_eq!((roof.x, roof.y, roof.z, plane_z), (x, y, i32::from(EAVE_Z), i32::from(EAVE_Z)));
-        let clipped = MobileCeiling { z: f32::from(EAVE_Z), present: 1, clip: 1, _pad: 0 };
-        assert_eq!(ceiling_among(x, y, 0, &eave).place(&ZViewCut::NONE, true), clipped);
         assert_eq!(compute_z_view_cut(x, y, 0, Some(0), &eave), ZViewCut::NONE, "the player under the eave");
         let porch = Cells::default().with(x, y, ROOF, PORCH_Z).with(x + 1, y + 1, ROOF, HOUSE_ROOF_Z);
         assert_eq!(mobile_ceiling(x, y, 0, &porch).map(|(ceiling, _)| (ceiling.x, ceiling.z)),
@@ -345,6 +362,24 @@ mod tests {
         for (flags, z, what) in [(TRANSPARENT_ROOF, PORCH_Z, "see-through"), (ROOF, LOW_ROOF_Z, "no higher than 14")] {
             assert_eq!(mobile_ceiling(x, y, 0, &Cells::default().with(x, y, flags, z)), None, "{what}");
         }
+    }
+
+    /// A roof on the mobile's cell that the player's rule skips orders the pixels above its plane but clips none, with
+    /// the clip on: under an eave or a porch's front row, which have no roof in front, and under a porch's roof below
+    /// the house's in front. In the house the player's ceiling, the roof in front capping at the eaves, still clips.
+    #[test]
+    fn a_roof_the_players_rule_skips_clips_none() {
+        let (x, y) = (10, 10);
+        let ordered = |z: i16| MobileCeiling { z: f32::from(z), present: 1, clip: 0, _pad: 0 };
+        let placed = |x, y, cells: &Cells| ceiling_among(x, y, 0, cells).place(&ZViewCut::NONE, true);
+        assert_eq!(placed(x, y, &eave(x, y)), ordered(EAVE_Z), "under the eave");
+        // The porch's two rows, the mobile on the front one: the cell (x+1, y+1) is in the open.
+        let porch = (x - 1..=x + 1).flat_map(|cell_x| [(cell_x, y - 1), (cell_x, y)])
+            .fold(Cells::default(), |cells, (cell_x, cell_y)| cells.with(cell_x, cell_y, ROOF, PORCH_Z));
+        assert_eq!(placed(x, y, &porch), ordered(PORCH_Z), "on the porch's front row");
+        let under_house = Cells::default().with(x, y, ROOF, PORCH_Z).with(x + 1, y + 1, ROOF, HOUSE_ROOF_Z);
+        assert_eq!(placed(x, y, &under_house), ordered(PORCH_Z), "the porch's roof under the house's");
+        assert_eq!(placed(x - 1, y, &eave(x, y)), MobileCeiling { clip: 1, ..ordered(EAVE_Z) }, "in the house");
     }
 
     /// The ceiling is handed to the shader only while the player's cut draws it: in the open the roof over a mobile in

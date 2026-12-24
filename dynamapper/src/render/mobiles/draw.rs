@@ -802,7 +802,8 @@ mod tests {
     use crate::util_lib::wesl_source::wesl_f32_const;
     use crate::world::coords::scale_uo_z_to_bevy_units;
     use super::super::placement::CELL_CENTRE_ABOVE_NEAR_VERTEX_PX;
-    use super::super::ground::{read_mobile_ground, MobileGround, MobileGroundWindow, StandingStatic, MOBILE_GROUND_DIM};
+    use super::super::ground::{read_mobile_ground, MobileGround, MobileGroundWindow, StandingStatic, MOBILE_GROUND_DIM,
+        FLOOR_PRIORITY_Z_OFFSET};
     use super::super::ground::mirror::{ground_hit_cell, pixel_priority_z, FLOOR_OVERHANG};
     use super::super::ceiling::mirror::{ceiling_among, clips, Cells};
     use crate::world::z_view::{compute_z_view_cut, ZViewCut};
@@ -813,8 +814,7 @@ mod tests {
     #[test]
     fn nothing_flat_at_the_mobiles_z_covers_its_frame() {
         const Z: f32 = 0.0;
-        // ClassicUO's priority z of a Background floor and of a flat item over their z; a flat item's highest tie level.
-        const BACKGROUND_PRIORITY_Z_OFFSET: f32 = -1.0;
+        // A flat item's highest tie level.
         const FLAT_ITEM_TIE_LEVEL: u32 = 8;
         let land_offset = wesl_f32_const(DEPTH_WESL, "LAND_PRIORITY_Z_OFFSET");
         for (x, y) in MOBILE_POSITIONS {
@@ -825,7 +825,7 @@ mod tests {
                 for tie_level in [MOUNT_TIE_LEVEL, RIDER_TIE_LEVEL] {
                     let mobile = mobile_pixel_distance(x, y, Z, pixel, tie_level, None);
                     assert!(mobile > cell_distance(cell, Z + land_offset), "({x}, {y}): the land covers {pixel:?}");
-                    assert!(mobile > cell_distance(cell, Z + BACKGROUND_PRIORITY_Z_OFFSET), "a floor, {pixel:?}");
+                    assert!(mobile > cell_distance(cell, Z + FLOOR_PRIORITY_Z_OFFSET as f32), "a floor, {pixel:?}");
                     assert!(mobile > logical_draw_distance(row, f64::from(Z), FLAT_ITEM_TIE_LEVEL),
                         "({x}, {y}): a flat item covers {pixel:?}");
                 }
@@ -879,10 +879,9 @@ mod tests {
         const Z: f32 = 20.0;
         const POST_HEIGHT: i32 = 15;
         // The post's priority z over its z (Background: - 1, with height: + 1) and its lowest tie level
-        // (assign_sprite_tie_levels); a Background floor's priority z over its z.
+        // (assign_sprite_tie_levels).
         const BACKGROUND_STANDING_PRIORITY_Z_OFFSET: f32 = 0.0;
         const STATIC_TIE_LEVEL: u32 = 1;
-        const BACKGROUND_PRIORITY_Z_OFFSET: f32 = -1.0;
         // The daemon, the post and a pixel of the hoof over the post (the fixture mobiles-daemon-behind-post).
         const DAEMON: (f32, f32) = (1458.0, 1622.0);
         const POST: (f32, f32) = (1459.0, 1622.0);
@@ -912,7 +911,7 @@ mod tests {
                 }
                 assert!(static_distance(cell) > mobile, "({x}, {y}): the static on {cell:?} stays under {pixel:?}");
                 assert!(mobile > cell_distance(cell, Z + land_offset), "({x}, {y}): the land covers {pixel:?}");
-                assert!(mobile > cell_distance(cell, Z + BACKGROUND_PRIORITY_Z_OFFSET), "a floor, {pixel:?}");
+                assert!(mobile > cell_distance(cell, Z + FLOOR_PRIORITY_Z_OFFSET as f32), "a floor, {pixel:?}");
                 covered += 1;
             }
             assert!(covered > 0);
@@ -997,8 +996,6 @@ mod tests {
     fn a_carpet_in_front_and_its_fringe_leave_no_seam_over_the_frame() {
         const Z: f32 = 50.0;
         const CARPET_RISE: i32 = 1;
-        // ClassicUO's priority z of a Background floor over its z.
-        const BACKGROUND_PRIORITY_Z_OFFSET: f32 = -1.0;
         // The land, far under the floor.
         const LAND_Z: i32 = 30;
         // The cells around the point a floor's art may reach.
@@ -1033,7 +1030,7 @@ mod tests {
                             if !(reaches(at.x, cell.0) && reaches(at.z, cell.1)) || (rise != 0 && !carpeted(cell)) {
                                 continue;
                             }
-                            let floor = cell_distance(cell, Z + rise as f32 + BACKGROUND_PRIORITY_Z_OFFSET);
+                            let floor = cell_distance(cell, Z + rise as f32 + FLOOR_PRIORITY_Z_OFFSET as f32);
                             assert!(mobile > floor,
                                 "({x}, {y}): the floor {rise} z up on {cell:?} covers {pixel:?} (overhang {overhang})");
                         }
@@ -1080,8 +1077,6 @@ mod tests {
     fn a_roof_covers_a_head_poking_through_it() {
         const Z: f32 = 20.0;
         const CEILING_Z: f32 = Z + 25.0;
-        // A Background roof tile's priority z over its z: the lowest a roof tile takes.
-        const BACKGROUND_PRIORITY_Z_OFFSET: f32 = -1.0;
         const STANDING_PRIORITY_Z_OFFSET: f32 = 1.0;
         const HIGHEST_TIE_LEVEL: u32 = 8;
         let land_offset = wesl_f32_const(DEPTH_WESL, "LAND_PRIORITY_Z_OFFSET");
@@ -1099,7 +1094,8 @@ mod tests {
                     continue;
                 }
                 under_the_roof += 1;
-                assert!(cell_distance(cell, CEILING_Z + BACKGROUND_PRIORITY_Z_OFFSET) > roofed,
+                // A Background roof tile takes a floor's priority z, the lowest a roof tile takes.
+                assert!(cell_distance(cell, CEILING_Z + FLOOR_PRIORITY_Z_OFFSET as f32) > roofed,
                     "({x}, {y}): the roof tile on {cell:?} stays under {pixel:?}");
                 let (anchor_x, anchor_y) = apply_cc_static_world_anchor_translation(cell.0, cell.1);
                 assert!(roofed > logical_draw_distance(f64::from(anchor_x + anchor_y),
@@ -1132,8 +1128,6 @@ mod tests {
         // The storey above reaches 3 cells behind the mobile's cell and 1 in front.
         const HOUSE_BEHIND: i32 = 3;
         const HOUSE_IN_FRONT: i32 = 1;
-        // A Background floor's priority z over its z.
-        const BACKGROUND_PRIORITY_Z_OFFSET: f32 = -1.0;
         let ceiling_z = f32::from(CEILING_Z);
         let ceiling_y = scale_uo_z_to_bevy_units(ceiling_z);
         for (x, y) in MOBILE_POSITIONS {
@@ -1161,7 +1155,7 @@ mod tests {
                     continue;
                 }
                 let roofed = mobile_pixel_distance(x, y, Z, pixel, RIDER_TIE_LEVEL, Some(ceiling_z));
-                assert!(cell_distance(hit, ceiling_z + BACKGROUND_PRIORITY_Z_OFFSET) > roofed,
+                assert!(cell_distance(hit, ceiling_z + FLOOR_PRIORITY_Z_OFFSET as f32) > roofed,
                     "({x}, {y}): the tile on {hit:?} covers {pixel:?}");
                 under_a_tile += 1;
             }
@@ -1226,16 +1220,15 @@ mod tests {
     }
 
     /// Under an eave, the roof drawn on the mobile's cell and the cells behind it but on none in front, the roof on its
-    /// cell is its ceiling: with the clip every pixel above the plane is left out, the wings over the roof behind
-    /// included; without it the roof tiles where the pixels' lines of sight meet the plane cover them.
+    /// cell is its ceiling, which the player's rule does not find: the roof tiles where the pixels' lines of sight meet
+    /// the plane cover them, the wings over the roof behind included, and the clip, on or off, leaves out none, so the
+    /// body in front of the wall below the eave shows.
     #[test]
     fn under_an_eave_the_roof_on_the_mobiles_cell_is_its_ceiling() {
         const Z: f32 = 0.0;
         const EAVE_Z: i16 = 27;
         // The roof reaches 3 cells behind the mobile's cell along x and y, and none in front.
         const ROOF_BEHIND: i32 = 3;
-        // A Background roof tile's priority z over its z: the lowest a roof tile takes.
-        const BACKGROUND_PRIORITY_Z_OFFSET: f32 = -1.0;
         let eave_z = f32::from(EAVE_Z);
         let plane_y = scale_uo_z_to_bevy_units(eave_z);
         for (x, y) in MOBILE_POSITIONS {
@@ -1244,22 +1237,23 @@ mod tests {
             let eave = ceiling_block(cell, ROOF_BEHIND, 0, CEILING_ROOF, EAVE_Z);
             let ceiling = ceiling_among(cell.0, cell.1, Z as i32, &eave);
             let (on, off) = (ceiling.place(&ZViewCut::NONE, true), ceiling.place(&ZViewCut::NONE, false));
-            assert_eq!((on.z, on.present, on.clip, off.present, off.clip), (eave_z, 1, 1, 1, 0));
+            assert_eq!((on.z, on.present, on.clip), (eave_z, 1, 0));
+            assert_eq!(on, off, "the clip on or off");
             let roofed = |(hit_x, hit_y): (f32, f32)| [(hit_x, cell.0), (hit_y, cell.1)].into_iter()
                 .all(|(hit, own)| (own - ROOF_BEHIND..=own).contains(&(hit as i32)));
             let (mut below, mut covered) = (0, 0);
             for pixel in frame_pixels() {
                 let point = card_point(x, y, Z, pixel.0, pixel.1);
+                assert!(!clips(point, &on), "({x}, {y}): {pixel:?} under the eave");
                 if point.y <= plane_y {
-                    assert!(!clips(point, &on), "({x}, {y}): {pixel:?} under the eave");
                     below += 1;
                     continue;
                 }
-                assert!(clips(point, &on), "({x}, {y}): {pixel:?} above the eave");
                 let hit = plane_cell(point, eave_z);
                 if roofed(hit) {
                     let ordered = mobile_pixel_distance(x, y, Z, pixel, RIDER_TIE_LEVEL, Some(eave_z));
-                    assert!(cell_distance(hit, eave_z + BACKGROUND_PRIORITY_Z_OFFSET) > ordered,
+                    // A Background roof tile takes a floor's priority z, the lowest a roof tile takes.
+                    assert!(cell_distance(hit, eave_z + FLOOR_PRIORITY_Z_OFFSET as f32) > ordered,
                         "({x}, {y}): the tile on {hit:?} covers {pixel:?}");
                     covered += 1;
                 }
