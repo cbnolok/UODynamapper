@@ -1215,6 +1215,49 @@ mod tests {
         }
     }
 
+    /// Under an eave, the roof drawn on the mobile's cell and the cells behind it but on none in front, the roof on its
+    /// cell is its ceiling: with the clip every pixel above the plane is left out, the wings over the roof behind
+    /// included; without it the roof tiles where the pixels' lines of sight meet the plane cover them.
+    #[test]
+    fn under_an_eave_the_roof_on_the_mobiles_cell_is_its_ceiling() {
+        const Z: f32 = 0.0;
+        const EAVE_Z: i16 = 27;
+        // The roof reaches 3 cells behind the mobile's cell along x and y, and none in front.
+        const ROOF_BEHIND: i32 = 3;
+        // A Background roof tile's priority z over its z: the lowest a roof tile takes.
+        const BACKGROUND_PRIORITY_Z_OFFSET: f32 = -1.0;
+        let eave_z = f32::from(EAVE_Z);
+        let plane_y = scale_uo_z_to_bevy_units(eave_z);
+        for (x, y) in MOBILE_POSITIONS {
+            let (depth_x, depth_y) = mobile_depth_cell(x, y);
+            let cell = (depth_x as i32, depth_y as i32);
+            let eave = ceiling_block(cell, ROOF_BEHIND, 0, CEILING_ROOF, EAVE_Z);
+            let ceiling = ceiling_among(cell.0, cell.1, Z as i32, &eave);
+            let (on, off) = (ceiling.place(&ZViewCut::NONE, true), ceiling.place(&ZViewCut::NONE, false));
+            assert_eq!((on.z, on.present, on.clip, off.present, off.clip), (eave_z, 1, 1, 1, 0));
+            let roofed = |(hit_x, hit_y): (f32, f32)| [(hit_x, cell.0), (hit_y, cell.1)].into_iter()
+                .all(|(hit, own)| (own - ROOF_BEHIND..=own).contains(&(hit as i32)));
+            let (mut below, mut covered) = (0, 0);
+            for pixel in frame_pixels() {
+                let point = card_point(x, y, Z, pixel.0, pixel.1);
+                if point.y <= plane_y {
+                    assert!(!clips(point, &on), "({x}, {y}): {pixel:?} under the eave");
+                    below += 1;
+                    continue;
+                }
+                assert!(clips(point, &on), "({x}, {y}): {pixel:?} above the eave");
+                let hit = plane_cell(point, eave_z);
+                if roofed(hit) {
+                    let ordered = mobile_pixel_distance(x, y, Z, pixel, RIDER_TIE_LEVEL, Some(eave_z));
+                    assert!(cell_distance(hit, eave_z + BACKGROUND_PRIORITY_Z_OFFSET) > ordered,
+                        "({x}, {y}): the tile on {hit:?} covers {pixel:?}");
+                    covered += 1;
+                }
+            }
+            assert!(below > 0 && covered > 0);
+        }
+    }
+
     /// While the z-view's cut hides the ceiling, the player under the same roof or the roofs hidden, the clip leaves
     /// out no pixel.
     #[test]
