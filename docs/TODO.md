@@ -517,10 +517,10 @@ by content id).
 ## Deferred
 
 - **Terrain metadata in half the VRAM** (the user, 2026-11-01: with the renderer performance work): the smallest
-  lossless layout is 2 B a tile instead of 4, -64 MiB for Britannia, for an indirection at the land shader's 63 reads.
-  An 8-bit index per page does not fit, because a page holds
-  318 to 859 land ids. A palette per 32 x 32 chunk (at most 117 ids) keeps height reads direct, and the converter needs no
-  change: the palettes can be built while the pages fill. Measured on map0 when z was 8 bits; z now takes 10.
+  lossless layout is 2 B a tile instead of 4, -64 MiB for Britannia, for an indirection at the land shader's 63 reads. An
+  8-bit index per page does not fit, because a page holds 318 to 859 land ids. A palette per 32 x 32 chunk (at most 117
+  ids) keeps height reads direct, and the converter needs no change: the palettes can be built while the pages fill.
+  Measured on map0 when z was 8 bits; z now takes 10.
 - Full parity with the original clients' time-of-day lighting.
 - The network protocol.
 - **Wide z protocol extension** for SphereServer ([spec](protocol/wide_z_extension.md)): keep the design with its open
