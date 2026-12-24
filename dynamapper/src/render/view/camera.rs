@@ -24,6 +24,8 @@ pub const DEFAULT_ZOOM: f32 = 1.0;
 pub const MIN_ZOOM: f32 = 0.25;
 pub const MAX_ZOOM: f32 = 50.0;
 pub(crate) mod perspective;
+pub(crate) mod whole_pixels;
+pub(crate) use whole_pixels::{sys_snap_camera_to_whole_pixels, DrawnCameraShift};
 
 #[derive(Resource, Default)]
 pub struct UiCameraResource(pub Option<Entity>);
@@ -116,6 +118,7 @@ impl RenderZoom {
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 #[component(clone_behavior = Ignore)]
+#[require(DrawnCameraShift)]
 pub struct PlayerCamera;
 impl PlayerCamera {
     pub const BASE_OFFSET_FROM_PLAYER: Vec3 = Vec3::new(5.0, 5.0, 5.0);
@@ -165,6 +168,17 @@ impl Plugin for CameraPlugin {
                         .after(sys_free_camera_movement)
                         .after(sys_update_camera_projection_to_view),
                 )
+                    .run_if(not(resource_exists::<ExportJob>))
+                    .in_set(MovementSystems::UpdateCamera),
+            )
+            // The view drawn this frame, once the camera's pose and projection are set.
+            .add_systems(
+                Update,
+                sys_snap_camera_to_whole_pixels
+                    .after(sys_camera_zoom)
+                    .after(sys_camera_follow_player)
+                    .after(sys_free_camera_movement)
+                    .after(sys_update_camera_projection_to_view)
                     .run_if(not(resource_exists::<ExportJob>))
                     .in_set(MovementSystems::UpdateCamera),
             )
@@ -529,8 +543,7 @@ fn sys_camera_follow_player(
         PlayerCamera::BASE_OFFSET_FROM_PLAYER
     };
 
-    let desired_transform = Transform::from_translation(player_transform.translation + offset)
-        .looking_at(player_transform.translation, Vec3::Y);
+    let desired_transform = follow_pose(player_transform.translation, offset);
 
     if *camera_transform != desired_transform {
         *camera_transform = desired_transform;
@@ -547,6 +560,14 @@ fn sys_camera_follow_player(
             chunk_recompute_writer.write(RecomputeVisibleChunksEvent {});
         }
     }
+}
+
+/// The follow camera's pose: `offset` from `target`, looking at it. It looks along -`offset`, not from its position to
+/// the target, whose f32 difference rounds differently at each position: the camera then turned by up to 3e-5 radians
+/// from one frame to the next, which moves the picture of a far point by pixels, and the whole-pixel snap anchors to
+/// one, the world's origin (`whole_pixels::whole_pixel_snap`).
+pub(crate) fn follow_pose(target: Vec3, offset: Vec3) -> Transform {
+    Transform::from_translation(target + offset).looking_to(-offset, Vec3::Y)
 }
 
 /// While the free camera is on, keeps `FreeCameraFootprint` on the tiles its view covers, and asks for a recompute
@@ -600,7 +621,7 @@ mod tests {
 
     /// The follow camera's projection in a window `viewport` px at zoom `zoom` on a map of the z band `z_band`, as
     /// `sys_update_camera_projection_to_view` sets it.
-    fn follow_orthographic_projection(viewport: Vec2, zoom: f32, z_band: MapZBounds) -> Projection {
+    pub(super) fn follow_orthographic_projection(viewport: Vec2, zoom: f32, z_band: MapZBounds) -> Projection {
         let height = viewport.y / ORTHO_WIDTH_SCALE_FACTOR / ORTHO_SIZE_FACTOR;
         let (near, far) = orthographic_depth_range(height * zoom, z_band);
         Projection::Orthographic(OrthographicProjection {

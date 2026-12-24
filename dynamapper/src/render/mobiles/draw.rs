@@ -27,6 +27,7 @@ use crate::world::caves::CavesRes;
 use crate::world::mobile_motion::MobileMotion;
 use crate::world::placed::PlacedId;
 use crate::world::player::Player;
+use crate::render::view::camera::{DrawnCameraShift, PlayerCamera};
 use super::clips::{AnimSource, AtlasEntry, ClipKey, MobileClips};
 use super::frame_atlas::{AtlasFormat, MobileFrameAtlas};
 use super::in_between::{layer_frames, FrameCrossfade, LayerFrames};
@@ -358,9 +359,9 @@ pub fn sys_draw_mobiles(
     mut storage_buffers: ResMut<Assets<ShaderBuffer>>,
     mut meshes: ResMut<Assets<Mesh>>,
     settings: Res<Settings>,
-    (scene_state, caves, mut sharpening, z_view, mut progress, mut crowding, view): (Res<SceneStateData>, Res<CavesRes>,
-        ResMut<MobileSharpening>, Res<ZViewLimit>, ResMut<MobileDrawProgress>, Local<MobileCrowding>,
-        Res<VisibleLandChunkTargets>),
+    (scene_state, caves, mut sharpening, z_view, mut progress, mut crowding, view, drawn_camera): (Res<SceneStateData>,
+        Res<CavesRes>, ResMut<MobileSharpening>, Res<ZViewLimit>, ResMut<MobileDrawProgress>, Local<MobileCrowding>,
+        Res<VisibleLandChunkTargets>, Query<&DrawnCameraShift, With<PlayerCamera>>),
     static_lights: Option<Res<RenderStaticLightInstances>>,
 ) {
     let (Some(mut draw_assets), Some(mut atlas)) = (draw_assets, atlas) else { return };
@@ -376,6 +377,9 @@ pub fn sys_draw_mobiles(
     upscales.forget(&evicted);
     let upscaling = settings.world_rendering.mobile_upscale != MobileUpscale::Off && upscale_gate.open;
     let player = player_q.iter().next().map(|transform| transform.translation);
+    // The player is drawn as far as the camera's drawn view stands from its pose: where the follow puts it on the
+    // screen.
+    let player_shift = drawn_camera.single().map_or(Vec2::ZERO, |shift| shift.0);
     if packages.is_changed() {
         sharpening.set_packages();
     }
@@ -403,7 +407,8 @@ pub fn sys_draw_mobiles(
         })
         .collect::<Vec<_>>();
     in_order.sort_by(|(a, _), (b, _)| draw_order(a, b));
-    for (order, (transform, motion, appearance, choice, mut clock, mut shown, ceiling, ground, held, ..)) in in_order {
+    for (order, (transform, motion, appearance, choice, mut clock, mut shown, ceiling, ground, held, _, is_player, _))
+        in in_order {
         mobiles += 1;
         let (Some(source), Some(actions)) = (choice.source, choice.actions) else { continue };
         let mut frames = Vec::with_capacity(2);
@@ -497,9 +502,10 @@ pub fn sys_draw_mobiles(
         // The ground around it, its codes among the frame's ground words, once a card of it is drawn.
         if budget.take(cards.len(), counted) && !cards.is_empty() {
             let ground_header = ground.ground.place(&mut ground_words);
+            let drawn_shift = if is_player { player_shift } else { Vec2::ZERO };
             instances.extend(cards.into_iter().map(|(frames, filter, mirrored, offset_px, tie_level)| mobile_instance(
-                transform.translation, frames, filter, mirrored, offset_px, tie_level, source, cave_flags, ceiling,
-                ground_header, local_lights)));
+                transform.translation, drawn_shift, frames, filter, mirrored, offset_px, tie_level, source, cave_flags,
+                ceiling, ground_header, local_lights)));
         }
     }
 
@@ -546,12 +552,14 @@ fn mobile_cave_flags(caves: &CavesRes, translation: Vec3) -> u32 {
     cave_instance_flags(caves.mobile_view(x as i32, y as i32, z), caves.player().is_some())
 }
 
-/// The instance of `frames` at a mobile's position `translation` (world x and z the UO x and y, world y its z), with
+/// The instance of `frames` at a mobile's position `translation` (world x and z the UO x and y, world y its z), drawn
+/// `drawn_shift` further on the ground (world x and z; the player's `DrawnCameraShift`) and ordered where it stands, with
 /// the cave bits `cave_flags` (`mobile_cave_flags`), the `ceiling` over it and the `ground` around it, lit by
 /// `local_lights` of a map when given, filtered by `filter`.
 #[allow(clippy::too_many_arguments)]
 fn mobile_instance(
     translation: Vec3,
+    drawn_shift: Vec2,
     frames: LayerFrames,
     filter: MobileFrameFilter,
     mirrored: bool,
@@ -563,7 +571,8 @@ fn mobile_instance(
     ground: MobileGroundHeader,
     local_lights: Option<(&RenderStaticLightInstances, u32)>,
 ) -> MobileSpriteInstance {
-    let (world_x, world_z) = apply_cc_static_world_anchor_translation(translation.x, translation.z);
+    let (world_x, world_z) =
+        apply_cc_static_world_anchor_translation(translation.x + drawn_shift.x, translation.z + drawn_shift.y);
     let (depth_x, depth_z) = mobile_depth_cell(translation.x, translation.z);
     let (tile_x, tile_y) = apply_cc_static_world_anchor_translation(depth_x, depth_z);
     let bounds = mobile_card_bounds(frames.placement, mirrored, offset_px, MOBILE_PIXEL_RATIO);

@@ -128,7 +128,8 @@ impl Plugin for MobileSpritesPlugin {
                 upscales::sys_update_mobile_upscale_gate,
                 ceiling::sys_update_mobile_ceilings,
                 ground::sys_update_mobile_grounds,
-                draw::sys_draw_mobiles,
+                // The player is drawn with the camera's drawn view.
+                draw::sys_draw_mobiles.after(crate::render::view::camera::sys_snap_camera_to_whole_pixels),
                 rife_in_betweens::sys_schedule_mobile_in_betweens,
                 upscales::sys_schedule_mobile_upscales,
                 frame_atlas::sys_stage_mobile_frame_uploads,

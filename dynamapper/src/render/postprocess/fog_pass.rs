@@ -21,7 +21,7 @@
 use crate::render::lighting::client_night::{camera_plane_position, half_view_world};
 use crate::render::terrain::mesh_material::GlobalLightingUniforms;
 use crate::render::uniform_state::UniformState;
-use crate::render::view::camera::{PlayerCamera, RenderZoom};
+use crate::render::view::camera::{sys_snap_camera_to_whole_pixels, DrawnCameraShift, PlayerCamera, RenderZoom};
 use crate::prelude::*;
 use bevy::core_pipeline::{tonemapping::tonemapping, Core3d, Core3dSystems, FullscreenShader};
 use bevy::ecs::error::BevyError;
@@ -97,7 +97,7 @@ impl Plugin for FogPostProcessPlugin {
             ExtractComponentPlugin::<FogPostProcessUniform>::default(),
             UniformComponentPlugin::<FogPostProcessUniform>::default(),
         ))
-        .add_systems(Update, sys_sync_fog_uniform);
+        .add_systems(Update, sys_sync_fog_uniform.after(sys_snap_camera_to_whole_pixels));
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -189,12 +189,13 @@ fn sys_sync_fog_uniform(
     uniform_state: Res<UniformState>,
     time: Res<Time>,
     zoom: Res<RenderZoom>,
-    mut camera_q: Query<(Entity, &Camera, &Projection, &Transform, Option<&mut FogPostProcessUniform>), With<PlayerCamera>>,
+    mut camera_q: Query<(Entity, &Camera, &Projection, &Transform, &DrawnCameraShift, Option<&mut FogPostProcessUniform>),
+        With<PlayerCamera>>,
 ) {
-    let Ok((entity, camera, projection, transform, current)) = camera_q.single_mut() else {
+    let Ok((entity, camera, projection, transform, drawn, current)) = camera_q.single_mut() else {
         return;
     };
-    let focus = DVec2::new(f64::from(transform.translation.x), f64::from(transform.translation.z));
+    let focus = drawn.drawn_focus(transform);
     let uniform = half_view_world(camera, projection, zoom.0)
         .and_then(|half_view| fog_uniform(&uniform_state.lighting, focus, half_view, time.elapsed_secs_f64()));
     match (uniform, current) {
