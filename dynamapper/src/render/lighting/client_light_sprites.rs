@@ -33,7 +33,7 @@ use crate::app::background::{background_pool, Priority};
 use super::light_cover::{light_read_cells, static_light_ceiling_z, static_light_is_hidden, LightCoverRule, PlacedCover};
 use crate::world::block_change_log::map_block_cells;
 use crate::world::caves::{CavesRes, MOBILE_TILE_FLAGS, MOBILE_TILE_HEIGHT};
-use crate::world::placed::{PlacedId, PlacedLight, LIGHT_SPRITE_SCALE_RANGE, NEUTRAL_LIGHT_INTENSITY};
+use crate::world::placed::{PlacedId, PlacedLight, NEUTRAL_LIGHT_INTENSITY};
 use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
 use super::static_lights::{light_hue_rgb, StaticLightInstance, StaticLightKey, StaticLightTarget,
     LIGHT_PIXELS_PER_WORLD_TILE, PLACED_LIGHT_GRAPHIC, STATIC_LIGHT_Y_BIAS};
@@ -45,6 +45,7 @@ use crate::render::statics::static_placement::{
 use crate::render::statics::static_source::{classic_static_visual_kind, StaticArtSourceState, StaticVisualKind};
 use crate::render::statics::statics_collect::static_land_z;
 use crate::render::statics::static_batches::StaticChunkBatchKey;
+use crate::render::assets::tile_atlas::AtlasCells;
 use crate::render::view::camera::PlayerCamera;
 use crate::render::uniform_state::UniformState;
 use crate::settings::{ClientTextureSource, Settings};
@@ -236,9 +237,11 @@ pub struct ClientLightSpriteCache {
     art_by_graphic: HashMap<u16, Option<ClientLightSpriteArt>>,
     /// `art_by_graphic` for every lit item, read by a background job (`warm_client_light_sprite_art`).
     art_warmup: ArtWarmup,
-    /// The scan margin of the statics' sprites and that of the placed lights' (`client_light_sprite_reach_blocks`,
-    /// `placed_light_sprite_reach_blocks`).
-    reach_blocks: Option<(u32, u32)>,
+    /// The scan margin of the statics' sprites (`client_light_sprite_reach_blocks`).
+    reach_blocks: Option<u32>,
+    /// The scan margin of the placed lights' sprites on a map (`placed_light_sprite_reach_blocks`), with the map and
+    /// the store's revision it was found at.
+    placed_reach_blocks: Option<((u32, u64), u32)>,
     warned_no_package: bool,
 }
 
@@ -784,17 +787,15 @@ fn client_light_sprite_reach_blocks(
 }
 
 /// The scan margin in map blocks around the visible chunks for the placed lights' sprites: the reach of the largest
-/// one a placed light may have, each of the loaded light `textures` (entry and size) at the largest scale
-/// (`LIGHT_SPRITE_SCALE_RANGE`) placed on its cell (`placed_light_sprite_quad`), so no placed light's sprite pops in
-/// at the view's edge whatever its scale.
-fn placed_light_sprite_reach_blocks(textures: impl Iterator<Item = (u32, UVec2)>) -> u32 {
+/// of `sprites`, each a light texture (entry and size) at its scale placed on its cell (`placed_light_sprite_quad`),
+/// so no placed light's sprite pops in at the view's edge.
+fn placed_light_sprite_reach_blocks(sprites: impl Iterator<Item = (u32, UVec2, f32)>) -> u32 {
     let key =
         ClientLightSpriteKey { map_id: 0, tile_x: 0, tile_y: 0, z: 0, graphic: PLACED_LIGHT_GRAPHIC, placed: None };
     let origin = client_light_sprite_origin(key.tile_x, key.tile_y, key.z);
-    let reach = textures
-        .map(|(entry, texture_size)| {
-            let (center, size) =
-                placed_light_sprite_quad(key, entry, (texture_size.x, texture_size.y), *LIGHT_SPRITE_SCALE_RANGE.end());
+    let reach = sprites
+        .map(|(entry, texture_size, scale)| {
+            let (center, size) = placed_light_sprite_quad(key, entry, (texture_size.x, texture_size.y), scale);
             let local = Vec2::new((center - origin).dot(billboard_right()), center.y - origin.y);
             client_light_sprite_reach(StaticBillboardBounds {
                 local_min_x: local.x - size.x * 0.5,
@@ -959,13 +960,20 @@ pub fn sys_collect_client_light_sprites(
     let textures = cache
         .textures
         .get_or_insert_with(|| LightTextures::load(&tilemeta_res, &tex_aux, &light_id_sprites, &mut images));
-    let (statics_reach_blocks, placed_reach_blocks) = *cache.reach_blocks.get_or_insert_with(|| {
-        let statics = client_light_sprite_reach_blocks(&tilemeta_res, textures, &light_scales);
-        (statics, placed_light_sprite_reach_blocks(textures.entries().map(|(entry, texture)| (entry, texture.size))))
-    });
-    // The placed lights' margin only while there are any, so a scene without lights scans as the map alone.
-    let reach_blocks =
-        if placed.counts().lights > 0 { statics_reach_blocks.max(placed_reach_blocks) } else { statics_reach_blocks };
+    let statics_reach_blocks = *cache
+        .reach_blocks
+        .get_or_insert_with(|| client_light_sprite_reach_blocks(&tilemeta_res, textures, &light_scales));
+    // The placed lights' margin from those of this map alone, so a map without lights scans as its statics alone.
+    let placed_reach_key = (map_id, placed.revision());
+    if cache.placed_reach_blocks.is_none_or(|(key, _)| key != placed_reach_key) {
+        let lights = placed.lights_in(map_id, AtlasCells::new(UVec2::ZERO, UVec2::MAX));
+        let sprites = lights
+            .iter()
+            .filter_map(|light| placed_light_sprite_texture(light, &light_id_sprites))
+            .filter_map(|(entry, scale)| Some((entry, textures.get(entry)?.size, scale)));
+        cache.placed_reach_blocks = Some((placed_reach_key, placed_light_sprite_reach_blocks(sprites)));
+    }
+    let reach_blocks = statics_reach_blocks.max(cache.placed_reach_blocks.map_or(0, |(_, blocks)| blocks));
     // The tile data of the art the statics are drawn with: an item drawn with Classic art keeps the clients' lights.
     let tilemeta = tilemeta_res.for_art(art_source.active_source).as_ref();
 
@@ -1121,6 +1129,7 @@ pub fn sys_collect_client_light_sprites(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::placed::LIGHT_SPRITE_SCALE_RANGE;
 
     /// The warm-up's art joins the scans' unless the art source changed while it read; the scans' entries stay.
     #[test]
@@ -1639,24 +1648,29 @@ mod tests {
         assert!((on_ground.world_x - cell.x).abs() < EPSILON && (on_ground.world_z - cell.z).abs() < EPSILON);
     }
 
-    /// The placed lights' scan margin holds the largest sprite a placed light may have, and not a block more.
+    /// The placed lights' scan margin holds the largest of their sprites, and not a block more; a small light's is
+    /// smaller than the largest scale's.
     #[test]
     fn the_placed_lights_margin_holds_their_largest_sprite() {
         const SMALL_SIDE: u32 = 128;
-        let textures = [(LANTERN_LIGHT.light_texture_entry, UVec2::splat(LIGHT_GENERIC_SIDE)),
-            (SOUTH_WINDOW_BEAM_TEXTURE_ENTRY, UVec2::splat(LIGHT_GENERIC_SIDE)), (11, UVec2::splat(SMALL_SIDE))];
+        const SMALL_SCALE: f32 = 1.0;
+        let largest = *LIGHT_SPRITE_SCALE_RANGE.end();
+        let sprites = [(LANTERN_LIGHT.light_texture_entry, UVec2::splat(LIGHT_GENERIC_SIDE), 2.0),
+            (SOUTH_WINDOW_BEAM_TEXTURE_ENTRY, UVec2::splat(LIGHT_GENERIC_SIDE), largest),
+            (11, UVec2::splat(SMALL_SIDE), 3.0)];
         let key = ClientLightSpriteKey { map_id: 0, tile_x: 0, tile_y: 0, z: 0, graphic: PLACED_LIGHT_GRAPHIC,
             placed: None };
         let origin = client_light_sprite_origin(0, 0, 0);
-        let farthest = textures.iter().map(|(entry, side)| {
-            let largest = *LIGHT_SPRITE_SCALE_RANGE.end();
-            let (center, size) = placed_light_sprite_quad(key, *entry, (side.x, side.y), largest);
+        let farthest = sprites.iter().map(|(entry, side, scale)| {
+            let (center, size) = placed_light_sprite_quad(key, *entry, (side.x, side.y), *scale);
             let local = Vec2::new((center - origin).dot(billboard_right()), center.y - origin.y);
             (local.abs() + size * 0.5).max_element()
         }).fold(0.0, f32::max);
-        let blocks = placed_light_sprite_reach_blocks(textures.into_iter());
+        let blocks = placed_light_sprite_reach_blocks(sprites.into_iter());
         let block = MAP_STORAGE_BLOCK_TILE_DIM as f32;
         assert!(blocks as f32 * block >= farthest && (blocks - 1) as f32 * block < farthest, "{blocks}: {farthest}");
+        let small = [(LANTERN_LIGHT.light_texture_entry, UVec2::splat(LIGHT_GENERIC_SIDE), SMALL_SCALE)];
+        assert!(placed_light_sprite_reach_blocks(small.into_iter()) < blocks);
         assert_eq!(placed_light_sprite_reach_blocks(std::iter::empty()), 0);
     }
 

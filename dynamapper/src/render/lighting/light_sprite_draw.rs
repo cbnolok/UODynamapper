@@ -100,11 +100,6 @@ impl LightTextures {
     pub(super) fn get(&self, entry: u32) -> Option<LightTexture> {
         self.by_entry.get(&entry).copied()
     }
-
-    /// The loaded textures and their entries.
-    pub(super) fn entries(&self) -> impl Iterator<Item = (u32, LightTexture)> + '_ {
-        self.by_entry.iter().map(|(entry, texture)| (*entry, *texture))
-    }
 }
 
 /// The RGBA8888 `textures` (entry, size, texels) as the layers of one image, without those that show nothing.

@@ -44,10 +44,10 @@ light 53 texture=1 scale=2
 light 54 texture=1 scale=2
 light 55 texture=1 scale=2
 
-// Window shapes no item uses: the window beam falling the way the shape does, at the shape's width over light 40's
-// (110 pixels, drawn at scale 1).
-light 3 texture=4 scale=1.64
-light 4 texture=3 scale=1.64
+// Window shapes no item uses: the window beam falling the way the shape does from its pane, at the shape's width over
+// light 40's (110 pixels, drawn at scale 1).
+light 3 texture=3 scale=1.64
+light 4 texture=4 scale=1.64
 light 22 texture=3 scale=1
 light 23 texture=4 scale=1
 light 24 texture=3 scale=1

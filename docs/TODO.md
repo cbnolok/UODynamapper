@@ -162,7 +162,11 @@ Builds, releases and platforms:
   Left for lights: the server's light byte of an item (`Item.light`), which takes the place of tiledata's quality as
   ClassicUO's `Item.LightID` does, for the items the server phase places. With `enable_static_art_local_lights` on, a
   light placed, moved or removed builds every visible static chunk again (`static_light_signature` hashes the lights'
-  places, which the baked glow needs; 42 chunks within 0.28 s in Britain, the longest frame 23.5 ms). Lights 31 to 36
+  places, which the baked glow needs; 42 chunks within 0.28 s in Britain, the longest frame 23.5 ms). On or off, a
+  light's change marks its block in the map's change log (`PlacedKind::read_by_block_readers`), which the light
+  readers need, so every reader of that log builds the block again, the static chunk, the z-view and the mobiles' ground
+  included, though a light has no tiles; lights a server moves or the user drags may want a change channel of their own
+  for the objects without tiles, which only the light readers and the local-light signature follow. Lights 31 to 36
   darken in Classic but light in the sprite styles, which have no darkening light texture.
 
   Left for mobiles: the hue (`MobileAppearance` has none). Nothing bounds the mobiles of a map, as
