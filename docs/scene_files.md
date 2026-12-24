@@ -1,8 +1,8 @@
 # Scene files
 
-A scene places items, multis and mobiles over the maps, from hand-written text files. It is a folder with up to six
-files, `map0.kdl` to `map5.kdl`: the file's name gives the map (0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas, 4 Tokuno,
-5 Ter Mur). Other files in the folder are ignored, so a README can sit next to them.
+A scene places items, multis, mobiles and lights over the maps, from hand-written text files. It is a folder with up
+to six files, `map0.kdl` to `map5.kdl`: the file's name gives the map (0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas,
+4 Tokuno, 5 Ter Mur). Other files in the folder are ignored, so a README can sit next to them.
 
 An example ships in [scene_example/map0.kdl](scene_example/map0.kdl).
 
@@ -66,6 +66,15 @@ mobiles {
     - 0x0190 1413 1600 0 4 0x00C8      // a man facing south, riding a horse
     at 1520 1620 7 {
         - 0x0191 1 1 0 2 0 0x0021      // a woman on the first house's floor, at 1521,1621,7, facing east, hued
+    }
+}
+lights {
+    - 1 1414 1600 0                    // a lamp's warm glow
+    - 1 1416 1600 0 0x0021             // the same, hued
+    - 1 1418 1600 0 0 2                // the same, twice as bright
+    - 29 1420 1604 0 texture=28 scale=1.5  // a candle's light drawn as a green lantern's in the sprite styles
+    at 1520 1620 7 {
+        - 2 1 2 10                     // a lamp in the first house, at 1521,1622,17
     }
 }
 ```
@@ -137,6 +146,33 @@ One row per mobile, standing still:
 - There are no flags, `fill` or `stack` for mobiles. Each one shows the first frame of its standing clip and never
   moves.
 
+### `lights`
+
+One row per light, a light with no item to give it, standing on its cell:
+
+| Row | Values | Places |
+|---|---|---|
+| `-` | `light_id x y z [hue [intensity]] [texture=N] [scale=S]` | one light, at `x y z` |
+| `at` | `x y z { rows }` | the rows inside, their cells and z counted from `x y z` |
+
+- `light_id` is the light's number in the Classic client's `light.mul`, as tiledata gives a light source's: 1 and 2
+  the round glows of most lamps, 29 a candle's, 40 a window's. The shipped client has 0 to 55, all but 43. Dynamapper
+  reads the lights from `world_lights.uddp` (`udd-cli pack pack-lights`); without it no light can be placed.
+- `hue` tints the light, 0 (none, the default) keeps its own colour. The clients never tint the light textures of the
+  Enhanced and KR-like styles; a scene does.
+- `intensity` is how bright it is, a number above 0 and at most 4: 1 (the default) as it comes, 0.5 half as strong,
+  2 twice as bright. Give a `hue` before it, 0 for none.
+- `texture=N` and `scale=S`, written after the values in either order, choose what Enhanced, KR-like and UOD-Painterly
+  draw: one of the 30 light textures of the Enhanced client (`TerrainTexture.uop`, read from `tex_aux_ec.uddp`), at a
+  scale from 0.25 to 8 (how many of the client's pixels a texture pixel covers, as the tileart's light scale). Left off,
+  each is the light id's, from `LightIdSprites.kdl` (below). The textures: 1 a warm glow, 2 the lamp posts', 3 and 4 the
+  window beams (falling to the lower left and the lower right), 6 red, 7 a candle's, 8 and 9 the sconces', 10 a fire
+  field's, 11 to 15 green and cyan, 17 a faint gold, 23 and 29 grey, 25 to 28 the coloured lanterns' (purple, blue, red,
+  green), 32 to 35 small stained glass, 36 to 40 coloured glows. Classic always draws `light_id`.
+- A light has no tiles: walking, the floor cut and the light cover never see it. Roofs, walls and floors cover it as
+  they cover a lamp's light.
+- There are no flags, `fill` or `stack` for lights, and no properties on `at`.
+
 ### Checks
 
 A file is refused, and the map keeps what it showed, when:
@@ -150,10 +186,14 @@ A file is refused, and the map keeps what it showed, when:
   outside the map's 6144x4096 cells"); the error points at the multi's `id`;
 - a mobile's `body` is 0 ("a mobile needs a body: body 0 is none"), or its `facing` is past 7 ("facing 8 is not a
   direction: facings run from 0 (north) to 7 (north-west)");
-- it places more than 65,536 objects, items, multis and mobiles together, a multi counting as one;
+- a light's `light_id` is not one of `light.mul`'s ("light 43 is not one of light.mul's lights: world_lights.uddp has
+  no shape 43"), or no `world_lights.uddp` is loaded; its `intensity` is 0 or less or above 4; its `texture` is not
+  one of the 30 light textures (checked when `tex_aux_ec.uddp` is loaded, which the sprite styles draw them from); its
+  `scale` lies outside 0.25 to 8; the error points at the value refused;
+- it places more than 65,536 objects, items, multis, mobiles and lights together, a multi counting as one;
 - its objects make more than 2,097,152 tiles, the most a map holds, an item counting as one tile and a multi as one per
-  part, a mobile as none ("map 0 would hold more than 2097152 placed tiles"); the error points at the row that crosses
-  it.
+  part, a mobile or a light as none ("map 0 would hold more than 2097152 placed tiles"); the error points at the row
+  that crosses it.
 
 The control channel's commands make the same checks, with the same messages. The tiles are counted for the map, not
 the file: the objects the control channel placed on it count too, so a file within the bound can still be refused when
@@ -175,4 +215,19 @@ only: when the view leaves them, as after a teleport away, they are dropped, and
 past them a warning names how many mobiles near the view are left out. An edited `mobiles` row changes that mobile alone,
 as for the other sections.
 
-Not yet: lights in a scene file; a mobile's hue; caves that a placed roof makes.
+Placed lights draw in every style, at night, in caves and wherever the lights show:
+
+- **Classic** draws the `light.mul` light `light_id`, as a lamp of that light standing on the cell at that z draws
+  it, at the light's own size. `texture` and `scale` change nothing here. Its intensity is drawn in steps of 1/16.
+- **Enhanced, KR-like and UOD-Painterly** draw the light texture of the row, or the light id's, at its scale, its light
+  over the cell, as they draw an item's light sprite. Every `light_id` has a texture and a scale in
+  `assets/runtime_specs/lights/LightIdSprites.kdl`: the ids that items use take the pairing most of their items have in
+  the Enhanced client, the others the warm glow (texture 1) or a window beam, sized as the `light.mul` light. A copy of
+  the file under `cache/runtime_specs/lights/` takes its place at the next start.
+- **Hue and intensity** work in every style: a hued light shines in the hue's colour, the texture's brightness kept;
+  an intensity below 1 makes it fainter, above 1 brighter.
+- Lights 31 to 36, which darken in Classic, light in the other styles: no light texture of the Enhanced client darkens.
+
+An edited `lights` row changes that light alone, as for the other sections.
+
+Not yet: a mobile's hue; caves that a placed roof makes.

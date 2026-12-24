@@ -403,6 +403,7 @@ mod tests {
     use uocf::classic::map::MapSizeCells;
     use crate::world::multis::MultiPart;
     use crate::world::placed::tests::{definitions, HOUSE};
+    use crate::render::assets::tile_atlas::AtlasCells;
     use crate::world::placed::{PlacedCounts, PlacedKind, PlacedMapBounds, PlacedMapSlot};
     use crate::world::statics::tests::store_of_chunks;
 
@@ -513,6 +514,35 @@ mod tests {
         };
         assert_eq!(facing(after[2].1), Some((6, 0xC8)));
         assert_eq!(placed.cell_tiles(0, 30, 20).count(), 0, "a mobile has no tiles");
+        apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0 });
+    }
+
+    /// A light's row goes through the same diff, and the store indexes it without tiles: an intensity or a texture
+    /// edited re-places that light alone.
+    #[test]
+    fn an_edited_lights_row_replaces_that_light_alone() {
+        let (mut scene, mut placed) = (SceneFolderRes::default(), store());
+        let text = "items {\n    - 1 10 10 0\n}\nlights {\n    - 2 20 20 0\n    - 29 30 20 0 0x21 2 texture=25\n}\n";
+        apply(&mut scene, &mut placed, text);
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 2 });
+        let edits = [text.replace("0x21 2 texture=25", "0x21 3 texture=25"), text.replace("texture=25", "texture=26")];
+        for edited in edits {
+            let (before, revision) = (ids(&scene), placed.revision());
+            apply(&mut scene, &mut placed, &edited);
+            let after = ids(&scene);
+            assert_eq!(placed.revision(), revision + 1, "{edited}");
+            assert_eq!(after[..2], before[..2], "the item and the other light keep their ids");
+            assert!(after[2].1 != before[2].1 && placed.get(PlacedId::new(before[2].1).unwrap()).is_none());
+            apply(&mut scene, &mut placed, text);
+        }
+        let (before, revision) = (ids(&scene), placed.revision());
+        apply(&mut scene, &mut placed, &text.replace("30 20 0 0x21", "30 20 0 0x22"));
+        let lights = placed.lights_in(0, AtlasCells::new(UVec2::new(30, 20), UVec2::new(30, 20)));
+        assert_eq!((placed.revision(), lights.len()), (revision + 1, 1));
+        assert_eq!((lights[0].light_id, lights[0].hue, lights[0].texture), (29, 0x22, Some(25)));
+        assert_eq!(ids(&scene)[..2], before[..2]);
+        assert_eq!(placed.cell_tiles(0, 30, 20).count(), 0, "a light has no tiles");
         apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
         assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0 });
     }

@@ -1,7 +1,7 @@
-//! The control channel's placed objects (`world::placed`): `place_item`, `place_multi`, `spawn_mobile`, `move`,
-//! `remove`, `clear_mobiles` and `clear_placed`, and the scene folder (`world::scene_folder`): `load_scene` and
-//! `unload_scene`. They go through the store's API that every source shares, so they are checked as a scene file's
-//! objects are, with the same messages.
+//! The control channel's placed objects (`world::placed`): `place_item`, `place_multi`, `spawn_mobile`,
+//! `place_light`, `move`, `remove`, `clear_mobiles` and `clear_placed`, and the scene folder
+//! (`world::scene_folder`): `load_scene` and `unload_scene`. They go through the store's API that every source
+//! shares, so they are checked as a scene file's objects are, with the same messages.
 
 use std::path::Path;
 
@@ -53,8 +53,8 @@ impl ControlPlaced<'_> {
 
 /// `status.placed` of `placed`.
 fn placed_status(placed: &PlacedObjects) -> Value {
-    let PlacedCounts { items, multis, mobiles, .. } = placed.counts();
-    json!({"objects": placed.len(), "items": items, "multis": multis, "mobiles": mobiles,
+    let PlacedCounts { items, multis, mobiles, lights } = placed.counts();
+    json!({"objects": placed.len(), "items": items, "multis": multis, "mobiles": mobiles, "lights": lights,
         "revision": placed.revision()})
 }
 
@@ -75,8 +75,8 @@ fn scene_maps(scene: &SceneFolderRes) -> Vec<Value> {
 }
 
 /// The object of the kind `kind` the control channel places at `x`, `y`, `z` of the map `map`, hued `hue`, with the
-/// protocol's `flags` byte: an item (`place_item`), a multi (`place_multi`, flags 0) or a mobile (`spawn_mobile`,
-/// flags 0).
+/// protocol's `flags` byte: an item (`place_item`), a multi (`place_multi`, flags 0), a mobile (`spawn_mobile`,
+/// flags 0) or a light (`place_light`, flags 0).
 pub(super) fn control_object(kind: PlacedKind, (x, y, z, map): (u16, u16, i16, u8), hue: u16, flags: u8)
     -> PlacedObject {
     PlacedObject { source: PlacedSource::Control, map_id: map, x, y, z, hue, flags: ObjectFlags(flags), kind }
@@ -128,7 +128,8 @@ mod tests {
     use crate::world::multis::MultiPart;
     use crate::world::placed::tests::{definitions, HOUSE};
     use crate::world::mobile_motion::DIRECTION_COUNT;
-    use crate::world::placed::{ClipSecs, PlacedContext, PlacedMapBounds, PlacedMapSlot, LOCAL_ID_BASE};
+    use crate::world::placed::{ClipSecs, LightIntensity, LightSpriteScale, PlacedContext, PlacedMapBounds,
+        PlacedMapSlot, LOCAL_ID_BASE};
     use udd_assets::map_metadata::MapZBounds;
     use uocf::classic::map::MapSizeCells;
 
@@ -181,7 +182,7 @@ mod tests {
         place(&mut placed, control_item(0x0EED, at, 0, 0)).unwrap();
         placed.place(PlacedObject { source: PlacedSource::Scene, ..control_mobile(9, 0, 0, 0.0, at) }).unwrap();
         assert_eq!(placed_status(&placed),
-            json!({"objects": 3, "items": 1, "multis": 0, "mobiles": 2, "revision": placed.revision()}));
+            json!({"objects": 3, "items": 1, "multis": 0, "mobiles": 2, "lights": 0, "revision": placed.revision()}));
         let revision = placed.revision();
         assert_eq!(clear_mobiles(&mut placed), json!({"ok": true, "removed": 1}));
         assert_eq!((placed.revision(), placed.counts()),
@@ -213,13 +214,49 @@ mod tests {
             Ok(json!({"ok": true, "id": LOCAL_ID_BASE})));
         place(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0, 0)).unwrap();
         assert_eq!(placed_status(&placed),
-            json!({"objects": 2, "items": 1, "multis": 1, "mobiles": 0, "revision": placed.revision()}));
+            json!({"objects": 2, "items": 1, "multis": 1, "mobiles": 0, "lights": 0, "revision": placed.revision()}));
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (0, 2, 3, None)),
             Err("multi 0x0064 has a part on the cell -1,2, outside the map's 6144x4096 cells".to_string()));
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 3, None)), Ok(json!({"ok": true})));
         assert_eq!(placed.cell_tiles(0, 0, 2).map(|tile| tile.hue).collect::<Vec<_>>(), [0x0021]);
         assert_eq!(remove(&mut placed, LOCAL_ID_BASE), Ok(json!({"ok": true})));
         assert_eq!(placed_status(&placed)["multis"], json!(0));
+    }
+
+    fn control_light(light_id: u16, place: (u16, u16, i16, u8), hue: u16, intensity: f32, texture: Option<u16>,
+        scale: Option<f32>) -> PlacedObject {
+        let kind = PlacedKind::Light { light_id, intensity: LightIntensity::new(intensity), texture,
+            scale: scale.map(LightSpriteScale::new) };
+        control_object(kind, place, hue, 0)
+    }
+
+    /// A light placed through the socket is checked as a scene file's is, moves and goes by its id as an item does,
+    /// `status.placed` counts it, and `clear_placed` removes it.
+    #[test]
+    fn place_light_replies_with_the_id_and_moves_and_goes_as_any_object() {
+        let mut placed = store();
+        let at = (10, 20, 0, 0);
+        assert_eq!(place(&mut placed, control_light(43, at, 0, 1.0, None, None)),
+            Err(PlacedError::UnknownLight(43).to_string()));
+        assert_eq!(place(&mut placed, control_light(2, at, 0, 0.0, None, None)),
+            Err(PlacedError::NotALightIntensity(LightIntensity::new(0.0)).to_string()));
+        assert_eq!(place(&mut placed, control_light(2, at, 0, 1.0, Some(5), None)),
+            Err(PlacedError::UnknownLightTexture(5).to_string()));
+        assert_eq!(place(&mut placed, control_light(2, at, 0, 1.0, None, Some(9.0))),
+            Err(PlacedError::NotALightSpriteScale(LightSpriteScale::new(9.0)).to_string()));
+        assert_eq!(place(&mut placed, control_light(29, at, 0x0021, 2.0, Some(25), Some(1.5))),
+            Ok(json!({"ok": true, "id": LOCAL_ID_BASE})));
+        place(&mut placed, control_item(0x0EED, at, 0, 0)).unwrap();
+        assert_eq!(placed_status(&placed),
+            json!({"objects": 2, "items": 1, "multis": 0, "mobiles": 0, "lights": 1, "revision": placed.revision()}));
+        assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (11, 21, 5, None)), Ok(json!({"ok": true})));
+        let id = PlacedId::new(LOCAL_ID_BASE).unwrap();
+        assert_eq!(placed.get(id).map(|object| (object.x, object.y, object.z, object.hue)), Some((11, 21, 5, 0x0021)));
+        assert_eq!(remove(&mut placed, LOCAL_ID_BASE), Ok(json!({"ok": true})));
+        assert_eq!(placed_status(&placed)["lights"], json!(0));
+        place(&mut placed, control_light(2, at, 0, 1.0, None, None)).unwrap();
+        assert_eq!(clear_placed(&mut placed), json!({"ok": true, "removed": 2}), "the light and the item");
+        assert_eq!(placed.counts(), PlacedCounts::default());
     }
 
     #[test]

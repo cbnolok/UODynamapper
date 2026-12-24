@@ -146,16 +146,24 @@ Builds, releases and platforms:
   Unchecked: `uocf`'s `verdata.mul` patches of `animdata.mul` replace one record each, where the client may patch whole
   chunks of eight (no client here has a `verdata.mul`).
 - Dynamic items, multis and mobiles: placed through one store that every source shares (`world::placed`, 2026-12-23):
-  the control channel (`place_item`, `place_multi`, `spawn_mobile`, `move`, `remove`) and scene folders of
-  hand-written map files read again on save, with a `land` base that hides a map's statics
+  the control channel (`place_item`, `place_multi`, `spawn_mobile`, `place_light`, `move`, `remove`) and scene folders
+  of hand-written map files read again on save, with a `land` base that hides a map's statics
   ([scene_files.md](scene_files.md); `--scene`, the World Scene window, `load_scene`). A multi expands into its parts
   from `multis.uddp` (`udd-cli pack pack-multis`), the hidden ones shown with Show Hidden Multi Parts. They draw as
   statics, in the static chunks, and walking, the z-view (its building-only cut takes a multi's footprint), the light
   cover, the lights (a part that is a lamp lights) and the mobiles' ground see them; a pick on a part names its multi.
   Mobiles are objects without tiles, indexed by block, from a scene file's `mobiles` section or `spawn_mobile`; the
   mobile mirror keeps entities for those near the view on the map shown (`render::mobiles::mirror`), standing at their
-  clip time. Their hue is kept but not drawn yet. Next, through the same store and the same scene files:
-  - lights, with a light.mul id and an intensity, sharing the per-block index of the objects without tiles.
+  clip time. Their hue is kept but not drawn yet. Lights (2026-12-24) are objects without tiles too, sharing that index,
+  from a scene file's `lights` section or `place_light`: a light.mul id, a hue that tints it and an intensity, in every
+  style. Classic draws the light.mul light as a lamp's; Enhanced, KR-like and UOD-Painterly draw a light sprite of the
+  row's texture and scale, or the light id's (`assets/runtime_specs/lights/LightIdSprites.kdl`).
+
+  Left for lights: the server's light byte of an item (`Item.light`), which takes the place of tiledata's quality as
+  ClassicUO's `Item.LightID` does, for the items the server phase places. With `enable_static_art_local_lights` on, a
+  light placed, moved or removed builds every visible static chunk again (`static_light_signature` hashes the lights'
+  places, which the baked glow needs; 42 chunks within 0.28 s in Britain, the longest frame 23.5 ms). Lights 31 to 36
+  darken in Classic but light in the sprite styles, which have no darkening light texture.
 
   Left for mobiles: the hue (`MobileAppearance` has none). Nothing bounds the mobiles of a map, as
   `MAX_PLACED_TILES_PER_MAP` bounds the tiles. A mobile's place, move or removal moves the store's revision but marks

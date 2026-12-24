@@ -25,3 +25,12 @@ mobiles {
         - 0x0191 1 1 0 2 0 0x0021      // a woman on the first house's floor, at 1521,1621,7, facing east, hued
     }
 }
+lights {
+    - 1 1414 1600 0                    // a lamp's warm glow
+    - 1 1416 1600 0 0x0021             // the same, hued
+    - 1 1418 1600 0 0 2                // the same, twice as bright
+    - 29 1420 1604 0 texture=28 scale=1.5  // a candle's light drawn as a green lantern's in the sprite styles
+    at 1520 1620 7 {
+        - 2 1 2 10                     // a lamp in the first house, at 1521,1622,17
+    }
+}

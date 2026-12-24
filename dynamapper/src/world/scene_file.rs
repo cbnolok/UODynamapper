@@ -1,5 +1,5 @@
-//! A scene's map file, `map0.kdl` to `map5.kdl` in a scene folder (`world::scene_folder`): the items, multis and
-//! mobiles a scene places on one map and the base they stand on. The file is hand-written KDL read strictly
+//! A scene's map file, `map0.kdl` to `map5.kdl` in a scene folder (`world::scene_folder`): the items, multis,
+//! mobiles and lights a scene places on one map and the base they stand on. The file is hand-written KDL read strictly
 //! (`uot_kdl::strict`): every error names its line and column, and the objects are checked against the maps as every
 //! source's are (`PlacedContext`), with the same messages. The format for users is docs/scene_files.md.
 
@@ -10,8 +10,8 @@ use uot_kdl::strict;
 use uocf::classic::map::MapSizeCells;
 
 use crate::content::MAX_MAP_INDEX;
-use crate::world::placed::{ClipSecs, ObjectFlags, PlacedContext, PlacedError, PlacedKind, PlacedMapBounds,
-    PlacedObject, PlacedSource, MAX_PLACED_TILES_PER_MAP};
+use crate::world::placed::{ClipSecs, LightIntensity, LightSpriteScale, ObjectFlags, PlacedContext, PlacedError,
+    PlacedKind, PlacedMapBounds, PlacedObject, PlacedSource, MAX_PLACED_TILES_PER_MAP};
 
 /// The most cells one `fill` covers: a 64 x 64 floor.
 pub const MAX_FILL_CELLS: u32 = 4096;
@@ -26,8 +26,9 @@ const BASE_NODE: &str = "base";
 const ITEMS_NODE: &str = "items";
 const MULTIS_NODE: &str = "multis";
 const MOBILES_NODE: &str = "mobiles";
-/// The top-level nodes, each at most once. The next phase adds `lights`.
-const SECTIONS: [&str; 4] = [BASE_NODE, ITEMS_NODE, MULTIS_NODE, MOBILES_NODE];
+const LIGHTS_NODE: &str = "lights";
+/// The top-level nodes, each at most once.
+const SECTIONS: [&str; 5] = [BASE_NODE, ITEMS_NODE, MULTIS_NODE, MOBILES_NODE, LIGHTS_NODE];
 const ROW_NODE: &str = "-";
 const FILL_NODE: &str = "fill";
 const STACK_NODE: &str = "stack";
@@ -38,6 +39,12 @@ const MULTI_ROWS: [&str; 2] = [ROW_NODE, AT_NODE];
 const MULTI_AT_ROWS: [&str; 1] = [ROW_NODE];
 const MOBILE_ROWS: [&str; 2] = MULTI_ROWS;
 const MOBILE_AT_ROWS: [&str; 1] = MULTI_AT_ROWS;
+const LIGHT_ROWS: [&str; 2] = MULTI_ROWS;
+const LIGHT_AT_ROWS: [&str; 1] = MULTI_AT_ROWS;
+/// A light row's properties: its sprite's texture and scale, its light id's (`LightIdSprites.kdl`) when left off.
+const TEXTURE_PROPERTY: &str = "texture";
+const SCALE_PROPERTY: &str = "scale";
+const LIGHT_PROPERTIES: [&str; 2] = [TEXTURE_PROPERTY, SCALE_PROPERTY];
 
 /// The values an item row may leave off from its end: the hue, then the flags.
 const ROW_OPTIONAL_VALUES: usize = 2;
@@ -45,6 +52,8 @@ const ROW_OPTIONAL_VALUES: usize = 2;
 const MULTI_ROW_OPTIONAL_VALUES: usize = 1;
 /// The values a mobile row may leave off from its end: the hue, then the mount, then the facing.
 const MOBILE_ROW_OPTIONAL_VALUES: usize = 3;
+/// The values a light row may leave off from its end: the intensity, then the hue.
+const LIGHT_ROW_OPTIONAL_VALUES: usize = 2;
 /// The values before them: `-` id x y z, `fill` id x1 y1 x2 y2 z, `stack` id x y z1 z2 step.
 const ROW_VALUES: usize = 4;
 const FILL_VALUES: usize = 6;
@@ -118,6 +127,7 @@ enum Section {
     Items,
     Multis,
     Mobiles,
+    Lights,
 }
 
 impl Section {
@@ -126,6 +136,7 @@ impl Section {
             Section::Items => ITEMS_NODE,
             Section::Multis => MULTIS_NODE,
             Section::Mobiles => MOBILES_NODE,
+            Section::Lights => LIGHTS_NODE,
         }
     }
 
@@ -134,6 +145,7 @@ impl Section {
             Section::Items => &ITEM_ROWS,
             Section::Multis => &MULTI_ROWS,
             Section::Mobiles => &MOBILE_ROWS,
+            Section::Lights => &LIGHT_ROWS,
         }
     }
 
@@ -142,6 +154,15 @@ impl Section {
             Section::Items => &ITEM_AT_ROWS,
             Section::Multis => &MULTI_AT_ROWS,
             Section::Mobiles => &MOBILE_AT_ROWS,
+            Section::Lights => &LIGHT_AT_ROWS,
+        }
+    }
+
+    /// The properties the row `row` takes: a light's `-` row its sprite's, every other row none.
+    fn properties(self, row: &str) -> &'static [&'static str] {
+        match (self, row) {
+            (Section::Lights, ROW_NODE) => &LIGHT_PROPERTIES,
+            _ => &[],
         }
     }
 }
@@ -151,14 +172,14 @@ fn line_of(node: &Node<LineSpan>) -> usize {
     node.node_name.span().0.line + 1
 }
 
-/// Refuses type annotations and properties on `node`.
-fn plain(node: &Node<LineSpan>) -> eyre::Result<()> {
-    let arguments = node.arguments.iter().filter_map(|value| value.type_name.as_ref());
-    let mut annotations = node.type_name.iter().chain(arguments);
+/// Refuses type annotations on `node`, and properties but `properties`.
+fn plain(node: &Node<LineSpan>, properties: &[&str]) -> eyre::Result<()> {
+    let values = node.arguments.iter().chain(node.properties.values());
+    let mut annotations = node.type_name.iter().chain(values.filter_map(|value| value.type_name.as_ref()));
     if let Some(type_name) = annotations.next() {
         return Err(strict::error_at(type_name.span(), "type annotations are not read"));
     }
-    strict::check_properties(node, &[])
+    strict::check_properties(node, properties)
 }
 
 /// The base a `base` node names.
@@ -195,12 +216,13 @@ impl Decoder<'_> {
                     format!("`{section}` is given already, on line {line}")));
             }
             given.push((section, line_of(node)));
-            plain(node)?;
+            plain(node, &[])?;
             match section {
                 BASE_NODE => self.scene.base = base(node)?,
                 ITEMS_NODE => self.objects(node, Section::Items)?,
                 MULTIS_NODE => self.objects(node, Section::Multis)?,
-                _ => self.objects(node, Section::Mobiles)?,
+                MOBILES_NODE => self.objects(node, Section::Mobiles)?,
+                _ => self.objects(node, Section::Lights)?,
             }
         }
         Ok(())
@@ -214,7 +236,7 @@ impl Decoder<'_> {
             if !section.rows().contains(&name) {
                 return Err(strict::unknown_node(row, Some(section.name()), section.rows()));
             }
-            plain(row)?;
+            plain(row, section.properties(name))?;
             if name == AT_NODE {
                 self.at(row, section)?;
             } else {
@@ -240,7 +262,7 @@ impl Decoder<'_> {
             if !section.at_rows().contains(&name) {
                 return Err(strict::unknown_node(row, Some(AT_NODE), section.at_rows()));
             }
-            plain(row)?;
+            plain(row, section.properties(name))?;
             strict::reject_children(row)?;
             self.row(row, section, Some(&corner))?;
         }
@@ -253,7 +275,44 @@ impl Decoder<'_> {
             Section::Items => self.item_row(node, corner),
             Section::Multis => self.multi_row(node, corner),
             Section::Mobiles => self.mobile_row(node, corner),
+            Section::Lights => self.light_row(node, corner),
         }
+    }
+
+    /// A light's `-` row, `light_id x y z [hue [intensity]]` with the properties `texture=` and `scale=`, its cell
+    /// counted from `corner` inside an `at`: unhued, as bright as it comes and of its light id's texture and scale
+    /// when they are left off. The store's checks of a light (`PlacedContext::check`) point at the intensity, the
+    /// texture or the scale they refuse, else at the light id.
+    fn light_row(&mut self, node: &Node<LineSpan>, corner: Option<&Corner>) -> eyre::Result<()> {
+        let arguments = strict::arguments_between(node, ROW_VALUES, ROW_VALUES + LIGHT_ROW_OPTIONAL_VALUES)?;
+        let id = &arguments[0];
+        let light_id = strict::value_u16(id, "light_id")?;
+        let (x, y) = self.cell(&arguments[1], &arguments[2], corner)?;
+        let z = self.z(&arguments[3], corner)?;
+        let optional = &arguments[ROW_VALUES..];
+        let hue = optional.first().map_or(Ok(0), |value| strict::value_u16(value, "hue"))?;
+        let intensity_value = optional.get(1);
+        let intensity = intensity_value.map(|value| strict::value_f32(value, "intensity")).transpose()?
+            .map_or_else(LightIntensity::default, LightIntensity::new);
+        let texture_value = strict::property(node, TEXTURE_PROPERTY);
+        let scale_value = strict::property(node, SCALE_PROPERTY);
+        let texture = texture_value.map(|value| strict::value_u16(value, TEXTURE_PROPERTY)).transpose()?;
+        let scale = scale_value.map(|value| strict::value_f32(value, SCALE_PROPERTY)).transpose()?
+            .map(LightSpriteScale::new);
+        let object = PlacedObject { source: PlacedSource::Scene, map_id: self.map_id, x, y, z, hue,
+            flags: ObjectFlags::default(), kind: PlacedKind::Light { light_id, intensity, texture, scale } };
+        self.context.check(&object).map_err(|error| {
+            let at = match error {
+                PlacedError::NotALightIntensity(_) => intensity_value,
+                PlacedError::UnknownLightTexture(_) => texture_value,
+                PlacedError::NotALightSpriteScale(_) => scale_value,
+                _ => None,
+            };
+            strict::error_at(at.unwrap_or(id).literal.span(), error)
+        })?;
+        self.make_room(node, std::slice::from_ref(&object))?;
+        self.scene.objects.push(object);
+        Ok(())
     }
 
     /// A mobile's `-` row, `body x y z [facing [mount [hue]]]`, its cell counted from `corner` inside an `at`:
@@ -602,6 +661,64 @@ mobiles {
 ", (3, 1), "`mobiles` is given already, on line 1");
     }
 
+    /// The lights' id, cell, z, hue, intensity, texture and scale, in order.
+    fn lights(text: &str) -> Vec<(u16, (u16, u16, i16), u16, f32, Option<u16>, Option<f32>)> {
+        scene(text).unwrap_or_else(|error| panic!("{error:#}")).objects.iter()
+            .filter_map(|object| match object.kind {
+                PlacedKind::Light { light_id, intensity, texture, scale } => {
+                    let scale = scale.map(|scale| scale.get());
+                    Some((light_id, (object.x, object.y, object.z), object.hue, intensity.get(), texture, scale))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_lights_row_takes_its_id_cell_and_z_and_may_leave_off_its_hue_intensity_texture_and_scale() {
+        let text = "lights {
+    - 2 10 20 0
+    - 2 10 20 0 0x21
+    - 2 10 20 0 0x21 0.5
+    - 29 10 20 0 0 2 texture=25 scale=1.5
+    at 100 200 7 {
+        - 1 1 -2 3 scale=3
+    }
+}
+";
+        assert_eq!(lights(text), [(2, (10, 20, 0), 0, 1.0, None, None), (2, (10, 20, 0), 0x21, 1.0, None, None),
+            (2, (10, 20, 0), 0x21, 0.5, None, None), (29, (10, 20, 0), 0, 2.0, Some(25), Some(1.5)),
+            (1, (101, 198, 10), 0, 1.0, None, Some(3.0))]);
+        let decoded = scene("lights {\n    - 2 10 20 0\n}\n").unwrap();
+        assert_eq!(decoded.objects, [PlacedObject { source: PlacedSource::Scene, map_id: 0, x: 10, y: 20, z: 0, hue: 0,
+            flags: ObjectFlags::default(), kind: PlacedKind::Light { light_id: 2, intensity: LightIntensity::default(),
+                texture: None, scale: None } }]);
+        assert_eq!(decoded.objects[0].tile_count(None), 0);
+        // The store's checks point at the value they refuse.
+        fails("lights {\n    - 43 10 20 0\n}\n", (2, 7), &PlacedError::UnknownLight(43).to_string());
+        fails("lights {\n    - 2 10 20 0 0 0\n}\n", (2, 19),
+            &PlacedError::NotALightIntensity(LightIntensity::new(0.0)).to_string());
+        fails("lights {\n    - 2 10 20 0 0 4.5\n}\n", (2, 19),
+            &PlacedError::NotALightIntensity(LightIntensity::new(4.5)).to_string());
+        fails("lights {\n    - 2 10 20 0 texture=5\n}\n", (2, 25), &PlacedError::UnknownLightTexture(5).to_string());
+        fails("lights {\n    - 2 10 20 0 scale=0.1\n}\n", (2, 23),
+            &PlacedError::NotALightSpriteScale(LightSpriteScale::new(0.1)).to_string());
+        fails("lights {\n    - 2 6144 20 0\n}\n", (2, 9), "cell 6144,20 is outside the map's 6144x4096 cells");
+        fails("lights {\n    - 2 10 20 300\n}\n", (2, 15), &format!("z 300 is outside {BAND}"));
+        // The shape: two properties on its `-` rows alone, numbers, no `fill` or `stack`.
+        fails("lights {\n    - 2 10 20 0 size=2\n}\n", (2, 17),
+            "unknown property `size` of `-`: expected `texture` or `scale`");
+        fails("lights {\n    - 2 10 20 0 scale=\"big\"\n}\n", (2, 23), "scale: expected a number");
+        fails("lights {\n    - 2 10 20 0 texture=(u16)25\n}\n", (2, 25), "type annotations are not read");
+        fails("lights {\n    - 2 10 20 0 0 1 0\n}\n", (2, 21), "`-` takes 4 to 6 arguments, found 7");
+        fails("lights {\n    at 1 2 3 scale=2 {\n    }\n}\n", (2, 14), "`at` takes no properties, found `scale`");
+        fails("lights {\n    fill 2 1 2 3 4 0\n}\n", (2, 5), "unknown node `fill` in `lights`: expected `-` or `at`");
+        fails("items {\n    - 1 2 3 4 scale=2\n}\n", (2, 15), "`-` takes no properties, found `scale`");
+        let without = PlacedContext { light_ids: None, ..context() };
+        let error = decode(FILE, "lights {\n    - 2 10 20 0\n}\n", 0, &without).unwrap_err();
+        assert_eq!(format!("{error:#}"), format!("{FILE}: line 2, column 7: {}", PlacedError::NoLightShapes));
+    }
+
     #[test]
     fn a_row_takes_its_id_cell_and_z_and_may_leave_off_its_hue_and_flags() {
         let decoded = scene("items {\n    - 0x0EED 10 20 0\n    - 1 2 3 4 0x21\n    - 1 2 3 4 0x21 0x80\n}\n").unwrap();
@@ -673,8 +790,9 @@ mobiles {
 
     #[test]
     fn the_shape_is_checked_with_the_names_allowed() {
-        fails("lights {\n}\n", (1, 1),
-            "unknown node `lights` at the top level: expected one of `base`, `items`, `multis`, `mobiles`");
+        fails("effects {\n}\n", (1, 1), "unknown node `effects` at the top level: expected one of `base`, `items`, \
+            `multis`, `mobiles`, `lights`");
+        fails("lights {\n}\nlights {\n}\n", (3, 1), "`lights` is given already, on line 1");
         fails("multis {\n}\nmultis {\n}\n", (3, 1), "`multis` is given already, on line 1");
         fails("items {\n}\nbase \"land\"\nitems {\n}\n", (4, 1), "`items` is given already, on line 1");
         fails("items {\n    - 1 2 3 4 hue=5\n}\n", (2, 15), "`-` takes no properties, found `hue`");
@@ -697,8 +815,9 @@ mobiles {
         assert_eq!(items(&format!("{text}}}\n")).len(), MAX_SCENE_OBJECTS_PER_MAP);
         let message = format!("the file places more than {MAX_SCENE_OBJECTS_PER_MAP} objects, the most a map file may");
         fails(&format!("{text}    - 1 0 0 0\n}}\n"), (fills + 2, 5), &message);
-        // A multi counts as one object, whatever its parts.
+        // A multi counts as one object, whatever its parts, and a light as one.
         fails(&format!("{text}}}\nmultis {{\n    - 0x64 10 10 0\n}}\n"), (fills + 4, 5), &message);
+        fails(&format!("{text}}}\nlights {{\n    - 2 10 10 0\n}}\n"), (fills + 4, 5), &message);
     }
 
     /// The tiles the store holds per map bound a file too, a multi counting one per part: the row that crosses the
@@ -724,14 +843,18 @@ mobiles {
         const ITEMS: usize = 2 + FLOOR + 4 + 2 + AT_FLOOR;
         const MULTIS: usize = 2;
         const MOBILES: usize = 3;
+        const LIGHTS: usize = 5;
         let decoded = scene(EXAMPLE).unwrap_or_else(|error| panic!("{error:#}"));
         assert_eq!(decoded.base, SceneBase::World);
-        assert_eq!(decoded.objects.len(), ITEMS + MULTIS + MOBILES);
+        assert_eq!(decoded.objects.len(), ITEMS + MULTIS + MOBILES + LIGHTS);
         assert_eq!((decoded.objects[1].hue, decoded.objects[1].flags), (0x0021, ObjectFlags(0x20)));
         let last_item = decoded.objects[ITEMS - 1];
         assert_eq!((last_item.x, last_item.y, last_item.z), (1502, 1602, 10));
         assert_eq!(multis(EXAMPLE), [(HOUSE, (1520, 1620, 0), 0), (HOUSE, (1530, 1620, 0), 0x0021)]);
         assert_eq!(mobiles(EXAMPLE), [(0x0190, (1412, 1600, 0), 0, 0, 0), (0x0190, (1413, 1600, 0), 4, 0x00C8, 0),
             (0x0191, (1521, 1621, 7), 2, 0, 0x0021)]);
+        assert_eq!(lights(EXAMPLE), [(1, (1414, 1600, 0), 0, 1.0, None, None),
+            (1, (1416, 1600, 0), 0x0021, 1.0, None, None), (1, (1418, 1600, 0), 0, 2.0, None, None),
+            (29, (1420, 1604, 0), 0, 1.0, Some(28), Some(1.5)), (2, (1521, 1622, 17), 0, 1.0, None, None)]);
     }
 }

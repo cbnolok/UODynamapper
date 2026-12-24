@@ -57,7 +57,7 @@ pub const MAX_PLACED_ID: u64 = (1 << f64::MANTISSA_DIGITS) - 1;
 /// Who placed an object. It never changes. The server (packets) and the user (drag-and-drop) join with their phases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlacedSource {
-    /// The control socket's `place_item`, `place_multi` and `spawn_mobile`.
+    /// The control socket's `place_item`, `place_multi`, `spawn_mobile` and `place_light`.
     Control,
     /// A scene folder's map files (`world::scene_folder`).
     Scene,

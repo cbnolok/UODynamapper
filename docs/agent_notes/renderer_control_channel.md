@@ -9,8 +9,8 @@ main ECS thread in `MovementActions`.
 Commands include `teleport`, `status`, `frame_times`, `capture` and app-only
 keyboard/pointer input (`key`, `text`, `pointer`, `click`, `scroll`, `reset_input`),
 and the typed runtime switches `preset`, `sources` and `set`, the `reload_land`
-check, the placed objects `place_item`, `place_multi`, `spawn_mobile`, `move`,
-`remove`, `clear_mobiles` and `clear_placed` and the free camera's
+check, the placed objects `place_item`, `place_multi`, `spawn_mobile`, `place_light`,
+`move`, `remove`, `clear_mobiles` and `clear_placed` and the free camera's
 `free_camera_pose` (see below). There is no shell/code
 execution or generic settings setter. The owner-only socket refuses occupied
 paths; normal resource cleanup only removes the bound inode. Forced termination
@@ -318,6 +318,12 @@ messages:
   (its own when left out). It goes on top of its cell's equals, even where it was. The reply is `{"ok":true}`.
 - `{"command":"remove","id":N}`: removes the object `id`, of any kind and source. The reply is `{"ok":true}`.
 - `spawn_mobile` and `clear_mobiles` place and clear mobiles, objects without tiles (see Test mobiles above).
+- `{"command":"place_light","light_id":1,"x":1430,"y":1700,"z":0}`: places the `light.mul` light `light_id` on that
+  cell and z, an object without tiles, as a scene file's `lights` row does ([docs/scene_files.md](../scene_files.md)).
+  Optional `hue` (0 for none: its own colour), `intensity` (above 0 and at most 4, 1 when left out), `texture` (one
+  of the Enhanced light textures `tex_aux_ec.uddp` holds) and `scale` (0.25 to 8), which Enhanced, KR-like and
+  UOD-Painterly draw in place of the light id's (`LightIdSprites.kdl`), and `map` (the player's when left out).
+  Classic draws `light_id`. The reply is `{"ok":true,"id":N}`, the placed id `move` and `remove` take.
 - `{"command":"clear_placed"}`: removes every object the control channel placed, its mobiles too, in one change. The
   reply is `{"ok":true,"removed":N}`.
 - `{"command":"load_scene","path":"/abs/scene"}`: loads a scene folder at once, in place of the one loaded
@@ -332,14 +338,15 @@ messages:
 A change that cannot be drawn changes nothing and replies `{"ok":false,"error":"..."}`: the map data still loading, a
 map not open or without statics, a cell outside the map, a z outside the map's band (`z 128 is outside map 0's
 -128..=127`), a graphic past tiledata's items, a multi `multis.uddp` lacks (or no `multis.uddp`), a multi's part outside
-the map or its band, more than 2,097,152 placed tiles on the map (`MAX_PLACED_TILES_PER_MAP`: an item is one tile, a
+the map or its band, a light `world_lights.uddp` lacks (or no `world_lights.uddp`), an intensity, texture or scale
+outside its range, more than 2,097,152 placed tiles on the map (`MAX_PLACED_TILES_PER_MAP`: an item is one tile, a
 multi one per part, every source's together, a scene's included), an unknown id. Of equal tiles on one cell and z, the
 one placed or moved last draws on top.
 
-`status.placed` gives `objects`, how many are placed, `items`, `multis` and `mobiles`, how many of each kind, and
-`revision`, which each change moves on, a scene file's save included. `status.scene` gives `folder`, the folder loaded
-(null for none), `errors`, each map file's, and `maps`, each map file with its `objects` and `base`, or its `error`, as
-`load_scene` replies; a refused `load_scene` says why in its reply alone.
+`status.placed` gives `objects`, how many are placed, `items`, `multis`, `mobiles` and `lights`, how many of each kind,
+and `revision`, which each change moves on, a scene file's save included. `status.scene` gives `folder`, the folder
+loaded (null for none), `errors`, each map file's, and `maps`, each map file with its `objects` and `base`, or its
+`error`, as `load_scene` replies; a refused `load_scene` says why in its reply alone.
 A change of an item or a multi shows once the chunks reading its cells are built again:
 until then they draw as they were, so a moved object can show in both places, or in neither, for a few frames. After a
 change, wait for its revision to show in `status.placed`, then for `control.py wait-ready`, which waits for those
@@ -347,7 +354,9 @@ builds as for any other; capture after it, not after the reply. A scene's `land`
 every chunk of its map the same way; it moves no placed revision, so wait for the map's `base` in `status.scene.maps`.
 A mobile's change shows from the next frame's mirror; wait for `status.mobiles` as after a `spawn_mobile`. A mobile's
 place, move or removal marks no block in the map's change log, so no static chunk, light scan or cache is built again;
-only the store's revision moves.
+only the store's revision moves. A light's change marks its block there, as an item's does: the light scans read the
+block again from the next frame, and the static chunks reading it are built again, so wait for `control.py wait-ready`
+as after an item's.
 
 ## Free camera poses
 
