@@ -172,7 +172,7 @@ on top, so an edited row draws on top of its cell's equals until the scene is lo
 Placed mobiles draw as the player's mobile does, with the same art source, sharpening and 2x frames, near the view
 only: when the view leaves them, as after a teleport away, they are dropped, and drawn again when it comes back. At most
 64 frames of mobiles draw at once (a rider and its mount are two), the player's first, then the nearest it in view;
-past them a warning names how many mobiles in view are left out. An edited `mobiles` row changes that mobile alone, as
-for the other sections.
+past them a warning names how many mobiles near the view are left out. An edited `mobiles` row changes that mobile alone,
+as for the other sections.
 
 Not yet: lights in a scene file; a mobile's hue; caves that a placed roof makes.

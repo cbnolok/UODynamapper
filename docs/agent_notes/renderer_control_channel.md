@@ -281,8 +281,9 @@ mobile takes its frames first when it is drawn, then the mobiles on the land
 chunks in view, nearest the player first and by placed id on a tie, then those
 in the mirror's margin; a mobile is drawn whole or not at all. The mobiles past
 the cap are left out, with a warning in the log and the game window as a frame
-first leaves out some on the land in view ("N mobiles in view are not drawn: at
-most 64 frames are drawn at once"), again only after a frame that left out none.
+first leaves out some on the land chunks in view, which reach a little past the
+window's edges ("N mobiles near the view are not drawn: at most 64 frames are
+drawn at once"), again only after a frame that left out none.
 
 `status.mobiles` (`MobileDrawProgress`, 2026-11-27) reports the last draw:
 `mobiles` (those with an appearance, the player's when shown), `instances` (the
@@ -345,8 +346,8 @@ change, wait for its revision to show in `status.placed`, then for `control.py w
 builds as for any other; capture after it, not after the reply. A scene's `land` base, switched by a save, rebuilds
 every chunk of its map the same way; it moves no placed revision, so wait for the map's `base` in `status.scene.maps`.
 A mobile's change shows from the next frame's mirror; wait for `status.mobiles` as after a `spawn_mobile`. A mobile's
-place, move or removal still marks its block in the map's change log, so the static chunks over that block are built
-again too (docs/TODO.md, Placed Objects).
+place, move or removal marks no block in the map's change log, so no static chunk, light scan or cache is built again;
+only the store's revision moves.
 
 ## Free camera poses
 
