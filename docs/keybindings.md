@@ -30,7 +30,7 @@ Directions are the map's: north is the upper right of the screen.
 | Two keys together | Diagonal: `W + A` goes straight up the screen |
 | Right mouse button, held | Walk toward the cursor; faster when it is 3 tiles away or more |
 | `Left Shift` *, held | Run, with a drawn player |
-| `PageUp` *, `PageDown` * | Raise or lower the player, when it is hidden or the marker |
+| `PageUp` *, `PageDown` * | Raise or lower the player; a drawn body returns to the ground at its next step |
 
 ## View and cursor
 

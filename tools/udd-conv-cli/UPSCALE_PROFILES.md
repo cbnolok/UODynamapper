@@ -92,7 +92,8 @@ An empty list, `passes = []`, means no filter at all: the command's options are 
 
 ## Order of the passes
 
-Passes run in the order written. A filter whose name ends in `2x`, `3x` or `4x` enlarges the picture; all others keep its size.
+Passes run in the order written. A filter with `2x`, `3x` or `4x` in its name enlarges the picture; all others keep its
+size.
 
 1. Enlarge first.
 2. Repair next: a palette snap, or `palette-dither-reinsert-checkerboard`, directly after the filter that enlarged.

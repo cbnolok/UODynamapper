@@ -7,8 +7,8 @@ trying patterns, and saves them in a **dictionary**: a `.dic` file that maps has
 ## Find names
 
 1. **UOP Directory**: choose the folder with the `.uop` packages.
-2. **Dictionary File**: choose the `.dic` file to extend, or a new one. Names already in it are kept. The tools package
-   has a large one in `shared/Dictionary.dic`; extend a copy of it.
+2. **Dictionary File**: choose the `.dic` file to extend, or a new one. Names already in it are kept. Hashes it lists
+   without a name are not tried. The tools package has a large one in `shared/Dictionary.dic`; extend a copy of it.
 3. **Configuration (TOML)**: write the patterns to try, as below.
 4. Press **Start Cracking**. The log shows the names found.
 
@@ -25,8 +25,8 @@ range = [0, 10000]
 candidates = ["build/tileartlegacy/{:08}.dds"]
 ```
 
-- Each section is a package. The quotes around its name are required, because the name has a dot. A package that is not
-  in the folder is skipped.
+- Each section is a package. The quotes around its name are required, because the name has a dot. The sample text in the
+  window lacks them: add them before you start. A package that is not in the folder is skipped.
 - `candidates` lists the patterns. A pattern without a placeholder is tried once, as it is.
 - `range` gives the first and the last number to try. Without it, every number the placeholder can show is tried.
 

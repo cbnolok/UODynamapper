@@ -46,7 +46,8 @@ python3 scripts/uddconv/uddconv.py all --ccdir /path/to/cc --ecdir /path/to/ec -
 udd-cli tool validate uddp
 ```
 
-`uddconv.py` runs the packers in the right order. `--ecdir` is optional. `--maps 0,1` limits the facets and
+`uddconv.py` runs the packers in the right order. It is part of the source tree: it builds and runs `udd-cli` through
+[`just`](../DEVELOPER_SETUP.md#convert-from-a-script). `--ecdir` is optional. `--maps 0,1` limits the facets and
 `--no-animations` leaves out the largest packages. The default output folder is `target/uddp`. Format options such as
 `--art-format raw --art-zstd=19` pass on to the packers; see `all --help`.
 

@@ -22,9 +22,10 @@ Useful everywhere:
 - `Shift` + wheel or `Ctrl` + wheel zooms an image, and the plain wheel scrolls.
 - The Enhanced Client and Kingdom Reborn are open one at a time. Changing between them reloads the tabs.
 
-**Edits never change the opened files.** Every save writes a copy that you name. The editor asks before it drops edits
-that are not saved. The official patcher downloads edited package entries again and deletes added ones, so use the
-copies in a client folder that the patcher never runs on.
+**Edits never change the opened files.** Every save writes a copy that you name. `Save active file changes`, at the
+bottom, saves the edits of the tab you are on. The editor asks before it drops edits that are not saved. The official
+patcher downloads edited package entries again and deletes added ones, so use the copies in a client folder that the
+patcher never runs on.
 
 ## Views
 
@@ -34,21 +35,21 @@ Some tabs appear only when the files they need are loaded.
 |---|---|---|
 | Home | The log of what was loaded and what failed, with a button to export it | |
 | Convert | Whole Classic files between MUL and UOP: see [Convert Classic files](#convert-classic-files) | |
-| UOP Explorer | The packages, their entries, and a view of the selected entry | Extract or replace any entry. `LegacyTerrain.uop`, `TerrainDefinition.uop` and the Enhanced Client's `waypoint.uop` have their own editors |
-| Art | Land and item pictures of any source, with the texture of a land tile. `Hue Options` recolours them | Import an image over one |
-| Multis | Objects made of many tiles, such as houses and ships. They can be drawn with another client's art | The parts of `multi.mul`; add a multi |
+| UOP Explorer | The packages that have no tab of their own, their entries, and a view of the selected entry. `File > Open UOP...` shows any package here | Extract or replace any entry, and edit text entries in place; Lua and XML are checked as you type. `LegacyTerrain.uop` and the Enhanced Client's `waypoint.uop` have their own editors |
+| Art | Land and item pictures of any source, with the texture of a land tile. `Hue Options` recolours them | Import an image into the Classic files |
+| Multis | Objects made of many tiles, such as houses and ships. They can be drawn with another client's art | The parts of `multi.mul` and `MultiCollection.uop`. Add a multi, and in `MultiCollection.uop` also delete one |
 | Housing | The pieces a player can choose when customizing a house | The pieces, with validation and a preview. Exchange them as KDL or as the Classic text tables |
 | Animated items | Fires, fountains and the like, playing | `AnimationDefinition.uop` and `animdata.mul` |
 | Effects | Particle effects, playing: see [Effects](#effects) | Effects, particle scripts and 3D scenes |
-| Multimap | The world map of treasure maps (`Multimap.rle`), and new ones drawn from a map image | Replace the image, or generate one |
+| Multimap | The world map of treasure maps (`Multimap.rle`), and new ones drawn from the map of any client | Replace the image, or generate one |
 | Hues | The colour tables that recolour items and creatures | Colours and names. `Convert` writes the other format |
-| CliLocs | The numbered texts of the game | Edit them, or export and import a table as KDL |
+| CliLocs | The numbered texts of the game | The texts of `LocalizedStrings.uop`, here or as KDL files. Classic `Cliloc` files are only shown: edit them with [`uocf-cli strings`](../uocf-cli/README.md#texts) |
 | Tile Metadata | The name, flags and properties of each tile, from `tiledata.mul` or `tileart.uop` | Every field and flag. A tileart record also has its filters, textures and effects |
-| Gumps | Pictures of the user interface, and the [paperdoll](#paperdoll) | Import an image. Replace the Enhanced Client's own interface images |
+| Gumps | Pictures of the user interface, and the [paperdoll](#paperdoll) | Import an image into the Classic files. Replace the Enhanced Client's own interface images |
 | Animations | Creatures and equipment, playing: see [Animations](#animations) | Frames and timing |
 | Terrain Def | The land materials of `TerrainDefinition.uop` | Every definition |
 | String Dict | `string_dictionary.uop`, the names other files refer to by number | Change or add a string. None can be removed, because the numbers would shift |
-| Audio | Sounds and music, with playback. MIDI files are listed but not played | Replace, rename or add sounds; add music |
+| Audio | Sounds and music, with playback. MIDI files are listed but not played | Replace, rename or add sounds; add music; edit the Classic music list (`Config.txt`) |
 | Maps | A Classic map in radar colours, with the land and statics of the tile you click | Convert and save a whole map: see [Maps](#maps) |
 | Fonts | The glyphs of `fonts.mul` and `unifont*.mul` | Draw a glyph pixel by pixel, import one, or add and remove Unicode glyphs |
 | Def files | The Classic `.def` tables, skills and speech files | Change, add or remove rows |
@@ -71,7 +72,8 @@ effect and field.
 duplicate, move or remove them, and change their fields. A script opens as text, and a 3D scene as a tree of blocks with
 its animation curves. `Undo` is `Ctrl+Z` and `Redo` is `Ctrl+Y`.
 
-**Watch it** on the right. Drag to move the view, right-drag to turn it, scroll to zoom, and double-click to reset it.
+**Watch it** on the right. Drag to move the view, right-drag to turn it, zoom with `Shift` or `Ctrl` + wheel, and
+double-click to reset it.
 
 - `Settings` changes the speed, length, loop, movement, hue, camera and light of the preview.
 - `Parts` lists what plays, and why something does not.
@@ -137,7 +139,8 @@ also edit single tiles, which this tab cannot.
 
 ## Image export
 
-Every tab that shows a picture has the same `Export` menu. Choose a format, then `Save image as ...`:
+Art, Gumps, Animations, Multimap, Fonts, the UOP Explorer and the texture files of Effects have the same `Export` menu.
+Choose a format, then `Save image as ...`:
 
 | Image | BMP | PNG | WebP |
 |---|---|---|---|

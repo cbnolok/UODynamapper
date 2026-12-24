@@ -23,8 +23,9 @@ The copy is then open in the window, so you can go on editing it.
 
 ### 1. Executable
 
-The family, the version, the known build it matches (if any) and where the facet table is. A file cannot be patched when
-it carries an Authenticode signature, or when its facet sizes were already changed by another tool.
+The family, the version, the known build it matches (if any) and where the facet table is. For Classic, also whether the
+client applies the `mapdif` and `stadif` patch files. A file cannot be patched when it carries an Authenticode
+signature, or when its facet sizes were already changed by another tool.
 
 Early Classic clients (1.23 to 1.25.36) have no facet table here. For them only the encryption and the login server can
 be changed.
@@ -36,7 +37,8 @@ Multiples of 64 suit Enhanced Client and Kingdom Reborn best, since their map fi
 **Revert** goes back to the file's value and **Stock** to the shipped one.
 
 Classic has two more fields, **Wrap W** and **Wrap H**: the part of the map that wraps around at its edges, like
-Felucca's ocean. They follow the size until you type them.
+Felucca's ocean. A wrap that equals the old size follows the new size until you type one. Felucca and Trammel wrap at
+5120, less than their width, so their **Wrap W** stays.
 
 The executable and the map files must agree. A new size here also needs map files of that size, which
 [`uocf-cli facet convert --size`](../uocf-cli/README.md#maps-and-facets) writes.

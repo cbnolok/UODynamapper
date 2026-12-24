@@ -104,7 +104,21 @@ What the user sees, or loses:
   `udd-cli` refuses, such as `scalefx2x` for `scale-fx2x` (`tools/uocf-editor-gui/src/app.rs`). The dictionary builder
   opens with table names that TOML reads as nested tables, so its own default text is refused
   (`tools/uop-dict-populator-gui/src/app.rs`). The converter's tooltips call lossless pages the default for gumps and
-  effects, and leave out that animations default to Zstd 17 (`tools/udd-conv-gui/src/ui/assets.rs`).
+  effects, and leave out that animations default to Zstd 17 (`tools/udd-conv-gui/src/ui/assets.rs`). F1 names the wrong
+  keybindings file and leaves out Ctrl+T, I and the zoom keys (`ui/dialogs/keybindings_help.rs`).
+- **The tools can write over a file the user meant to keep.** `uocf-cli facet patch-cell` accepts its source as the
+  output (`tools/uocf-cli/src/facet.rs`; `patch-def` refuses). When the dictionary builder cannot load the chosen
+  dictionary, the path stays selected and the end of the run saves over that file
+  (`tools/uop-dict-populator-gui/src/app.rs`).
+- **A web map can come from other packages than the plan names.** `webmap-export-cli plan --packages` is read only for
+  the map's size and the tallest sprite; the renderer draws from its own `udd_path`, and nothing compares the two.
+- **The converter's View shows an empty window for the overview pictures it makes by default:** BC7 and RGBA8 are DDS
+  files, which the `image` crate does not decode (`tools/udd-conv-gui/src/ui/preview.rs`).
+- Small, in the tools: `pack-art` accepts the `--upscale-*` options and ignores them; `tool replace` and `rebuild`
+  compress Zstd entries again at level 7; both dictionary searches skip the hashes the dictionary lists without a name
+  (32,390 in `Dictionary.dic`); `facet patch-def --region-rgb` cuts numbers past 255 silently. In the app: a right click
+  probably does not close a plain gump window (`ui/dialogs/gump.rs`), and Shift+Up and Shift+Down also pan the free
+  camera (`input/camera_input.rs`).
 - Small: the forced minimal land shader leaves the fullscreen fog on; past 100 lines a system message can appear half a
   second late (`ui/overlays/sysmessages.rs`); the position overlay takes its padding only when created; one GPU profile
   request (F10, profiling builds) writes trace after trace (`gpu_profiling.rs`), and such a build fails to start on a

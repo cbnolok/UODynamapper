@@ -18,12 +18,12 @@ Some packages need others to show their pictures: item metadata needs the art an
 
 ## Views
 
-Pick a **View Mode** on the left; only those the package supports are offered. The filter box takes an id, a hash or a
-name.
+Pick a **View Mode** on the left; only those the package supports are offered. The filter box (`Ctrl+F`) takes an id, a
+hash or a name. The arrow keys, or `F3` and `Shift+F3`, move through the entries. **Hide empty entries** is on at first.
 
 | View | Shows |
 | --- | --- |
-| **Package** | The raw entries: path, size, compression |
+| **Package** | The raw entries: id or path hash, type, compression, size |
 | **Virtual** | The contents by game id: land and items, gumps, light shapes, map and statics blocks, paperdoll frames, auxiliary textures. In Enhanced land packages, **Virtual Grouping** switches between textures and terrain materials |
 | **CC Mobile Anim**, **EC Mobile Anim** | Creatures and characters by body, action and direction |
 | **Effects** | Enhanced particle effects |
@@ -32,7 +32,7 @@ Select an entry to see its details and picture. **Tile View** and **Full Atlas**
 page it is stored on. **Open Image Window** opens a viewer with zoom (Shift or Ctrl with the wheel).
 
 - **Export** saves the picture as BMP, PNG or WebP.
-- **Extract** saves the stored bytes.
+- **Extract**, in the **Package** view, saves the entry's own bytes, unpacked.
 
 ## Animations
 
@@ -43,8 +43,9 @@ Play a clip, step through its frames, change its speed, and open the frame or it
 - **In-betweens** previews the frames Dynamapper can generate between the stored ones (x2 or x4). It needs a GPU.
 - **Stride** is the ground a creature covers in one step cycle, in tiles. Dynamapper uses it to keep the feet from
   sliding. The panel shows the stride of the selected clip.
-- **Strides…** opens a table of all clips. **Measure changed** measures the new and changed ones, **Measure all** every
-  one. The result goes into the package or into another file.
+- **Strides…** opens a table of the walk and run clips that need measuring; tick **unchanged** to see the others.
+  **Measure changed** measures the new and changed ones, **Measure all** every one, which takes tens of minutes. The
+  result goes into the package or into another file.
 
 ## Effects
 

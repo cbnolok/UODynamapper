@@ -4,7 +4,9 @@
 that work offline. Dynamapper draws the pictures without showing them; this tool plans the work, cuts the tiles and
 builds the page.
 
-You need Dynamapper and a folder with its [converted packages](../udd-conv-gui/README.md).
+You need Dynamapper and a folder with its [converted packages](../udd-conv-gui/README.md). Dynamapper draws from the
+folder of its own settings, not from `--packages`: set `udd_path` to the full path of that same folder first
+([where](../../docs/USER_GUIDE.md#settings-and-files)).
 
 ## Export a region
 

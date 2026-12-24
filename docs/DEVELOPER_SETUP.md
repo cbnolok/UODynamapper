@@ -82,7 +82,8 @@ Do not run `cargo fmt` or `clippy` over the code: the maintainer does.
 ## Measure the renderer
 
 - **GPU:** build `dynamapper` with `--features gpu-profiling` and press `F10`. It writes `gpu_profile_<time>.json`, a Chrome trace, to the working directory.
-- **CPU:** set `DYNAMAPPER_SPAN_TRACE=<file>` to record what each frame spends its time on.
+- **CPU:** set `DYNAMAPPER_SPAN_TRACE=<file>` to record what each frame spends its time on. Build with `--features span_trace` to see every Bevy system in it.
+- **In the console:** `[diagnostics]` in `world_rendering.toml` prints GPU pass times, system times and the state of the loaded world every few seconds. Turn on `dump_to_console` and the parts you want.
 - **Repeatable timings and captures:** use the [renderer-profiling skill](../skills/renderer-profiling/SKILL.md) and the [control scripts](../scripts/dev-helpers/renderer/README.md).
 
 ## Read next

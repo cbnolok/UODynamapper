@@ -49,7 +49,7 @@ Open **F2 → Graphics** to select **Art Texture Source** and **Land Texture Sou
 
 *Felucca in KR-like night lighting, with Enhanced art, Kingdom Reborn terrain, and optional local lighting enabled.*
 
-The mine lantern lights the path and wall under the eave. The braziers pool light across the columns and paving, while the lava lights the rocks along its banks. In KR-like and Enhanced styles, **F3 → Local Lights** lets you choose between light sprites and `light.mul` and adjust the selected source's intensity. [Night lighting and light cover](dev_wiki/rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md)
+The mine lantern lights the path and wall under the eave. The braziers pool light across the columns and paving, while the lava lights the rocks along its banks. In every style but Classic, **F3 → Local Lights** lets you choose between light sprites and `light.mul` and adjust the selected source's intensity. They light the ground only while **Light/Static Interaction**, in the same window, is above 0; in KR-like and Enhanced it is 0 until you raise it. [Night lighting and light cover](dev_wiki/rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md)
 
 ## RIFE frame interpolation
 
@@ -95,7 +95,7 @@ An offline 4× comparison on an Enhanced horse frame. Dynamapper runs SPAN too, 
 
 ![A cave arch embedded in the hillside north of Britain](images/showcase/world-cave-outside.webp)
 
-North of Britain, the cave arch meets the hillside. From inside, the entrance and the cave floor remain visible, and the outside can be dimmed or drawn in black.
+North of Britain, the cave arch meets the hillside. From inside, with **Show Only the Player's Floor** on (F2 → Graphics), the entrance and the cave floor remain visible, and the outside can be dimmed or drawn in black.
 
 | Dimmed surroundings | Black surroundings |
 | --- | --- |

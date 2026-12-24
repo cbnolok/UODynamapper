@@ -80,8 +80,9 @@ BC1 and BC7 are texture formats a GPU reads directly; they lose a little quality
 | `--bc7-rdo-device` | all | The same choice for the RDO step |
 | `--atlas-width`, `--atlas-height`, `--gutter` | art, Classic land, animations | Page size and the space around each picture. `pack-ec-textures` has them with an `--art-` or `--land-` prefix |
 
-A texture format flag alone drops the Zstd pass of art, auxiliary textures and animations. Add `--zstd=LEVEL` to keep one:
-`--raw --zstd=19`. Each package can have its own format.
+A texture format flag alone drops the Zstd pass of art, auxiliary textures and animations; for land only `--raw` does.
+Add `--zstd=LEVEL` to keep one: `--raw --zstd=19`. Gumps and effects always keep theirs. Each package can have its own
+format.
 
 An art or land page is stored as LZ4 instead of Zstd when that costs at most 20 % more space, because it loads faster.
 
@@ -95,8 +96,9 @@ Older clients ship patches beside the main files. They are ignored unless asked 
 | `--include-map-difs`, `--include-static-difs` | The facet's `mapdif*` and `stadif*` files |
 | `--map-edition variant` | Reads the alternative facet files (`map0x`, `statics0x`, ...) of facets 0, 1, 2 and 5 instead of the standard ones. A missing file is an error |
 
-The map, statics and radar commands take all four. Facet 1 of a client without a `map1` file is always built from facet 0
-and its patches.
+The map, statics and radar commands take all four. The other Classic packers take `--use-verdata`, except
+`pack-mobile-anims` and `pack-hues`. Facet 1 of a client without a `map1` file is always built from facet 0 and its
+patches.
 
 ### Classic art, land, gumps and hues
 
@@ -189,8 +191,8 @@ sliding. New clips have none until you [measure them](#strides).
 
 ### Upscale profiles
 
-Packages hold pictures at client size, with one exception: `pack-ec-textures` doubles the Enhanced ground textures of 64
-and 128 pixels with FSR. `--upscale-64-algo none --upscale-128-algo none` turns that off.
+Packages hold pictures at client size, with one exception: `pack-ec-textures` enlarges the Enhanced ground textures of 64
+and 128 pixels to 256 with FSR. `--upscale-64-algo none --upscale-128-algo none` turns that off.
 
 | Option | Commands |
 | --- | --- |
@@ -241,19 +243,20 @@ All need `--ecdir`, except `audit-land-routing-kdl`, and take `--output`.
 | `info FILE` | Shows the structure of a package |
 | `validate PATH...` | Checks packages, or folders of them (see [below](#check-packages)) |
 | `diff LEFT RIGHT` | Compares two packages, or two exported CSV files |
-| `extract FILE` | Unpacks a package into the folder `<name>.extract`: art and Enhanced land as PNG pages with CSV tables, multis as CSV, any other package as its raw entries with a `records.csv` |
+| `extract FILE` | Unpacks a package into the folder `<name>.extract`: art and Enhanced land as PNG pages with CSV tables, multis and tile metadata as CSV, any other package as its raw entries with a `records.csv` |
 | `replace FILE --path P --new-file F` | Replaces one entry, named by its path in the package |
 | `rebuild FILE` | Writes the package again with the same contents |
 | `hash-path PATH` | Prints the hash a package stores for an entry path |
 | `export-csv FILE`, `import-csv FILE --csv F` | Edit package tables as CSV (see [below](#edit-tables-as-csv)) |
 | `export-kdl FILE` | Writes what a `paperdoll_ec.uddp` hides beneath each robe as a `PaperdollOverrides.kdl`, to edit and give to Dynamapper. It names the items from the `tilemeta.uddp` beside it, or `--tilemeta` |
-| `apply-tilemeta-overrides FILE` | Applies `TilemetaOverrides.kdl`, the corrections to Enhanced item flags and lights, to a packed `tilemeta.uddp`. The packers already do this; use it after editing the file. `--overrides` names another file |
+| `apply-tilemeta-overrides FILE` | Applies `TilemetaOverrides.kdl`, the corrections to Enhanced item flags and lights, to a packed `tilemeta.uddp`. The packers already do this; use it after editing the file. The package must have been built from both clients. `--overrides` names another file |
 | `strides ...` | Measures and moves walk and run strides (see [below](#strides)) |
 | `prescale-mobile-anims PACKAGE` | Adds double-size frames to a packed animation package, as `pack --prescale` does. Options: `--max-side`, `--kdl`, `--bc7-rdo-lambda`, `--compare`. Not recommended |
 
 Commands that write take `--output`. Without it they write a new file beside the package, such as
 `tex_art_cc.replaced.uddp`. Only `prescale-mobile-anims` and `strides measure`, `import` and `sources` replace the package
-itself. `strides export` and `cache-export` print their table.
+itself. `strides export` and `cache-export` print their table. `replace` and `rebuild` compress Zstd entries again at level
+7, so the new file can be larger than the packed one.
 
 ### Check packages
 

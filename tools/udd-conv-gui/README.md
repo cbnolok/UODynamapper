@@ -38,7 +38,7 @@ The folders the other tabs read and write.
 | --- | --- |
 | **Classic Client (CC)**, **Enhanced Client (EC)** | Client installation folders |
 | **Kingdom Reborn Client (KR)** | Optional. Without it, the Kingdom Reborn data comes from a file shipped with the converter; the packages are the same |
-| **Dynamapper Routing Files** | Optional. A folder with your own conversion tables, such as `EcMobileAnimations.kdl` or `TerrainTranscode.kdl`. Without it, the shipped ones are used |
+| **Dynamapper Routing Files** | Optional. A folder with your own conversion tables, such as `EcMobileAnimations.kdl` or `TerrainTranscode.kdl`. Start from a copy of the shipped `shared/cc_ec_convtables`: a job stops when a table it needs is not in your folder. Without a folder, the shipped ones are used |
 | **Allow conversion without EcMobileAnimations.kdl** | Packs Enhanced creatures even when that table is missing |
 | **Input UDDP Folder** | Where jobs that need `tilemeta.uddp` look for it. **Link to Output** keeps it equal to the output folder |
 | **Output UDDP Folder** | Where packages are written |
@@ -67,10 +67,10 @@ Options found on several cards:
 
 | Option | Meaning |
 | --- | --- |
-| Pixel format | **Raw+zstd** is lossless; **BC7** and **Supercompressed BC7+zstd** are smaller in video memory. Gumps offer RGBA8888, BC1 or BC7 |
+| **Output Format** | **Raw+zstd** is lossless; **BC7** and **Supercompressed BC7+zstd** are smaller in video memory. For gumps it is called **Single Gumps**: RGBA8888, or BC1 (Classic) and BC7 (Enhanced). Classic Texmaps are always lossless |
 | **Zstd Level** | Higher is smaller and slower to pack |
 | **BC7 Encode**, **BC7 RDO** | Device (Auto, CPU, GPU), and whether to give up some quality for a smaller file |
-| Upscale filter | One filter for each kind of picture. The Enhanced Land card enlarges textures of 64 and 128 pixels to 256 unless you choose None; all other cards start with None. On the art and land cards, the magnifier opens the **Upscale Preview**, with the original beside the result |
+| Upscale filter | One filter for each kind of picture. The Enhanced Land card enlarges textures of 64 and 128 pixels to 256 unless you choose **No Upscaling**; all other cards start with **No Upscaling**. On the art and land cards, the magnifier opens the **Upscale Preview**, with the original beside the result |
 | **Findings Report** | Writes what the packer found to a text file (Enhanced Land, Effects and Paperdoll) |
 
 The two Mobile Animations cards (creatures and characters) have more:
@@ -84,14 +84,16 @@ The two Mobile Animations cards (creatures and characters) have more:
 | **Prescale 2x** | Stores double-size frames. Not recommended: Dynamapper makes them while it runs |
 
 On the Enhanced Gumps card, **Share with gumps_cc** leaves out the pictures the Classic package already has. Pack the
-Classic gumps first, and keep both packages together.
+Classic gumps first, and keep both packages together. **Extracted Gumpart Folder** packs gump pictures from a folder, for
+example ones you edited, instead of the client's `Interface.uop`.
 
 The [`udd-cli` reference](../udd-conv-cli/README.md#udd-cli-pack) explains the same options in more detail.
 
 ## World
 
 Maps, statics and overview pictures (RadarMap), one card for each facet from 0 to 5. **ALL** builds the three together.
-**View** opens an overview picture already built. The RadarMap needs `tilemeta.uddp` in the input folder.
+**View** opens an overview picture already built; it can show only those in **Supercompressed BC7+zstd**. The RadarMap
+needs `tilemeta.uddp` in the input folder.
 
 | Setting | Meaning |
 | --- | --- |
@@ -140,7 +142,7 @@ Every job runs the same code as its `udd-cli` command and writes the same defaul
 | `pack-art` | Assets, Classic Art | `--mul` |
 | `pack-texmaps` | Assets, Classic Texmaps | - |
 | `pack-mobile-anims`, `pack-ec-mobile-anims` | Assets, the Mobile Animations cards | `--strides-from`. The tables come from the routing folder |
-| `pack-ec-textures` | Assets, Enhanced Art and Enhanced Land, two jobs | `--tilemeta-output`, `--tilemeta-use-ec-radarcol`, `--kr-delta`. The land tables come from the routing folder |
+| `pack-ec-textures` | Assets, Enhanced Art and Enhanced Land, two jobs | `--tilemeta-output`, `--tilemeta-use-ec-radarcol`, `--kr-delta`, `--upscale-64-size` to `--upscale-512-size`. The land tables come from the routing folder |
 | `pack-ec-tex-aux` | Assets, Enhanced Auxiliary Textures | `--kr-delta`; `--tilemeta` is always the input folder's |
 | `pack-gumps`, `pack-ec-gumps` | Assets, Gumps | - |
 | `pack-lights`, `pack-multis`, `pack-hues` | Assets | - |

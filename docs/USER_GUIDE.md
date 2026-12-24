@@ -10,7 +10,7 @@ Not running yet? Start with the [quick start](../README.md#quick-start); if it f
 - [Settings and files](#settings-and-files)
 - [Command line and environment variables](#command-line-and-environment-variables)
 
-Most settings have a hover text in the program. This page says what each group is for.
+Most settings have a hover text in the program. This page says what each group is for. Linked pages that a release archive leaves out are in the [repository](https://github.com/cbnolok/UODynamapper).
 
 ## Move around
 
@@ -68,9 +68,9 @@ Pick the **Render Style** at the top: Classic, Enhanced, KR-like or UOD-Painterl
 
 Below it, the settings of the style in use:
 
-- **Whole scene:** tone and colour, texture filtering, night, local lights, fog.
+- **Whole scene:** tone and colour, texture filtering, night, local lights, fog. **Lights under Roofs** sets how roofs and walls hold the light of lamps back; **Player's Floor Rule** (KR-like and UOD-Painterly) sets what **Show Only the Player's Floor** cuts away.
 - **Terrain and water:** the sun, relief, water animation, breaking up repeated ground textures.
-- **Standard art** and **KR-style art:** shadows and light on items and creatures.
+- **Standard art** and **KR-style art:** shadows and light on items and creatures, and how sharp the creatures are.
 
 A greyed-out control does nothing in the current style; its hover text says why. **Show advanced raw shader knobs** opens the raw values for experiments.
 
@@ -81,7 +81,7 @@ Each style keeps its own settings for morning, afternoon, night and cave, so tun
 What a game server or a player would change:
 
 - **Time and light:** morning, afternoon, night or cave, and the light level from 0 (full day) to 30 (dark). Buttons set the usual levels for day, night and dungeon.
-- **Player:** hidden, a marker, or a human on foot or on a horse.
+- **Player:** hidden, a marker, or a human on foot or on a horse. For another body, such as a creature, set `player_body` and `player_mount_body` in `core.toml` ([where](#settings-and-files)), with `hide_player = false`.
 - **Height:** the player's z, to look at the floors of a building or at a cave under a town. **Show Only the Player's Floor** hides what is above.
 - **Scene folder:** places your own items, houses, boats and creatures over the map from text files. See [Scene files](scene_files.md).
 
@@ -92,6 +92,7 @@ Gumps are the game's interface pictures. The paperdoll is the dressed figure of 
 This window needs `load_gumps = true` in `runtime_assets.toml` ([where it is](#settings-and-files)), the gump packages, and a restart.
 
 - Write a gump's ID and press **Open** to see it.
+- **Background** puts a colour behind the pictures, to check their edges.
 - Tick **Paperdoll** to dress a human, elf or gargoyle: write an item and a hue in each row, then **Open Paperdoll**.
 - With Enhanced gumps, the paperdoll can use the client's 3D-style frames or its flat gumps.
 - Right-click a garment worn under a robe to show or hide it under that robe, or to go back to the measured default. The choice is saved.
@@ -100,7 +101,7 @@ Options (F2) picks the client the pictures come from: **Gumps and paperdoll**, C
 
 ### Overlays and the tile inspector
 
-The text over the map shows your position, the zoom, the frame rate and memory use, the tile under the cursor and the program's messages. Turn the parts on or off in F2 → Graphics → World & Input, under **Show Performance Overlay**.
+The text over the map shows your position, the zoom, the frame rate and memory use, the tile under the cursor and the program's messages. Turn the parts on or off in F2 → Graphics → World & Input, under **Show Performance Overlay**. The messages always show, and the inspector below needs **Tile inspector** on.
 
 Press **I** for the tile inspector. For the tile under the cursor it shows the land and up to three items, each with its ID, height, name, hue and the client whose art draws it. It also describes the object you point at, and names what a scene placed.
 
@@ -135,7 +136,7 @@ The clients show a few frames per step. These choices, in F2 → Graphics → Wo
 ### Floors, caves and items
 
 - **Show Only the Player's Floor** removes the roof and the floors above you. **Only the Player's Building** keeps the roofs of the buildings around.
-- **Caves** can stay hidden until you enter, as in the clients, or be drawn over the map, connected to their mouths. **Around the Player's Cave** dims or blackens what lies outside.
+- **Caves** can stay hidden until you enter, as in the clients, or be drawn over the map, connected to their mouths. To see a cave from inside, turn on **Show Only the Player's Floor**; **Around the Player's Cave** then dims or blackens what lies outside.
 - **Render Static Items** draws everything that stands on the land. **Animate Them** plays torches, fountains and the like.
 - **Sprites Instead of Particle Effects** concerns Enhanced art. The Enhanced Client draws fires, waterfalls and lava falls only as particle effects, which Dynamapper does not draw yet. With this on (default) they show a picture instead; off, most of them show nothing.
 - **Render Static Light Decals** draws the glow of lamps, fires and windows.
@@ -157,6 +158,7 @@ Dynamapper reads converted packages (`.uddp` files), not the client's own files.
 | `hues.uddp`, `world_lights.uddp` | dyed items, Classic light shapes |
 | `multis.uddp` | houses and boats of [scene files](scene_files.md) |
 | `gumps_cc.uddp`, `gumps_ec.uddp`, `paperdoll_ec.uddp` | the gump and paperdoll window |
+| `effects_ec.uddp` | Enhanced particle effects; the program does not read them yet |
 
 ## Settings and files
 
@@ -180,7 +182,7 @@ To change a setting by hand, close the program first: it saves its own values wh
 
 `graphics.toml`, `user_preferences.toml` and `session_state.toml` always have a copy in `cache/settings/` after the first run, so edit that one.
 
-A mistake in a file under `assets/` stops the program with a message that names the file and the line. In `cache/settings/`, only the wrong value is replaced by its default.
+A mistake in a file under `assets/` stops the program with a message that names the file and the line. In `cache/settings/`, only the wrong value is replaced by its default; a file that cannot be read at all, such as one with a missing quote, is replaced whole at the next save.
 
 ### Tables you can change
 

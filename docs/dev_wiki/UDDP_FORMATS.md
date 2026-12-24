@@ -34,7 +34,7 @@ All values are little-endian. All records are packed without padding unless a ta
 
 ## The container
 
-A `.uddp` file is, in this order: the header, the dictionary table, the index, the compression dictionaries, and the payloads in key order. There is no padding, and payloads are not aligned. All offsets are absolute.
+A `.uddp` file is, in this order: the header, the dictionary table, the index, the compression dictionaries, and the payloads in the order the packer added them. There is no padding, and payloads are not aligned. All offsets are absolute. An index by path hash or by sparse id is sorted by that key, because the reader looks entries up by binary search.
 
 ### Header (48 bytes)
 
@@ -112,7 +112,7 @@ Each BC7 image of `tex_aux_ec.uddp` carries its own header of 20 bytes, because 
 
 ### Patch packages (`.uddpi`)
 
-A `.uddpi` is a package with the magic `UDPI` and dense ids that turns one package into another. Entry 0 is the manifest; the others are whole replacement payloads.
+A `.uddpi` is a package with the magic `UDPI` and dense ids that turns one package into another. Entry 0 is the manifest; the others are whole replacement payloads. Only the library makes and applies patches so far (`UddpiBuilder` and `UddpiApplier` in `udd-container`): no program has a command for it, and Dynamapper does not read them.
 
 | Part | Layout |
 |---|---|
@@ -186,9 +186,9 @@ Details and figures are in [atlas_page_compression.md](../agent_notes/atlas_page
 | Option | Effect |
 |---|---|
 | `--raw` | RGBA8888 instead of BC7 or BC1. Atlas pages are then stored uncompressed: add `--zstd=19` for lossless pages that are also compressed. Single gumps take Zstd 7. |
-| `--bc7` | BC7 without a compression pass, unless `--zstd` is given too |
-| `--bc7-rdo` | BC7 altered to compress better, a loss that cannot be undone. Off by default: at the default strength most packages do not get smaller. |
-| `--zstd=LEVEL` | Another Zstd level. A bare `--zstd` keeps the default level. |
+| `--bc7` | BC7 without a compression pass, unless `--zstd` is given too. Enhanced land and Enhanced gumps keep Zstd 19. |
+| `--bc7-rdo` | BC7 altered to compress better, a loss that cannot be undone. Off by default: at the default strength most packages do not get smaller. Like `--bc7`, it needs `--zstd` for the compression pass, except for Enhanced land. |
+| `--zstd=LEVEL` | Another Zstd level. A bare `--zstd` keeps the default level, but for art and auxiliary textures it means level 7 after `--raw`, `--bc7` or `--bc7-rdo`. |
 | `--stored` | Map and statics chunks uncompressed: the fastest to read, about 6.6 times (map) and 2.8 times (statics) as large |
 | `--page-coding` | Mobile pages: `fields-zstd` (default), `zstd` or `fields-lz4hc` |
 | `--bc7-quality` | Mobile pages, GPU encoder: `fast` (default), `veryfast` or `ultrafast` |
@@ -549,7 +549,7 @@ Built from `AnimationFrame*.uop`, `AnimationSequence.uop` and the creature recor
 | `metadata/source_hints.bin` | `MESH` | 15 bytes: `i32 item_id`, `u16 action_id`, `u8 uop_index`, `u32 block_index`, `u32 file_index` |
 | `masks/NNNNN.r8` | | Hue mask of a page, one byte a texel |
 
-An item record is `i32 item_id`, `i16 item_type`, `i16 layer`, `u8 flags`, `u32 name_start`, `u16 name_len`, `u32 source_hint_start`, `u16 source_hint_count`.
+An item record is `i32 item_id`, `i16 item_type`, `i16 layer`, `u8 flags`, `u32 name_start`, `u16 name_len`, `u32 source_hint_start`, `u16 source_hint_count`. Flags: 1 male, 2 female, 4 gargoyle.
 
 **Animation record**
 
@@ -609,7 +609,7 @@ A hued pixel takes texel `red` of the hue strip and keeps its alpha. The shadow 
 | `u8` | `gender` | Valid with flag 32 |
 | `u16` x 9 | `move_actions` | War, peace and mounted, each for stand, walk and run; 0xFFFF for none |
 
-**Layer positions.** On foot every layer sits at `(extra.x, extra.y - 15)` from the anchor. Mounted, the mount sits at the rider's offset plus its own, and the rider's layers add the mount's rider offset. `mobile_layer_offsets(body, mount)` computes both.
+**Layer positions.** On foot every layer sits at `(extra.x, extra.y - 15)` from the anchor. Mounted, the mount sits at the rider's offset plus its own, and the rider's layers add the mount's rider offset. `mobile_layer_offsets(body, mount)` computes both. The y of these offsets points up on the screen.
 
 The package does not carry the effects of a sequence's frames, such as footstep sounds. The particle effects of frames are in [`effects_ec.uddp`](#10-effects_ecuddp).
 
@@ -617,7 +617,7 @@ The package does not carry the effects of a sequence's frames, such as footstep 
 
 ## 4. `world_lights.uddp`
 
-The light masks of the Classic `light.mul`, patched by `verdata.mul` when asked. Classic and UOD-Painterly draw them as lights on the world, and the local lights of land and statics in every style read them. The light sprites of the Enhanced and KR clients are in [`tex_aux_ec.uddp`](#9-tex_aux_ecuddp).
+The light masks of the Classic `light.mul`, patched by `verdata.mul` when asked. Classic draws them as lights on the world, and its local lights of land and statics read them. The other three styles draw the light sprites of the Enhanced and KR clients, which are in [`tex_aux_ec.uddp`](#9-tex_aux_ecuddp). Their local lights read `light.mul` only when **Local Lights** is set to it.
 
 | Entry | Content |
 |---|---|
@@ -692,7 +692,7 @@ Then each multi, sorted by id: `u32` id, `u32` part count, and its parts in the 
 | 0x08 | `u32` | `flags` | Bit 0 clear: the client does not draw the part |
 | 0x0C | `u32` | `flag2` | Second dword of a 16-byte `multi.mul` record, or second flag byte of a UOP entry |
 | 0x10 | `u32` | `string_id_count` | |
-| 0x14 | `u32` x count | `string_ids` | Cliloc text ids a UOP part lists |
+| 0x14 | `u32` x count | `string_ids` | Tags of a UOP part, such as `house_door`: indices into `string_dictionary.uop`. None from a `multi.mul`. |
 
 Nothing follows the last multi.
 
@@ -733,7 +733,7 @@ The header of `pages.bin` is magic, `u32` version, `u32` atlas width, `u32` atla
 | 0x0A | `u16` | `flags` | 1 present, 2 land, 4 static; 8 has a meaning per package |
 | 0x0C | `u16` x 4 | `x`, `y`, `width`, `height` | Rectangle on the page, in stored pixels |
 | 0x14 | `u16` | `upscale_factor` | Art only. Divide the size by it to get the size drawn. 1 when not upscaled. |
-| 0x16 | `u16` | `upscale_algorithm` | Art only. 0 for none |
+| 0x16 | `u16` | `upscale_algorithm` | Art only. 0 for none; the other numbers are listed in `upscale_algorithm_name` (`lib/udd-assets/src/textures/tex_art_cc.rs`) |
 | 0x18 | `i16` x 2 | `draw_offset_x`, `draw_offset_y` | Art only. Where to draw, in pixels before the upscale |
 
 Upscale factor and offsets are per slot because one package can mix sizes, and items can share pixels but not their place.
@@ -751,7 +751,7 @@ Classic art, one slot per art id. Magics `CAPG` and `CASL`. The packer needs the
 
 ### 7.3 `tex_art_ec.uddp`
 
-Enhanced art from `Texture.uop`, one slot per item id. Magics `EAPG` and `EASL`. An item without Enhanced art has no slot, and Dynamapper takes its Classic art.
+Enhanced art from `Texture.uop`, one slot per item id. Magics `EAPG` and `EASL`. The slot of an item without Enhanced art is empty (flag 1 is clear), and Dynamapper takes its Classic art.
 
 An image is cut twice before it is packed: first to the window its `tileart.uop` record gives, then to its visible pixels. The draw offsets make up for the second cut.
 
@@ -804,7 +804,7 @@ The distortion map is a plain unsigned texture, for example `01000013.dds` of KR
 | `u32` | `primary_texture_id` | |
 | `u32` | `primary_layer_index` | |
 | `u8` | `layer_class` | 0 default, 1 bump, 2 water |
-| `u8` | `selected_layer_role` | The role above; 255 for an override or a missing layer |
+| `u8` | `selected_layer_role` | Its own numbers, not the roles above: 0 unused, 1 base, 2 detail, 3 mask, 4 luminance bump, 5 environment map, 6 distortion, 7 second colour of water, 8 main colour of water; 255 for an override or a missing layer |
 
 **The KR section.** Its definitions, routes and slots are complete, but its pages hold only the land textures KR draws differently. A slot with flag 8 (`SLOT_FLAG_BASE_PAGE`) is on a page of the package around it. A slot table with such slots has the magic `ELSO`. The atlas size, gutter, packing mode and page format must be those of the outer package. `TexLandEcPackage::kr_land` joins the two, so the renderer sees one ordinary package.
 
@@ -899,7 +899,7 @@ Keys from 0x80000000 on are reserved. No client texture can have such an id.
 | 0x80000000 + 20, 21, 22 | Atmosphere maps: day, night, night sight. Dynamapper starts its night lighting from the night map. |
 | 0x80000000 + N | Light sprite: entry N of `TerrainTexture.uop`, for each one `item_lights.bin` names |
 
-The atmosphere maps and light sprites are always RGBA8888 at their original size. The missing texture and the atmosphere maps are required. `udd-cli tool validate` checks the light sprites against the `tilemeta.uddp` beside the package; Dynamapper draws a light without its sprite, with a warning, when one is missing.
+The atmosphere maps and light sprites are always RGBA8888 at their original size. The missing texture and the atmosphere maps are required. `udd-cli tool validate` checks the light sprites against the `tilemeta.uddp` beside the package; Dynamapper does not draw the lights whose sprite is missing, and logs a warning.
 
 ---
 
@@ -941,15 +941,15 @@ An effect starts from one of three tables: the collection (by the effect id of a
 | Type | Parameters at `param` | `first` and `count` |
 |---|---|---|
 | Particle (0) | System index, offset x, offset y, camera offset, scale, duration, attach mode, `field_3c` | |
-| Sound | Sound id, `value_08` | |
-| RoundRobin | | A list |
-| PositionOffset | 16 `i8`: x and y for each direction from north | |
-| Wait | Shortest and longest delay in ms | A list |
-| Lod | | Branches: key is the level, ascending |
-| PropertyFlag | Mask low, mask high, property, first and count of the default list | Branches: key is the case, ascending |
-| Earthquake | Amplitude, duration, frequency, each an `f64` with the low word first | |
-| Random | | Branches in file order: key is the weight, an `f32` |
-| UserPreference | Mask | A list |
+| Sound (1) | Sound id, `value_08` | |
+| RoundRobin (2) | | A list |
+| PositionOffset (7) | 16 `i8`: x and y for each direction from north | |
+| Wait (10) | Shortest and longest delay in ms | A list |
+| Lod (11) | | Branches: key is the level, ascending |
+| PropertyFlag (12) | Mask low, mask high, property, first and count of the default list | Branches: key is the case, ascending |
+| Earthquake (15) | Amplitude, duration, frequency, each an `f64` with the low word first | |
+| Random (16) | | Branches in file order: key is the weight, an `f32` |
+| UserPreference (17) | Mask | A list |
 
 | Node flag | Meaning |
 |---:|---|

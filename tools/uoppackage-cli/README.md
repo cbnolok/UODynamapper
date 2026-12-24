@@ -47,8 +47,9 @@ uoppackage-cli crack 0x<hash> --prefix build/worldart/0000000 --suffix .dds --ma
 It tries lower case letters and digits, up to 8 of them. Each extra character multiplies the time by 36, so narrow the
 search with `--charset`, `--min-len` and `--max-len`.
 
-For names that follow a pattern with a number, `populate-dict` is much faster. It reads the packages of a folder, tries
-the patterns of a configuration file on the hashes that have no name yet, and saves the names it finds:
+For names that follow a pattern with a number, `populate-dict` is much faster. It reads the packages that a
+configuration file names, tries the patterns on the hashes that are not in the dictionary, and saves the names it finds.
+A hash that the dictionary lists without a name is not tried.
 
 ```
 uoppackage-cli populate-dict -c patterns.toml -u <client folder> -i Dictionary.dic -o Dictionary_new.dic

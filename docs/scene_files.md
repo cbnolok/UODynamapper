@@ -9,7 +9,8 @@ An example ships in [scene_example/map0.kdl](scene_example/map0.kdl).
 ## Loading a scene
 
 - **At the start:** `dynamapper --scene <folder>` (or `--scene=<folder>`). A path that is not a folder stops the
-  program before its window opens; an error inside a file does not.
+  program before its window opens; an error inside a file does not. A folder with none of `map0.kdl` to `map5.kdl` is
+  refused with a message, here and in the window.
 - **In the program:** the World Scene window (F4) has a "Scene folder" section: write the folder's path, then Load,
   Reload (every file read again) or Unload. It lists each map file with its objects and base, or its error.
 - **From a script** (Linux and macOS): the control channel's `load_scene` and `unload_scene`
@@ -114,7 +115,8 @@ One row per multi (a house, a boat, a tent: every building the client files defi
 - Each part stands at the anchor plus its own offsets, on its own cell; its z is the anchor's plus its own.
 - `hue` is 0 for none; every part takes it.
 - There are no flags, `fill` or `stack` for multis.
-- The parts the definitions mark as not drawn, which the clients leave out, show only with Show Hidden Multi Parts.
+- The parts the definitions mark as not drawn, which the clients leave out, show only with Show Hidden Multi Parts
+  (F2 → Graphics → World & Input).
   Shown, they also cut the floor view, cover lights and roof the mobiles under them as the drawn parts do; walking
   never stands on them.
 
