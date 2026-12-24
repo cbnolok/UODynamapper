@@ -4056,9 +4056,24 @@ pub(crate) mod tests {
         }
 
         let resources = shared_resources(&shared, &land);
+        let frame = StaticCollectFrameConfig { effect_items_as_sprites: true, ..frame_config(ClientTextureSource::Ec) };
+        // On liquid land still water would show the dye of the foot (map 1 at 6332,468), which that land has not.
+        const DYE: u16 = 5;
+        let still_liquid = |hue, [x, y]: [u16; 2]| still_liquid_under(
+            StaticRenderTile { graphic: FOOT, world_x: x.into(), world_z: y.into(), z: 0, hue },
+            std::iter::empty, frame, resources, &mut Default::default(), &mut Default::default())
+            .map(|liquid| (liquid.graphic, liquid.hue));
+        let before_liquid_land = [DRY_XS.end - 1, Y];
+        for (hue, cell, expected) in [
+            (0, near_dry_land, Some(0)),
+            (DYE, near_dry_land, None),
+            (0, before_liquid_land, Some(0)),
+            (DYE, before_liquid_land, Some(DYE)),
+        ] {
+            assert_eq!(still_liquid(hue, cell), expected.map(|dye| (still_liquid_of(FOOT), dye)), "{hue} {cell:?}");
+        }
         let sunk = |x: u16, y: u16, z| is_sunk_foot(
-            StaticRenderTile { graphic: FOOT, world_x: x.into(), world_z: y.into(), z, hue: 0 },
-            StaticCollectFrameConfig { effect_items_as_sprites: true, ..frame_config(ClientTextureSource::Ec) },
+            StaticRenderTile { graphic: FOOT, world_x: x.into(), world_z: y.into(), z, hue: 0 }, frame,
             resources, &mut Default::default(), &mut Default::default());
         assert!(sunk(0, 0, -2) && sunk(0, 0, -(SUNK_FOOT_Z as i16)));
         assert!(!sunk(0, 0, -(DRAWN_LIQUID_REACH_Z as i16)), "drawn at the height of the liquid");
