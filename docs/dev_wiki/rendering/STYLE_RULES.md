@@ -261,8 +261,9 @@ the style.
     the land's liquid has not, so a dyed foot on liquid land has none (map 1 at 6332,468).
   - The still water is 0x3494 and not 0x1798, which looks the same, for its height: with it, it lies over a floor at its
     z in the draw order, such as the pavers of a basin (map 0 at 5447,3121).
-  - The walls of a fall are painted for steps of 10 z. Where the next piece of the fall stands 11 to 13 z over a wall in
-    its cell, the wall is drawn once more right under that piece, or a dark line crosses the fall (map 5 at 929,469).
+  - The walls of a fall are painted for steps of 10 z. Where the next piece of the fall begins 11 to 13 z over a wall,
+    the wall is drawn once more right under that piece, or a line of rock crosses the fall: the next piece in its cell
+    (map 5 at 929,469), or that in the cell diagonally behind, which the screen shows 11 z higher (map 0 at 6271,1783).
   - A foot or stirred water of the map 2 to 8 z under all four corners of its cell's liquid land is left out: only the
     teeth of its spray stood out of the water (map 5 at 945,480). Where that land slopes down to it, it shows (map 1 at
     5190,789).
