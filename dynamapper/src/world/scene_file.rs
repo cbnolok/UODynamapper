@@ -467,7 +467,8 @@ mod tests {
         maps[usize::from(WIDE_MAP)] = open(WIDE_BAND);
         let part = |x, y, z, drawn| MultiPart { item_id: 1, x, y, z, drawn };
         let house = definitions(vec![part(0, 0, 0, true), part(2, 1, 0, true), part(-1, 0, 20, false)]);
-        PlacedContext { maps, item_count: ITEM_COUNT, multis: Some(house) }
+        let (light_ids, light_textures) = crate::world::placed::tests::shipped_lights();
+        PlacedContext { maps, item_count: ITEM_COUNT, multis: Some(house), light_ids, light_textures }
     }
 
     fn scene(text: &str) -> eyre::Result<SceneMap> {

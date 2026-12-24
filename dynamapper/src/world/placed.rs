@@ -4,7 +4,7 @@
 //! every static reader sees only the objects' tiles (`PlacedTile`): an item's one, a multi's one per part. They are
 //! kept by the 8x8 map block of their own cell, each block's in arrival order, with a change log per map
 //! (`BlockChangeLog`) so a cache rebuilds only what read the blocks changed. The objects of the kinds without tiles
-//! (`PlacedKind::has_tiles`; mobiles now, lights next) are kept by id in an index of their own by the same blocks
+//! (`PlacedKind::has_tiles`: mobiles and lights) are kept by id in an index of their own by the same blocks
 //! (`PlacedObjects::tileless_in`), their changes recorded in the same log when the block readers read them
 //! (`PlacedKind::read_by_block_readers`: lights, not mobiles).
 
@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use bevy::prelude::*;
@@ -19,7 +20,7 @@ use udd_assets::map_metadata::MapZBounds;
 use udd_assets::multis::MULTIS_FILE_NAME;
 use uocf::classic::map::MapSizeCells;
 
-use crate::content::{MapPlanesRes, TileMetaPackageRes, MAX_MAP_INDEX};
+use crate::content::{MapPlanesRes, TexAuxEcPackageRes, TileMetaPackageRes, WorldLightsPackageRes, MAX_MAP_INDEX};
 use crate::render::assets::tile_atlas::AtlasCells;
 use crate::render::terrain::MAP_STORAGE_BLOCK_TILE_DIM;
 use crate::world::block_change_log::BlockChangeLog;
@@ -98,56 +99,113 @@ pub enum PlacedKind {
     /// clip. It has no tiles, so no static reader sees it; the mobile mirror draws it (`render::mobiles::mirror`).
     /// The object's hue is kept but not drawn yet: a mobile's appearance has no hue.
     Mobile { body: u16, facing: u8, mount: u16, clip_secs: ClipSecs },
+    /// A light of the light.mul shape `light_id` (`PlacedContext::light_ids`) on its cell and z, `intensity` times as
+    /// bright, tinted by the object's hue (0 keeps its own colour). Classic draws the light.mul shape; the light sprite
+    /// styles draw the EC light texture `texture` at the sprite scale `scale` (a `TerrainTexture.uop` entry, and the
+    /// tileart's light scale), each the light id's own (`LightIdSprites.kdl`) when not given. It has no tiles; the
+    /// static lights and the light sprites read it by its block.
+    Light { light_id: u16, intensity: LightIntensity, texture: Option<u16>, scale: Option<LightSpriteScale> },
 }
 
 impl PlacedKind {
-    /// Whether it expands to tiles, which the static readers see. An object of a kind without (a mobile) is kept by
-    /// id in an index of its own, by the block of its cell (`PlacedObjects::tileless_in`).
+    /// Whether it expands to tiles, which the static readers see. An object of a kind without (a mobile, a light) is
+    /// kept by id in an index of its own, by the block of its cell (`PlacedObjects::tileless_in`).
     pub fn has_tiles(self) -> bool {
-        !matches!(self, PlacedKind::Mobile { .. })
+        !matches!(self, PlacedKind::Mobile { .. } | PlacedKind::Light { .. })
     }
 
     /// Whether the readers of the change log (`PlacedObjects::changed_after`: the static chunks, the static lights and
     /// light sprites, the z-view and the mobiles' ground and ceiling) read it, so a change of an object of it records
-    /// its blocks there: every kind with tiles, and the lights to come. A mobile's change moves the revision alone,
+    /// its blocks there: every kind with tiles, and the lights. A mobile's change moves the revision alone,
     /// which the mobile mirror follows, so it makes nothing that reads its block stale.
     pub fn read_by_block_readers(self) -> bool {
         !matches!(self, PlacedKind::Mobile { .. })
     }
 }
 
-/// A point of a clip in seconds, compared and hashed by its bits so that a kind holding one stays a key (the scene
-/// reload's diff); -0 is kept as 0, the two being one point. `PlacedContext::check` refuses one that is not finite or
-/// below 0.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ClipSecs(f32);
+/// Declares `$name`, a number of a kind's, compared and hashed by its bits so that a kind holding one stays a key (the
+/// scene reload's diff); -0 is kept as 0, the two being one value.
+macro_rules! bits_keyed_f32 {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug)]
+        pub struct $name(f32);
+
+        impl $name {
+            pub fn new(value: f32) -> Self {
+                // -0 + 0 is 0.
+                Self(value + 0.0)
+            }
+
+            pub fn get(self) -> f32 {
+                self.0
+            }
+        }
+
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                self.0.to_bits() == other.0.to_bits()
+            }
+        }
+
+        impl Eq for $name {}
+
+        impl Hash for $name {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.0.to_bits().hash(state);
+            }
+        }
+    };
+}
+
+bits_keyed_f32!(
+    /// A point of a clip in seconds. `PlacedContext::check` refuses one that is not finite or below 0.
+    #[derive(Default)]
+    ClipSecs
+);
 
 impl ClipSecs {
-    pub fn new(secs: f32) -> Self {
-        // -0 + 0 is 0.
-        Self(secs + 0.0)
-    }
-
-    pub fn get(self) -> f32 {
-        self.0
-    }
-
     fn valid(self) -> bool {
         self.0.is_finite() && self.0 >= 0.0
     }
 }
 
-impl PartialEq for ClipSecs {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.to_bits() == other.0.to_bits()
+/// The brightest a placed light is drawn, as a multiple of its light as it comes.
+pub const MAX_LIGHT_INTENSITY: f32 = 4.0;
+/// The intensity of a light as it comes, the default.
+pub const NEUTRAL_LIGHT_INTENSITY: f32 = 1.0;
+
+bits_keyed_f32!(
+    /// How bright a light is drawn, a multiple of its light as it comes (`NEUTRAL_LIGHT_INTENSITY`, the default).
+    /// `PlacedContext::check` refuses one at or below 0 or above `MAX_LIGHT_INTENSITY`.
+    LightIntensity
+);
+
+impl Default for LightIntensity {
+    fn default() -> Self {
+        Self(NEUTRAL_LIGHT_INTENSITY)
     }
 }
 
-impl Eq for ClipSecs {}
+impl LightIntensity {
+    fn valid(self) -> bool {
+        self.0 > 0.0 && self.0 <= MAX_LIGHT_INTENSITY
+    }
+}
 
-impl Hash for ClipSecs {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.to_bits().hash(state);
+/// The light sprite scales a placed light may have: the tileart's (0.75 to 5) and more.
+pub const LIGHT_SPRITE_SCALE_RANGE: RangeInclusive<f32> = 0.25..=8.0;
+
+bits_keyed_f32!(
+    /// The scale a light's sprite is drawn at, as the tileart's light scale gives it: a texture pixel is that many
+    /// times the clients' pixel size (`render::lighting::client_light_sprites`). `PlacedContext::check` refuses one
+    /// outside `LIGHT_SPRITE_SCALE_RANGE`.
+    LightSpriteScale
+);
+
+impl LightSpriteScale {
+    fn valid(self) -> bool {
+        LIGHT_SPRITE_SCALE_RANGE.contains(&self.0)
     }
 }
 
@@ -230,7 +288,7 @@ impl PlacedObject {
             PlacedKind::Item { graphic } => (Some(tile(self.x, self.y, self.z, graphic, None)), &[][..]),
             PlacedKind::Multi { multi_id } =>
                 (None, multis.and_then(|multis| multis.parts(multi_id)).unwrap_or_default()),
-            PlacedKind::Mobile { .. } => (None, &[][..]),
+            PlacedKind::Mobile { .. } | PlacedKind::Light { .. } => (None, &[][..]),
         };
         // A part off the u16 cells or the i16 z, which `PlacedContext::check` refuses, is left out.
         item.into_iter().chain(parts.iter().filter_map(move |part| {
@@ -245,7 +303,7 @@ impl PlacedObject {
         match self.kind {
             PlacedKind::Item { .. } => 1,
             PlacedKind::Multi { multi_id } => multis.and_then(|multis| multis.parts(multi_id)).map_or(0, <[_]>::len),
-            PlacedKind::Mobile { .. } => 0,
+            PlacedKind::Mobile { .. } | PlacedKind::Light { .. } => 0,
         }
     }
 }
@@ -260,6 +318,11 @@ pub struct PlacedContext {
     pub item_count: u32,
     /// The multi definitions (`MultiDefinitionsRes`), shared; none without `multis.uddp`, and then no multi is placed.
     pub multis: Option<Arc<MultiDefinitions>>,
+    /// The light.mul ids `world_lights.uddp` holds a shape of, sorted; none without it, and then no light is placed.
+    pub light_ids: Option<Vec<u16>>,
+    /// The `TerrainTexture.uop` entries of the EC light textures `tex_aux_ec.uddp` holds, sorted; none without it,
+    /// and then a light's texture is not checked, as no style draws it.
+    pub light_textures: Option<Vec<u16>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,22 +347,34 @@ pub struct PlacedMapBounds {
 impl PlacedContext {
     /// The context of the maps open: `NoMap` where `planes` has no plane, `NoStatics` where `statics` has no store,
     /// else the plane's size and z band; the items of the tile data the world analyses read; and the multi definitions
-    /// `multis`, when loaded.
+    /// `multis`, the light.mul shapes of `lights` and the EC light textures of `tex_aux`, when loaded.
     pub fn of_world(planes: &MapPlanesRes, statics: &StaticsStoreRes, tilemeta: &TileMetaPackageRes,
-        multis: Option<&MultiDefinitionsRes>) -> Self {
+        multis: Option<&MultiDefinitionsRes>, lights: Option<&WorldLightsPackageRes>,
+        tex_aux: Option<&TexAuxEcPackageRes>) -> Self {
         let maps = (0..=MAX_MAP_INDEX as usize).map(|map| match planes.0.get(map).and_then(Option::as_ref) {
             None => PlacedMapSlot::NoMap,
             Some(_) if statics.0.get(map).is_none_or(Option::is_none) => PlacedMapSlot::NoStatics,
             Some(plane) => PlacedMapSlot::Open(PlacedMapBounds { size: plane.size_cells(), z_band: plane.z_band() }),
         }).collect();
         let item_count = u32::try_from(tilemeta.for_world_analyses().item_tiles().len()).unwrap_or(u32::MAX);
-        Self { maps, item_count, multis: multis.map(|multis| multis.0.clone()) }
+        let ids = |all: &mut dyn Iterator<Item = u32>| {
+            let mut ids = all.filter_map(|id| u16::try_from(id).ok()).collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        let light_ids = lights.map(|lights| ids(&mut lights.0.slots().iter().filter(|slot| slot.is_present())
+            .map(|slot| slot.light_id)));
+        let light_textures = tex_aux.map(|tex_aux| ids(&mut tex_aux.0.light_texture_entries()));
+        Self { maps, item_count, multis: multis.map(|multis| multis.0.clone()), light_ids, light_textures }
     }
 
     /// Whether `object` can be placed: its map is open with its statics; its cell lies inside the map and its z inside
     /// the map's z band, and so does every part of a multi, hidden or not; its graphic is one of the tile data's items,
     /// its multi one of the definitions with parts; a mobile has a body, faces one of the `DIRECTION_COUNT` directions
-    /// and is held at a finite clip time, 0 or more. The flags may be any byte, a mobile's mount any body.
+    /// and is held at a finite clip time, 0 or more; a light is of a light.mul shape, above 0 and at most
+    /// `MAX_LIGHT_INTENSITY` times as bright, its texture one of the EC light textures (when they are loaded) and its
+    /// sprite scale inside `LIGHT_SPRITE_SCALE_RANGE`. The flags may be any byte, a mobile's mount any body.
     pub fn check(&self, object: &PlacedObject) -> Result<(), PlacedError> {
         let map_id = object.map_id;
         let bounds = self.map_bounds(map_id)?;
@@ -335,6 +410,23 @@ impl PlacedContext {
             PlacedKind::Mobile { facing, .. } if facing >= DIRECTION_COUNT => Err(PlacedError::NotAFacing(facing)),
             PlacedKind::Mobile { clip_secs, .. } if !clip_secs.valid() => Err(PlacedError::NotAClipTime(clip_secs)),
             PlacedKind::Mobile { .. } => Ok(()),
+            PlacedKind::Light { light_id, intensity, texture, scale } => {
+                let light_ids = self.light_ids.as_deref().ok_or(PlacedError::NoLightShapes)?;
+                if light_ids.binary_search(&light_id).is_err() {
+                    return Err(PlacedError::UnknownLight(light_id));
+                }
+                if !intensity.valid() {
+                    return Err(PlacedError::NotALightIntensity(intensity));
+                }
+                if let (Some(texture), Some(textures)) = (texture, self.light_textures.as_deref())
+                    && textures.binary_search(&texture).is_err() {
+                    return Err(PlacedError::UnknownLightTexture(texture));
+                }
+                match scale {
+                    Some(scale) if !scale.valid() => Err(PlacedError::NotALightSpriteScale(scale)),
+                    _ => Ok(()),
+                }
+            }
         }
     }
 
@@ -377,6 +469,16 @@ pub enum PlacedError {
     NotAFacing(u8),
     /// A mobile's clip time not finite or below 0.
     NotAClipTime(ClipSecs),
+    /// A light with no `world_lights.uddp` loaded.
+    NoLightShapes,
+    /// A light id light.mul has no shape of.
+    UnknownLight(u16),
+    /// A light's intensity at or below 0, above `MAX_LIGHT_INTENSITY` or not a number.
+    NotALightIntensity(LightIntensity),
+    /// A light's texture that is not one of the EC light textures.
+    UnknownLightTexture(u16),
+    /// A light's sprite scale outside `LIGHT_SPRITE_SCALE_RANGE` or not a number.
+    NotALightSpriteScale(LightSpriteScale),
     /// The map would hold more than `MAX_PLACED_TILES_PER_MAP` tiles.
     TooManyTiles(u8),
     /// The number as the caller gave it, 0 included; also an id removed earlier in the same batch.
@@ -410,6 +512,17 @@ impl fmt::Display for PlacedError {
                 (north) to {} (north-west)", DIRECTION_COUNT - 1),
             PlacedError::NotAClipTime(clip_secs) => write!(f, "clip time {} is not a time: it is a finite number of \
                 seconds, 0 or more", clip_secs.get()),
+            PlacedError::NoLightShapes => write!(f, "lights cannot be placed: world_lights.uddp is not in udd_path \
+                (pack it with udd-cli pack pack-lights)"),
+            PlacedError::UnknownLight(light_id) => write!(f, "light {light_id} is not one of light.mul's lights: \
+                world_lights.uddp has no shape {light_id}"),
+            PlacedError::NotALightIntensity(intensity) => write!(f, "light intensity {} is not one: it is a number \
+                above 0 and at most {MAX_LIGHT_INTENSITY}, {NEUTRAL_LIGHT_INTENSITY} the light as it comes",
+                intensity.get()),
+            PlacedError::UnknownLightTexture(texture) => write!(f, "light texture {texture} is not one of the EC light \
+                textures tex_aux_ec.uddp holds (the TerrainTexture.uop entries the tileart's lights name)"),
+            PlacedError::NotALightSpriteScale(scale) => write!(f, "light scale {} is outside {}..={}", scale.get(),
+                LIGHT_SPRITE_SCALE_RANGE.start(), LIGHT_SPRITE_SCALE_RANGE.end()),
             PlacedError::TooManyTiles(map) => write!(f, "map {map} would hold more than {MAX_PLACED_TILES_PER_MAP} \
                 placed tiles, the most a map holds (an item is one tile, a multi one per part)"),
             PlacedError::UnknownId(id) => write!(f, "no placed object has the id {id}"),
@@ -515,6 +628,7 @@ pub struct PlacedCounts {
     pub items: usize,
     pub multis: usize,
     pub mobiles: usize,
+    pub lights: usize,
 }
 
 impl PlacedCounts {
@@ -523,6 +637,7 @@ impl PlacedCounts {
             PlacedKind::Item { .. } => &mut self.items,
             PlacedKind::Multi { .. } => &mut self.multis,
             PlacedKind::Mobile { .. } => &mut self.mobiles,
+            PlacedKind::Light { .. } => &mut self.lights,
         }
     }
 }
@@ -876,23 +991,28 @@ pub fn block_objects<'a>(
 pub struct PlacedObjectsRes(pub PlacedObjects);
 
 /// Sets the store's context once the map packages, the statics stores and the tile data are open, with the multi
-/// definitions when `multis.uddp` loaded, and again when they change.
+/// definitions, the light.mul shapes and the EC light textures when their packages loaded, and again when they change.
 pub fn sys_sync_placed_context(
     planes: Option<Res<MapPlanesRes>>,
     statics: Option<Res<StaticsStoreRes>>,
     tilemeta: Option<Res<TileMetaPackageRes>>,
     multis: Option<Res<MultiDefinitionsRes>>,
+    lights: (Option<Res<WorldLightsPackageRes>>, Option<Res<TexAuxEcPackageRes>>),
     mut placed: ResMut<PlacedObjectsRes>,
 ) {
     let (Some(planes), Some(statics), Some(tilemeta)) = (planes, statics, tilemeta) else {
         return;
     };
-    let multis_changed = multis.as_ref().is_some_and(|multis| multis.is_changed());
+    let (lights, tex_aux) = lights;
+    let optional_changed = multis.as_ref().is_some_and(|multis| multis.is_changed())
+        || lights.as_ref().is_some_and(|lights| lights.is_changed())
+        || tex_aux.as_ref().is_some_and(|tex_aux| tex_aux.is_changed());
     if placed.0.context().is_some()
-        && !(planes.is_changed() || statics.is_changed() || tilemeta.is_changed() || multis_changed) {
+        && !(planes.is_changed() || statics.is_changed() || tilemeta.is_changed() || optional_changed) {
         return;
     }
-    let context = PlacedContext::of_world(&planes, &statics, &tilemeta, multis.as_deref());
+    let context = PlacedContext::of_world(&planes, &statics, &tilemeta, multis.as_deref(), lights.as_deref(),
+        tex_aux.as_deref());
     // Set only when it differs: the land streaming changes the map planes often.
     if placed.0.context() != Some(&context) {
         placed.0.set_context(context);
@@ -932,11 +1052,31 @@ pub(crate) mod tests {
         Arc::new(MultiDefinitions::from_parts([(HOUSE, parts)]))
     }
 
+    /// The last light.mul id of the shipped client, and the one id below it the client has no shape of.
+    const LAST_LIGHT_ID: u16 = 55;
+    pub(crate) const ABSENT_LIGHT_ID: u16 = 43;
+    /// The EC light textures of the shipped client (`TerrainTexture.uop` entries).
+    pub(crate) const SHIPPED_LIGHT_TEXTURES: [u16; 30] =
+        [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 23, 25, 26, 27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39,
+            40];
+
+    /// The light.mul ids of the shipped client: 0 to `LAST_LIGHT_ID` but `ABSENT_LIGHT_ID`.
+    pub(crate) fn shipped_light_ids() -> Vec<u16> {
+        (0..=LAST_LIGHT_ID).filter(|id| *id != ABSENT_LIGHT_ID).collect()
+    }
+
+    /// The shipped client's light.mul shapes and EC light textures, as `PlacedContext::of_world` reads them.
+    pub(crate) fn shipped_lights() -> (Option<Vec<u16>>, Option<Vec<u16>>) {
+        (Some(shipped_light_ids()), Some(SHIPPED_LIGHT_TEXTURES.to_vec()))
+    }
+
     /// Map 0 of the client files' band, map 1 not open, map 2 without statics, map 3 of a 10-bit map's band; the
-    /// house's definitions.
+    /// house's definitions; the shipped client's lights.
     fn context() -> PlacedContext {
+        let (light_ids, light_textures) = shipped_lights();
         PlacedContext { maps: vec![open(MapZBounds::CLIENT_FILES), PlacedMapSlot::NoMap, PlacedMapSlot::NoStatics,
-            open(WIDE_BAND)], item_count: ITEM_COUNT, multis: Some(definitions(house_parts())) }
+            open(WIDE_BAND)], item_count: ITEM_COUNT, multis: Some(definitions(house_parts())), light_ids,
+            light_textures }
     }
 
     fn store() -> PlacedObjects {
@@ -951,13 +1091,14 @@ pub(crate) mod tests {
         store_of_map_with(side, item_count, None)
     }
 
-    /// `store_of_map` with the multi definitions `multis`.
+    /// `store_of_map` with the multi definitions `multis`, and the shipped client's lights.
     pub(crate) fn store_of_map_with(side: u32, item_count: u32, multis: Option<Arc<MultiDefinitions>>)
         -> PlacedObjects {
         let mut store = PlacedObjects::default();
+        let (light_ids, light_textures) = shipped_lights();
         store.set_context(PlacedContext { maps: vec![PlacedMapSlot::Open(PlacedMapBounds {
             size: MapSizeCells { width: side, height: side }, z_band: MapZBounds::CLIENT_FILES })], item_count,
-            multis });
+            multis, light_ids, light_textures });
         store
     }
 
@@ -976,6 +1117,13 @@ pub(crate) mod tests {
     /// unhued, from the control socket.
     pub(crate) fn mobile(map_id: u8, x: u16, y: u16, z: i16, body: u16) -> PlacedObject {
         let kind = PlacedKind::Mobile { body, facing: 0, mount: 0, clip_secs: ClipSecs::default() };
+        PlacedObject { kind, ..item(map_id, x, y, z, 0) }
+    }
+
+    /// The light `light_id` on the map `map_id` at (`x`, `y`, `z`), as it comes (unhued, the intensity neutral, the
+    /// light id's texture and scale), from the control socket.
+    pub(crate) fn light(map_id: u8, x: u16, y: u16, z: i16, light_id: u16) -> PlacedObject {
+        let kind = PlacedKind::Light { light_id, intensity: LightIntensity::default(), texture: None, scale: None };
         PlacedObject { kind, ..item(map_id, x, y, z, 0) }
     }
 
@@ -1266,7 +1414,8 @@ pub(crate) mod tests {
         assert_eq!(east.iter().map(|tile| tile.shown(false)).collect::<Vec<_>>(), [true, false]);
         assert!(east.iter().all(|tile| tile.shown(true)));
         assert_eq!(store.cell_tiles(0, 102, 199).copied().collect::<Vec<_>>(), [tile(102, 199, 30, WALL, false)]);
-        assert_eq!((store.maps[0].tiles, store.counts()), (4, PlacedCounts { items: 0, multis: 1, mobiles: 0 }));
+        assert_eq!((store.maps[0].tiles, store.counts()),
+            (4, PlacedCounts { items: 0, multis: 1, mobiles: 0, lights: 0 }));
         // The wall's block north of the anchor's records the change.
         assert!(store.changed_after(0, 0, cell(102, 199)) && !store.changed_after(0, 0, cell(100, 210)));
         // A hidden multi's parts are all in the hidden hue; moved, its parts follow the anchor.
@@ -1340,7 +1489,7 @@ pub(crate) mod tests {
         let changes = vec![PlacedChange::Remove(kept), onto, there_and_back, house];
         assert!(store.apply(changes).is_ok());
         assert_eq!((store.maps[0].tiles, store.maps[usize::from(WIDE_MAP)].tiles), (MAX_PLACED_TILES_PER_MAP, 1));
-        assert_eq!(store.counts(), PlacedCounts { items: 1, multis: 1, mobiles: 0 });
+        assert_eq!(store.counts(), PlacedCounts { items: 1, multis: 1, mobiles: 0, lights: 0 });
     }
 
     /// A mobile is refused without a body, facing past north-west, held at a clip time that is not one, or where any
@@ -1395,7 +1544,8 @@ pub(crate) mod tests {
         assert!(tileless_ids(&store, 0, cell(10, 10)).is_empty(), "the cell's own only");
         assert!(tileless_ids(&store, 1, cell(9, 10)).is_empty(), "another map");
         assert!(store.changed_after(0, 1, cell(9, 10)) && !store.changed_after(0, 1, cell(100, 100)), "the chest's");
-        assert_eq!((store.maps[0].tiles, store.counts()), (1, PlacedCounts { items: 1, multis: 0, mobiles: 1 }));
+        assert_eq!((store.maps[0].tiles, store.counts()),
+            (1, PlacedCounts { items: 1, multis: 0, mobiles: 1, lights: 0 }));
     }
 
     /// A move takes a mobile out of its block's index and last into its new one's, across maps too, recording neither
@@ -1427,6 +1577,118 @@ pub(crate) mod tests {
         assert_eq!(store.counts().mobiles, 1);
     }
 
+    /// A light is refused of a shape light.mul lacks, at or below 0 or above `MAX_LIGHT_INTENSITY` times as bright,
+    /// of a texture that is not an EC light texture, at a sprite scale outside `LIGHT_SPRITE_SCALE_RANGE`, or where any
+    /// object is: off its map or out of its z band. The store is left as it was.
+    #[test]
+    fn place_refuses_a_light_it_cannot_draw() {
+        const NIGHT_MAP_TEXTURE: u16 = 21;
+        let mut store = store();
+        let before = state(&store);
+        let lit = |intensity: f32, texture, scale: Option<f32>| PlacedObject { kind: PlacedKind::Light { light_id: 1,
+            intensity: LightIntensity::new(intensity), texture, scale: scale.map(LightSpriteScale::new) },
+            ..light(0, 10, 10, 0, 1) };
+        for (object, error, message) in [
+            (light(0, 10, 10, 0, ABSENT_LIGHT_ID), PlacedError::UnknownLight(ABSENT_LIGHT_ID),
+                "light 43 is not one of light.mul's lights: world_lights.uddp has no shape 43".to_string()),
+            (light(0, 10, 10, 0, LAST_LIGHT_ID + 1), PlacedError::UnknownLight(LAST_LIGHT_ID + 1),
+                "light 56 is not one of light.mul's lights: world_lights.uddp has no shape 56".to_string()),
+            (lit(0.0, None, None), PlacedError::NotALightIntensity(LightIntensity::new(0.0)),
+                "light intensity 0 is not one: it is a number above 0 and at most 4, 1 the light as it comes"
+                    .to_string()),
+            (lit(MAX_LIGHT_INTENSITY + 0.5, None, None), PlacedError::NotALightIntensity(LightIntensity::new(4.5)),
+                "light intensity 4.5 is not one: it is a number above 0 and at most 4, 1 the light as it comes"
+                    .to_string()),
+            (lit(-1.0, None, None), PlacedError::NotALightIntensity(LightIntensity::new(-1.0)),
+                "light intensity -1 is not one: it is a number above 0 and at most 4, 1 the light as it comes"
+                    .to_string()),
+            (lit(1.0, Some(5), None), PlacedError::UnknownLightTexture(5), "light texture 5 is not one of the EC light \
+                textures tex_aux_ec.uddp holds (the TerrainTexture.uop entries the tileart's lights name)".to_string()),
+            (lit(1.0, None, Some(0.1)), PlacedError::NotALightSpriteScale(LightSpriteScale::new(0.1)),
+                "light scale 0.1 is outside 0.25..=8".to_string()),
+            (light(0, 10, 4096, 0, 1), PlacedError::OutsideMap { x: 10, y: 4096, width: MAP_WIDTH,
+                height: MAP_HEIGHT }, "cell 10,4096 is outside the map's 6144x4096 cells".to_string()),
+            (light(0, 10, 10, -129, 1), PlacedError::ZOutsideBand { z: -129, map_id: 0,
+                band: MapZBounds::CLIENT_FILES }, "z -129 is outside map 0's -128..=127".to_string()),
+        ] {
+            assert_eq!(store.place(object), Err(error));
+            assert_eq!(error.to_string(), message);
+            assert_eq!(state(&store), before);
+        }
+        // An atmosphere map is no light texture; what is not a number is no intensity or scale.
+        assert_eq!(store.place(lit(1.0, Some(NIGHT_MAP_TEXTURE), None)),
+            Err(PlacedError::UnknownLightTexture(NIGHT_MAP_TEXTURE)));
+        assert!(matches!(store.place(lit(f32::NAN, None, None)), Err(PlacedError::NotALightIntensity(_))));
+        assert!(matches!(store.place(lit(1.0, None, Some(f32::NAN))), Err(PlacedError::NotALightSpriteScale(_))));
+        assert_eq!(state(&store), before);
+        // The bounds themselves are lights.
+        let id = store.place(lit(MAX_LIGHT_INTENSITY, Some(40), Some(*LIGHT_SPRITE_SCALE_RANGE.end()))).unwrap();
+        assert!(store.place(lit(f32::MIN_POSITIVE, Some(1), Some(*LIGHT_SPRITE_SCALE_RANGE.start()))).is_ok());
+        assert!(matches!(store.get(id).unwrap().kind,
+            PlacedKind::Light { intensity, texture: Some(40), .. } if intensity == LightIntensity::new(4.0)));
+        assert_eq!(LightIntensity::default().get(), NEUTRAL_LIGHT_INTENSITY);
+        assert_eq!(LightIntensity::new(-0.0), LightIntensity::new(0.0), "-0 is 0");
+
+        // No light.mul: no light at all. No EC light textures: a texture is not checked, as no style draws it.
+        store.set_context(PlacedContext { light_ids: None, ..context() });
+        assert_eq!(store.place(light(0, 10, 10, 0, 1)), Err(PlacedError::NoLightShapes));
+        assert_eq!(PlacedError::NoLightShapes.to_string(),
+            "lights cannot be placed: world_lights.uddp is not in udd_path (pack it with udd-cli pack pack-lights)");
+        store.set_context(PlacedContext { light_textures: None, ..context() });
+        assert!(store.place(lit(1.0, Some(5), None)).is_ok());
+    }
+
+    /// A light has no tiles, so no static reader sees it as a static: the index of the objects without tiles holds it
+    /// by its cell's block, which the change log records, as the static lights and the light sprites read it there;
+    /// the counts count it.
+    #[test]
+    fn a_light_has_no_tiles_and_its_block_is_recorded() {
+        let mut statics = crate::world::statics::tests::store_of_chunks(1);
+        let mut store = store();
+        let lamp = store.place(light(0, 9, 10, 7, 2)).unwrap();
+        assert!(store.changed_after(0, 0, cell(9, 10)) && store.changed_after(0, 0, cell(15, 15)), "its block");
+        assert!(!store.changed_after(0, 0, cell(16, 10)), "the next block");
+        assert!(owners(&store, 0, 9, 10).is_empty() && store.tiles_in(0, cell(9, 10)).is_empty());
+        assert_eq!(block_objects(&mut statics, &store, 0, (1, 1), true).filter(|object| object.z == 7).count(), 0);
+        assert_eq!(store.tileless_in(0, cell(9, 10)), [(lamp, &light(0, 9, 10, 7, 2))]);
+        assert_eq!((store.maps[0].tiles, store.counts()),
+            (0, PlacedCounts { items: 0, multis: 0, mobiles: 0, lights: 1 }));
+        assert!(!PlacedKind::Light { light_id: 2, intensity: LightIntensity::default(), texture: None, scale: None }
+            .has_tiles());
+    }
+
+    /// A move takes a light out of its block's index and last into its new one's, across maps too, recording both
+    /// blocks; a remove takes it out, recording its block, an emptied block going.
+    #[test]
+    fn a_light_moves_and_goes_through_the_index() {
+        let mut store = store();
+        let [first, second] = [1, 2].map(|light_id| store.place(light(0, 10, 10, 0, light_id)).unwrap());
+        let placed_at = store.revision();
+        store.move_to(first, 0, 10, 10, 0).unwrap();
+        assert_eq!(tileless_ids(&store, 0, cell(10, 10)), [second, first]);
+        let moved_within = store.revision();
+        store.move_to(first, 0, 100, 200, 5).unwrap();
+        assert_eq!(tileless_ids(&store, 0, cell(10, 10)), [second]);
+        assert_eq!(tileless_ids(&store, 0, cell(100, 200)), [first]);
+        assert!(store.changed_after(0, placed_at, cell(10, 10)));
+        assert!(store.changed_after(0, moved_within, cell(10, 10)));
+        assert!(store.changed_after(0, moved_within, cell(100, 200)));
+
+        let moved_at = store.revision();
+        store.move_to(first, WIDE_MAP, 300, 400, 300).unwrap();
+        assert!(tileless_ids(&store, 0, cell(100, 200)).is_empty());
+        assert_eq!(tileless_ids(&store, u32::from(WIDE_MAP), cell(300, 400)), [first]);
+        assert!(store.changed_after(0, moved_at, cell(100, 200)));
+        assert!(store.changed_after(u32::from(WIDE_MAP), moved_at, cell(300, 400)));
+
+        let removed_at = store.revision();
+        store.remove(second).unwrap();
+        assert!(store.maps[0].tileless.is_empty(), "an emptied block goes");
+        assert!(store.changed_after(0, removed_at, cell(10, 10)));
+        assert!(!store.changed_after(0, removed_at, cell(100, 200)));
+        assert_eq!(store.counts().lights, 1);
+    }
+
     /// The objects without tiles of some cells, found from the cells' blocks or from the blocks held.
     #[test]
     fn tileless_in_finds_the_cells_objects_from_their_blocks_or_the_blocks_held() {
@@ -1455,7 +1717,8 @@ pub(crate) mod tests {
         let control_mobile =
             |object: &PlacedObject| object.source == PlacedSource::Control && !object.kind.has_tiles();
         assert_eq!(store.remove_matching(control_mobile), 2);
-        assert_eq!((store.revision(), store.counts()), (2, PlacedCounts { items: 1, multis: 0, mobiles: 1 }));
+        assert_eq!((store.revision(), store.counts()),
+            (2, PlacedCounts { items: 1, multis: 0, mobiles: 1, lights: 0 }));
         assert_eq!(tileless_ids(&store, 0, AtlasCells::new(UVec2::ZERO, UVec2::splat(63))), [ids[3]]);
     }
 

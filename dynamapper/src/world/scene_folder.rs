@@ -420,7 +420,9 @@ mod tests {
         let mut placed = PlacedObjects::default();
         let house = definitions(vec![MultiPart { item_id: 1, x: 0, y: 0, z: 0, drawn: true },
             MultiPart { item_id: 1, x: 1, y: 0, z: 0, drawn: true }]);
-        placed.set_context(PlacedContext { maps, item_count: ITEM_COUNT, multis: Some(house) });
+        let (light_ids, light_textures) = crate::world::placed::tests::shipped_lights();
+        placed.set_context(PlacedContext { maps, item_count: ITEM_COUNT, multis: Some(house), light_ids,
+            light_textures });
         placed
     }
 
@@ -475,7 +477,7 @@ mod tests {
         let (mut scene, mut placed) = (SceneFolderRes::default(), store());
         let text = "items {\n    - 1 10 10 0\n}\nmultis {\n    - 0x64 20 20 0\n    - 0x64 30 20 0\n}\n";
         apply(&mut scene, &mut placed, text);
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 2, mobiles: 0 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 2, mobiles: 0, lights: 0 });
         let (before, revision) = (ids(&scene), placed.revision());
         apply(&mut scene, &mut placed, &text.replace("30 20 0", "30 20 0 0x21"));
         let after = ids(&scene);
@@ -487,7 +489,7 @@ mod tests {
         let hues = placed.cell_tiles(0, 31, 20).map(|tile| tile.hue).collect::<Vec<_>>();
         assert_eq!(hues, [0x21]);
         apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0 });
         assert_eq!(placed.cell_tiles(0, 21, 20).count(), 0);
     }
 
@@ -498,7 +500,7 @@ mod tests {
         let (mut scene, mut placed) = (SceneFolderRes::default(), store());
         let text = "items {\n    - 1 10 10 0\n}\nmobiles {\n    - 0x190 20 20 0\n    - 0x190 30 20 0 4 0xC8\n}\n";
         apply(&mut scene, &mut placed, text);
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 2 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 2, lights: 0 });
         let (before, revision) = (ids(&scene), placed.revision());
         apply(&mut scene, &mut placed, &text.replace("30 20 0 4", "30 20 0 6"));
         let after = ids(&scene);
@@ -512,7 +514,7 @@ mod tests {
         assert_eq!(facing(after[2].1), Some((6, 0xC8)));
         assert_eq!(placed.cell_tiles(0, 30, 20).count(), 0, "a mobile has no tiles");
         apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0 });
     }
 
     #[test]

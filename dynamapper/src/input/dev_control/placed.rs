@@ -53,7 +53,7 @@ impl ControlPlaced<'_> {
 
 /// `status.placed` of `placed`.
 fn placed_status(placed: &PlacedObjects) -> Value {
-    let PlacedCounts { items, multis, mobiles } = placed.counts();
+    let PlacedCounts { items, multis, mobiles, .. } = placed.counts();
     json!({"objects": placed.len(), "items": items, "multis": multis, "mobiles": mobiles,
         "revision": placed.revision()})
 }
@@ -144,7 +144,9 @@ mod tests {
             z_band: MapZBounds::CLIENT_FILES });
         let house = definitions(vec![MultiPart { item_id: 1, x: 0, y: 0, z: 0, drawn: true },
             MultiPart { item_id: 1, x: -1, y: 0, z: 0, drawn: false }]);
-        placed.set_context(PlacedContext { maps: vec![open], item_count: ITEM_COUNT, multis: Some(house) });
+        let (light_ids, light_textures) = crate::world::placed::tests::shipped_lights();
+        placed.set_context(PlacedContext { maps: vec![open], item_count: ITEM_COUNT, multis: Some(house), light_ids,
+            light_textures });
         placed
     }
 
@@ -183,7 +185,7 @@ mod tests {
         let revision = placed.revision();
         assert_eq!(clear_mobiles(&mut placed), json!({"ok": true, "removed": 1}));
         assert_eq!((placed.revision(), placed.counts()),
-            (revision + 1, PlacedCounts { items: 1, multis: 0, mobiles: 1 }));
+            (revision + 1, PlacedCounts { items: 1, multis: 0, mobiles: 1, lights: 0 }));
         assert_eq!(clear_mobiles(&mut placed), json!({"ok": true, "removed": 0}));
         assert_eq!(clear_placed(&mut placed), json!({"ok": true, "removed": 1}), "the item; the scene's mobile stays");
     }
