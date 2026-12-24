@@ -1619,6 +1619,42 @@ mobiles = [{ x = 1488, y = 1688, z = 20, body = 12, facing = 3 },
            { x = 1490, y = 1685, z = 20, body = 9, facing = 4 }]
 
 [[fixture]]
+name = "mobiles-under-an-eave"
+guards = """Tall bodies under the south eave of the Britain house of mobiles-pitched-roof-over-tall-bodies (map 1, grass \
+at z 20, the slate roof's eave at 40 on their cells and none on the cells in front): a daemon (9) and a dragon (12) \
+standing outside the wall, whose roof is on their own cell alone. The roof over them is their ceiling, which the \
+player's ceiling rule does not find: the roof tiles over the eave and behind it cover what rises over the eave, the \
+wings included, and the clip (world_rendering.clip_mobiles_under_roofs, on here) leaves out none of it, so the \
+bodies in front of the wall below the eave show. With no ceiling the wings showed over the roof; clipped to that \
+ceiling, the bodies were cut flat at the eave's height and the wall showed in their place."""
+tier = "full"
+tags = ["mobiles", "roofs", "britain"]
+tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
+map = 1
+x = 1484
+y = 1688
+z = 15
+mobiles = [{ x = 1490, y = 1692, z = 20, body = 9, facing = 4 },
+           { x = 1487, y = 1692, z = 20, body = 12, facing = 3 }]
+
+[[fixture]]
+name = "mobiles-under-an-eave-unclipped"
+guards = """The view of mobiles-under-an-eave with world_rendering.clip_mobiles_under_roofs off, the same picture: the \
+roof tiles over the eave and behind it cover the daemon's and the dragon's pixels that rise over the eave, as they \
+cover a head under the roof; only what reaches past the roof's outline shows. The player's ceiling rule found no \
+ceiling there, and the wings were drawn over the roof."""
+tier = "full"
+tags = ["mobiles", "roofs", "britain"]
+tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
+map = 1
+x = 1484
+y = 1688
+z = 15
+settings = { world_rendering = { clip_mobiles_under_roofs = false } }
+mobiles = [{ x = 1490, y = 1692, z = 20, body = 9, facing = 4 },
+           { x = 1487, y = 1692, z = 20, body = 12, facing = 3 }]
+
+[[fixture]]
 name = "mobiles-ophidian-tails-yew-field"
 guards = """Ophidians (86) standing on the field west of Yew (map 1, land 0 with transitions), facing east, south, \
 south-west and west: the tail lying below and beside the anchor whole over the next row's land, Classic frames \
