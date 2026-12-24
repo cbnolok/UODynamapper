@@ -44,6 +44,9 @@ const SWAMP_PLANTS_TEXTURE: u32 = 2000480;
 /// pieces side by side as one closed pool. Under a key for each picture the two kinds faded into each other, and the
 /// floor of the cave showed between them (map 1 at 5181,729).
 const SWAMP_KEY: MaterialKey = (SWAMP_WATER_TEXTURE, 5.0f32.to_bits());
+/// How far apart in z two pieces of a swamp side by side are still one pool (`same_ground`): the maps' pools have
+/// pieces 1 z off the others (map 0 at 1207,2292 and 1151,2280).
+const SWAMP_PIECE_REACH_Z: i16 = 1;
 type SurfaceCell = (u32, u32, i16, MaterialKey);
 
 /// The Z spans (bottom, top) of the walls, surfaces, doors and edge fixtures (`CLOSING_STATIC_FLAGS`) of each cell
@@ -102,13 +105,21 @@ fn land_terrain(atlas: &(impl LandCells + ?Sized), terrain: &[Option<EcTerrainPa
     *terrain.get(usize::from(texel.payload()))?
 }
 
+/// Whether the cell (`x`, `y`) has a patch of the ground of `patch` at its height, or of a swamp near it
+/// (`SWAMP_PIECE_REACH_Z`).
+fn same_ground(cells: &HashSet<SurfaceCell>, patch: SurfaceCell, x: u32, y: u32) -> bool {
+    let (_, _, z, key) = patch;
+    let reach = if key == SWAMP_KEY { SWAMP_PIECE_REACH_Z } else { 0 };
+    (z - reach..=z + reach).any(|z| cells.contains(&(x, y, z, key)))
+}
+
 /// `hard_land(x, y)` tells whether the land of the cell (`x`, `y`) meets the patch cell's land with a hard edge.
 fn neighbor_mask(cells: &HashSet<SurfaceCell>, closing: &ClosingStatics, hard_land: impl Fn(u32, u32) -> bool,
     cell: SurfaceCell) -> u32 {
     let mut mask = 0;
     for (bit, (dx, dy)) in OFFSETS.into_iter().enumerate() {
         let (Some(x), Some(y)) = (cell.0.checked_add_signed(dx), cell.1.checked_add_signed(dy)) else { continue; };
-        if cells.contains(&(x, y, cell.2, cell.3)) || closing.closes(x, y, cell.2) || hard_land(x, y) {
+        if same_ground(cells, cell, x, y) || closing.closes(x, y, cell.2) || hard_land(x, y) {
             mask |= 1 << bit;
         }
     }
@@ -310,9 +321,19 @@ mod tests {
         closing.insert(1, 2, POOL_Z, &tile);
         assert_eq!(sides(&closing, 1, whole), (1 << 4) | (1 << 6));
 
-        // Other grounds keep a key for each picture and repetition.
+        // A piece 1 z off is of the same pool; one farther off is not.
+        for (dz, one_pool) in [(-2, false), (-1, true), (1, true), (2, false)] {
+            let cells = HashSet::from([(1, 1, POOL_Z, whole), (2, 1, POOL_Z + dz, mixed)]);
+            let mask = neighbor_mask(&cells, &ClosingStatics::default(), no_hard_land, (1, 1, POOL_Z, whole));
+            assert_eq!(mask, u32::from(one_pool) << 4, "{dz} z off");
+        }
+
+        // Other grounds keep a key for each picture and repetition, and their exact height.
         for (texture_id, texture_stretch) in [(2000010, 10.0), (2000090, 8.0)] {
-            assert_eq!(piece(texture_id, texture_stretch, 0).1, Some((texture_id, f32::to_bits(texture_stretch))));
+            let ground = (texture_id, f32::to_bits(texture_stretch));
+            assert_eq!(piece(texture_id, texture_stretch, 0).1, Some(ground));
+            let cells = HashSet::from([(1, 1, POOL_Z, ground), (2, 1, POOL_Z + 1, ground)]);
+            assert_eq!(neighbor_mask(&cells, &ClosingStatics::default(), no_hard_land, (1, 1, POOL_Z, ground)), 0);
         }
     }
 
