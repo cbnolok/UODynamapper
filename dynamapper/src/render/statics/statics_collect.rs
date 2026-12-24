@@ -853,9 +853,9 @@ pub(super) fn build_static_chunk(
                     resources.tilemeta_package_for_art(frame.art_source),
                 ));
             }
-            let lone_swamp = lone_swamp_tiles((gx, gy), frame, resources, statics_store, surface_resolution_cache);
-            // A block whose statics cannot be read still draws its placed tiles.
-            let tiles = statics_store.block_tiles(gx, gy).unwrap_or_default();
+            // A block whose statics cannot be read still draws its placed tiles. Copied, as the statics of the blocks
+            // beside it are read for some of them (`joins_a_swamp_pool`).
+            let tiles = statics_store.block_tiles(gx, gy).unwrap_or_default().to_vec();
             let block_placed = placed_in((gx, gy));
 
             build.stats.source_tiles += tiles.len() + block_placed.len();
@@ -879,7 +879,8 @@ pub(super) fn build_static_chunk(
                 // instead of a waterfall's foot just under it.
                 if owner.is_none()
                     && ((is_effect_liquid_tile(render_tile.graphic, frame, resources, surface_resolution_cache)
-                            || lone_swamp.contains(&render_tile))
+                            || is_pictured_liquid_tile(render_tile.graphic, frame, resources, surface_resolution_cache)
+                                && !joins_a_swamp_pool(render_tile, statics_store))
                         && lies_on_drawn_liquid(render_tile, block_statics(), frame, resources,
                             surface_resolution_cache, &mut build)
                         || is_sunk_foot(render_tile, frame, resources, surface_resolution_cache, &mut build)) {
@@ -1090,24 +1091,6 @@ fn is_pictured_liquid_tile(
     let (package, _) = drawn_tile_data(drawn, graphic, enhanced, None, resources.kingdom_reborn);
     matches!(drawn, Some(StaticVisualKind::EcSurface { .. } | StaticVisualKind::EcRegular { .. }))
         && !package.is_some_and(|package| package.uses_water_shader(graphic.into()))
-}
-
-/// The statics of a block that are whole tiles of liquid with a picture of their own (`is_pictured_liquid_tile`) and
-/// join no pool. Most blocks have none.
-fn lone_swamp_tiles(
-    (block_x, block_y): (u32, u32),
-    frame: StaticCollectFrameConfig,
-    resources: StaticCollectResources<'_>,
-    statics_store: &mut LazyStaticsStore,
-    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
-) -> Vec<StaticRenderTile> {
-    let statics = statics_store.block_tiles(block_x, block_y).unwrap_or_default();
-    let mut tiles = statics.iter()
-        .filter(|tile| is_pictured_liquid_tile(tile.graphic, frame, resources, surface_resolution_cache))
-        .map(|tile| static_cell_tile(block_x, block_y, *tile))
-        .collect::<Vec<_>>();
-    tiles.retain(|tile| !joins_a_swamp_pool(*tile, statics_store));
-    tiles
 }
 
 /// Whether an opaque piece of swamp lies on one of the four sides of `tile`, a map static, at its z: the two are parts
