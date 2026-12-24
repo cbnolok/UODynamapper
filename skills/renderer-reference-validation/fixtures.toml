@@ -1329,6 +1329,18 @@ z = 0
 camera = "perspective"
 
 [[fixture]]
+name = "deceit-swamp-pool-closed"
+guards = """A dungeon pool by Deceit (map 1) of whole swamp pieces (0x326A-0x326F) and of those that mix the water with \
+its plants (0x3258-0x3269): one closed pool, as the clients draw it. Taken for two grounds, the two kinds faded into \
+each other, and the floor of the cave showed between them (static_surface.rs `source_key`, 2026-12-24)."""
+tier = "full"
+tags = ["surfaces", "static-patches", "liquids", "swamp"]
+map = 1
+x = 5185
+y = 650
+z = 0
+
+[[fixture]]
 name = "ankh-of-sacrifice-light"
 guards = """The ankh of sacrifice 0x1D97/0x1D98 (map 0) glows at night: Kingdom Reborn's LightSource flag and light \
 sprite (TilemetaOverrides.kdl, 2026-11-17), which the Enhanced tileart lacks; Classic draws its light.mul light from \

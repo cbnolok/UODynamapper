@@ -36,6 +36,14 @@ const CLOSING_STATIC_FLAGS: u64 = TILE_FLAG_WALL | TILE_FLAG_SURFACE | TILE_FLAG
 /// foundation often sits a step above the street it meets.
 const CLOSING_STATIC_Z_REACH: i16 = 2;
 type MaterialKey = (u32, u32);
+/// The two pictures the pieces of a swamp start from: its water (Swamp_Water_A) in the whole pieces, such as 0x326A,
+/// and its plants (Swamp_Type1_A) in those that mix the two, such as 0x3258, and in the ragged ones, such as 0x3270.
+const SWAMP_WATER_TEXTURE: u32 = 2000700;
+const SWAMP_PLANTS_TEXTURE: u32 = 2000480;
+/// The key of every piece of a swamp (`source_key`): that of its water, repeated every 5 cells. The clients lay the
+/// pieces side by side as one closed pool. Under a key for each picture the two kinds faded into each other, and the
+/// floor of the cave showed between them (map 1 at 5181,729).
+const SWAMP_KEY: MaterialKey = (SWAMP_WATER_TEXTURE, 5.0f32.to_bits());
 type SurfaceCell = (u32, u32, i16, MaterialKey);
 
 /// The Z spans (bottom, top) of the walls, surfaces, doors and edge fixtures (`CLOSING_STATIC_FLAGS`) of each cell
@@ -71,6 +79,7 @@ fn source_key(tile: &TileMetaItemTile, refs: &[TileMetaItemTextureRef]) -> Optio
     let base = refs.iter().find(|r| r.block_index == 0 && r.is_primary_selected() && r.is_world_art())?;
     if base.stable_role() != EcMaterialStableRole::Base || base.uv_set != 1
         || !base.texture_stretch.is_finite() || base.texture_stretch <= 0.0 { return None; }
+    if matches!(base.texture_id, SWAMP_WATER_TEXTURE | SWAMP_PLANTS_TEXTURE) { return Some(SWAMP_KEY); }
     Some((base.texture_id, base.texture_stretch.to_bits()))
 }
 
@@ -268,6 +277,43 @@ mod tests {
         assert_eq!(source_key(&rim, &[crust]), None);
         rim.flags &= !TILE_FLAG_IMPASSABLE;
         assert_eq!(source_key(&rim, &[crust]), Some((2000103, 4.0f32.to_bits())));
+    }
+
+    /// A dungeon pool of the whole pieces of swamp and of those that mix its water with its plants, as at map 1
+    /// 5181,729, with one of the whole Wet tiles among them.
+    #[test]
+    fn the_pieces_of_a_swamp_are_one_ground() {
+        const BACKGROUND_ROTATED: u64 = 0x400000001;
+        const TILE_FLAG_WET: u64 = 0x80;
+        const POOL_Z: i16 = 0;
+        let piece = |texture_id, texture_stretch, flags| {
+            let mut tile = TileMetaItemTile::zeroed();
+            tile.flags = BACKGROUND_ROTATED | TILE_FLAG_SURFACE | flags;
+            (tile, source_key(&tile, &[TileMetaItemTextureRef { texture_id, flags: 2, texture_type: 1,
+                stable_role: EcMaterialStableRole::Base as u8, texture_stretch, uv_set: 1, ..Default::default() }]))
+        };
+        let (_, whole) = piece(SWAMP_WATER_TEXTURE, 5.0, 0);
+        let (_, mixed) = piece(SWAMP_PLANTS_TEXTURE, 4.0, 0);
+        let (whole, mixed) = (whole.unwrap(), mixed.unwrap());
+        // Bits: NW 0, N 1, NE 2, W 3, E 4, SW 5, S 6, SE 7. The whole piece at (1,1), the mixed one east of it.
+        let cells = HashSet::from([(1, 1, POOL_Z, whole), (2, 1, POOL_Z, mixed)]);
+        let sides =
+            |closing: &ClosingStatics, x, key| neighbor_mask(&cells, closing, no_hard_land, (x, 1, POOL_Z, key));
+        assert_eq!(sides(&ClosingStatics::default(), 1, whole), 1 << 4);
+        assert_eq!(sides(&ClosingStatics::default(), 2, mixed), 1 << 3);
+
+        // The Wet tiles 0x3236 and 0x3241 take no soft edge, alone in a pond as at map 2 1522,878 or in a pool, whose
+        // sides they close.
+        let (tile, wet) = piece(SWAMP_WATER_TEXTURE, 5.0, TILE_FLAG_WET);
+        assert_eq!(wet, None);
+        let mut closing = ClosingStatics::default();
+        closing.insert(1, 2, POOL_Z, &tile);
+        assert_eq!(sides(&closing, 1, whole), (1 << 4) | (1 << 6));
+
+        // Other grounds keep a key for each picture and repetition.
+        for (texture_id, texture_stretch) in [(2000010, 10.0), (2000090, 8.0)] {
+            assert_eq!(piece(texture_id, texture_stretch, 0).1, Some((texture_id, f32::to_bits(texture_stretch))));
+        }
     }
 
     #[test]
