@@ -238,6 +238,26 @@ The client keeps a darkness d per pixel of a light buffer, 0 to 31:
   signed value (0x00449240: `table[v]` off red, `table[v] >> 1` off green, the table at 0x00707480); a negative value
   indexes before the table, into the one before it (0x00707400, whose last entries are 31), so those pixels brighten
   instead.
+- **Dark lights.** Six shapes darken more than they light, their values summing below zero: 31 to 36, which ServUO
+  names `DarkSouthEast`, `DarkSouth`, `DarkNorthWest`, `DarkSouthEast2`, `DarkEast` and `DarkCircle300`, each
+  "Negative light" (`Server/Item.cs`, `enum LightType`). Measured in the 2024 light.mul (`world_lights.uddp`): 31 and
+  34 are one 225 x 225 shape (values -17 to 1), 32 and 35 one 175 x 175 shape a pixel apart (-17 to 1: 18,785 pixels of
+  1, the rest -3 to -17), 33 is 225 x 225, 36 a 300 x 300 disc (-19 to 3, 35 pixels of 3). Each fills the rest of its
+  rectangle with 1, never 0. The 25 other shapes with negative pixels hold at most a few hundred -3 and -5 at their
+  edges among thousands of lighting ones. No tiledata light source has 31 to 36 as its light id (its quality), so no
+  static darkens: they come from a server, whose item packet carries the item's light byte (ServUO
+  `Server/Network/Packets.cs`, `(byte)item.Light` after the z), which the client takes as the emitter's light id (the
+  item's byte +0x72 in 0x00457f70; the packet's path to it is not traced). In Dynamapper they come from placed lights
+  alone.
+- **The dark lights' rectangle.** Their 1s take a step off the darkness over the whole rectangle: at night (L 12) the
+  darkness has a lighter rectangle around it, 21/32 of the day against 20/32 outside (5 %). ClassicUO keeps the 1s,
+  and turns the negative values into lighting ones (`LightsLoader`: `~v & 0x1F` for a value above 0x1F, below), so
+  its dark lights light.
+- **By day.** The light pass has no level gate: 0x00457f70 starts the darkness at `L - P`, 0 by day, and runs the light
+  loop at 0 as at any level; its caller 0x0045bb10 (from 0x0045bb90, once per dirty rectangle, from 0x0056af25) skips
+  it only while the drawing is suspended (0x00789404, set by 0x0045bf60 and cleared by 0x0045bf80 once the object lists
+  are walked). So a dark light darkens by day too, its centre's 17 leaving 15/32 of the day; the 1s then change nothing.
+  Read from the code, not seen in a client capture.
 - **The frame.** Each 5-bit channel c of the frame becomes `floor(c * (32 - d) / 32)` (the table at 0x00788fd8, built by
   0x004571b0). So the world is multiplied by `(32 - L) / 32`: 20/32 at night (L 12), 6/32 in a dungeon (L 26), unchanged
   by day, and a light brings its pool back towards the day's brightness, never past it.
@@ -254,8 +274,11 @@ out = scene * clamp((32 - L) / 32 + lights.rgb * 31 / 32, 0, 1)      (classic_co
   with additive blending, their texture `Rgba8Snorm` so the values reach the buffer unchanged and signed. A positive v
   arrives as `(v << 3 | v >> 2) / 255`, about v / 31, so `lights.rgb * 31 / 32` is the client's v / 32 within one 8-bit
   step. A negative v is white v / 31 whatever the light's colour, and takes from the buffer. Overlapping lights add up,
-  as the client subtracts each one. Their colours are the hue or ClassicUO's light shader colour. The Static Light
-  Decals setting scales them (1, the client, in the presets).
+  as the client subtracts each one. A dark light (`light_darkens`: its values sum below zero) draws its darkening
+  pixels alone (`drawn_light_intensities`): its 1s are left out, and with them the lighter rectangle. Nor does it
+  light the land or the statics around it through Light/Static Interaction (`StaticLightInstance::lights_around`),
+  which gave it the default warm light colour before. Their colours are the hue or ClassicUO's light shader colour.
+  The Static Light Decals setting scales them (1, the client, in the presets).
 - **Size and placement.** The client copies each light's image into its light buffer at its pixel size on the screen,
   unmirrored, centred 21 pixels below its cell's top vertex at its z, about the cell's centre (0x00457f70: the rect is
   the lightidx width and height, from x - w/2 and y + 43 - h/2 - 22). Dynamapper's quad faces the camera at the cell's
@@ -264,7 +287,8 @@ out = scene * clamp((32 - L) / 32 + lights.rgb * 31 / 32, 0, 1)      (classic_co
   (fixture `deceit-wall-torches-classic-light-level-16`) the pools centre within 2 pixels and span within 3.
 - **Covered lights.** The light cover rules clip or hide them; under `"uod"` they draw deferred into the light buffer
   after the light scene, as the light sprites do (`LightClipMode::Deferred`).
-- **By day** (L 0) the pass and the light buffer camera do not run, and a Classic day frame is unchanged.
+- **By day** (L 0) the pass and the light buffer camera do not run, and a Classic day frame is unchanged: a dark light
+  shows at night and in caves only.
 - **The presets** keep the afternoon's light colour, tint, ambient and sun at night and in caves, so the client's rule
   alone sets the darkness. Measured: unlit ground at 0.623 to 0.633 of the afternoon at L 12 (the rule: 20/32 = 0.625),
   and at 0.185 to 0.188 at L 26 (6/32 = 0.1875).
@@ -276,7 +300,10 @@ Not reproduced, by choice or for want of data:
 - the coloured lights' reading of their colour table at a negative light.mul value, which brightens the pixels the white
   lights darken: a client bug. Their negative values darken as the white lights' do. ClassicUO turns the deeper negative
   values into bright ones for every light (`!val & 0x1F`);
-- the personal light level, which has no source without a player.
+- the personal light level, which has no source without a player;
+- the dark lights' lighter rectangle, their 1s: a defect of the data, which the user reported as a glitch
+  (2026-12-24);
+- the dark lights' darkening by day, where the pass does not run.
 
 ### Lights under a roof or a floor
 
@@ -486,7 +513,20 @@ What the rules have in common:
   brightest channel times the hue's colour, read from `hues.uddp` near its brightest (`static_lights::light_hue_rgb`). An
   intensity below 1 blends the sprite in at that fraction of its alpha; above 1 it multiplies the colour and lifts the
   same night (`art/light_sprites.wesl`). The light on the ground takes both (`client_light_sprite_static_light`).
-- **Lights 31 to 36** darken in Classic but light in these styles: no light texture darkens.
+- **Dark lights** (31 to 36, `dark=true` in LightIdSprites.kdl) darken here too. The clients have nothing for them:
+  the Enhanced and KR clients light through the tileart's light textures alone (colour and alpha, lerped over the night
+  map, so no sprite takes the night below its ambient term), and no EC or KR data names these ids. Their sprite is their
+  light.mul shape (`light_sprite_draw::dark_light_shape_rgba`, keyed `DARK_LIGHT_SHAPE_KEYS | id` among the light
+  textures): white, each pixel's alpha its darkening over 31, the 1s left out, at scale 1.5, which draws a light.mul
+  pixel the size of a Classic art pixel, the size Classic draws it. Drawn in `DARK_LIGHT_TINT` -1 with the sprites'
+  straight alpha, it lerps the light buffer towards -1: over the night map `B = N' (1 - a) - a`, and over a light
+  beneath it, it takes that light first. The composite reads B below zero as a deeper night (`client_composite`,
+  `effects/client_night_composite.wesl`): `level' = max(level + min(B, 0), 0)` and `max(B, 0)` in place of B, the
+  same as before wherever B is 0 or more. A 31st below zero is a light level more, as each of Classic's darkening steps
+  is one: the darkest 17 at L 12 darkens as L 29 with no light. Dark sprites give the ground no local light
+  (`static_lights` leaves them out, light sprites or light.mul as the source) and UOD-Painterly no glow (its glow clamps
+  the colour at 0). Their tint is -1 whatever the hue; an intensity below 1 fades them, above 1 darkens them more. The
+  light texture layers grow to 300 pixels, light 36's side, from the generic glow's 256.
 - **Scan:** it reaches as far as the largest sprite of the placed lights on the map shown
   (`placed_light_sprite_reach_blocks`, found again at each revision of the store), so none pops in at the view's edge.
 - **Static art local lights** (`enable_static_art_local_lights`, off by default) bake each static's light from the

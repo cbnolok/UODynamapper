@@ -246,7 +246,7 @@ fn static_local_light_rgba(
 ) -> [f32; 4] {
     let mut intensity = 0.0f32;
     let mut rgb = [0.0f32; 3];
-    for light in lights.0.iter().filter(|light| light.key.map_id == map_id) {
+    for light in lights.0.iter().filter(|light| light.key.map_id == map_id && light.lights_around()) {
         let radius = light.width_world.max(light.height_world).max(1.0) * 0.62 + 1.25;
         let dx = world_x - light.world_x;
         let dz = world_z - light.world_z;
@@ -4713,6 +4713,7 @@ pub(crate) mod tests {
             height_world: 2.0,
             ceiling: None,
             cave_outside: false,
+            dark: false,
         }
     }
 
@@ -4796,6 +4797,17 @@ pub(crate) mod tests {
         let lit = static_art_point_local_light_corners(true, &lights, 1, 0.0, 0.0, 0.0);
         assert!(unpack_local_light(lit[0])[3] > 0.0);
         assert!(lit.iter().all(|corner| *corner == lit[0]), "a dot is lit evenly");
+    }
+
+    /// A dark light lights no static: its place is lit by nothing.
+    #[test]
+    fn a_dark_light_lights_no_static() {
+        let dark = super::super::static_lights::StaticLightInstance {
+            dark: true,
+            ..test_static_light_at(0, [1.0, 0.72, 0.42], 0.0, 0.0, 0.0)
+        };
+        let lights = super::super::static_lights::RenderStaticLightInstances(vec![dark]);
+        assert_eq!(static_art_point_local_light_corners(true, &lights, 1, 0.0, 0.0, 0.0), [0; 4]);
     }
 
     #[test]

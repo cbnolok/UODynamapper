@@ -1,6 +1,7 @@
 //! The light id sprites, `runtime_specs/lights/LightIdSprites.kdl`: the light texture and scale KR-like, Enhanced and
 //! UOD-Painterly draw a placed light of a light.mul id with (`client_light_sprites`), as an item's tileart names them
 //! for its light sprite (`TileMetaItemLight`). A light's own texture and scale, when it has them, take their place.
+//! A dark light id (`dark=true`, light.mul's 31 to 36) draws its light.mul shape instead, which takes light away.
 //! Classic draws the light.mul light itself. The file is hand-written and read strictly (`uot_kdl::strict`): every
 //! error names its line. It is read at startup; a user copy under the cache dir takes the bundled file's place
 //! (`settings::runtime_specs`).
@@ -9,7 +10,7 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::Resource;
 use color_eyre::eyre;
-use uot_kdl::ast::{Node, Value};
+use uot_kdl::ast::{Literal, Node, Value};
 use uot_kdl::span::LineSpan;
 use uot_kdl::strict::{self, NodeSchema};
 
@@ -25,14 +26,18 @@ const LIGHT_ID_SPRITES_WHAT: &str = "the light id sprites";
 const LIGHT_NODE: &str = "light";
 const TEXTURE_PROPERTY: &str = "texture";
 const SCALE_PROPERTY: &str = "scale";
+const DARK_PROPERTY: &str = "dark";
 pub const LIGHT_ID_SPRITES_SCHEMA: &[NodeSchema] =
-    &[NodeSchema::leaf(LIGHT_NODE, &[TEXTURE_PROPERTY, SCALE_PROPERTY])];
+    &[NodeSchema::leaf(LIGHT_NODE, &[TEXTURE_PROPERTY, SCALE_PROPERTY, DARK_PROPERTY])];
 
 /// The sprite of a light id: the `TerrainTexture.uop` entry of its light texture and the scale it is drawn at, texture
 /// pixels to sprite pixels as the tileart's light scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LightIdSprite {
-    pub texture: u16,
+    /// `None` for a dark light (`dark=true`): its sprite is its light.mul shape's darkening pixels, which take light
+    /// away and deepen the night under them, as the Classic client's dark lights do
+    /// (`light_sprite_draw::LightTextures`).
+    pub texture: Option<u16>,
     pub scale: f32,
 }
 
@@ -95,7 +100,21 @@ fn decode_row(node: &Node<LineSpan>, schema: &NodeSchema) -> eyre::Result<(u16, 
                 arguments.len())));
         }
     };
-    let texture = small_number(strict::required_property(node, TEXTURE_PROPERTY)?, TEXTURE_PROPERTY)?;
+    let dark = match strict::property(node, DARK_PROPERTY).map(|value| (value, &*value.literal)) {
+        None => false,
+        Some((_, Literal::Bool(dark))) => *dark,
+        Some((value, _)) => {
+            return Err(strict::error_at(value.literal.span(), format!("{DARK_PROPERTY}: expected true or false")));
+        }
+    };
+    let texture = match strict::property(node, TEXTURE_PROPERTY) {
+        Some(value) if dark => {
+            return Err(strict::error_at(value.literal.span(),
+                format!("{TEXTURE_PROPERTY}: a dark light draws its light.mul shape, not a light texture")));
+        }
+        None if dark => None,
+        _ => Some(small_number(strict::required_property(node, TEXTURE_PROPERTY)?, TEXTURE_PROPERTY)?),
+    };
     let value = strict::required_property(node, SCALE_PROPERTY)?;
     let scale = strict::value_f32(value, SCALE_PROPERTY)?;
     if !LIGHT_SPRITE_SCALE_RANGE.contains(&scale) {
@@ -115,10 +134,13 @@ fn small_number(value: &Value<LineSpan>, field: &str) -> eyre::Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::lighting::static_lights::light_darkens;
     use crate::world::placed::tests::{shipped_light_ids, SHIPPED_LIGHT_TEXTURES};
     use std::collections::BTreeSet;
 
     const FILE: &str = "LightIdSprites.kdl";
+    /// light.mul's dark lights: ServUO's `LightType` `DarkSouthEast` to `DarkCircle300`.
+    const DARK_LIGHT_IDS: std::ops::RangeInclusive<u16> = 31..=36;
     const BUNDLED: &str = include_str!("../../../assets/runtime_specs/lights/LightIdSprites.kdl");
 
     fn decode(text: &str) -> LightIdSprites {
@@ -134,14 +156,22 @@ mod tests {
 
     #[test]
     fn a_listed_light_takes_its_texture_and_scale_and_the_others_none() {
-        let sprites = decode("light 0 texture=1 scale=2 // a lantern\nlight 40 texture=4 scale=1.5\n");
-        assert_eq!(sprites.get(0), Some(LightIdSprite { texture: 1, scale: 2.0 }));
-        assert_eq!(sprites.get(40), Some(LightIdSprite { texture: 4, scale: 1.5 }));
+        let sprites = decode("light 0 texture=1 scale=2 // a lantern\nlight 40 texture=4 scale=1.5 dark=false\n");
+        assert_eq!(sprites.get(0), Some(LightIdSprite { texture: Some(1), scale: 2.0 }));
+        assert_eq!(sprites.get(40), Some(LightIdSprite { texture: Some(4), scale: 1.5 }));
         assert_eq!(sprites.get(1), None);
         assert_eq!(sprites.iter().map(|(id, _)| id).collect::<Vec<_>>(), [0, 40]);
     }
 
-    /// The bundled file gives every light.mul light of the shipped client a sprite of one of its EC light textures.
+    /// A dark light takes no texture: its sprite is its light.mul shape.
+    #[test]
+    fn a_dark_light_takes_its_light_mul_shape() {
+        let sprites = decode("light 32 dark=true scale=1\n");
+        assert_eq!(sprites.get(32), Some(LightIdSprite { texture: None, scale: 1.0 }));
+    }
+
+    /// The bundled file gives every light.mul light of the shipped client a sprite of one of its EC light textures,
+    /// but the dark lights, which draw their light.mul shape.
     #[test]
     fn the_bundled_file_gives_every_shipped_light_a_shipped_texture() {
         let sprites = decode(BUNDLED);
@@ -149,8 +179,12 @@ mod tests {
         assert_eq!(listed, shipped_light_ids());
         let textures = BTreeSet::from(SHIPPED_LIGHT_TEXTURES);
         for (id, sprite) in sprites.iter() {
-            assert!(textures.contains(&sprite.texture), "light {id}: texture {} is not shipped", sprite.texture);
+            match sprite.texture {
+                Some(texture) => assert!(textures.contains(&texture), "light {id}: texture {texture} is not shipped"),
+                None => assert!(DARK_LIGHT_IDS.contains(&id), "light {id} is dark"),
+            }
         }
+        assert!(DARK_LIGHT_IDS.into_iter().all(|id| sprites.get(id).is_some_and(|sprite| sprite.texture.is_none())));
     }
 
     /// The same against the packages: every light.mul shape of world_lights.uddp has a row, and every row's texture is
@@ -171,7 +205,11 @@ mod tests {
         }
         let textures = tex_aux.light_texture_entries().collect::<BTreeSet<_>>();
         for (id, sprite) in sprites.iter() {
-            assert!(textures.contains(&u32::from(sprite.texture)), "light {id}: no light texture {}", sprite.texture);
+            let darkens = light_darkens(&lights.read_light_intensities(u32::from(id)).unwrap());
+            assert_eq!(sprite.texture.is_none(), darkens, "light {id}: dark in the file and in light.mul alike");
+            if let Some(texture) = sprite.texture {
+                assert!(textures.contains(&u32::from(texture)), "light {id}: no light texture {texture}");
+            }
         }
     }
 
@@ -192,5 +230,10 @@ mod tests {
         assert_error("light 1 texture=1 scale=2 { light 2 texture=1 scale=2; }\n", 1, "`light` takes no children");
         assert_error("light 5 texture=1 scale=2\nlight 5 texture=2 scale=1\n", 2,
             "light 5 is listed already, on line 1");
+        assert_error("light 32 dark=true texture=1 scale=1\n", 1,
+            "texture: a dark light draws its light.mul shape, not a light texture");
+        assert_error("light 32 dark=1 scale=1\n", 1, "dark: expected true or false");
+        assert_error("light 32 dark=false scale=1\n", 1, "`light`: missing texture=");
+        assert_error("light 32 dark=true\n", 1, "`light`: missing scale=");
     }
 }

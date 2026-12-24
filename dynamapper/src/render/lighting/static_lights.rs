@@ -245,6 +245,17 @@ pub struct StaticLightInstance {
     /// Outside the player's cave (caves.rs `CaveSurroundings::Dimmed`): its light's colour fades as the scene's there
     /// (`light_scene::light_clip_tag`).
     pub cave_outside: bool,
+    /// A dark light (`light_darkens`): Classic draws its darkening, and it lights nothing around it
+    /// (`StaticLightInstance::lights_around`).
+    pub dark: bool,
+}
+
+impl StaticLightInstance {
+    /// Whether it lights the land and the statics around it: not a dark light (`light_darkens`), which takes light
+    /// away and has none to give them.
+    pub fn lights_around(&self) -> bool {
+        !self.dark
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Component)]
@@ -353,8 +364,19 @@ pub struct StaticLightMaterialCache {
     /// Each light mask's sampled colour (`sampled_static_light_mask_color`), `None` where it has none: reading a mask
     /// unpacks it, too slow for every visible light on every frame.
     mask_color_by_light: HashMap<u32, Option<[f32; 3]>>,
+    /// Whether each light id read darkens (`light_darkens`).
+    darkens_by_light: HashMap<u32, bool>,
     hue_texture_bytes: Option<Vec<u8>>,
     hue_texture_failed: bool,
+}
+
+impl StaticLightMaterialCache {
+    /// Whether the light.mul shape `light_id` darkens (`light_darkens`); a shape that cannot be read does not.
+    fn light_darkens(&mut self, light_id: u32, world_lights: &udd_assets::world_lights::WorldLightsPackage) -> bool {
+        *self.darkens_by_light.entry(light_id).or_insert_with(|| {
+            world_lights.read_light_intensities(light_id).is_ok_and(|intensities| light_darkens(&intensities))
+        })
+    }
 }
 
 #[derive(Component)]
@@ -464,7 +486,7 @@ impl ScannedLight {
     /// Its light, keyed `key`, of the light.mul shape of `size` pixels coloured `color_rgb`, at the middle of its cell
     /// a little above its z.
     fn instance(&self, key: StaticLightKey, (width, height): (u16, u16), color_rgb: [f32; 3], ceiling: Option<i16>,
-        cave_outside: bool) -> StaticLightInstance {
+        cave_outside: bool, dark: bool) -> StaticLightInstance {
         StaticLightInstance {
             key,
             light_id: self.light_id,
@@ -478,6 +500,7 @@ impl ScannedLight {
             height_world: f32::from(height) / LIGHT_PIXELS_PER_WORLD_TILE * self.scale,
             ceiling,
             cave_outside,
+            dark,
         }
     }
 }
@@ -567,7 +590,9 @@ pub fn sys_collect_visible_static_lights(
     let StaticLightScanKey { enabled, source, target, light_cover, visible_chunk_keys, .. } = scan.key.clone();
 
     if enabled && source == ClientLocalLightSource::LightSprites {
-        let lights = client_light_sprites.instances.iter().map(client_light_sprite_static_light).collect();
+        // A dark light's sprite takes light away: it has none to give the ground.
+        let lights = client_light_sprites.instances.iter().filter(|sprite| !sprite.dark)
+            .map(client_light_sprite_static_light).collect();
         output.set_if_neq(RenderStaticLightInstances(lights));
         log_static_light_instance_count(&output, &mut debug_state);
         return;
@@ -632,6 +657,10 @@ pub fn sys_collect_visible_static_lights(
                     if slot.width == 0 || slot.height == 0 {
                         continue;
                     }
+                    // In the light sprite styles these lights light the ground alone: a dark light has none to give.
+                    if scaled && material_cache.light_darkens(light.light_id, &world_lights.0) {
+                        continue;
+                    }
 
                     let (tile_x, tile_y) = (light.x, light.y);
                     let key = light.key(map_id);
@@ -686,7 +715,10 @@ pub fn sys_collect_visible_static_lights(
                         hues_package_res.as_deref(),
                         &mut material_cache,
                     );
-                    lights.push(light.instance(key, (slot.width, slot.height), color_rgb, ceiling, cave_light.outside));
+                    // Only Classic gets here with a dark light (the sprite styles leave it out above).
+                    let dark = material_cache.light_darkens(light.light_id, &world_lights.0);
+                    lights.push(light.instance(key, (slot.width, slot.height), color_rgb, ceiling, cave_light.outside,
+                        dark));
                 }
             }
         }
@@ -933,7 +965,7 @@ fn static_light_image(
 ) -> Option<Image> {
     let slot = world_lights.present_slot(light_id)?;
     let intensities = match world_lights.read_light_intensities(light_id) {
-        Ok(intensities) => intensities,
+        Ok(intensities) => drawn_light_intensities(intensities),
         Err(error) => {
             log::warn!("Failed to read static light mask {light_id}: {error:#}");
             return None;
@@ -1079,6 +1111,7 @@ fn static_light_response_color_from_sources(
             world_lights
                 .read_light_intensities(light_id)
                 .ok()
+                .map(drawn_light_intensities)
                 .and_then(|intensities| sampled_static_light_mask_color(&static_light_mask_rgba(&intensities)))
         })
         .unwrap_or([1.0, 0.72, 0.42])
@@ -1130,6 +1163,23 @@ fn normalized_response_color_from_rgba(color: [u8; 4]) -> Option<[f32; 3]> {
     rgb[1] /= max_channel;
     rgb[2] /= max_channel;
     Some(rgb)
+}
+
+/// Whether a light.mul shape darkens: its darkening pixels outweigh its lighting ones. In the shipped light.mul these
+/// are lights 31 to 36, ServUO's `LightType` `DarkSouthEast` to `DarkCircle300` ("negative light"); the 25 other
+/// shapes with darkening pixels hold a few at their edges among thousands of lighting ones.
+pub(super) fn light_darkens(intensities: &[i8]) -> bool {
+    intensities.iter().map(|&value| i64::from(value)).sum::<i64>() < 0
+}
+
+/// A light.mul shape's intensities as the light is drawn: a dark light's (`light_darkens`) without its lighting pixels.
+/// Lights 31 to 36 fill the rest of their rectangle with 1 (36 also has a few 3s in its shape), which the Classic
+/// client takes a step off the darkness for: a lighter rectangle around the darkness at night, a defect not reproduced.
+pub(super) fn drawn_light_intensities(mut intensities: Vec<i8>) -> Vec<i8> {
+    if light_darkens(&intensities) {
+        intensities.iter_mut().for_each(|value| *value = (*value).min(0));
+    }
+    intensities
 }
 
 /// A light's lighting pixels as RGBA8888, the hue and the style apply to: a positive intensity as grey, its 5 bits
@@ -1656,6 +1706,7 @@ mod tests {
             height_world: 3.0,
             ceiling: None,
             cave_outside: false,
+            dark: false,
         }
     }
 
@@ -1677,7 +1728,7 @@ mod tests {
         let lamp = ScannedLight { graphic: UNCOLOURED_LAMP, flags: TILE_FLAG_LIGHT_SOURCE, height: LAMP_HEIGHT,
             placed: None, ..light };
         let [of_light, of_lamp] = [light, lamp].map(|scanned| scanned.instance(scanned.key(MAP_ID), SHAPE, COLOUR,
-            None, false));
+            None, false, false));
         assert_eq!(StaticLightInstance { key: of_lamp.key, ..of_light }, of_lamp);
         assert_eq!(of_light.key, StaticLightKey { graphic: PLACED_LIGHT_GRAPHIC, placed: Some(placed.id),
             ..of_lamp.key });
@@ -1692,7 +1743,7 @@ mod tests {
         }
 
         let bright = ScannedLight::placed(PlacedLight { intensity: LightIntensity::new(BRIGHTER), ..placed });
-        let of_bright = bright.instance(bright.key(MAP_ID), SHAPE, COLOUR, None, false);
+        let of_bright = bright.instance(bright.key(MAP_ID), SHAPE, COLOUR, None, false, false);
         assert_eq!((of_bright.color_rgb, of_bright.intensity), (COLOUR.map(|channel| channel * BRIGHTER), BRIGHTER));
     }
 
@@ -1990,6 +2041,18 @@ mod tests {
             -66, -66, -66, 127,
             0, 0, 0, 0,
         ]);
+    }
+
+    /// A dark light (light.mul 31 to 36: a darkening shape in a rectangle of 1s) loses its 1s, so its rectangle adds no
+    /// light around the darkness; a light with a few darkening pixels at its edge keeps them.
+    #[test]
+    fn a_dark_light_draws_its_darkness_alone() {
+        const DARK: [i8; 6] = [1, 1, -17, -3, 3, 1];
+        const LIT: [i8; 5] = [29, 10, -3, -5, 0];
+        assert!(light_darkens(&DARK) && !light_darkens(&LIT));
+        assert_eq!(drawn_light_intensities(DARK.to_vec()), [0, 0, -17, -3, 0, 0]);
+        assert_eq!(drawn_light_intensities(LIT.to_vec()), LIT);
+        assert!(static_light_mask_rgba(&drawn_light_intensities(DARK.to_vec())).iter().all(|&byte| byte == 0));
     }
 
     #[test]
