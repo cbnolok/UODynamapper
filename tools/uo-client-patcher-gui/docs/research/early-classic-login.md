@@ -1,7 +1,7 @@
 # Early Classic login sequences and packet layouts
 
 This is a reconstruction from the eight supplied `client_1.*` executables in
-`/mnt/dati/_proj_local/_uo_clients/_exe`, inspected on 2026-11-15. Their identities,
+a local collection of client executables, inspected on 2026-11-15. Their identities,
 embedded labels, outgoing keys and patch sites are in
 [the rotation cipher report](classic-rotation-cipher.md). None has a fixed PE version resource; the
 file named `client_1.25.0.exe` identifies itself with the embedded string `1.25`.
@@ -9,7 +9,7 @@ file named `client_1.25.0.exe` identifies itself with the embedded string `1.25`
 The directory contains these eight early Classic files and the separately documented KR collection. It
 does not supply a continuous history of early Classic releases. In particular, the behavior between the bare
 `1.25` file and `1.25.34` must not be inferred by interpolating version numbers. Later Classic cipher eras
-described from server source are [separate context](../ENCRYPTION.md#later-classic-eras-sphere-source-context).
+described from server source are [separate context](client-encryption-sites.md#later-classic-eras-sphere-source-context).
 
 ## What the evidence proves
 
@@ -23,7 +23,7 @@ This distinction matters: executing an extracted byte cipher on a constructed 65
 does not prove that its original client constructs that packet. The supplied `1.23` actually constructs a
 two-byte `0x91`. Also, removing the outgoing XOR does not remove the separate incoming cipher found in both
 bare clients. These are protocol and encryption gaps that the earlier outgoing-only tests did not cover.
-The current [Sphere compatibility report](../SPHERE_CLASSIC_COMPATIBILITY.md) describes the corresponding
+The current [Sphere compatibility report](SPHERE_CLASSIC_COMPATIBILITY.md) describes the corresponding
 server boundaries. No protocol implementation is added by this document.
 
 ## Three native protocol groups
@@ -342,7 +342,7 @@ These addresses locate evidence in the supplied files; they are not an address a
 
 ## Sphere implications and proposed next experiments
 
-The [server report](../SPHERE_CLASSIC_COMPATIBILITY.md) traces the actual Source-X readers/writers. Its generic
+The [server report](SPHERE_CLASSIC_COMPATIBILITY.md) traces the actual Source-X readers/writers. Its generic
 `0xA8` → relay → `0xB9`/`0xA9` route cannot serve the bare clients merely by fixing their outgoing cipher.
 Sphere has `0x81` and `0x86` writers for other operations, but its `0x81` character-only writer is not the full
 legacy payload above. The bare `1.23` continuation also does not meet Sphere's 65-byte game-login detector.

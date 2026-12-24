@@ -1,122 +1,80 @@
 # Workspace Components
 
-UODynamapper is organized as a Cargo workspace. The main product is `dynamapper`; the other crates and tools exist to parse Ultima Online source data, build runtime packages, inspect those packages, and support renderer development.
+UODynamapper is one Cargo workspace. This page lists every crate in it, one line each. To choose a tool to run, read the [tools guide](../../tools/README.md) instead.
 
-## Main Application
+## How the crates fit together
 
-### `dynamapper/`
+1. `uocf` reads the client files of Ultima Online.
+2. `udd-conv` turns them into `.uddp` packages, which `udd-container` writes. `udd-cli` and `udd-conv-gui` are its front ends.
+3. `udd-assets` reads the packages. `dynamapper` draws from them.
 
-The Bevy-based renderer and interactive map viewer.
+The `uot-*` crates in `lib/support/` know nothing of the packages or of the renderer. The client-file tools need only `uocf`, the effect crates and these.
 
-Responsibilities:
+## Application
 
-- runtime app setup, configuration loading, UI, and controls
-- terrain and static-art rendering
-- shader assets and visual presets
-- runtime package loading from `.uddp` files
-- renderer-facing settings under `dynamapper/assets/settings/`
-
-Bundled shaders and settings live under `dynamapper/assets/`; the runtime package directory is configured separately.
+| Crate | What it is |
+|---|---|
+| `dynamapper/` | The map renderer, built on Bevy. Its shaders, tables and default settings are in `dynamapper/assets/`. |
 
 ## Libraries
 
-### `lib/uocf/`
-
-Parser library for Ultima Online source formats used by Classic, Enhanced Client, and Kingdom Reborn data.
-
-Current scope includes:
-
-- map, statics, art, tiledata, and UOP-related parsing
-- Enhanced Client package metadata such as `tileart.uop` and `TerrainDefinition.uop`
-- support for additional community/custom formats as they are needed
-
-### `lib/udd-container/`
-
-Container and package infrastructure for UDDP/UDDF-style files.
-
-Responsibilities:
-
-- package section layout
-- indexes and dictionaries
-- low-level read/write structure shared by conversion and runtime code
-
-### `lib/udd-assets/`
-
-Runtime package readers and asset access helpers.
-
-Responsibilities:
-
-- reading converted `.uddp` packages
-- exposing slot tables, terrain provenance, tile metadata, and texture/package lookup helpers
-- keeping runtime-facing access separate from conversion-time parsing
-
-### `lib/support/uot-logging/`
-
-Shared terminal logging backend for tools. It installs a `log` crate backend that formats records with `paris`, so libraries continue to emit hookable `log::*` records while command-line tools get a consistent colored style.
-
-### `lib/support/uot-kdl/`
-
-KDL parsing for the workspace, with knuffel's grammar compiled once instead of in every crate that parses KDL. Used by the
-converters, `uocf`, the client tools and Dynamapper.
-
-### `lib/support/uot-texture-codecs/`
-
-Texture block codecs: BC1 and BC7 encoding and decoding, VRAM layout helpers, premultiplied colour conversion, and KTX2
-handling behind the `ktx2` feature.
-
-### `lib/support/uot-gui/`
-
-Helpers shared by the egui tools: app startup, file dialogs and the common zoom and scroll handling.
-
-### `lib/udd-conv/`
-
-Shared conversion and packaging logic for UODynamapper runtime assets.
-
-Responsibilities:
-
-- Classic and Enhanced Client asset conversion
-- land/art classification
-- tile metadata packaging
-- `.uddp` package generation logic used by CLI and GUI frontends
-
-### `lib/support/uot-image-postprocess/`
-
-Image processing support code used by texture packaging work, including BC7-related paths.
-
-### `lib/ec-effects/gamebryo-nif/`
-
-Reader and writer for Gamebryo NIF files (version 20.0.0.4), with block types generated from a schema written against the Gamebryo 2.6 SDK. It reads the Enhanced Client effect NIFs and writes them back byte-identically.
-
-### `lib/ec-effects/particle-sim/`
-
-CPU simulation and preview rendering of the Enhanced Client particle effects: the Chaos `.ems` engine, the NIF effect runtime, hued effects, a software rasterizer, the `effects_ec.uddp` description codec and texture mip rules. Known differences from the client are listed in its README.
-
-### `lib/ec-effects/effect-gltf/`
-
-glTF 2.0 binary (`.glb`) export of the Enhanced Client effects: Gamebryo NIF scenes and whole particle effects.
+| Crate | What it is |
+|---|---|
+| [`lib/uocf/`](../../lib/uocf/README.md) | Reads and writes Classic, Enhanced and Kingdom Reborn client files, converts facets, patches client executables |
+| [`lib/udd-container/`](../../lib/udd-container/README.md) | The `.uddp` container: header, index, compression, patch packages |
+| [`lib/udd-assets/`](../../lib/udd-assets/README.md) | A reader for each package, and the record types the packers share |
+| [`lib/udd-conv/`](../../lib/udd-conv/README.md) | The packers: client files to `.uddp` packages |
+| [`lib/ec-effects/gamebryo-nif/`](../../lib/ec-effects/gamebryo-nif/README.md) | Reads and writes Gamebryo NIF files, the 3D scenes of the Enhanced Client's effects |
+| [`lib/ec-effects/particle-sim/`](../../lib/ec-effects/particle-sim/README.md) | Simulates the Enhanced Client's particle effects on the CPU, for any engine |
+| `lib/ec-effects/effect-gltf/` | Exports effects and NIF scenes as glTF (`.glb`) |
+| `lib/support/uot-error-box/` | Shows errors in a message box when a Windows program has no console |
+| `lib/support/uot-gpu-compute/` | GPU compute on plain wgpu: frame interpolation (RIFE), upscaling (SPAN), BC1 and BC7 encoding, stride measuring |
+| `lib/support/uot-gui/` | What the windowed tools share: startup, file dialogs, zoom and scroll, log view |
+| [`lib/support/uot-image-postprocess/`](../../lib/support/uot-image-postprocess/README.md) | Pixel-art upscaling and sharpening on the CPU, with palette protection |
+| `lib/support/uot-kdl/` | KDL parsing, with the grammar compiled once for the workspace |
+| [`lib/support/uot-logging/`](../../lib/support/uot-logging/README.md) | Coloured terminal logging for the tools |
+| [`lib/support/uot-texture-codecs/`](../../lib/support/uot-texture-codecs/README.md) | BC1, BC7 and KTX2 on the CPU, premultiplied colour |
+| `lib/support/uot-wgpu-backends/` | Which GPU backend and adapter the programs use, and the DXC shader compiler on Windows |
+| `lib/workspace-hack/` | Generated by `cargo hakari`: gives every crate the same dependency features, so builds reuse more. Do not edit it by hand. |
 
 ## Tools
 
-Executable names sometimes differ from Cargo crate names. Command details are available through `--help`.
+| Crate | Program |
+|---|---|
+| [`tools/udd-conv-cli/`](../../tools/udd-conv-cli/README.md) | `udd-cli`: builds, checks and edits packages |
+| [`tools/udd-conv-gui/`](../../tools/udd-conv-gui/README.md) | Builds packages, in a window |
+| [`tools/uddp-inspector-gui/`](../../tools/uddp-inspector-gui/README.md) | Shows and edits what is in a package |
+| [`tools/uocf-cli/`](../../tools/uocf-cli/README.md) | Converts, exports and edits client files |
+| [`tools/uocf-editor-gui/`](../../tools/uocf-editor-gui/README.md) | Browses and edits client files, in a window |
+| [`tools/uoppackage-cli/`](../../tools/uoppackage-cli/README.md) | Unpacks, changes and builds UOP packages |
+| [`tools/uop-dict-populator-gui/`](../../tools/uop-dict-populator-gui/README.md) | Finds the names of the files in UOP packages |
+| [`tools/uo-client-patcher-gui/`](../../tools/uo-client-patcher-gui/README.md) | Patches client executables |
+| [`tools/webmap-export-cli/`](../../tools/webmap-export-cli/README.md) | Turns a map into a web page, using the renderer |
 
-- `dynamapper`: interactive map renderer.
-- `udd-conv-gui`: graphical frontend for building runtime packages.
-- `udd-cli` (from `udd-conv-cli`): `pack` builds packages and `tool` inspects and edits them. See [Asset pipeline](ASSET_PIPELINE.md).
-- `uddp-inspector-gui`: inspector for converted packages and their contents.
-- `uocf-cli`: client-file operations including animation, image, sound, hue, and facet conversion. See [its README](../../tools/uocf-cli/README.md).
-- `uoppackage-cli`: content-agnostic UOP package operations.
-- `uocf-editor-gui`: inspector and editor for client formats.
-- `uop-dict-populator-gui`: UOP path dictionary builder.
-- `uo-client-patcher-gui`: supported client executable patches.
-- `webmap-export-cli`: static web map export using the renderer.
-- `uocf-devtools-cli` and `udd-devtools-cli`: research and diagnostics; their optional binaries use the `dev-tool-tests` feature. See the [UDD development tools README](../../tools/udd-devtools-cli/README.md).
+### For development
 
-## Related Documentation
+| Crate | What it is |
+|---|---|
+| [`tools/udd-devtools-cli/`](../../tools/udd-devtools-cli/README.md) | Diagnostics and benchmarks of packages and of the renderer |
+| [`tools/uocf-devtools-cli/`](../../tools/uocf-devtools-cli/README.md) | Research tools for the client files |
+| `tools/uot-shader-probe/` | Compiles one render shader without the app, to read its register use |
 
-- [Engineering guide](../../ENGINEERING.md): workspace conventions and build commands.
-- [Render style rules](rendering/STYLE_RULES.md): the hard rules of Classic, Enhanced, KR-like and UOD-Painterly, each with its source, code and guard; check it first.
-- [Land textures and transitions](rendering/LAND_TEXTURES_AND_TRANSITIONS.md): terrain rendering guidance.
-- [Client night lighting, static shadows and sun](rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md): the KR and Enhanced clients' effects KR-like and Enhanced reproduce.
-- [Depth scale: Dynamapper and the KR client](rendering/DEPTH_SCALE_AND_KR_CLIENT.md): how statics, shadows and land are depth-sorted, against the KR client's rule.
-- [UDDP formats](UDDP_FORMATS.md): package schemas.
-- [Asset pipeline](ASSET_PIPELINE.md): conversion commands and package workflow notes.
+### For the release packages
+
+The released tools are small launchers that load shared libraries, so that they do not each carry the same code.
+
+| Crate | What it is |
+|---|---|
+| `tools/uot-tool-launcher/` | The launchers, one per tool |
+| `tools/uot-cli-runtime/` (`uocf-rt-cli`) | The library of the command-line tools |
+| `tools/uot-gui-runtime/` (`uocf-rt-gui`) | The library of the windowed tools |
+| `tools/uocf-rt-common/` | The conversion jobs both libraries use |
+
+How the desktop launchers load the shared runtime library, and what an ABI change needs, is in [tool_runtime_boundary.md](../agent_notes/tool_runtime_boundary.md).
+
+## See also
+
+- [Engineering guide](../../ENGINEERING.md): conventions and build commands.
+- [Asset pipeline](ASSET_PIPELINE.md): how client data becomes packages.
+- [UDDP formats](UDDP_FORMATS.md): what is inside each package.
+- [Render style rules](rendering/STYLE_RULES.md): what each of the four styles must do. Read it before a change to the renderer.

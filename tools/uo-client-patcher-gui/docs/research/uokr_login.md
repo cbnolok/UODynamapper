@@ -13,7 +13,7 @@ Nineteen executables from 2.45.3.13 through 2.58.0.6 use two verified game-conne
 The four 2.45 executables have a 397-byte SEH template with 20 such operands. The resolver scans for these
 opcode layouts, resolves their operands and validates dependencies before generating a replacement. These
 versions, addresses and hashes document the regression corpus; runtime resolution uses none of them as a lookup
-key. See [dynamic patch resolution](../DYNAMIC_PATCHING.md).
+key. See [dynamic patch resolution](DYNAMIC_PATCHING.md).
 
 | PE version | Connect VA | File patch start | Function bytes | Executable SHA-256 |
 |---|---|---|---|---|
@@ -101,7 +101,7 @@ version **2.58.0.6** is a separate identifier. Changing the login destination do
 seed a version constant. The game connection's fixed `0xffffffff` seed is a third, separate value.
 
 The master-key formula is preserved in the local source
-`/mnt/dati/__cloud/mega/_proj/_UOTools/__nonmio/vCrypter-master (src)/vCrypter/vCrypter.cs:59-74`.
+`vCrypter/vCrypter.cs:59-74`.
 For unsigned 32-bit arithmetic, with protocol major `a`, minor `b` and third component `c`, it is:
 
 ```

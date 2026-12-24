@@ -1,14 +1,14 @@
 # Dynamic KR patch resolution
 
-The handshake bypass no longer selects a profile by version, hash or original virtual address. It scans executable
-sections for either verified game-connect instruction layout, resolves its operands from the image and generates
-replacement code for those addresses. The nineteen known executables remain regression fixtures. An untested
+This note is for patcher developers. The handshake bypass selects no profile by version, hash or virtual address. It
+scans executable sections for either verified game-connect instruction layout, resolves its operands from the image and
+generates replacement code for those addresses. The nineteen known executables are regression fixtures. An untested
 version can work when its layout and dependencies satisfy the same checks; a new compiler layout needs further
 analysis.
 
-Login encryption, game encryption and the KR handshake bypass remain independent controls. This change concerns
-the KR handshake locator; the existing cipher and login-destination locators still use instruction patterns.
-See [encryption controls](ENCRYPTION.md) for CLI flags and KR/EC behavior.
+Login encryption, game encryption and the KR handshake bypass are independent controls. This note concerns
+the KR handshake locator; the cipher and login-destination locators use instruction patterns.
+See [encryption controls](../ENCRYPTION.md) for CLI flags and KR/EC behavior.
 
 ## Acceptance checks
 

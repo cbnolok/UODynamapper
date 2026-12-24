@@ -1,22 +1,20 @@
 # Sphere compatibility with early Classic clients
 
-This is a source-backed handoff for the early `client_1.*` executables examined on
-2026-11-15. The inspected Sphere checkout is `/mnt/dati/_proj_local/_Source-X`,
-with the rotation changes committed as **`94534efe`**, `Fix early Classic rotation
-encryption compatibility`. This document describes that implementation and the
-remaining work separately. No further server or client support is implemented by
-this documentation phase.
+This note is for server and patcher developers. It describes what the Sphere server
+(Source-X) does with the early `client_1.*` executables, and what is missing. The
+rotation changes are in Source-X commit **`94534efe`**, `Fix early Classic rotation
+encryption compatibility`; the remaining work is described separately.
 
-Read [the cipher evidence](research/classic-rotation-cipher.md) for executable
+Read [the cipher evidence](classic-rotation-cipher.md) for executable
 identities, keys, dynamic patch acceptance and executed cipher checks. Read
-[the native login protocol](research/early-classic-login.md) for the old clients'
+[the native login protocol](early-classic-login.md) for the old clients'
 packet writers, receive handlers and structures. The latter matters because the
 supplied `1.23` sends a **two-byte** game continuation, whereas the supplied
 original `1.25` sends a 65-byte continuation despite sharing its cipher keys.
 Both bare clients also have an active server-to-client left-rotation cipher and
 an uncompressed receive path. Sphere's current early-client output does not
 address those requirements; the client encryption patch removes that incoming
-cipher too (since 2026-12-21), but leaves the uncompressed receive path.
+cipher too, but leaves the uncompressed receive path.
 Successful outgoing-cipher tests do not establish a complete Sphere login for
 either bare build.
 
@@ -33,7 +31,7 @@ four narrowly scoped corrections:
 | Permit `inLen == outLen` in plaintext login copying | A buffer exactly large enough is valid | Public-API regression with a 62-byte input and output |
 | Suppress the login-stage 0xBD request for a recognized version through 1.26.4 | These supplied old receive dispatchers do not handle 0xBD; an existing game-stage gate did not protect the earlier send | Client disassembly and server control flow; no live packet-order validation |
 
-The patch is preserved as [sphere-classic-rotation.patch](research/sphere-classic-rotation.patch).
+The patch is preserved as [sphere-classic-rotation.patch](sphere-classic-rotation.patch).
 It changes `CCryptoLogin.cpp`, `CClientLog.cpp`, the source `sphereCrypt.ini` and
 the test registration/fixtures. It does not add old login packet writers, a
 protocol hint, support for a two-byte 0x91, or a new authentication mechanism.
@@ -179,7 +177,7 @@ verified code families:
 
 | Supplied clients | Native server-to-client receive path | Current Sphere compatibility |
 | --- | --- | --- |
-| Bare `1.23` and original `1.25` | An independent left-rotation XOR, followed by direct packet framing without Huffman decompression | Not implemented by Sphere's `ENC_LOGIN` outbound path; the client encryption patch removes this incoming cipher (since 2026-12-21), so a patched client takes plaintext but still expects no Huffman |
+| Bare `1.23` and original `1.25` | An independent left-rotation XOR, followed by direct packet framing without Huffman decompression | Not implemented by Sphere's `ENC_LOGIN` outbound path; the client encryption patch removes this incoming cipher, so a patched client takes plaintext but still expects no Huffman |
 | `1.25.34`, `1.25.35/g/h/i`, `1.25.36` | No active incoming XOR on the traced path; the later game receive path supports Huffman | Consistent with Sphere's output model at this layer, subject to native framing, phase selection and packet-order verification |
 
 For the bare clients, separate receive masks at connection offsets
@@ -196,7 +194,7 @@ This is a distinct directional state and key schedule, not the existing
 client-to-server right-rotation stream run in reverse. These incoming findings
 are supported by static instruction/data-flow analysis; they have not received
 the executed vector coverage of the outgoing cipher. Exact addresses and seed
-initialization evidence are in [the incoming-cipher research](research/classic-rotation-cipher.md).
+initialization evidence are in [the incoming-cipher research](classic-rotation-cipher.md).
 
 The **current Sphere implementation** handles the directions as follows:
 
@@ -243,7 +241,7 @@ These are the inspected Sphere writers, not an implemented compatibility plan:
 | `PacketClientVersionReq`, 0xBD | Login probe suppressed only for recognized old versions; unknown versions still receive it | A plaintext patched old client is still unknown and cannot answer it |
 
 The exact native 0x81/0x86 field maps and address/credential handling belong in
-[early-classic-login.md](research/early-classic-login.md). Packet IDs cannot
+[early-classic-login.md](early-classic-login.md). Packet IDs cannot
 simply be substituted: the old header offsets, record start, counts, trailing
 indexed lists and phase-dependent compression must agree with the
 client's actual reader.
@@ -394,7 +392,7 @@ implementation makes three cases fail. A clean isolated test build and a normal
 review binary were built; neither replaced the running server. Full CTest still
 has the pre-existing version-parser failures and the temporary focused runner
 avoids the unrelated variadic debug-logger shutdown bug. Exact commands and
-workarounds are recorded in [the cipher research](research/classic-rotation-cipher.md#sphere-regression-and-build-evidence).
+workarounds are recorded in [the cipher research](classic-rotation-cipher.md#sphere-regression-and-build-evidence).
 
 Before claiming interactive support, future validation must cover:
 
@@ -420,6 +418,5 @@ Before claiming interactive support, future validation must cover:
 - Regression traces for modern Classic, KR and Enhanced paths before changing
   shared setup framing, packet selection or version state.
 
-An isolated test instance or a separately approved deployment is needed for those
-live checks. The current evidence establishes cipher correctness and identifies
+An isolated test instance is needed for those live checks. The current evidence establishes cipher correctness and identifies
 the remaining protocol work; it does not establish a complete old-client session.

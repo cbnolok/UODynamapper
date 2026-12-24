@@ -1,4 +1,27 @@
-// uocf/src/uop/compression.rs
+//! The two payload codecs of UOP files that are not plain zlib. `codec.rs` chooses among all four by the entry's flag.
+//!
+//! | Flag | Payload |
+//! |---|---|
+//! | 2, Mythic ([`mythic_decompress`]) | `u32` raw length XOR [`mythic_decompress::LENGTH_KEY`], then the transformed bytes |
+//! | 3, zlib + BWT ([`zlib_bwt_codec`]) | a zlib stream of: `u32` that is not read (written as 0), the transformed bytes, one spare byte, because the reader reads one byte ahead |
+//!
+//! Both readers also take the other wrapping: a Mythic payload inside a zlib stream, and a flag 3 payload without one.
+//! The compressed Classic `Cliloc.*` files are a Mythic payload without a package around them.
+//!
+//! # The transformed bytes
+//!
+//! They are the output of `internal_compress`, coded by [`move_to_front_coding`] as a whole:
+//!
+//! 1. 256 `i32`: how often each byte value occurs in the raw data.
+//! 2. One rank per raw byte, grouped by byte value, the most frequent value first. The first rank of a group is where
+//!    the value stands in the starting symbol table.
+//! 3. One zero byte per value that occurs.
+//!
+//! To decode, output the first symbol of the table. The next rank of that value's group says where the value moves to
+//! in the table (0: it stays first). A value without ranks left leaves the table. Then repeat.
+//!
+//! The transform does not make the data smaller. It turns repeated sequences into runs of small numbers, which the
+//! zlib stage of flag 3 then packs better.
 
 pub mod move_to_front_coding {
     fn move_to_front_element(array: &mut [u8; 256], element: u8) -> i32 {

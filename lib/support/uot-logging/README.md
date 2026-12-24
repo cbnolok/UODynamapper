@@ -1,18 +1,15 @@
 # uot-logging
 
-`uot-logging` is a thin logging setup helper used by the CLI and GUI tools in
-the workspace. It initializes the `log` facade backend with a colored, formatted
-console output.
+Coloured terminal output and progress bars for the tools. Libraries write to the `log` facade as usual; a program calls one function at start to show the messages.
 
-## Responsibilities
+| Function | Use it for |
+|---|---|
+| `install_tracing_indicatif_logger()` | Command-line programs. Messages print above the progress bars instead of through them. |
+| `install_paris_logger()` | Programs without progress bars. Prints coloured lines with a symbol per level. |
+| `format_record()`, `format_message()` | Programs with a logger of their own, such as a log panel, that also want the coloured line |
 
-- Initializes a `paris`-backed log subscriber with `env_filter` for log-level
-  filtering via the `RUST_LOG` environment variable.
-- Provides a single call-site setup used consistently across all tools.
+`progress::ProgressBar` is a bar for the first logger. A bar made while another one runs is shown under it.
 
-## Notes
+Both loggers show `info` and above. `RUST_LOG` changes that, for example `RUST_LOG=uocf=debug`.
 
-- `dynamapper` uses Bevy's built-in logging plugin instead of this crate. See
-  [/memories/repo/bevy-logging.md] for details.
-- This crate is not used by `uocf`, which emits log events without coupling to
-  any backend.
+`dynamapper` does not use this crate. It turns Bevy's log plugin off and has its own console logger, `dynamapper/src/console_logger.rs`.

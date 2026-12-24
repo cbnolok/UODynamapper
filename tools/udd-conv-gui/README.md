@@ -1,172 +1,162 @@
 # udd-conv-gui
 
-`udd-conv-gui` is a graphical frontend for building UODynamapper runtime
-packages. It wraps the `udd-conv-cli` packing logic (`udd-cli pack` commands) in an
-egui/eframe interface and lets users configure and run conversion jobs without
-using the command line.
+This window converts your Ultima Online client files into the packages (`.uddp`) that Dynamapper needs. It does the work
+of [`udd-cli`](../udd-conv-cli/README.md) without a command line. Start `udd-conv-gui`; the window opens on
+**Quick Convert**, which is enough for most users.
 
 ## Quick Convert
 
-On the first screen, choose the client installation folders and an output folder. Select the Enhanced Client folder that contains `Texture.uop`.
+1. Choose the **Classic Client** folder, the **Enhanced Client** folder, or both. The Enhanced folder is the one that
+   holds `Texture.uop`.
+2. Choose the **Output UDDP folder**.
+3. Press **Create everything** when you have both clients. With one client, press its button and then
+   **Create metadata**.
 
-- **Convert Classic textures** builds Classic art, land, mobile animations, gumps, and world light masks.
-  Its Classic gumps and mobile animations come from the Classic Client folder only. On the Assets tab, the Classic
-  Gumps card can take the gumps from the Enhanced client's copy (`gumpartLegacyMUL.uop`) instead.
-- **Convert Enhanced textures** builds Enhanced art, land, mobile animations, gumps, effects, and paperdolls. For auxiliary textures, configure both clients and run **Create metadata** first. The converter reads `tilemeta.uddp` from the output folder.
-- **Create metadata** builds hues, multis and, with a Classic Client folder, tile metadata, maps, and statics. Add an Enhanced Client folder to include Enhanced data in the tile metadata and palettes, and to compare the multis with the Classic ones.
-- **Create everything** requires both clients and builds the full set in dependency order.
+| Button | Needs | Builds |
+| --- | --- | --- |
+| **Convert Classic textures** | Classic | Art, land, gumps, creatures and light shapes of the Classic Client |
+| **Convert Enhanced textures** | Enhanced | Art, land, gumps, creatures, paperdoll and effects of the Enhanced Client. With a Classic folder also the auxiliary textures, which need the metadata of both clients: press **Create metadata** first |
+| **Create metadata** | either | Hues and multis; with a Classic folder also tile metadata, maps and statics. With both clients the Enhanced data is included |
+| **Create everything** | both | All of the above, in the right order |
 
-The batch uses BC7 and BC1 where supported and Zstd by default. The packer can choose faster-decoding LZ4 HC for atlas pages that stay within its size threshold. Native formats remain in use for packages such as the Classic texmaps and paperdoll frames. Quick Convert disables upscaling, upscale profiles, and optional filters. The other tabs keep their manual job settings.
+Dynamapper needs at least the tile metadata, one map and the Classic land, so the Classic Client folder is required to
+run it. The [asset pipeline](../../docs/dev_wiki/ASSET_PIPELINE.md#packages) lists what each package is for.
 
-For radar images, use the World tab. The Enhanced packages can use the bundled Kingdom Reborn delta or the optional Kingdom Reborn folder chosen in Sources.
+Quick Convert uses fixed settings: compact texture formats, no upscaling, standard maps, no patch files. Settings on the
+other tabs do not change it, except the Kingdom Reborn folder and the choice between CPU and GPU.
 
-The log marks each output with a `[TASK]` heading, then reports the pixel format and processing options where applicable. After writing a UDDP, it lists the codecs actually used, including any nested Kingdom Reborn entries. **Hide verbose packaging logs** is on by default. Turn it off before a run to include detailed Kingdom Reborn comparisons and per-garment paperdoll decisions. **Export log…** saves all collected messages to a timestamped text file.
+The window asks before it replaces existing packages. **Stop** ends the run; packages already finished stay. A stopped
+job leaves no half-written package.
 
-Stop requests cancellation, and packages that were already completed stay in the output folder. The converter asks before replacing existing outputs.
+Copy the packages into the `uddp` folder beside `dynamapper`, or choose that folder as the output.
 
-## Features
+## Sources
 
-- Configure source client paths (Classic Client or Enhanced Client installation
-  directories) via a file picker.
-- Select the currently supported GUI pack jobs for tile metadata, hues, world
-  lights, art, land textures, mobile animations, Enhanced effects, the Enhanced
-  paperdoll, gumps, maps,
-  statics, and radar output.
-- Use an optional upscale profile file for the existing image pack jobs. See
-  [`../udd-conv-cli/UPSCALE_PROFILES.md`](../udd-conv-cli/UPSCALE_PROFILES.md).
-- Run conversion jobs in the background with live progress reporting and a
-  Stop button. A stopped job leaves no package file behind.
-- Validate packages as `udd-cli tool validate` does, from the Tools tab or after
-  each packing job (Validate packages after packing, off by default).
-- Persist settings across sessions (eframe persistence).
+The folders the other tabs read and write.
 
-## GUI / CLI Surface
+| Field | Meaning |
+| --- | --- |
+| **Classic Client (CC)**, **Enhanced Client (EC)** | Client installation folders |
+| **Kingdom Reborn Client (KR)** | Optional. Without it, the Kingdom Reborn data comes from a file shipped with the converter; the packages are the same |
+| **Dynamapper Routing Files** | Optional. A folder with your own conversion tables, such as `EcMobileAnimations.kdl` or `TerrainTranscode.kdl`. Without it, the shipped ones are used |
+| **Allow conversion without EcMobileAnimations.kdl** | Packs Enhanced creatures even when that table is missing |
+| **Input UDDP Folder** | Where jobs that need `tilemeta.uddp` look for it. **Link to Output** keeps it equal to the output folder |
+| **Output UDDP Folder** | Where packages are written |
 
-`udd-conv-gui` is a curated frontend over the conversion libraries, not a full
-replacement for every `udd-cli pack` and `udd-cli tool` command. Use the GUI for common
-interactive conversion and inspection workflows. Use the CLI for batch scripts,
-advanced mutation, and pack jobs not yet exposed in the GUI.
+## Assets
 
-Every GUI job calls the same `udd-conv` functions as its CLI command. The GUI
-reads the sources from the Sources tab, writes into its output folder under the
-CLI's default file names, and reads `tilemeta.uddp` from its input folder.
-Yes means the GUI offers every option of the command, apart from the image job
-gaps below. Partial lists the other flags the GUI does not offer.
+One card for each package, except maps. Set its options, then press **Pack Asset**. The card shows which client file it
+reads and its progress; **Stop** ends the job.
 
-Two gaps apply to the image jobs, and the rows below leave them out:
+The bar at the top holds settings for all cards:
 
-- The GUI sets one upscale filter per slot, where the CLI chains repeated
-  `--upscale-pass` style flags. An upscale profile can still chain passes.
-- The GUI has no uncompressed RGBA8888 output (`--raw` without `--zstd`) for
-  the atlas and texture jobs. Its lossless choice is RGBA8888 with Zstd.
+- **Classic patch files**: apply `verdata.mul`, map difs or static difs. Off by default.
+- **Upscale profile**: a file with filter chains per kind of image. See
+  [Upscale Profiles](../udd-conv-cli/UPSCALE_PROFILES.md).
+- **Validate packages after packing**: reads each new package back and checks it.
 
-### `udd-cli pack`
+| Section | Cards |
+| --- | --- |
+| **Shared Metadata** | Tile Metadata |
+| **Hues, Lights and Multis** | Hues, World Lights, Multis |
+| **Classic Client** | Classic Art, Classic Texmaps (land), Classic Mobile Animations |
+| **Enhanced Client** | Enhanced Art, Enhanced Land, Enhanced Auxiliary Textures, Enhanced Mobile Animations, Enhanced Effects, Enhanced Paperdoll |
+| **Gumps** | Classic Gumps, Enhanced Gumps; **Pack Classic + Enhanced** builds both |
 
-| Command | GUI | Not in the GUI |
-| ------- | --- | -------------- |
-| `pack-tilemeta` | Partial: Assets, Tile Metadata | `--use-ec-radarcol` |
-| `pack-art` | Partial: Assets, Classic Art | `--mul` (the GUI reads `artLegacyMUL.uop` first), `--atlas-width`, `--atlas-height`, `--gutter` |
-| `pack-texmaps` | Partial: Assets, Classic Texmaps | `--atlas-width`, `--atlas-height`, `--gutter` |
-| `pack-mobile-anims` | Partial: Assets, Classic Mobile Animations | `--frame-filters-kdl` and `--prescale-kdl` (routing folder or bundled copy only), `--atlas-width`, `--atlas-height`, `--gutter` |
-| `pack-ec-textures` | Partial: Assets, Enhanced Art and Enhanced Land, as two jobs (`--krdir` is the Sources tab's Kingdom Reborn folder, else the shipped delta; `--kr-land-report` is the Enhanced Land card's Findings Report cell; the Kingdom Reborn land is packed as an overlay over the land the job just wrote) | `--kr-delta`, `--tilemeta-output`, `--tilemeta-use-ec-radarcol`, `--land-transcode-kdl` and `--land-terrain-overrides-kdl` (the GUI reads them from the routing folder, else the bundled copies), the art and land atlas sizes and gutters |
-| `pack-ec-mobile-anims` | Partial: Assets, Enhanced Mobile Animations | `--tables`, `--ec-mobile-animations-kdl`, `--frame-filters-kdl` and `--prescale-kdl` (routing folder or bundled copy only), `--atlas-width`, `--atlas-height`, `--gutter` |
-| `pack-ec-tex-aux` | Partial: Assets, Enhanced Auxiliary Textures | `--tilemeta` (always the input folder's `tilemeta.uddp`), `--kr-delta` |
-| `make-kr-delta` | CLI only | |
-| `pack-gumps` | Yes: Assets, Classic Gumps (the Client choice is `--ccdir` or `--ecdir`) | |
-| `pack-ec-gumps` | Yes: Assets, Enhanced Gumps (`--share-with` is the output folder's `gumps_cc.uddp`) | |
-| `pack-map` | Partial: World, Map | `--zstd`, `--stored`; `--uop` only in the settings file (`map_preferences`) |
-| `pack-statics` | Partial: World, Statics | `--zstd`, `--stored` |
-| `pack-map-statics` | Partial: World, ALL, which also builds the radar | `--map-output`, `--statics-output`, `--zstd`, `--stored`; `--uop` only in the settings file |
-| `pack-radar` | Partial: World, RadarMap | `--zstd-level` and `--uop` only in the settings file (`radar_zstd`, `map_preferences`); `--output` |
-| `pack-lights` | Yes: Assets, World Lights (`--use-verdata` is the overview's verdata.mul) | |
-| `pack-multis` | Yes: Assets, Multis (`--use-verdata` is the overview's verdata.mul) | |
-| `pack-hues` | Yes: Assets, Hues (the hue ramp is greyed out when the source is an Enhanced `Hues.uop`, which is copied as it is) | |
-| `pack-ec-effects` | Yes: Assets, Enhanced Effects | |
-| `pack-ec-paperdoll` | Yes: Assets, Enhanced Paperdoll (`--report` is the Findings Report cell; per-item decisions also appear when verbose packaging logs are enabled) | |
-| `audit-ec-material-refs` | CLI only | |
-| `inventory-ec-support-textures` | CLI only | |
-| `report-ec-material-baseline` | CLI only | |
-| `audit-ec-terrain-primary-selection` | CLI only | |
-| `report-ec-terrain-practical-review` | CLI only | |
-| `audit-ec-terrain-overrides` | CLI only | |
-| `audit-land-routing-kdl` | CLI only | |
-| `audit-ec-surface-redirection` | CLI only | |
-| `write-ec-effect-meta-manifest` | CLI only | |
-| `write-ec-abnormality-report` | CLI only | |
-| `write-tileart-owner-audit` | CLI only | |
-| `write-terrain-definition-owner-audit` | CLI only | |
-| `write-terrain-definition-review` | CLI only | |
-| `write-tileart-liquid-surface-report` | CLI only | |
+Options found on several cards:
 
-The global `--bc-encode-device` and `--bc7-rdo-device` are the BC7 Encode and
-BC7 RDO device combos (Auto, CPU, GPU) on the BC7 cards: art, land, the
-auxiliary textures and the mobile animations. The encode combo appears with a
-BC7 format, and the RDO combo is beside the RDO settings. The encode device is
-also the BC1 Encode combo on the gump cards packing lossy: their single
-Classic gumps are BC1. Auto encodes both on the GPU when there is one, else on
-the CPU, which also takes over when the GPU fails; GPU puts both on the GPU and
-fails without one. The GPU's BC7 pages come out about as small after Zstd, with
-blocks of their own, two to three times as fast. Both choices are
-shared by every job, Quick Convert included, and each job sets them when it
-starts. They are saved as `bc_encode_device` and `bc7_rdo_device`. An older
-settings file without them loads both as Auto, the CLI's default.
+| Option | Meaning |
+| --- | --- |
+| Pixel format | **Raw+zstd** is lossless; **BC7** and **Supercompressed BC7+zstd** are smaller in video memory. Gumps offer RGBA8888, BC1 or BC7 |
+| **Zstd Level** | Higher is smaller and slower to pack |
+| **BC7 Encode**, **BC7 RDO** | Device (Auto, CPU, GPU), and whether to give up some quality for a smaller file |
+| Upscale filter | One filter for each kind of picture. The Enhanced Land card enlarges textures of 64 and 128 pixels to 256 unless you choose None; all other cards start with None. On the art and land cards, the magnifier opens the **Upscale Preview**, with the original beside the result |
+| **Findings Report** | Writes what the packer found to a text file (Enhanced Land, Effects and Paperdoll) |
 
-The mobile animation cards' **Page Coding** is `--page-coding`: Split + Zstd (the default, at
-the card's Zstd level, 17 by default), Split + LZ4 HC (the level unused) or plain Zstd. It is
-saved as `page_coding_mobile_anim_cc` and `page_coding_mobile_anim_ec` (`FieldsZstd`,
-`FieldsLz4Hc`, `Zstd`); Quick Convert always packs Split + Zstd at level 17.
+The two Mobile Animations cards (creatures and characters) have more:
 
-Their **BC7 Lossy** is `--bc7-lossy`: how much the BC7 pages are conditioned after the encode,
-before the page coding, so they code smaller, each texel's alpha kept. Lossless (the default
-since 2026-11-28: the blocks as encoded), Minimal (decent compression and the best quality with
-minimal loss, the package about 9 % Classic and 8 % Enhanced smaller at the default BC7 Quality;
-the default until 2026-11-28), Slight (a slight quality loss, about 13 % and 12 %) or Moderate (a
-moderate quality loss, about 21 % and 18 %). It is saved as `bc7_lossy_mobile_anim_cc` and
-`bc7_lossy_mobile_anim_ec` (`Lossless`, `Minimal`, `Slight`, `Moderate`); a card writing raw RGBA8
-pages ignores it, and Quick Convert always packs the default, Lossless.
+| Option | Meaning |
+| --- | --- |
+| **Page Coding** | Split + Zstd is the smallest, Split + LZ4 HC the fastest to load |
+| **BC7 Lossy** | From Lossless to Moderate: smaller files, less exact colours |
+| **BC7 Quality** | Fast is the most careful, UltraFast the quickest |
+| **Measure Strides** | After packing, measures how far each creature walks in one step cycle, so that its feet do not slide: off, only changed clips, or all |
+| **Prescale 2x** | Stores double-size frames. Not recommended: Dynamapper makes them while it runs |
 
-Their **BC7 Quality** is `--bc7-quality`: how hard the GPU encoder searches each BC7 block.
-Fast (the default since 2026-11-28) washes the fewest blocks across a change of hue, such as the
-Enhanced hooves' orange to grey that SPAN 2x shows as pale patches. VeryFast is in between.
-UltraFast is the CPU encoder's quality, which the art and land pages take. It is saved as
-`bc7_quality_mobile_anim_cc` and `bc7_quality_mobile_anim_ec` (`UltraFast`, `VeryFast`, `Fast`).
-The CPU encoder ignores it, as does a card writing raw RGBA8 pages, and Quick Convert always packs
-the default, Fast.
+On the Enhanced Gumps card, **Share with gumps_cc** leaves out the pictures the Classic package already has. Pack the
+Classic gumps first, and keep both packages together.
 
-When an upscale profile is selected in the GUI, it is loaded at conversion start
-and used only for image targets that match the profile. Existing GUI upscale
-filter controls remain the fallback for unmatched targets.
+The [`udd-cli` reference](../udd-conv-cli/README.md#udd-cli-pack) explains the same options in more detail.
 
-### `udd-cli tool`
+## World
 
-| Command | GUI | Not in the GUI |
-| ------- | --- | -------------- |
-| `info` | Yes: Tools | |
-| `extract` | Partial: Tools | `--output` (the GUI extracts next to the package) |
-| `hash-path` | Yes: Tools | |
-| `replace` | CLI only | |
-| `rebuild` | CLI only | |
-| `export-csv` | Partial: Tools | `--kind` (always `auto`), `--output` |
-| `export-kdl` | Partial: Tools, Export Paperdoll Overrides | `--tilemeta`, `--output` (the GUI names the items from the `tilemeta.uddp` beside the package and writes next to it) |
-| `apply-tilemeta-overrides` | CLI only (packing tilemeta with its Kingdom Reborn section applies the bundled file) | |
-| `import-csv` | CLI only | |
-| `validate` | Yes: Tools, Validate Packages; also Validate packages after packing (Assets and World) | |
-| `diff` | Partial: Tools | `--kind` (always `auto`) |
+Maps, statics and overview pictures (RadarMap), one card for each facet from 0 to 5. **ALL** builds the three together.
+**View** opens an overview picture already built. The RadarMap needs `tilemeta.uddp` in the input folder.
 
-## Binary
+| Setting | Meaning |
+| --- | --- |
+| **RadarMap texture compression** | RGBA8, BC7, or BC7 with Zstd |
+| **Classic patch files** | `verdata.mul`, map difs, static difs |
+| **Map edition** | **Standard**, or **Variant**: the alternative `x` files of facets 0, 1, 2 and 5. A missing `x` file is an error |
+| **Validate packages after packing** | As on the Assets tab |
 
-```
-udd-conv-gui
-```
+Not sure whether your client uses its dif files? **Client dif usage** reads the client program and tells you. It changes
+nothing by itself.
 
-## Notes
+## Tools
 
-- Requires a valid Classic Client or Enhanced Client installation as the source.
-- Produced `.uddp` packages should be placed in, or linked into, the Dynamapper
-  `assets/` tree as described in
-  [docs/dev_wiki/ASSET_PIPELINE.md](../../docs/dev_wiki/ASSET_PIPELINE.md).
-- Stop ends a job from its progress callbacks, before its package file is
-  created. A stop asked once the package is being assembled lets the job finish,
-  so no partial package is left.
-- For scripted or automated builds, prefer `udd-cli pack` from
-  [`udd-conv-cli`](../udd-conv-cli/README.md) directly.
+- **Inspect & Extract**: select a package, then show its information, unpack it, export its tables as CSV, or export the
+  paperdoll decisions as `PaperdollOverrides.kdl`.
+- **Validate Packages**: check files or whole folders.
+- **Virtual Path Hash**: the hash of an entry path.
+- **Compare Packages**: the differences between two packages.
+
+To look at the pictures inside a package, use [uddp-inspector-gui](../uddp-inspector-gui/README.md).
+
+## Logs and settings
+
+The **Logs** panel shows a `[TASK]` heading for each package, its format, and what went wrong if it failed. Turn
+**Hide verbose packaging logs** off before a run for more detail. **Export log…** saves everything to a text file.
+
+Settings are saved in `udd_conv_gui_config.toml` beside the program. The environment variable `UDD_CONV_GUI_CONFIG`
+names another file.
+
+## What only the command line does
+
+Every job runs the same code as its `udd-cli` command and writes the same default file name. The command line also:
+
+- chains several upscale filters without a profile, and sets atlas page sizes;
+- writes textures without any compression (`--raw` alone);
+- edits packages and builds the research reports.
+
+<details>
+<summary><b>Command by command</b></summary>
+
+`udd-cli pack`:
+
+| Command | Where in the window | Only on the command line |
+| --- | --- | --- |
+| `pack-tilemeta` | Assets, Tile Metadata | `--use-ec-radarcol`, `--kr-delta` |
+| `pack-art` | Assets, Classic Art | `--mul` |
+| `pack-texmaps` | Assets, Classic Texmaps | - |
+| `pack-mobile-anims`, `pack-ec-mobile-anims` | Assets, the Mobile Animations cards | `--strides-from`. The tables come from the routing folder |
+| `pack-ec-textures` | Assets, Enhanced Art and Enhanced Land, two jobs | `--tilemeta-output`, `--tilemeta-use-ec-radarcol`, `--kr-delta`. The land tables come from the routing folder |
+| `pack-ec-tex-aux` | Assets, Enhanced Auxiliary Textures | `--kr-delta`; `--tilemeta` is always the input folder's |
+| `pack-gumps`, `pack-ec-gumps` | Assets, Gumps | - |
+| `pack-lights`, `pack-multis`, `pack-hues` | Assets | - |
+| `pack-ec-effects`, `pack-ec-paperdoll` | Assets | - |
+| `pack-map`, `pack-statics`, `pack-map-statics` | World | `--zstd`, `--stored`. `--uop` is `map_preferences` in the settings file |
+| `pack-radar` | World, RadarMap | `--output`. `--zstd-level` is `radar_zstd` in the settings file |
+| `make-kr-delta` and the report commands | - | all |
+
+`udd-cli tool`:
+
+| Command | Where in the window | Only on the command line |
+| --- | --- | --- |
+| `info`, `hash-path` | Tools | - |
+| `validate` | Tools, and after packing | - |
+| `extract`, `export-csv`, `export-kdl`, `diff` | Tools | `--output`, `--kind`, `--tilemeta` |
+| `strides` | Assets, **Measure Strides**: measuring after packing | all else. [uddp-inspector-gui](../uddp-inspector-gui/README.md) also measures |
+| `replace`, `rebuild`, `import-csv`, `apply-tilemeta-overrides`, `prescale-mobile-anims` | - | all |
+
+</details>

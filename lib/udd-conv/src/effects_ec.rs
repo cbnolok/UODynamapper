@@ -2,8 +2,9 @@
 //! `EffectDefinitionCollection.uop`, `tileart.uop` and `AnimationSequence.uop`, the Chaos and NIF systems they
 //! reach (compiled with `particle-sim`) and the textures of those systems.
 //!
-//! The layout and the rules (closure, names, mips, texture formats) are documented in the `udd-assets` README
-//! (`effects_ec.uddp`); the records and manifest encoders come from `udd_assets::effects_ec`.
+//! The layout is documented in docs/dev_wiki/UDDP_FORMATS.md, section 10; the records and manifest encoders come from
+//! `udd_assets::effects_ec`. The rules for source textures and mips are at the decoders below and in
+//! `particle_sim::mips`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;

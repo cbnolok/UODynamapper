@@ -1,20 +1,22 @@
 # UODynamapper and UOClientFiles Tools
 
-UODynamapper is an interactive Ultima Online facet renderer written in Rust with Bevy. It supports four render styles: **Classic**, **Enhanced**, **KR-like**, and **UOD-Painterly**. KR-like recreates Kingdom Reborn's sun, static shadows, and night lighting and can draw with Kingdom Reborn terrain.
+UODynamapper draws the world of Ultima Online: every map, live, with day and night, creatures, caves and buildings you can look into. It is written in Rust with Bevy, and has four render styles: **Classic**, **Enhanced**, **KR-like** (after the Kingdom Reborn client) and **UOD-Painterly**, its own.
 
-Dynamapper streams converted **UDDP packages** built from Classic and Enhanced Client data. The conversion tools can add Kingdom Reborn terrain and material data to those packages. The UOClientFiles library and its CLI and GUI tools work directly with the original client files.
+It reads **UDDP packages**, which the included converter makes from your Classic and Enhanced clients. The other tools open, edit and convert the original client files, and work without the renderer.
 
 ![KR-like rendering of Britain at night, with lamplight across the square](docs/images/showcase/kr-like-britain-night.webp)
 
-*Britain at night in KR-like style, with Enhanced art and Kingdom Reborn terrain.* [More night lighting scenes](docs/SHOWCASE.md#local-lighting-after-dark)
+*Britain at night in KR-like style, with Enhanced art and Kingdom Reborn terrain.* [More night scenes](docs/SHOWCASE.md#local-lighting-after-dark)
 
 ## Quick start
 
 1. Download the app and tools archives for your platform from the [latest snapshot](https://github.com/cbnolok/UODynamapper/releases/tag/main-latest) and unpack them: `.7z` on Windows, `.tar.xz` on Linux and macOS. Keep `assets/` beside `dynamapper`.
-2. If you need packages, open `udd-conv-gui`. On **Quick Convert**, choose your Classic Client folder and set the output to `uddp/` in the app directory. Choose **Create metadata** and **Convert Classic textures** for a Classic setup. For Enhanced and Kingdom Reborn terrain too, add your Enhanced Client folder and choose **Create everything**. [Converter guide](tools/udd-conv-gui/README.md#quick-convert)
-3. Launch `dynamapper` from its directory. Press **F2 → Graphics** to choose the art and land sources you packed and **F3** to choose a render style. Use **WASD** to move and the mouse wheel to zoom. [Default controls](docs/keybindings.md)
+2. Open `udd-conv-gui` from the tools. On **Quick Convert**, choose your client folders and set the output to `uddp/` in the app folder.
+   - With the Classic Client only: run **Create metadata**, then **Convert Classic textures**.
+   - With the Classic and Enhanced clients: run **Create everything**. It includes the Kingdom Reborn terrain.
+3. Start `dynamapper` from its folder. Move with **WASD** and zoom with the mouse wheel. Press **F2** to choose the art and land you converted, and **F3** to choose a style.
 
-Already have compatible UDDP packages? Put them in the app's `uddp/` folder or set `udd_path` in `assets/settings/runtime_assets.toml`. For features newer than the available downloads, see [building from source](docs/DEVELOPER_SETUP.md).
+Something wrong? See [troubleshooting](docs/USER_TROUBLESHOOTING.md). For features newer than the downloads, [build from source](docs/DEVELOPER_SETUP.md).
 
 ## Four render styles
 
@@ -30,29 +32,25 @@ Britain's square in the same afternoon light and from the same camera position.
 | ![Britain square in KR-like style](docs/images/showcase/britain-kr-like.webp) | ![Britain square in UOD-Painterly style](docs/images/showcase/britain-uod-painterly.webp) |
 | Enhanced art, Kingdom Reborn terrain | Enhanced art and terrain |
 
-**Classic art also works with Enhanced and KR terrain.** Keep Classic buildings, trees, and other world sprites while changing the ground beneath them. [See the matching views and source settings](docs/SHOWCASE.md#mixing-classic-art-with-enhanced-and-kr-terrain).
+**Art and terrain mix freely.** Here Classic buildings and trees stand on Kingdom Reborn ground. [Compare the combinations](docs/SHOWCASE.md#mixing-classic-art-with-enhanced-and-kr-terrain)
 
 [![Britain square with Classic art over Kingdom Reborn terrain](docs/images/showcase/britain-classic-art-kr-land.webp)](docs/SHOWCASE.md#mixing-classic-art-with-enhanced-and-kr-terrain)
 
-## Creature animation and upscaling
+## Smooth creatures
 
-**RIFE generates new poses between the original sprite frames.** The default shader crossfade softens pose changes. RIFE ×2 and ×4 use a neural model to estimate how the sprite moves and generate one or three new frames per gap. Dynamapper loads the bundled weights from `assets/models/` and runs inference with wgpu compute shaders. The new frames are made on demand and add no data to the animation packages.
+**New poses between the original frames.** A neural network (RIFE) draws one or three new frames in each gap, on your GPU while you play. [More frame comparisons](docs/SHOWCASE.md#rife-frame-interpolation)
 
 [![Enhanced daemon walking in four panels labeled Original frames, Crossfade, RIFE ×2, and RIFE ×4](docs/images/showcase/anim-rife-daemon-loop.webp)](docs/SHOWCASE.md#rife-frame-interpolation)
 
-*Watch the daemon's wings and feet as the same walk plays in all four interpolation modes.* [More frame comparisons](docs/SHOWCASE.md#rife-frame-interpolation)
-
-**Measured strides reduce foot sliding.** A walk or run cycle can match the distance the character actually moves. Client timing remains selectable and applies when a clip has no matching measurement. Riders and mounts share a cycle paced by the mount, and creature bodies follow slopes, stairs, and bridges.
+**Feet that stay on the ground.** Walks and runs play at the pace of the distance covered, for riders and their mounts too. [See the human and wyrm walks](docs/SHOWCASE.md#animation-timing-and-measured-strides)
 
 [![Enhanced human riding a horse with client timing on the left and ground-matched strides on the right](docs/images/showcase/anim-stride-horse-loop.webp)](docs/SHOWCASE.md#animation-timing-and-measured-strides)
 
-*Watch the horse’s hooves against the ground. Both panels travel at the same speed.* [See the human and wyrm walks](docs/SHOWCASE.md#animation-timing-and-measured-strides)
-
-**Preview and pack upscaled sprites.** Compare filters on original animation frames in the editor, then use ordered upscaling profiles when building runtime packages. [Upscaling comparisons](docs/SHOWCASE.md#sprite-upscaling).
+**Sharper sprites.** Upscale creatures while you zoom in, or compare filters in the editor and pack the result. [Upscaling comparisons](docs/SHOWCASE.md#sprite-upscaling)
 
 [![UOCF Editor comparing a Classic animation frame with its upscaled preview](docs/images/showcase/anim-upscale-editor.webp)](docs/SHOWCASE.md#sprite-upscaling)
 
-## World rendering and exploration
+## Explore the world
 
 | [Cave entrances](docs/SHOWCASE.md#cave-entrances) | [Floor and room views](docs/SHOWCASE.md#floor-and-room-views) |
 | --- | --- |
@@ -62,29 +60,34 @@ Britain's square in the same afternoon light and from the same camera position.
 | --- | --- | --- |
 | ![Britain at the wide end of the camera zoom range](docs/images/showcase/world-zoom-wide.webp) | ![Two Enhanced paperdoll rendering modes](docs/images/showcase/ui-paperdolls.webp) | ![Shading Controls over Britain at night](docs/images/showcase/ui-settings.webp) |
 
-Explore with orthographic or free perspective cameras, pick visible map objects, or reveal the player's floor while keeping nearby roofs and their lights visible. Floors and roofs can clip a glow while doors and windows still let light out. The shader panel saves edits per style and time of day. The paperdoll lets you preview equipment and hues and override what a robe covers. Dynamapper loads map chunks in the background and streams texture pages as the scene needs them.
+Also in the program:
 
-## Asset tools and web export
+- **Walk or teleport:** go on foot or on horseback, up stairs and over bridges, or [jump to any place](docs/USER_GUIDE.md#move-around).
+- **Cameras:** the game's flat view or perspective, following the player or [free](docs/USER_GUIDE.md#cameras).
+- **Day, night and light level:** lamps, fires and windows light their surroundings, and roofs and walls can hold the light back. [World Scene](docs/USER_GUIDE.md#world-scene-f4)
+- **Seasons:** spring to winter, desolation, or [a profile of your own](docs/USER_GUIDE.md#seasons).
+- **Scene files:** place items, houses, boats and creatures from a text file, and see each save at once. [Scene files](docs/scene_files.md)
+- **Tile inspector:** press **I** to read the land, the items and the object [under the cursor](docs/USER_GUIDE.md#overlays-and-the-tile-inspector).
+- **Script control:** on Linux and macOS, drive the program and take captures [from a script](scripts/dev-helpers/renderer/README.md).
 
-The workspace ships graphical and command-line tools for original Classic, Enhanced, and Kingdom Reborn client files, alongside tools for packing, inspecting, and editing UDDP packages. The renderer can also export regions as a WebP tile pyramid with a Leaflet viewer. [Tools showcase and guide](tools/README.md) · [Web export validation](docs/reviews/2026-11-01-webmap-export-renderer.md).
+## Tools
 
-The tools archives for Linux (glibc), macOS, and Windows put the launchers and their shared libraries in `bin/`. Keep `uocf_rt_cli` beside command-line tools and `uocf_rt_gui` beside graphical tools when moving them. `udd-cli` and `udd-conv-gui` also use `uocf_rt_common` for shared packing code. Keep libraries from the same release. The Linux GUI runtime requires ALSA (`libasound.so.2`) for the editor’s audio playback.
+- **Convert:** `udd-conv-gui` and `udd-cli` build the packages, with compression and upscaling to choose. [Converter guide](tools/udd-conv-gui/README.md)
+- **Look into and edit client files:** `uocf-editor-gui` and `uocf-cli` open Classic, Enhanced and Kingdom Reborn files: maps, multis, art, animations, sounds, gumps, hues and more. [Editor guide](tools/uocf-editor-gui/README.md)
+- **Export a web map:** `webmap-export-cli` turns a region into a zoomable web page. [Web map export](tools/webmap-export-cli/README.md)
 
-Keep `shared/models/` beside `bin/` in desktop and static musl tools bundles. It contains the SPAN and RIFE `.safetensors` files used by the GPU conversion features.
+[All tools, with screenshots](tools/README.md)
 
 ## Documentation
 
-- [Dynamapper screenshot showcase](docs/SHOWCASE.md)
-- [First-time developer setup](docs/DEVELOPER_SETUP.md)
-- [UOCF library guide](lib/uocf/README.md) — client-file format support and library documentation.
-- [Asset pipeline](docs/dev_wiki/ASSET_PIPELINE.md) — conversion and package workflows.
-- [UDDP formats](docs/dev_wiki/UDDP_FORMATS.md) — package architecture and layouts.
-- [Workspace components](docs/dev_wiki/WORKSPACE_COMPONENTS.md) — libraries and tools.
-- [Engineering guide](ENGINEERING.md) — contributor guidance.
-- [Roadmap](docs/TODO.md)
+**Use:** [User guide](docs/USER_GUIDE.md) · [Keybindings](docs/keybindings.md) · [Scene files](docs/scene_files.md) · [Troubleshooting](docs/USER_TROUBLESHOOTING.md) · [Showcase](docs/SHOWCASE.md)
+
+**Develop:** [Build from source](docs/DEVELOPER_SETUP.md) · [Workspace components](docs/dev_wiki/WORKSPACE_COMPONENTS.md) · [Asset pipeline](docs/dev_wiki/ASSET_PIPELINE.md) · [UDDP formats](docs/dev_wiki/UDDP_FORMATS.md) · [UOCF library](lib/uocf/README.md)
+
+[Every page](docs/README.md) · [Roadmap](docs/TODO.md)
 
 ## License and credits
 
-Released under the [Apache license](LICENSE). See [credits and references](CREDITS.md) for UO file-format and algorithm sources.
+Released under the [Apache license](LICENSE). See [credits and references](CREDITS.md) for the sources of file formats and algorithms. Ultima Online's own files are not included: you need your own client.
 
 The Windows packages of releases include Microsoft's DirectX Shader Compiler (`dxcompiler.dll`), which is not under the Apache license: its terms, and the notices of its parts, are in `docs/dxc/`. Without it DirectX 12 is off and the app and the tools use Vulkan.

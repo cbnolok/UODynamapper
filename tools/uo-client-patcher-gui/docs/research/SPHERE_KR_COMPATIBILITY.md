@@ -1,9 +1,7 @@
 # Sphere and KR login packet formats
 
-Source examined: local Source-X commit `7e46c5ae`, with the server/configuration in
-`build/buildlinux_clang_nightly/bin-x86_64`. The configuration enables both `UseCrypt` and `UseNoCrypt`.
-The running server binary has not been matched to that source revision, and no live KR packet capture has
-yet confirmed which packet stops a particular connection.
+This note is for server developers. Source examined: Source-X commit `7e46c5ae`, configured with both
+`UseCrypt` and `UseNoCrypt`. No live KR packet capture has confirmed which packet stops a particular connection.
 
 The game relay and plaintext 0x91 can succeed while the client remains at shard selection. There are two
 independent packet-format disagreements in the inspected source:
@@ -19,19 +17,16 @@ typed as 2D. KR reports its type with 0xE1 only after parsing 0xA9's request fla
 `0x5b5b10`). Checking only the game connection's current KR type is therefore insufficient for that route.
 KR consumes the optional trailing 0xA9 word only when present; it need not be added to the legacy packet.
 
-The [Source-X patch](research/sphere-kr-login.patch) recognizes protocol major 66 from the account's
+The [Source-X patch](sphere-kr-login.patch) recognizes protocol major 66 from the account's
 saved reported version, with the connection's known type/version as fallback. It emits 16-bit 0xB9 flags and
 legacy 0xA9 cities, retaining 32-bit character-list flags and the initial type-request bit. EC and modern Classic
 retain their respective packet layouts. This fixes server packet selection, not client encryption.
 
-The approved change is committed in Source-X as `6bcbc951`. The actual patched constructors compiled in a
-standalone framework fixture with `-Wall -Wextra -Werror`; seven format cases passed, including KR before/after
-0xE1, EC and modern Classic. The full Clang Nightly server build also passed. Its separate candidate is
-`build/kr-login-compat/SphereSvrX64_nightly`; the existing running server binary and configuration were preserved.
-The candidate was not launched by the patcher work. The user subsequently reported a successful login with
-the unencrypted KR client and identified incompatible `sphereCrypt.ini` entries. No packet capture or exact
-client/server binary pair accompanied that report, so it confirms the working local route without identifying
-which earlier change resolved each symptom. See [Sphere crypt-table IDs](ENCRYPTION.md#sphere-crypt-table-version-ids)
+The change is Source-X commit `6bcbc951`. The patched constructors compile in a standalone framework fixture
+with `-Wall -Wextra -Werror`, and seven format cases pass, including KR before/after 0xE1, EC and modern Classic.
+The full Clang Nightly server build passes too. A login with the unencrypted KR client is reported to work, but
+without a packet capture, so it does not tell which change resolved each symptom. Wrong `sphereCrypt.ini` entries
+are a separate cause of failed logins. See [Sphere crypt-table IDs](client-encryption-sites.md#sphere-crypt-table-version-ids)
 for the independently verified configuration errors.
 The archived patch uses zero context; apply it to the recorded base with `git apply --unidiff-zero`.
 
@@ -44,5 +39,5 @@ cmake -S . -B /tmp/sphere-kr-login-build -G Ninja \
 cmake --build /tmp/sphere-kr-login-build --target spheresvr_nightly --parallel 8
 ```
 
-See [encryption controls](ENCRYPTION.md), [KR evidence](research/uokr_login.md) and
-[EC evidence](research/uosa_login.md) for the separate client-side behavior.
+See [encryption controls](../ENCRYPTION.md), [KR evidence](uokr_login.md) and
+[EC evidence](uosa_login.md) for the separate client-side behavior.

@@ -1,7 +1,7 @@
 //! The login server section: where each family reads its login server from (see
-//! `tools/uo-client-patcher-gui/docs/LOGIN_SERVER.md`), the executable's per-site host and port edit ([`LoginEdit`], one
-//! more edit of the patch [`super::edits::EditState::build_patch`] builds) and the Classic `login.cfg` editor
-//! ([`ClassicLogin`]), saved as a copy apart from the patch.
+//! `tools/uo-client-patcher-gui/docs/research/login-server-sites.md`), the executable's per-site host and port edit
+//! ([`LoginEdit`], one more edit of the patch [`super::edits::EditState::build_patch`] builds) and the Classic
+//! `login.cfg` editor ([`ClassicLogin`]), saved as a copy apart from the patch.
 //!
 //! - Enhanced Client: the address is built into the executable (a host per public slot, a port per immediate); the
 //!   `LoginServers*.xml` files are never read.

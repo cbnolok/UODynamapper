@@ -1,6 +1,6 @@
 # Dynamapper showcase
 
-[Quick start](../README.md#quick-start) · [Tools showcase](../tools/README.md)
+[Quick start](../README.md#quick-start) · [User guide](USER_GUIDE.md) · [Tools showcase](../tools/README.md)
 
 ## Britain in four render styles
 
@@ -65,7 +65,7 @@ The two source frames are on the outside. In the middle, the crossfade blends th
 
 The same comparison on a Classic wyrm. Look at the near wing and feet.
 
-See the [animation development notes](agent_notes/mobile_animation_motion.md) for the GPU inference and playback implementation.
+Choose the mode in **F2 → Graphics → World & Input → Mobile In-Between Frames**. [What each choice does](USER_GUIDE.md#creature-animation)
 
 ## Animation timing and measured strides
 
@@ -85,11 +85,11 @@ Open the [animated side-by-side comparison](images/showcase/anim-stride-wyrm-loo
 
 ![UOCF Editor previewing an original Classic animation frame and its 2× upscaled result](images/showcase/anim-upscale-editor.webp)
 
-The graphical editor previews upscale passes on animation frames. Image packers support ordered upscale profiles for Classic and Enhanced animation frames, gumps, terrain textures and art. See the [upscale profile guide](../tools/udd-conv-cli/README.md#upscale-profiles).
+The graphical editor previews upscale passes on animation frames. Image packers support ordered upscale profiles for Classic and Enhanced animation frames, gumps, terrain textures and art. See the [upscale profile guide](../tools/udd-conv-cli/UPSCALE_PROFILES.md).
 
 ![Enhanced horse sprite enlarged with nearest-neighbor, bicubic and SPAN](images/showcase/anim-upscale-span.webp)
 
-An offline 4× comparison on an Enhanced horse frame. Dynamapper also offers **SPAN 2×** in its graphics options. It runs on the GPU for Enhanced animations at close zoom, including RIFE in-betweens. [Runtime animation and upscaling notes](agent_notes/mobile_animation_motion.md#span-2-in-game-mobile_upscale-2026-11-21)
+An offline 4× comparison on an Enhanced horse frame. Dynamapper runs SPAN too, at 2× and while you are zoomed in, on creatures and their RIFE in-betweens: set **F2 → Graphics → World & Input → Mobile Upscale** to Balanced or Always.
 
 ## Cave entrances
 
@@ -135,7 +135,7 @@ At scale 20 and wider, ordinary statics use packed radar colors. River and shore
 
 ![Two Enhanced paperdolls showing the same robe and lantern, rendered with 3D-style frames on the left and gumps on the right](images/showcase/ui-paperdolls.webp)
 
-The same outfit in both Enhanced paperdoll modes. The 3D-style frames show the lantern's larger glow. Pack the gump and paperdoll data and set `load_gumps = true` in `assets/settings/runtime_assets.toml` before launching. Press **Ctrl+U** and select **Paperdoll** to preview equipment and hues. The paperdoll's context menu lets you override garment coverage for a robe.
+The same outfit in both Enhanced paperdoll modes. The 3D-style frames show the lantern's larger glow. Pack the gump and paperdoll data and set `load_gumps = true` in `runtime_assets.toml` ([where](USER_GUIDE.md#settings-and-files)) before launching. Press **Ctrl+U** and select **Paperdoll** to preview equipment and hues. The paperdoll's context menu lets you override garment coverage for a robe. [More on this window](USER_GUIDE.md#gumps-and-paperdoll-ctrlu)
 
 ## Live settings
 

@@ -1,33 +1,27 @@
 # udd-container
 
-`udd-container` is the low-level infrastructure crate for `.uddp` and `.uddf`
-package files. It handles file I/O, compression, hashing, and the binary
-container layout.
+Reads and writes `.uddp` packages: many compressed entries in one file, found by id or by path. The crate knows nothing about Ultima Online. What the packages hold is the business of [`udd-assets`](../udd-assets/README.md).
 
-## Responsibilities
+The byte layout is in [UDDP formats](../../docs/dev_wiki/UDDP_FORMATS.md#the-container).
 
-- **Package reading**: `UddpReader` and `UddpReaderOptions` for memory-mapped
-  package access and entry enumeration.
-- **Package writing**: package image assembly and atomic rewrite.
-- **Compression**: per-entry codec dispatch. Supported codecs: raw
-  (uncompressed), zstd (plain or with a per-type dictionary), LZ4 HC, and the
-  BC7 field split followed by zstd or LZ4 HC (`bc7_fields`, codecs 4 and 5,
-  whose pages a reader can keep split and join per rectangle with
-  `FieldsPage`). A package that names another codec, or sets a reserved
-  locator bit, fails to open.
-- **Hashing**: `xxh64_virtual_path` for path-addressed entry lookup
-  (xxHash-64 over the virtual path string).
-- **Metadata helpers**: `unpack_codec`, `unpack_offset40`, `unpack_type`,
-  `reconstruct_stored_size`, and `FileKey` for working with packed entry
-  metadata fields.
+```rust
+use udd_container::{xxh64_virtual_path, UddpReader};
 
-## Format
+let package = UddpReader::load("tilemeta.uddp")?;
+let bytes = package.read_file_by_path_hash(xxh64_virtual_path("path/of/an/entry.bin"))?;
+```
 
-The `.uddp` container format is documented in
-[docs/dev_wiki/UDDP_FORMATS.md](../../docs/dev_wiki/UDDP_FORMATS.md).
+| Part | What it does |
+|---|---|
+| `UddpReader` | Opens a package with a memory map (`load`), in memory (`load_in_memory`) or from bytes (`open`). Lists and decodes its entries. `open_section` reads a package stored inside another one, without a copy. |
+| `UddpReaderOptions` | Turns the cache of decoded entries on |
+| `UddpBuilder` | Builds a package in memory. `write_with_entries` writes a copy of a package with some entries replaced or added. |
+| `UddpStreamingBuilder` | Builds a large package: compressed entries wait in a file beside the output, not in memory |
+| `CompressionFlag` | How to compress an entry: a fixed codec, or a rule that picks one. `Codec` is what the entry then says. |
+| `bc7_fields` | Splits BC7 blocks by field so that they pack better. `FieldsPage` keeps a page split and joins only the rectangle you ask for. |
+| `UddpiBuilder`, `UddpiApplier` | Make and apply a patch package (`.uddpi`) |
+| `set_parallel_executor` | Chooses the threads that decode large entries. The default is a pool of up to 8 threads. |
+| `uddf` | A wrapper for one payload in a file of its own. Nothing in the workspace uses it. |
 
-## Notes
-
-- `memmap2` is used for large package reads.
-- This crate has no dependency on `uocf` or any UO-specific logic; it is a
-  pure container layer.
+- A builder writes beside the output and moves the finished file over it, so a failure leaves the old package as it was.
+- A package with an unknown version or codec, or with a reserved bit set, does not open.

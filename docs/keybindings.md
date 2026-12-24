@@ -1,49 +1,70 @@
 # Keybindings
 
-This document lists the keyboard shortcuts used in UODynamapper.
+Keys marked `*` [can be changed](#change-a-key). Keys do nothing while you type in a text field.
 
-## Window Management
+## Windows
+
 | Key | Action |
 |-----|--------|
-| `F11` | Toggle Fullscreen / Windowed mode |
-| `Alt + Enter` | Toggle Fullscreen / Windowed mode |
+| `F1` * | Keybindings Help |
+| `F2` * | Options: art sources, animation, cameras, what is drawn |
+| `F3` * | Shading Controls: render style, light, colour, terrain |
+| `F4` * | World Scene: time of day, light level, player look and height, scene folder |
+| `Ctrl + G` | Teleport to coordinates |
+| `Ctrl + U` | Open Gump: view gumps, dress a paperdoll |
+| `Esc` | Close the windows, except Shading Controls (`F3` again) |
+| `F11` or `Alt + Enter` | Full screen on or off |
 
-## Player Movement
+The [user guide](USER_GUIDE.md#windows) explains each window.
+
+## Move the player
+
+Directions are the map's: north is the upper right of the screen.
+
 | Key | Action |
 |-----|--------|
-| `W` | Move North-West (UO Up) |
-| `S` | Move South-East (UO Down) |
-| `A` | Move South-West (UO Left) |
-| `D` | Move North-East (UO Right) |
-| `PageUp` | Increase Height / Altitude (Configurable) |
-| `PageDown` | Decrease Height / Altitude (Configurable) |
+| `W` | North (up and right on the screen) |
+| `S` | South (down and left) |
+| `A` | West (up and left) |
+| `D` | East (down and right) |
+| Two keys together | Diagonal: `W + A` goes straight up the screen |
+| Right mouse button, held | Walk toward the cursor; faster when it is 3 tiles away or more |
+| `Left Shift` *, held | Run, with a drawn player |
+| `PageUp` *, `PageDown` * | Raise or lower the player, when it is hidden or the marker |
 
+## View and cursor
 
-## Application
 | Key | Action |
 |-----|--------|
-| `Ctrl + G` | Open Teleport Dialog |
-| `Esc` | Close Dialogs / Menu |
-| `Scroll Wheel` | Zoom In / Out |
-| `+` / `-` | Zoom In / Out |
-| `Alt + Click + Drag` | Pan camera (if applicable) |
+| Mouse wheel, `+`, `-` | Zoom |
+| `I` | Tile inspector on or off: the land and items under the cursor |
+| `Ctrl + T` | Teleport mode on or off: a left click moves the player to the tile under the cursor |
 
-## Free Camera Mode (F2 -> Window -> Free Camera)
+## Free camera
+
+Switch it on in F2 → Graphics → World & Input → **Free Camera Mode**. The walking keys, the right mouse button and the height keys do nothing meanwhile.
+
 | Key | Action |
 |-----|--------|
-| `Arrow Keys` | Pan Camera (Longitudinal/Lateral) |
-| `Shift + Arrow Up/Dn` | Change Camera Altitude |
-| `R-Shift + W / S` | Pitch (Local X-Axis) |
-| `R-Shift + A / D` | Yaw (Local Y-Axis) |
-| `R-Shift + Q / E` | Roll (Local Z-Axis) |
+| Arrow keys | Move the camera |
+| `Shift + Up`, `Shift + Down` | Raise or lower it |
+| `Right Shift + W`, `S` | Tilt (pitch) |
+| `Right Shift + A`, `D` | Turn (yaw) |
+| `Right Shift + Q`, `E` | Roll |
+| Mouse wheel | Zoom; with Perspective Camera Mode, move along the view |
 
-## Developer & Settings
-| Key | Action | Default |
-|-----|--------|---------|
-| `F1` | Keybindings Help | `F1` (Configurable) |
-| `F2` | Options Menu | `F2` (Configurable) |
-| `F3` | Shading Controls | `F3` (Configurable) |
-| `F4` | World Scene: time of day, light level, player look and z | `F4` (Configurable) |
+## Change a key
 
-> [!NOTE]
-> Keybindings are configurable! You can change them by editing the `assets/keybindings.toml` file.
+1. Close the program.
+2. Open `cache/settings/keybindings.toml` if it exists, else `assets/settings/keybindings.toml`.
+3. Change the key names, for example `run = "KeyR"`. Names are those of the [Bevy `KeyCode` list](https://docs.rs/bevy/latest/bevy/input/keyboard/enum.KeyCode.html): `KeyR`, `F5`, `Digit1`, `PageUp`.
+4. Start the program again.
+
+| Setting | Default |
+|-----|--------|
+| `keybindings_help` | `F1` |
+| `user_settings` (Options) | `F2` |
+| `shader_settings` (Shading Controls) | `F3` |
+| `world_scene` | `F4` |
+| `increase_z`, `decrease_z` | `PageUp`, `PageDown` |
+| `run` | `ShiftLeft` |

@@ -1,7 +1,7 @@
 # Early Classic rotation cipher
 
 Evidence from the eight supplied `client_1.*` executables in
-`/mnt/dati/_proj_local/_uo_clients/_exe`, examined on 2026-11-15.
+a local collection of client executables, examined on 2026-11-15.
 These clients share one client-to-server cipher implementation across their login
 and game connections. Disabling its byte XOR removes both uses together. They do
 not have KR's 0xE3/0xE4 exchange.
@@ -19,7 +19,7 @@ encryption patching`); its separate Source-X counterpart is `94534efe`, detailed
 below. This report explains the cipher already implemented and tested. The
 [early Classic login sequence reference](early-classic-login.md) explains the
 client packet handlers and selection screens. The
-[Sphere compatibility plan](../SPHERE_CLASSIC_COMPATIBILITY.md) distinguishes
+[Sphere compatibility plan](SPHERE_CLASSIC_COMPATIBILITY.md) distinguishes
 that completed cipher work from the older protocol work still required before
 claiming a complete login and playable session.
 
@@ -602,7 +602,7 @@ exact release or claim a full interactive login from the cipher tests.
 
 The protocol changes required for native old selection screens are documented
 in [early-classic-login.md](early-classic-login.md), with staged server work in
-[SPHERE_CLASSIC_COMPATIBILITY.md](../SPHERE_CLASSIC_COMPATIBILITY.md). They are
+[SPHERE_CLASSIC_COMPATIBILITY.md](SPHERE_CLASSIC_COMPATIBILITY.md). They are
 not implemented by the cipher commit.
 
 The complete reviewable Source-X diff is
@@ -649,21 +649,21 @@ was not changed. There are two independent harness limitations in this checkout:
   crash through `AbstractThread::~AbstractThread` and `strlen`. No production
   workaround or unrelated logger edit is included in the patch.
 
-Artifacts are under `/tmp/sphere-early-crypto`. The clean build commands were:
+Artifacts are under `<build folder>`. The clean build commands were:
 
 ```sh
-cmake -S /mnt/dati/_proj_local/_Source-X -B /tmp/sphere-early-crypto/build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DUNIT_TESTING=ON -DFETCHCONTENT_SOURCE_DIR_DOCTEST=/mnt/dati/_proj_local/_Source-X/external/doctest -DFETCHCONTENT_UPDATES_DISCONNECTED=ON -DCMAKE_TOOLCHAIN_FILE=/mnt/dati/_proj_local/_Source-X/cmake/toolchains/Linux-Clang-x86_64.cmake -DCMAKE_PROJECT_SphereServer_INCLUDE=/tmp/sphere-early-crypto/clang22-tests.cmake
-cmake --build /tmp/sphere-early-crypto/build --target spheresvr_debug -j 6
-ctest --test-dir /tmp/sphere-early-crypto/build --output-on-failure
-python3 /tmp/sphere-early-crypto/verify_regressions.py
-python3 /tmp/sphere-early-crypto/build_normal.py
+cmake -S <Source-X> -B <build folder>/build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DUNIT_TESTING=ON -DFETCHCONTENT_SOURCE_DIR_DOCTEST=<Source-X>/external/doctest -DFETCHCONTENT_UPDATES_DISCONNECTED=ON -DCMAKE_TOOLCHAIN_FILE=<Source-X>/cmake/toolchains/Linux-Clang-x86_64.cmake -DCMAKE_PROJECT_SphereServer_INCLUDE=<build folder>/clang22-tests.cmake
+cmake --build <build folder>/build --target spheresvr_debug -j 6
+ctest --test-dir <build folder>/build --output-on-failure
+python3 <build folder>/verify_regressions.py
+python3 <build folder>/build_normal.py
 ```
 
 The temporary compatibility include defers appending the doctest warning flag
 until Sphere's target options have been set. The final command compiles the
 current normal entry point without `UNIT_TESTING` and relinks the same consistent
 Debug objects with all test objects removed. The resulting review build is
-`/tmp/sphere-early-crypto/SphereSvrX64_early_rotation_debug`; it was inspected as an
+`<build folder>/SphereSvrX64_early_rotation_debug`; it was inspected as an
 ELF x86-64 executable and **not started or deployed**. No interactive Windows
 client login or live-server packet sequence was tested by these checks.
 

@@ -1,6 +1,6 @@
 //! The network encryption of early Classic, Enhanced Client and Kingdom Reborn executables, located by instruction pattern
 //! ([`locate_encryption_sites`]) so a patch ([`crate::client::patch::ExeEdit::NoEncryption`]) can make the client
-//! talk plaintext. See `tools/uo-client-patcher-gui/docs/ENCRYPTION.md` and the traced code in
+//! talk plaintext. See `tools/uo-client-patcher-gui/docs/research/client-encryption-sites.md` and the traced code in
 //! `tools/uo-client-patcher-gui/docs/research/uokr_login.md`.
 //!
 //! The client sends and receives through a chain of transforms per connection. The ones this patch disables:

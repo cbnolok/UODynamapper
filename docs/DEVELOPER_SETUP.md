@@ -1,27 +1,52 @@
 # First-time developer setup
 
-Start with [the user quick start](../README.md#quick-start) if you already have the application and tools archives.
+To use the program without building it, follow the [quick start](../README.md#quick-start).
 
-## Build from source
+## Build and run
 
-Open a shell at the repository root with Rust and Cargo installed. Install `just` for the release, profiling, and conversion recipes. The repository's [Cargo configuration](../.cargo/config.toml) sets `target-dir` to a folder of the maintainer's, outside the checkout, and holds the Linux linker settings. Elsewhere, set `CARGO_TARGET_DIR` (for example to `target`, as the release workflow builds) or edit that line, and use the configured compiler and linker on your machine. The [release workflow](../.github/workflows/release.yml) lists the build dependencies used on each platform.
+Run these from the repository root.
 
-```sh
-cargo build --locked -p dynamapper -p udd-conv-gui
-```
+1. **Install Rust**, the current stable toolchain, with [rustup](https://rustup.rs), and the platform's C toolchain: Visual Studio Build Tools on Windows, the Xcode command line tools on macOS.
 
-## Runtime packages and settings
+   On Linux, install the libraries and a linker too. For Debian and Ubuntu:
 
-Build runtime packages from local Classic and Enhanced Client data with `udd-conv-gui` or `udd-cli pack`. A Classic-only world can use Classic packages. For the Kingdom Reborn sections, the converters can use the bundled KR delta with Enhanced Client data or take data from a local Kingdom Reborn installation. Point Dynamapper at the resulting UDDP directory. See the [asset pipeline guide](dev_wiki/ASSET_PIPELINE.md) for examples and package details.
+   ```sh
+   sudo apt-get install libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config clang mold
+   ```
 
-The bundled shaders, fonts, and settings are in [dynamapper/assets/](../dynamapper/assets/). Configure the package directory in [runtime_assets.toml](../dynamapper/assets/settings/runtime_assets.toml): the default `uddp/` path is relative to the working directory. Settings saved by the app override the bundled settings and are stored in a `cache/` directory alongside the resolved assets directory. Likewise a copy of a file of `assets/runtime_specs/` at the same path under `cache/runtime_specs/` (such as `cache/runtime_specs/paperdoll/PaperdollOverrides.kdl`, which the paperdoll windows' right-click menu writes) is read in its place.
+2. **Choose the build folder.** The committed [Cargo configuration](../.cargo/config.toml) writes to a folder of the maintainer's. Set your own in each terminal, or in your shell's profile:
 
-The application looks for an `assets/` directory in the working directory, the Cargo crate directory, or next to the executable. The package directory can be elsewhere; it need not be inside the assets tree. The conversion guide and [package format reference](dev_wiki/UDDP_FORMATS.md) describe the available packages.
+   ```sh
+   export CARGO_TARGET_DIR=target          # PowerShell: $env:CARGO_TARGET_DIR = "target"
+   ```
 
-Keybindings are configurable; see [the default keybindings](keybindings.md).
+3. **On Linux, choose the linker.** The same file links with `clang` and [wild](https://github.com/davidlattimore/wild). If you don't have wild, use mold, as the release workflow's tests do:
 
-To build and run a specific workspace binary from source, use the generic Just recipes so
-the linker flags, Cargo flags, and toolchain match the corresponding build:
+   ```sh
+   export RUSTFLAGS="-C force-frame-pointers=yes -C link-arg=-fuse-ld=mold"
+   ```
+
+4. **Build** the renderer and the converter:
+
+   ```sh
+   cargo build --locked -p dynamapper -p udd-conv-gui
+   ```
+
+5. **Make the packages** with `cargo run --locked -p udd-conv-gui`, as in the [quick start](../README.md#quick-start). Put them outside the checkout, for example in `/path/to/uddp`.
+
+6. **Name that folder** in a copy of the settings, which git ignores. Copy `dynamapper/assets/settings/runtime_assets.toml` to `dynamapper/cache/settings/` and set `udd_path` in the copy.
+
+7. **Run** it:
+
+   ```sh
+   cargo run --locked -p dynamapper
+   ```
+
+The [release workflow](../.github/workflows/release.yml) has the exact dependencies of every platform. [Settings and files](USER_GUIDE.md#settings-and-files) explains `assets/` and `cache/`.
+
+## Release and profiling builds
+
+Install [just](https://github.com/casey/just); `just --list` shows every recipe. These build and run one program with the flags of the matching build. What follows the program's name goes to the program, with no `--` before it:
 
 ```sh
 just run-bin-release udd-cli --help
@@ -30,13 +55,38 @@ just run-bin-profile dynamapper
 just run-bin-profile-nightly dynamapper
 ```
 
-Arguments after the binary name go directly to the program; no extra `--` separator is needed.
-Conversion workflows use the Python or shell wrappers in `scripts/uddconv/`, which launch
-`udd-cli` through `just run-bin-release`:
+`just build-local-workspace-release` builds everything. The nightly recipes need the nightly toolchain with its `rust-src` component.
+
+## Convert from a script
+
+`scripts/uddconv/uddconv.py` runs `udd-cli` through `just run-bin-release`:
 
 ```sh
 python3 scripts/uddconv/uddconv.py all --ccdir "/path/to/Classic" --ecdir "/path/to/Enhanced" --output-dir /path/to/uddp
-python3 scripts/uddconv/uddconv.py animations --ccdir "/path/to/Classic" --output-dir /path/to/uddp
 ```
 
-See the [engineering guide](../ENGINEERING.md) for workspace layout and validation.
+`animations`, `gumps`, `ec-gumps` and `maps-statics` in place of `all` build one part. Each has its own `--help`. The [asset pipeline](dev_wiki/ASSET_PIPELINE.md) explains the packages and the single commands.
+
+## Check a change
+
+| Command | Checks |
+|---|---|
+| `cargo check -p <crate>` | one crate, quickly |
+| `cargo test --workspace` | every test |
+| `just bevy-lint` | the Bevy rules, for `dynamapper` (needs `bevy lint install main`, from the Bevy CLI) |
+| `just check-shell` | the shell scripts (needs `shellcheck`) |
+| `just check-dep-alignment` | that dependencies match the versions Bevy uses |
+
+Do not run `cargo fmt` or `clippy` over the code: the maintainer does.
+
+## Measure the renderer
+
+- **GPU:** build `dynamapper` with `--features gpu-profiling` and press `F10`. It writes `gpu_profile_<time>.json`, a Chrome trace, to the working directory.
+- **CPU:** set `DYNAMAPPER_SPAN_TRACE=<file>` to record what each frame spends its time on.
+- **Repeatable timings and captures:** use the [renderer-profiling skill](../skills/renderer-profiling/SKILL.md) and the [control scripts](../scripts/dev-helpers/renderer/README.md).
+
+## Read next
+
+- [Engineering guide](../ENGINEERING.md): the workspace's layout and its coding rules.
+- [Workspace components](dev_wiki/WORKSPACE_COMPONENTS.md): what each crate does.
+- [Every page](README.md) of the documentation.

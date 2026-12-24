@@ -1,7 +1,7 @@
 //! Reader of `effects_ec.uddp`: the Enhanced Client particle effects (effect definition trees, compiled Chaos and
 //! NIF systems, their textures), ready for live simulation with `particle-sim`.
 //!
-//! The layout is documented in the crate README (`effects_ec.uddp`). The record types and the manifest encoders
+//! The layout is documented in docs/dev_wiki/UDDP_FORMATS.md, section 10. The record types and the manifest encoders
 //! here are shared with the packer (`udd-conv`), so both sides use one definition.
 
 use std::path::Path;

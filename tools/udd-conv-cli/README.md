@@ -1,258 +1,303 @@
 # udd-conv-cli
 
-`udd-conv-cli` is the command-line backend for building and managing UODynamapper
-runtime packages. It builds one binary, `udd-cli`, with two command groups: `udd-cli pack` and `udd-cli tool`
-(for example `udd-cli pack pack-art`, `udd-cli tool validate`).
+This crate builds `udd-cli`, the command-line tool for UDDP packages (`.uddp`), the converted files Dynamapper reads.
+It has two groups of commands:
+
+- [`udd-cli pack`](#udd-cli-pack) converts Ultima Online client files into packages.
+- [`udd-cli tool`](#udd-cli-tool) inspects, checks and edits packages.
+
+This page lists every command and every option worth knowing. `udd-cli pack <command> --help` prints the full text of one
+command. For a window with the same functions, see [udd-conv-gui](../udd-conv-gui/README.md). For the order in which to
+build a full set, and what each package is for, see the
+[asset pipeline](../../docs/dev_wiki/ASSET_PIPELINE.md).
+
+The options name three clients: the Classic Client (CC, `--ccdir`), the Enhanced Client (EC, `--ecdir`) and Kingdom Reborn
+(KR, `--krdir`, never required). Each takes the client's folder.
+
+```sh
+udd-cli pack pack-art --ccdir /path/to/cc --output uddp/tex_art_cc.uddp
+udd-cli tool validate uddp
+```
+
+From a source checkout, write `just run-bin-release udd-cli` in place of `udd-cli`.
 
 ## udd-cli pack
 
-Converts Classic Client and Enhanced Client source assets into `.uddp` runtime
-packages consumed by Dynamapper and the other tools at runtime.
+### Packages
 
-### Packing commands
+| Command | Default output | Needs | Contents |
+| --- | --- | --- | --- |
+| `pack-art` | `tex_art_cc.uddp` | CC, or the EC folder's Classic files | Classic land and item art |
+| `pack-texmaps` | `tex_land_cc.uddp` | CC | Classic ground textures |
+| `pack-mobile-anims` | `mobile_anim_cc.uddp` | CC | Classic creature, character and equipment animations |
+| `pack-gumps` | `gumps_cc.uddp` | CC or EC, not both | Classic gumps (interface and paperdoll pictures) |
+| `pack-lights` | `world_lights.uddp` | CC | Classic light shapes |
+| `pack-hues` | `hues.uddp` | CC or EC | Hues (the colour ramps that dye items and creatures) |
+| `pack-multis` | `multis.uddp` | CC or EC | Multis (the parts of houses and boats) |
+| `pack-tilemeta` | `tilemeta.uddp` | CC, EC or both | Names, flags, heights and material data of tiles and items |
+| `pack-map` | `mapN.uddp` | CC, `--map-id N` | Land of one facet (map) |
+| `pack-statics` | `staticsN.uddp` | CC, `--map-id N` | Statics (placed items) of one facet |
+| `pack-map-statics` | both of the above | CC, `--map-id N` | Both in one pass |
+| `pack-ec-textures` | `tex_art_ec.uddp`, `tex_land_ec.uddp` | EC | Enhanced item art and ground textures, each with its Kingdom Reborn section |
+| `pack-ec-tex-aux` | `tex_aux_ec.uddp` | CC, EC, `--tilemeta` | Masks, liquid inputs, light sprites and night maps, with the Kingdom Reborn section |
+| `pack-ec-mobile-anims` | `mobile_anim_ec.uddp` | EC | Enhanced animations |
+| `pack-ec-gumps` | `gumps_ec.uddp` | EC | Enhanced gumps |
+| `pack-ec-paperdoll` | `paperdoll_ec.uddp` | EC | Frames of the Enhanced 3D paperdoll |
+| `pack-ec-effects` | `effects_ec.uddp` | EC | Enhanced particle effects |
+| `pack-radar` | `facet0N.dds` | CC, `--map-id N`, a `tilemeta.uddp` | Overview picture of one facet; an image, not a package |
+| `make-kr-delta` | `kr_delta.uddp` | EC, KR | Kingdom Reborn data the packers start from; one is shipped with the tools |
 
-| Command | Output package | Source |
-| ------- | -------------- | ------ |
-| `pack-art` | `tex_art_cc.uddp` | Classic `art.mul` / `artidx.mul` |
-| `pack-texmaps` | `tex_land_cc.uddp` | Classic `texmaps.mul` |
-| `pack-mobile-anims` | `mobile_anim_cc.uddp` | Classic `anim*.mul` / `anim*.idx` |
-| `pack-ec-mobile-anims` | `mobile_anim_ec.uddp` | EC `AnimationFrame*.uop` |
-| `pack-ec-textures` | `tex_art_ec.uddp`, `tex_land_ec.uddp` | EC art and land in one pass, each with its Kingdom Reborn section (below); with `--tilemeta-output`, also `tilemeta.uddp` and its section |
-| `pack-ec-tex-aux` | `tex_aux_ec.uddp` | EC auxiliary textures named by `tilemeta.uddp`, the missing-texture fallback and the night maps, with the Kingdom Reborn section (needs `--ccdir`, and a `tilemeta.uddp` holding its section) |
-| `pack-ec-effects` | `effects_ec.uddp` | EC particle effects: definitions, Chaos and NIF systems, textures |
-| `pack-ec-paperdoll` | `paperdoll_ec.uddp` | EC 3D paperdoll frames (`Paperdoll.uop`), lossless, and what each dress-layer item takes off (see below); hued with `hues.uddp` |
-| `pack-tilemeta` | `tilemeta.uddp` | CC tiledata + EC tileart; with both `--ccdir` and `--ecdir`, also the Kingdom Reborn section |
-| `make-kr-delta` | `kr_delta.uddp` | the Kingdom Reborn client files the packers read, as a delta over the Enhanced Client (`--krdir`, `--ecdir`); the tools ship it as `lib/uocf/assets/kr/kr_delta.uddp` |
-| `pack-map` | `mapX.uddp` | Classic `mapX.mul` |
-| `pack-statics` | `staticsX.uddp` | Classic `staticsX.mul` |
-| `pack-map-statics` | `mapX.uddp` + `staticsX.uddp` | Combined map+statics pass |
-| `pack-lights` | `world_lights.uddp` | CC light.mul lights, their signed intensities (`--ccdir`) |
-| `pack-multis` | `multis.uddp` | multi definitions: the Classic `MultiCollection.uop`, else `multi.mul` (`--use-verdata` patches it), compared with the EC `MultiCollection.uop` when `--ecdir` is given too, or that file alone without `--ccdir` |
-| `pack-hues` | `hues.uddp` | Classic `hues.mul` (`--hue-ramp linear`, the default, or `flat`) or EC `hues.uop` |
-| `pack-gumps` | `gumps_cc.uddp` | Classic `gumpart.mul` / `gumpidx.mul`, or `gumpartLegacyMUL.uop` (`--uop` reads it first), from one client folder: `--ccdir`, the Classic client, or `--ecdir`, the Enhanced client's copy of the Classic gumps, not both; a folder without gumps is an error, not filled from the other client |
-| `pack-ec-gumps` | `gumps_ec.uddp` | EC `interface.uop` gumpart; `--share-with <gumps_cc.uddp>` leaves out the single gumps that package draws the same and the paperdoll gumps it has at the same size, so the package then needs it |
-| `pack-radar` | `facet0X.dds` | Classic map and statics radar image |
+Every command takes `--output`, except `pack-ec-textures` (`--art-output`, `--land-output`) and `pack-map-statics`
+(`--map-output`, `--statics-output`). Relative paths start at the current directory. Nothing is written into a client folder
+unless an output path points there.
+
+### Format and compression
+
+The defaults suit Dynamapper: compact, and loaded by the GPU as they are. Change them for lossless pages or a different
+size.
+
+| Assets | Default | Lossless |
+| --- | --- | --- |
+| Classic and Enhanced art, Enhanced land, auxiliary textures | BC7, Zstd 19 | `--raw --zstd=19` |
+| Mobile animations | BC7 with split fields, Zstd 17 | `--raw --zstd=17` |
+| Single gumps | Classic ones BC1, Enhanced ones BC7; Zstd 19 | `--raw` |
+| Effects | BC7, Zstd 7 | `--raw` |
+| Classic land, paperdoll gumps, Enhanced paperdoll frames | always lossless, Zstd 19 | - |
+| Maps; statics | always lossless; Zstd 19; Zstd 7 | - |
+| Hues, lights, multis | always lossless, Zstd 7 | - |
+
+BC1 and BC7 are texture formats a GPU reads directly; they lose a little quality. Zstd is a lossless pass on top.
+
+| Option | Commands | Effect |
+| --- | --- | --- |
+| `--raw` | textures, animations, gumps, effects | Uncompressed RGBA pixels, lossless |
+| `--bc7`, `--bc1` | the same; `--bc1` for `pack-gumps` | The default texture format, spelled out |
+| `--bc7-rdo` | art, Enhanced land, auxiliary textures, animations | BC7 that gives up some quality to compress better. `--bc7-rdo-lambda` (`0.05`) sets how much, `--bc7-rdo-lookback-blocks` (`64`, `128`, `256`) how far it searches |
+| `--zstd`, `--zstd=LEVEL` | every package | Zstd level |
+| `--stored` | maps, statics | No compression: maps about 6.6 times as large, statics 2.8 times |
+| `--no-compression` | lights, multis, hues | No compression |
+| `--bc-encode-device` | all | Where BC7 pages and BC1 gumps are encoded: `auto` (GPU, else CPU), `cpu`, `gpu` |
+| `--bc7-rdo-device` | all | The same choice for the RDO step |
+| `--atlas-width`, `--atlas-height`, `--gutter` | art, Classic land, animations | Page size and the space around each picture. `pack-ec-textures` has them with an `--art-` or `--land-` prefix |
+
+A texture format flag alone drops the Zstd pass of art, auxiliary textures and animations. Add `--zstd=LEVEL` to keep one:
+`--raw --zstd=19`. Each package can have its own format.
+
+An art or land page is stored as LZ4 instead of Zstd when that costs at most 20 % more space, because it loads faster.
+
+### Classic patch files
+
+Older clients ship patches beside the main files. They are ignored unless asked for.
+
+| Option | Applies |
+| --- | --- |
+| `--use-verdata` | `verdata.mul`. It patches MUL files only, never a UOP file |
+| `--include-map-difs`, `--include-static-difs` | The facet's `mapdif*` and `stadif*` files |
+| `--map-edition variant` | Reads the alternative facet files (`map0x`, `statics0x`, ...) of facets 0, 1, 2 and 5 instead of the standard ones. A missing file is an error |
+
+The map, statics and radar commands take all four. Facet 1 of a client without a `map1` file is always built from facet 0
+and its patches.
+
+### Classic art, land, gumps and hues
+
+| Command | Option | Effect |
+| --- | --- | --- |
+| `pack-art` | `--mul` | Reads `art.mul` before `artLegacyMUL.uop` |
+| `pack-gumps`, `pack-map`, `pack-map-statics`, `pack-radar` | `--uop` | Reads the UOP file before the MUL one |
+| `pack-hues` | `--hue-ramp linear` or `flat` | Smooth steps between a Classic hue's 32 colours (the default), or none. Enhanced hues are copied as they are |
+
+- `pack-art` needs the `tiledata.mul` of the folder it takes the art from.
+- `pack-texmaps` refuses `--bc7`: Classic land stays lossless.
+- `pack-gumps --ecdir` packs the copy of the Classic gumps in the Enhanced client.
+- `pack-multis` takes the Classic `MultiCollection.uop`, else `multi.mul`. With both folders it also reports where the Enhanced
+  client differs.
+
+### Enhanced art and land
+
+`pack-ec-textures` reads the shared client files once for all its outputs.
+
+| Option | Effect |
+| --- | --- |
+| `--tilemeta-output FILE` | Also writes `tilemeta.uddp`. Needs `--ccdir` |
+| `--tilemeta-use-ec-radarcol` | Takes the overview map colours from the Enhanced client instead of `radarcol.mul` (`--use-ec-radarcol` in `pack-tilemeta`) |
+| `--art-raw`, `--art-bc7`, `--art-bc7-rdo`, `--art-zstd` | Format of the art alone |
+| `--land-raw`, `--land-bc7`, `--land-bc7-rdo`, `--land-zstd` | Format of the land alone |
+| `--land-transcode-kdl FILE` | Another `TerrainTranscode.kdl`, the table from Classic land ids to Enhanced materials |
+| `--land-terrain-overrides-kdl FILE` | Another `EcTerrainOverrides.kdl`, the corrections to terrain materials |
+
+Both tables are embedded in `tex_land_ec.uddp`. Repack it after an edit.
 
 ### Kingdom Reborn sections
 
-`tex_art_ec.uddp`, `tex_land_ec.uddp`, `tilemeta.uddp` and `tex_aux_ec.uddp` each hold the Kingdom Reborn package of
-their layout as one nested entry, `kr/package.uddp` (`docs/dev_wiki/UDDP_FORMATS.md`): the land, the tile data, and
-the item art and material textures. The land, item art and material texture sections are overlays over the package
-holding them: they store only the textures KR draws differently from the Enhanced Client (beyond
-`kr_items::TextureUse::threshold`: 17 levels through the windows of a texture drawn only as sprites, 8 over the whole
-of any other) and list the others, which are drawn from that package. The packers
-rebuild the Kingdom Reborn client files from the shipped `kr_delta.uddp` over `--ecdir`; `--krdir` takes it from a Kingdom Reborn client folder instead, and `--kr-delta` from another `kr_delta.uddp`; the packages are the same.
-The rebuild works in a folder beside the output, removed afterwards. `pack-ec-textures --kr-land-report FILE` writes
-the client of every Kingdom Reborn terrain definition, texture and route. Packages of the earlier layout,
-`tex_land_kr.uddp`, `tilemeta_kr.uddp`, `tex_art_kr.uddp` and `tex_aux_kr.uddp` (`pack-kr-land`, removed), are
-not read: repack the Enhanced packages and remove them.
+`tex_art_ec`, `tex_land_ec`, `tilemeta` and `tex_aux_ec` each carry a Kingdom Reborn section with what that client draws
+differently. You do not need the Kingdom Reborn client: the packers rebuild its data from the shipped
+`kr_delta.uddp` and your Enhanced Client.
 
-Without a format flag the packers write block-compressed textures with Zstd, RDO off: the art,
-Enhanced land and auxiliary texture pages BC7 with Zstd 19, the mobile animation pages BC7 in
-the BC7 field split with Zstd 17 (below), the single gumps BC1 (Classic) or BC7 (Enhanced) with Zstd 19, and the effects textures
-BC7; `--zstd=LEVEL` picks another level. `--raw --zstd=19` (`--art-raw`, `--land-raw` in
-`pack-ec-textures`) writes the lossless RGBA8888 pages, and `--raw` the lossless single gumps
-and effects textures. Classic land (`pack-texmaps`), the gump paperdoll atlas pages and
-`pack-ec-paperdoll` stay lossless.
+| Option | Effect |
+| --- | --- |
+| `--krdir DIR` | Reads a Kingdom Reborn client instead. The packages come out the same |
+| `--kr-delta FILE` | Uses another delta, made with `make-kr-delta` |
+| `--kr-land-report FILE` | `pack-ec-textures`: lists which client each terrain definition, texture and route came from |
 
-### Mobile animation page coding
+`pack-tilemeta` writes its section only when it has both `--ccdir` and `--ecdir`. `pack-ec-tex-aux` needs a `--tilemeta`
+package that holds one.
 
-`pack-mobile-anims` and `pack-ec-mobile-anims` code their pages' compression pass as
-`--page-coding` says (the 2x pages of `--prescale` too):
+### Mobile animations
 
-- `fields-zstd`, the default: each BC7 page split into its blocks' fields (container codec 4,
-  `docs/dev_wiki/UDDP_FORMATS.md`), then Zstd at `--zstd=LEVEL` or 17. The packages are 7 to 9 %
-  smaller than with plain Zstd 9 (Classic 8.3 %, Enhanced 7.4 % at 17; 8.7 % and 7.8 % at 19 for about twice the
-  extra pack time), and Dynamapper joins only the blocks of the clips it draws.
-- `fields-lz4hc`: the split, then LZ4 HC (codec 5), which takes no `--zstd` level: about 5 %
-  larger than plain Zstd 9, and 2.4 times as fast to decode as plain Zstd 9.
-- `zstd`: plain Zstd of the blocks, as before 2026-11-26.
+Mobiles are the creatures and characters that move. These options belong to `pack-mobile-anims` and
+`pack-ec-mobile-anims`.
 
-RGBA8888 pages (`--raw --zstd`) are not split: `fields-zstd` writes them with plain Zstd and
-`fields-lz4hc` with plain LZ4 HC. `--bc7` and `--raw` without `--zstd` have no pass to code, so
-they refuse `--page-coding`. A repack keeps the measured strides either way; the measurements
-are in `docs/agent_notes/bc7_anim_supercompression.md`.
+| Option | Values | Effect |
+| --- | --- | --- |
+| `--page-coding` | `fields-zstd` (default), `fields-lz4hc`, `zstd` | How BC7 pages are compressed. The first is the smallest, the second decodes fastest and takes no `--zstd` level, the third is plain Zstd |
+| `--bc7-lossy` | `lossless` (default), `minimal`, `slight`, `moderate` | Trades colour precision for size: about 9, 13 and 21 % smaller for Classic, 8, 12 and 18 % for Enhanced. Outlines stay exact |
+| `--bc7-quality` | `fast` (default), `veryfast`, `ultrafast` | How carefully the GPU encodes. `ultrafast` is smaller and quicker, but colours can bleed at sharp changes. The CPU encoder ignores it |
+| `--strides-from` | package | Keeps the measured strides of an earlier package. The package being replaced is always checked |
+| `--stride-cache` | `MobileStrides.tsv` | Fills in strides measured before. Default: the shipped table |
+| `--frame-filters-kdl` | `MobileFrameFilters.kdl` | Which clean-up filter each body's frames get. Default: the shipped table |
+| `--tables` | folder or file | Enhanced only: the folder with `EcMobileAnimations.kdl` (names, kinds and layers of the bodies) and `MobileFrameFilters.kdl`. Default: the shipped ones. `--ec-mobile-animations-kdl` names the first file alone |
+| `--prescale` | - | Also stores double-size frames for the bodies `MobilePrescale.kdl` lists. Not recommended: Dynamapper makes the same frames while it runs, and the package grows a lot |
+| `--prescale-max-side` | pixels | The same, also for every body whose frames are at most this large |
+| `--prescale-kdl` | `MobilePrescale.kdl` | Another list |
 
-### Mobile animation BC7 conditioning
+A stride is the ground a mobile covers in one cycle of its walk or run. Dynamapper uses it to keep the feet from
+sliding. New clips have none until you [measure them](#strides).
 
-`pack-mobile-anims` and `pack-ec-mobile-anims` condition their BC7 pages after the encode
-(and `--bc7-rdo`) and before the page coding, as `--bc7-lossy` says, so that the page coding
-finds more to share. Each step keeps every texel's alpha exactly as encoded, so silhouettes stay
-the same, and keeps a block's colour error over its frame's visible texels within a few levels
-of the encode's; the pages decode as any BC7 page, and the package format and readers are
-unchanged.
+### Enhanced gumps, paperdoll and effects
 
-- `lossless`, the default: the blocks as encoded.
-- `minimal`: decent compression and the best quality with minimal loss. A block takes the
-  endpoints of an earlier block, or the index bits of an earlier block of its mode (one at the
-  same place in an adjacent frame of its clip among them), so that one of its records repeats in
-  the field split, within 3 levels (`fields:30:3`). The packages are about 9 % (Classic) and 8 %
-  (Enhanced) smaller under `fields-zstd` at the default `--bc7-quality fast`.
-- `slight`: a slight quality loss. Colour endpoints are rounded to multiples of 4, then whole
-  earlier blocks are reused where a model of Zstd prices them cheaper (`coarse:2:2+zrdo:30:4.5`):
-  about 13 % and 12 % smaller.
-- `moderate`: a moderate quality loss (`coarse:2:4+zrdo:100:6`): about 21 % and 18 % smaller.
+| Command | Option | Effect |
+| --- | --- | --- |
+| `pack-ec-gumps` | `--share-with gumps_cc.uddp` | Leaves out the gumps that package already has. The result is smaller and needs that `gumps_cc.uddp` beside it |
+| `pack-ec-gumps` | `--max-id` (`99999`) | Highest gump number to look for |
+| `pack-ec-paperdoll` | `--report FILE` | Lists, for each robe, dress or tabard, which garments beneath it are hidden on each body |
+| `pack-ec-effects` | `--report FILE` | Lists everything found while reading the effects |
+| `pack-ec-effects` | `--strict` | Fails when a finding is an error |
 
-The steps work on every BC7 block mode, so the CPU encode (`--bc-encode-device cpu`) saves about
-as much. The conditioning runs on each page's own encode task, so the output is the same at any
-thread count. The 2x pages of `--prescale` are not conditioned. RGBA8888 pages (`--raw`) have no
-BC7 blocks: they take only `lossless`, and a lossy level with `--raw` is refused. The chains are
-those of the study in `docs/agent_notes/bc7_anim_supercompression.md`.
+`pack-ec-paperdoll` decides which garments a robe covers by measuring the pictures. To change a decision, see
+`export-kdl` below.
 
-### Mobile animation BC7 encode quality
+### Overview map
 
-`pack-mobile-anims` and `pack-ec-mobile-anims` encode their BC7 pages on the GPU at the
-profile `--bc7-quality` names; every other packer's BC7 pages take `ultrafast`.
+`pack-radar` draws one facet in small, one colour a tile.
 
-- `fast`, the default (since 2026-11-28): the fewest blocks washed across a change of hue,
-  such as the Enhanced daemon's hooves going from orange to grey, which SPAN 2x shows as pale
-  patches with straight edges. Against `ultrafast` it takes a sixth to two fifths off that
-  error, for about 14 % more bytes and two minutes more on the Enhanced pack (2145 MiB in
-  451 s, lossless, against 1890 MiB in 320 s).
-- `veryfast`: up to a third off, for about 6 % more bytes.
-- `ultrafast`: the CPU encoder's quality, as before 2026-11-28.
-
-The CPU encoder (`--bc-encode-device cpu`, or a GPU fallback) has one search, about
-`ultrafast`'s, and ignores the choice. The 2x pages of `--prescale` take `ultrafast`, and
-`--raw` refuses the option. The measurements are in
-`docs/agent_notes/mobile_animation_motion.md`, "Pale patches on the hooves at SPAN 2x".
-
-### Enhanced paperdoll: what a robe takes off
-
-`pack-ec-paperdoll` also reads `tileart.uop` and `string_dictionary.uop` and measures,
-for every dress-layer item (robes, dresses, tabards, epaulets...) on each player body
-(human, elf and gargoyle, male and female), which of the garments the client draws
-beneath it in the slots torso, legs, skirt, arms, chest and abovechest Dynamapper's
-paperdolls take off, because only their edges would show past the item. The decisions
-are stored in the package (`docs/dev_wiki/UDDP_FORMATS.md` section 5): the garments
-each item keeps on each body. The log gets one line per item and body, naming the
-garments kept (the first 8, the most in view first), then a summary:
-
-```
-paperdoll_ec: 0x1F03 robe, human male: takes off 81 of the 81 garments drawn beneath it; keeps none.
-paperdoll_ec: 0xA412 tabard, human male: takes off 39 of the 147 garments drawn beneath it; keeps 0x279A Hakama (22,889 texels beyond the edge), ... and 100 more.
-paperdoll_ec: 72 dress-layer items measured on 6 bodies: 113 decisions keep none of the garments drawn beneath the item, 259 some, 0 all, 0 measure none; ...
-```
-
-`--report <file>` writes every finding to a text file, one `info:` or `warning:` line
-each, as `pack-ec-effects` does: the largest garment of each slot on each body, each
-decision, each slot not measured and why, and one line per garment measured with its
-texels near the edge and beyond it, whether it is kept, and where a slot rule (the
-largest garment deciding its slot) would decide otherwise. A `warning:` line
-is a body that could not be measured.
-`PaperdollOverrides.kdl` in Dynamapper's `runtime_specs/paperdoll` (the user's copy in
-`cache/runtime_specs/paperdoll`) overrides a decision.
-
-Output paths (`--output`, `--art-output`, `--land-output`, `--map-output`, ...) and the
-default file names above resolve against the current working directory, like any
-command-line tool; absolute paths are used as given. Packers never write into
-`--ccdir` / `--ecdir` unless an output path explicitly points there. `pack-radar --outdir`
-puts the output file name in that folder instead.
-
-### Prescaled 2x mobile frames (not recommended)
-
-`pack-mobile-anims` and `pack-ec-mobile-anims` accept `--prescale` (the bodies
-`MobilePrescale.kdl` lists as `always`; `--prescale-kdl` reads another copy) and
-`--prescale-max-side <PIXELS>` (also each body whose largest frame is at most that size,
-but those listed as `never`): the package then also holds the SPAN 2x frames of those
-bodies, beside its 1x frames, which Dynamapper draws instead of upscaling them at run
-time. Off by default: Dynamapper makes the same frames at run time, and the package grows
-a lot (the Classic bodies of at most 48 pixels a side add 41 % to a BC7 Classic package,
-127 % to one of RGBA pages).
-`udd-cli tool prescale-mobile-anims` does the same to a package already packed.
+| Option | Effect |
+| --- | --- |
+| `--uddpdir DIR` | Folder with `tilemeta.uddp`. Default: the current directory |
+| `--outdir DIR`, `--output NAME` | Where to write, and the file name |
+| `--format` | `bc7` (default) or `rgba8` as DDS, `bc7ktx2` as KTX2 |
+| `--zstd-level` (`3`) | Compression of the KTX2 file |
 
 ### Upscale profiles
 
-Image packers that support upscale passes also accept `--upscale-profile
-<file.toml|file.kdl>`. A profile can set ordered pass chains per image type and
-override them for a specific type/family/id target.
-See [Palette-Safe Upscaling](../../docs/dev_wiki/rendering/PALETTE_SAFE_UPSCALING.md)
-for the purpose, pass ordering, palette snap modes, and recommended defaults.
+Packages hold pictures at client size, with one exception: `pack-ec-textures` doubles the Enhanced ground textures of 64
+and 128 pixels with FSR. `--upscale-64-algo none --upscale-128-algo none` turns that off.
 
-Supported image types are `art_land`, `art_items`, `gumps_equip`,
-`gumps_non_equip`, `cc_mobile_animation_frames`,
-`ec_mobile_animation_frames`, `cc_land_textures`, and `ec_land_textures`.
-Mobile animation overrides use `family = body_id` and `id = source_frame_index`.
-Other overrides use the asset id as `id`.
-See [UPSCALE_PROFILES.md](UPSCALE_PROFILES.md) for the full profile format,
-target resolution rules, tunable parameters, and practical examples.
+| Option | Commands |
+| --- | --- |
+| `--upscale-pass FILTER`, repeated for a chain | `pack-art`, both animation packers, `pack-ec-tex-aux` |
+| `--art-upscale-pass` | `pack-ec-textures` |
+| `--upscale-64-pass`, `--upscale-128-pass` | `pack-texmaps`, `pack-ec-textures` (also `-256-` and `-512-`), by source size |
+| `--upscale-64-algo`, `--upscale-64-size` and so on | `pack-ec-textures`: one filter and the size to reach |
+| `--paperdoll-upscale-pass`, `--single-upscale-pass` | both gump packers |
+| `--upscale FILTER` | `pack-art`, `pack-texmaps`, `pack-ec-textures` (art): a single filter |
+| `--upscale-profile FILE` | all of the above but `pack-ec-tex-aux` |
 
-```toml
-[art_items]
-passes = [
-  { filter = "bilinear2x" },
-  { filter = "vibrance30", factor = 0.35 },
-  { filter = "unity-contrast-enhance35", intensity = 0.4, threshold = 0.08, blur_spread = 2.5 },
-]
+A profile is a TOML or KDL file with filter chains per kind of image and for single ids. Its format, the filter names and
+their parameters are in [UPSCALE_PROFILES.md](UPSCALE_PROFILES.md).
 
-[[overrides]]
-image_type = "art_items"
-id = 4000
-passes = [{ filter = "nearest2x" }]
-```
+### Research reports
 
-```kdl
-cc_mobile_animation_frames {
-    pass "xbr2x"
-    pass "local-laplacian-clarity25" radius=3 amount=0.25
-}
+These commands do not build packages. They write reports on the materials of the Enhanced Client, for work on the
+converter.
 
-override type="cc_mobile_animation_frames" family=42 id=3 {
-    pass "nearest2x"
-    pass "adaptive-log-contrast80" radius=3 gamma=0.8
-}
-```
+<details>
+<summary><b>The 14 report commands</b></summary>
 
-### EC material audit commands
+All need `--ecdir`, except `audit-land-routing-kdl`, and take `--output`.
 
-Development commands for auditing and validating EC material routing before
-packaging. These produce JSON or KDL reports rather than `.uddp` packages:
+| Command | Default output | Reports |
+| --- | --- | --- |
+| `audit-ec-material-refs` | `ec_material_owner_refs.csv` | Textures named by `tileart.uop` and `TerrainDefinition.uop` |
+| `inventory-ec-support-textures` | two CSV files and a summary | What `TerrainTexture.uop` and `EffectTexture.uop` hold. Outputs: `--terrain-output`, `--effect-output`, `--summary-output` |
+| `report-ec-material-baseline` | `ec_material_baseline.md` | How the converter classifies materials |
+| `audit-ec-terrain-primary-selection` | `ec_terrain_primary_selection.json` | Which texture each terrain material uses first, and why |
+| `report-ec-terrain-practical-review` | `ec_terrain_practical_review.json` | The short list of terrain materials that need a decision |
+| `audit-ec-terrain-overrides` | `ec_terrain_overrides_audit.json` | `EcTerrainOverrides.kdl` checked against the client |
+| `audit-land-routing-kdl` | `land_routing_audit.json` | A routing table (`--routing`) checked against a `--tex-land-ec` package |
+| `audit-ec-surface-redirection` | `ec_surface_redirection.json` | Items drawn with ground textures. Needs `--tilemeta` and `--ec-land` |
+| `write-ec-effect-meta-manifest` | `ec_effect_meta_manifest.json` | The effect data by owner |
+| `write-ec-abnormality-report` | `ec_abnormality_report.csv` | Records that break the usual rules. Needs `--tilemeta` |
+| `write-tileart-owner-audit` | `tileart_owner_audit.csv` | Item records and the textures they own |
+| `write-terrain-definition-owner-audit` | `terrain_definition_owner_audit.csv` | The same for terrain definitions |
+| `write-terrain-definition-review` | `terrain_definition_review.json` | Terrain definitions with their layers, for review |
+| `write-tileart-liquid-surface-report` | `tileart_liquid_surface_report.json` | Items with a liquid surface |
 
-- `audit-ec-material-refs`: audit direct EC material texture references
-  from `tileart.uop` and `TerrainDefinition.uop`.
-- `inventory-ec-support-textures`: inventory `TerrainTexture.uop` and
-  `EffectTexture.uop` support resources.
-- `report-ec-material-baseline`: write a developer baseline report for current
-  EC material heuristics and metadata axes.
-- `audit-ec-terrain-primary-selection`: write a JSON audit of
-  `TerrainDefinition` primary texture selection and layer reasoning.
-- `report-ec-terrain-practical-review`: write a short JSON queue of terrain material
-  decisions needed before runtime use.
-- `audit-ec-terrain-overrides`: validate `EcTerrainOverrides.kdl` against
-  source-derived `TerrainDefinition` evidence.
-- `audit-land-routing-kdl`: validate a terrain routing KDL against a
-  `tex_land_ec.uddp` package.
-- `audit-ec-surface-redirection`: write a JSON audit of surface-like art
-  redirection through tilemeta and `tex_land_ec` provenance.
+</details>
 
 ## udd-cli tool
 
-Inspects, extracts, and edits `.uddp` and `.uddpi` package files.
+| Command | What it does |
+| --- | --- |
+| `info FILE` | Shows the structure of a package |
+| `validate PATH...` | Checks packages, or folders of them (see [below](#check-packages)) |
+| `diff LEFT RIGHT` | Compares two packages, or two exported CSV files |
+| `extract FILE` | Unpacks a package into the folder `<name>.extract`: art and Enhanced land as PNG pages with CSV tables, multis as CSV, any other package as its raw entries with a `records.csv` |
+| `replace FILE --path P --new-file F` | Replaces one entry, named by its path in the package |
+| `rebuild FILE` | Writes the package again with the same contents |
+| `hash-path PATH` | Prints the hash a package stores for an entry path |
+| `export-csv FILE`, `import-csv FILE --csv F` | Edit package tables as CSV (see [below](#edit-tables-as-csv)) |
+| `export-kdl FILE` | Writes what a `paperdoll_ec.uddp` hides beneath each robe as a `PaperdollOverrides.kdl`, to edit and give to Dynamapper. It names the items from the `tilemeta.uddp` beside it, or `--tilemeta` |
+| `apply-tilemeta-overrides FILE` | Applies `TilemetaOverrides.kdl`, the corrections to Enhanced item flags and lights, to a packed `tilemeta.uddp`. The packers already do this; use it after editing the file. `--overrides` names another file |
+| `strides ...` | Measures and moves walk and run strides (see [below](#strides)) |
+| `prescale-mobile-anims PACKAGE` | Adds double-size frames to a packed animation package, as `pack --prescale` does. Options: `--max-side`, `--kdl`, `--bc7-rdo-lambda`, `--compare`. Not recommended |
 
-### Commands
+Commands that write take `--output`. Without it they write a new file beside the package, such as
+`tex_art_cc.replaced.uddp`. Only `prescale-mobile-anims` and `strides measure`, `import` and `sources` replace the package
+itself. `strides export` and `cache-export` print their table.
 
-| Command | Description |
-| ------- | ----------- |
-| `info` | Show structural information about a package. |
-| `extract` | Extract package contents into a folder. |
-| `hash-path` | Compute the xxh64 virtual-path hash used by path-addressed packages. |
-| `replace` | Replace one logical path-addressed file and write a rebuilt package. |
-| `rebuild` | Rebuild a package image while preserving its logical files. |
-| `export-csv` | Export editable CSV metadata: the atlas slots of a `tex_art_cc`, `tex_art_ec` or `tex_land_ec` package (`--kind slots`), or the terrain provenance of a `tex_land_ec` (`--kind terrain-provenance`, its default). Any other package is refused. |
-| `export-kdl` | Write what a `paperdoll_ec.uddp` decides beneath each dress-layer item as `PaperdollOverrides.kdl` covers (`<stem>.PaperdollOverrides.kdl` beside it, or `--output`), one cover per item and set of bodies keeping the same garments, with the items' names as comments from the `tilemeta.uddp` beside it (or `--tilemeta`). Used as Dynamapper's `PaperdollOverrides.kdl`, it decides each garment of the decisions' slots as the package does; its slot rules also take off the garments the packer could not measure, which the stored decisions leave on. |
-| `apply-tilemeta-overrides` | Apply `TilemetaOverrides.kdl` (the bundled one in `cc_ec_convtables/`, or `--overrides`) to a packed `tilemeta.uddp` and write `<stem>.overridden.uddp` beside it (or `--output`, which may be the package itself). The overrides change the Enhanced item flags and lights; `kr-light` takes the light from the package's own Kingdom Reborn section, so no client folder is needed, and a package without that section is refused. A package the overrides were applied to before gets the clients' values back first. `pack-tilemeta` and the `pack` commands apply the bundled file whenever they nest the Kingdom Reborn section. |
-| `import-csv` | Import CSV metadata edited after `export-csv` into a rebuilt package. Rows can be edited, not added or removed. The terrain provenance has a row per layer of each alias; a texture and its canonical slot stay a pair in every row. |
-| `strides` | The mobiles' measured walk and run strides of a `mobile_anim_cc.uddp` or `mobile_anim_ec.uddp`. `strides measure changed\|full FILE...` measures them with RIFE on the GPU and stores them in the packages: it hashes every clip on all threads, starts the GPU only when a clip needs measuring, measures `changed` the clips whose frames are new or changed since their stride was measured (a clip sharing the frames of one kept or measured takes its measurement) or `full` every clip, drops the strides of clips gone, and rewrites a package only when its strides changed (in place through a `.partial` file, or into `--output DIR`); `--body N` (repeatable) measures only those bodies, `--report DIR` writes `mobile_strides_<cc\|ec>.tsv`. It prints each clip measured, then a summary and the timings. `strides export` / `import` write and read the strides as a tab-separated table (`import` skips rows whose hash no longer matches the frames; rows without one need `--trust-unhashed`), `strides status` counts the unchanged, changed, new and removed (`--list` names the clips to measure). `strides sources FILE... --ccdir DIR --ecdir DIR` records in packages packed before the entry existed the client frames each stride clip was made from (`metadata/stride_sources.bin`, which the packers write), by which a repack carries the strides over to new frames of the same client frames, such as after a `MobileFrameFilters.kdl` change; the strides are unchanged. |
-| `prescale-mobile-anims` | Pack SPAN 2x frames made ahead of time into a `mobile_anim_cc.uddp` or `mobile_anim_ec.uddp`, beside its frames, replacing those it had (`--max-side`, `--kdl`, `--output`; `--compare` also reports how far the packed frames are from the run-time ones). Not recommended; see "Prescaled 2x mobile frames" above. |
-| `diff` | Compare two packages or two metadata CSV files. |
-| `validate` | Check that packages (or directories of them) open with this build's readers: container, package hash, every entry decoded with its codec and dictionary, and the package's own reader. A `gumps_ec` packed with `--share-with` is also checked, gump by gump, against the `gumps_cc.uddp` in its folder, or noted as depending on one when there is none. The Kingdom Reborn section of `tex_art_ec`, `tex_land_ec` and `tex_aux_ec` is read too, and fails when missing (a `tilemeta` without one is noted); a `tilemeta` with one must record the digest of this build's `TilemetaOverrides.kdl`, and fails with the `apply-tilemeta-overrides` command to run when it records none or another; each overlay must find every id it leaves to the package holding it (the land section also at that package's slot), and the Kingdom Reborn item lights their textures. The frames of a `tilemeta`'s item animations that have no art in the `tex_art_cc.uddp` in its folder are noted. A package of the earlier standalone Kingdom Reborn layout fails with the repack message. Exits non-zero when any fails. |
+### Check packages
 
-## Current Production Status
+```sh
+udd-cli tool validate uddp
+```
 
-Both command groups are production-candidate tooling. They are exercised by the
-conversion scripts under `scripts/uddconv/` and are the primary build path for
-all Dynamapper runtime packages.
+A folder is searched with its subfolders. For each package the command checks the container and its hash, decodes every
+entry, and opens the package with the reader Dynamapper uses. It also compares packages in the same folder: shared gumps
+with `gumps_cc`, item lights and multis with `tilemeta`, animated items with `tex_art_cc`. It exits with an error when
+any package fails.
 
-See [docs/dev_wiki/ASSET_PIPELINE.md](../../docs/dev_wiki/ASSET_PIPELINE.md)
-for the full conversion workflow, package naming conventions, and CSV editing
-rules.
+The kind comes from the file name up to the first dot, so `tex_land_ec.rebuilt.uddp` is checked as `tex_land_ec`.
+
+### Edit tables as CSV
+
+Only `tex_art_cc`, `tex_art_ec` and `tex_land_ec` can be edited this way.
+
+1. `udd-cli tool export-csv tex_art_cc.uddp` writes `tex_art_cc.slots.csv`, one row for each picture.
+2. Edit values in the rows. Do not add or remove rows.
+3. `udd-cli tool import-csv tex_art_cc.uddp --csv tex_art_cc.slots.csv` writes `tex_art_cc.csv-imported.uddp`.
+
+For `tex_land_ec` the default table is `--kind terrain-provenance`, which says which texture each terrain material uses;
+`--kind slots` gives the pictures. The import refuses a changed set of rows, a rectangle outside its page, and a texture
+paired with two different slots.
+
+### Strides
+
+```sh
+udd-cli tool strides measure changed uddp/mobile_anim_cc.uddp uddp/mobile_anim_ec.uddp
+```
+
+| Command | What it does |
+| --- | --- |
+| `measure changed FILE...` | Measures the clips that are new or whose frames changed, and stores the result in the package |
+| `measure full FILE...` | Measures every clip |
+| `status FILE` | Counts the clips measured, changed, new and removed. `--list` names those to measure |
+| `inspect FILE --body N --action N` | Shows how one clip was measured. `--facing`, `--pair`; `--strip DIR` writes pictures |
+| `export FILE` | Writes the strides as a tab-separated table |
+| `import FILE --table T` | Reads such a table. Rows whose frames have changed are skipped; `--trust-unhashed` accepts rows without a frame hash |
+| `sources FILE... --ccdir DIR --ecdir DIR` | Records in an older package which client frames each clip was made from, so that a repack can keep its strides |
+| `cache-export FILE...` | Writes `MobileStrides.tsv`, the table the packers fill new packages from. `--merge` adds other tables |
+
+`measure` rewrites a package only when a stride changed. `--output DIR` writes the packages elsewhere, `--report DIR`
+writes a table for each, and `--body N` limits the work to some bodies. The default `--method planted-foot` follows the
+standing foot and runs on the CPU. `--method flow` estimates motion on the GPU; it measures the walk of human bodies too
+short.

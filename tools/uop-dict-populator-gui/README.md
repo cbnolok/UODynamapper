@@ -1,45 +1,47 @@
 # uop-dict-populator-gui
 
-`uop-dict-populator-gui` is a graphical tool for building and expanding UOP hash
-dictionaries (`.dic` files). A `.dic` file maps 64-bit UOP path hashes back to
-their original virtual file path strings, which is required for meaningful
-package inspection and extraction.
+A UOP package does not store the names of its files, only a hash of each name. `uop-dict-populator-gui` finds names by
+trying patterns, and saves them in a **dictionary**: a `.dic` file that maps hashes to names. Mythic Package Editor and
+[`uocf-editor-gui`](../uocf-editor-gui/README.md) use the same file to show names.
 
-## Features
+## Find names
 
-- Load an existing `.dic` dictionary or start from scratch.
-- Point the tool at a directory of `.uop` packages to search.
-- Define candidate path templates in TOML: the tool expands them over a
-  configured numeric range and checks each candidate hash against the packages.
-- Run the search in the background with live progress and logging.
-- Save the expanded dictionary back to a `.dic` file compatible with MPE
-  (Mythic Package Editor) and the `uocf-editor-gui`.
+1. **UOP Directory**: choose the folder with the `.uop` packages.
+2. **Dictionary File**: choose the `.dic` file to extend, or a new one. Names already in it are kept. The tools package
+   has a large one in `shared/Dictionary.dic`; extend a copy of it.
+3. **Configuration (TOML)**: write the patterns to try, as below.
+4. Press **Start Cracking**. The log shows the names found.
 
-## TOML template format
+The dictionary file is saved when the search ends, and also when you press **Stop**.
+
+## Configuration
 
 ```toml
-[Texture.uop]
+["Texture.uop"]
 candidates = ["build/worldart/{:08}.dds"]
 range = [0, 10000]
 
-[LegacyTexture.uop]
+["LegacyTexture.uop"]
 candidates = ["build/tileartlegacy/{:08}.dds"]
-range = [0, 10000]
 ```
 
-Each section key is the target `.uop` filename. `candidates` is a list of
-printf-style format strings where `{:08}` is substituted with the numeric index.
-`range` sets the inclusive `[start, end]` bounds.
+- Each section is a package. The quotes around its name are required, because the name has a dot. A package that is not
+  in the folder is skipped.
+- `candidates` lists the patterns. A pattern without a placeholder is tried once, as it is.
+- `range` gives the first and the last number to try. Without it, every number the placeholder can show is tried.
 
-## Binary
+| Placeholder | Writes 42 as | Numbers without `range` |
+|---|---|---|
+| `{:d}` | `42` | 0 to 1,000,000 |
+| `{:04}` | `0042` | 0 to 9,999 |
+| `{:05}` | `00042` | 0 to 99,999 |
+| `{:06}` | `000042` | 0 to 999,999 |
+| `{:07}` | `0000042` | 0 to 9,999,999 |
+| `{:08}` | `00000042` | 0 to 99,999,999 |
 
-```
-uop-dict-populator-gui
-```
+All the placeholders of one pattern take the same number.
 
-## Notes
+## Command line
 
-- For CLI-based dictionary population, use `uop-dict-populator-cli` from
-  [`uocf-cli`](../uocf-cli/README.md).
-- The shared `lib/uocf/assets/Dictionary.dic` is a pre-built community
-  dictionary. Load it as a starting point and expand from there.
+[`uoppackage-cli populate-dict`](../uoppackage-cli/README.md#find-names) does the same search with the same
+configuration file.

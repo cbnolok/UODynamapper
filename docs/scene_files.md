@@ -12,8 +12,8 @@ An example ships in [scene_example/map0.kdl](scene_example/map0.kdl).
   program before its window opens; an error inside a file does not.
 - **In the program:** the World Scene window (F4) has a "Scene folder" section: write the folder's path, then Load,
   Reload (every file read again) or Unload. It lists each map file with its objects and base, or its error.
-- **From a script:** the control channel's `load_scene` and `unload_scene`
-  ([agent_notes/renderer_control_channel.md](agent_notes/renderer_control_channel.md)).
+- **From a script** (Linux and macOS): the control channel's `load_scene` and `unload_scene`
+  ([how to use the channel](../scripts/dev-helpers/renderer/README.md)).
 
 The folder last loaded is loaded again at the next start, unless `--scene` names another. Unload forgets it. A folder
 that is gone by then gives a warning and is forgotten. A webmap export (`DYNAMAPPER_EXPORT_JOB`) loads no scene: its

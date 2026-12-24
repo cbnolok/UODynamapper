@@ -46,7 +46,7 @@ pub const SKIPPED_FRAME_MASK_BITS: u32 = u32::BITS;
 /// horizontally about the frame anchor (the flipped anchor x is `width - center_x`).
 pub const ANIMATION_FLAG_MIRRORED: u16 = 1 << 0;
 /// The body has no `AnimationSequence` entry: actions, directions and fps are derived from the
-/// `AnimationFrame` entries (see the crate README). The client cannot animate these bodies.
+/// `AnimationFrame` entries (docs/dev_wiki/UDDP_FORMATS.md, section 3.4). The client cannot animate these bodies.
 pub const ANIMATION_FLAG_NO_SEQUENCE: u16 = 1 << 1;
 /// No-sequence action whose frame numbers do not split into directions: every direction record
 /// shows all frames of the action, in frame number order, unmirrored.

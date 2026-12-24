@@ -1,31 +1,27 @@
 # Client patcher documentation
 
-The GUI and `uocf-cli` share the patch API in `lib/uocf/src/client/`. These documents cover login destinations,
-directional ciphers, native login sequences and the emulator behavior needed by each protocol group.
+To use the patcher, read [its guide](../README.md), then these pages when you connect to another server:
 
-- [Login server](LOGIN_SERVER.md): Classic configuration files, EC/KR built-in addresses, supported edits and survey.
-- [Client encryption and login handshakes](ENCRYPTION.md): current controls, coverage boundaries, cross-family
-  behavior and the source-only history of later Classic cipher modes.
-- [Early Classic rotation ciphers](research/classic-rotation-cipher.md): where each directional cipher runs,
-  seed/key/state arithmetic, shared outgoing patches, implementation rationale and executed validation.
-- [Early Classic login sequences](research/early-classic-login.md): the eight supplied builds, packet layouts,
-  original 1.23's two-byte continuation, old 0x81 lists, relay branches and receive/compression differences.
-- [Sphere/Classic compatibility](SPHERE_CLASSIC_COMPATIBILITY.md): current server behavior, committed cipher
-  fixes, incomplete incoming-cipher removal in the two earliest builds, protocol gaps and future validation.
-- [KR executable coverage](research/kr-build-coverage.md): the expanded collection, exact version distinctions and earlier-build limits.
-- [Enhanced Client research](research/uosa_login.md): login and network flow, packet registry, cipher code,
-  ECLO patch sites and the complete recovered function/name tables.
-- [Kingdom Reborn research](research/uokr_login.md): RTTI classes, cipher/handshake evidence, byte patches and validation.
-- [KR plaintext callback assembly](research/kr-plaintext-game-login.s): the reviewed source for the bypass callback.
-- [KR 2.45 callback assembly](research/kr-legacy-plaintext-game-login.s): the separate callback preserving the earlier SEH frame and cleanup.
-- [Sphere/KR packet compatibility](SPHERE_KR_COMPATIBILITY.md): post-login packet formats, the applied server patch and the reported successful login.
+- [Login server](LOGIN_SERVER.md): where each client keeps the address, and how to change it.
+- [Encryption](ENCRYPTION.md): what each control removes, and what the server must accept.
 
-For early Classic work, read the cipher reference, native login sequences and Sphere compatibility report
-together. Outgoing XOR removal has been executed and tested for all eight files; complete encryption removal
-and native Sphere login are still incomplete for original 1.23/1.25. The separate incoming rotation and original
-1.23's two-byte `0x91` were established in the subsequent protocol audit. The documents distinguish those code
-findings from the earlier constructed 65-byte cipher probes and from proposed compatibility changes.
+## Research notes
 
-The [Ghidra naming workflow](../../../docs/client_research/ghidra-login-names/README.md) and
-`NameLoginCode.java` remain with the reusable inspection helpers. Research reports live here so future helper
-cleanup cannot discard their recovered class names, addresses and evidence.
+These are for people who work on the patcher or on a server. They hold addresses, byte patterns and packet layouts.
+
+| Note | Content |
+|---|---|
+| [Login server sites](research/login-server-sites.md) | The code that reads each address, the patch and a survey of builds |
+| [Cipher sites](research/client-encryption-sites.md) | Each cipher and its patch, login keys, KR builds, Sphere's cipher table |
+| [Dynamic KR patch resolution](research/DYNAMIC_PATCHING.md) | How the KR handshake bypass finds its code in an unknown build |
+| [KR executable coverage](research/kr-build-coverage.md) | The Kingdom Reborn builds checked |
+| [Kingdom Reborn login](research/uokr_login.md) | Classes, cipher, handshake and byte patches |
+| [Enhanced Client login](research/uosa_login.md) | Login flow, packets, cipher code and recovered names |
+| [Early Classic rotation ciphers](research/classic-rotation-cipher.md) | Keys, state arithmetic, patch and validation |
+| [Early Classic login sequences](research/early-classic-login.md) | Packet layouts of the eight early builds |
+| [Sphere and early Classic clients](research/SPHERE_CLASSIC_COMPATIBILITY.md) | What the Sphere server supports, and what is missing |
+| [Sphere and Kingdom Reborn](research/SPHERE_KR_COMPATIBILITY.md) | Packet formats after the login, and the server patch |
+
+The replacement code of the KR bypass is in [kr-plaintext-game-login.s](research/kr-plaintext-game-login.s) and, for the
+2.45 builds, [kr-legacy-plaintext-game-login.s](research/kr-legacy-plaintext-game-login.s). The Ghidra scripts that name
+the login code are in [ghidra-login-names](../../../docs/client_research/ghidra-login-names/README.md).

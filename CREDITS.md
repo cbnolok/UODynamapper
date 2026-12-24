@@ -1,25 +1,28 @@
 # Credits and references
 
-### UO Files
+## UO files
 
-- Good ol' [Heptazane wiki](https://uo.stratics.com/heptazane/fileformats.shtml#3.8)
-- Lots of C++ tools/libs i wrote in the years: uocf and uopp (mainly wrote to be used by Leviathan), UO ETE (Enhanced Tileart Editor), UO EMC (Enhanced Map Converter), huesmul2uop.
-- ClassicUO: "zlib_bwt" codec.  
-- KR facet format from ManawydanMapConverter.
-- Lots of EC file formats from [Kons' wiki](https://code.google.com/archive/p/kprojects/wikis).
+- The [Heptazane wiki](https://uo.stratics.com/heptazane/fileformats.shtml#3.8)
+- The author's earlier C++ libraries and tools: uocf and uopp (mainly written for Leviathan), UO ETE (Enhanced Tileart Editor), UO EMC (Enhanced Map Converter), huesmul2uop.
+- ClassicUO: "zlib_bwt" codec, season tables.
+- ManawydanMapConverter: KR facet format.
+- [Kons' wiki](https://code.google.com/archive/p/kprojects/wikis): many EC file formats.
 - Stefanomerotta's proof of concept [UO Client](https://github.com/stefanomerotta/UOClient/) for initial guidance on animated land textures shaders.
 - UOFiddler: audio, fonts.
 
-### Shipped with the Windows releases
+## Shipped with the Windows releases
 
 - [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) (DXC), Microsoft: the release the justfile pins (`dxc_release`), whose `dxcompiler.dll` the Windows packages of releases carry beside the app and the tool launchers. Microsoft Software License Terms, with the LLVM and MIT notices of its parts, in each package's `docs/dxc/`.
 
-### Algorithms
+## Algorithms
 
-Used as references or sources for Rust translation, which has been incrementally optimized further.
+References, or sources of a translation to Rust that has been optimized further.
 
 - BC7 codec: [basis-universal implementation](https://github.com/BinomialLLC/basis_universal/tree/master/transcoder)
-- GPU BC1/BC7 encoding (mobile frames, atlas pages): [hasenbanck/block_compression](https://github.com/hasenbanck/block_compression) 0.11.0 (MIT, Copyright (c) 2025 Nils Hasenbanck; Copyright (c) 2016-2024 Intel Corporation), a WGSL port of Intel's [ISPC Texture Compressor](https://github.com/GameTechDev/ISPCTextureCompressor) kernels (MIT). Its BC7 and BC1 kernels are copied, with their licence notice, into `lib/support/uot-gpu-compute/shaders/block_encode/` (`bc7.wgsl`: the modes a profile runs as per-profile constants; `bc1.wgsl`: BC1 punch-through alpha added); the crate itself is a dev-dependency, the reference the copies are checked against.
+- GPU BC1/BC7 encoding (mobile frames, atlas pages): [hasenbanck/block_compression](https://github.com/hasenbanck/block_compression) 0.11.0, a WGSL port of the kernels of Intel's [ISPC Texture Compressor](https://github.com/GameTechDev/ISPCTextureCompressor).
+  - Licence: MIT, both. Copyright (c) 2025 Nils Hasenbanck; Copyright (c) 2016-2024 Intel Corporation.
+  - Its BC7 and BC1 kernels are copied, with their licence notice, into `lib/support/uot-gpu-compute/shaders/block_encode/`. Changed in `bc7.wgsl`: the modes a profile runs are per-profile constants. Added in `bc1.wgsl`: BC1 punch-through alpha.
+  - The crate itself is a dev-dependency: the copies are checked against it.
 - RDO implementation: [richgel999/bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) and [richgel999/bc7enc_rdo_devel](https://github.com/richgel999/bc7enc_rdo_devel/blob/master/bc7enc.cpp#L3711)
 - Upscalers:
   - NEDI: [Python implementation](https://github.com/Kirstihly/Edge-Directed_Interpolation)

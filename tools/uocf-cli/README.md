@@ -1,156 +1,301 @@
 # uocf-cli
 
-`uocf-cli` contains asset-level tooling built on top of `uocf`.
+`uocf-cli` reads, converts and edits the original client files of Ultima Online from the command line. It covers three
+client families: Classic (`.mul` files and `*LegacyMUL.uop` packages), Enhanced Client and Kingdom Reborn (`.uop`
+packages). [`uocf-editor-gui`](../uocf-editor-gui/README.md) does much of the same in a window.
 
-## Commands
+Editing commands write a copy and refuse the source file as the output. Several of them accept only a full path for it;
+in the examples, `/work` stands for one. `uocf-cli <group> <command> --help` lists every option.
 
-- `export-anim-patch`: export animation payloads as single-entry `.vd` files or
-  Michelangelo/UOAnimTool `.uop` patch streams.
-- `hues mul-to-uop` / `hues uop-to-mul`: convert Classic `hues.mul` to an Enhanced
-  Client `Hues.uop` (EA's layout; `--hue-ramp linear` (default, EA's) or `flat`) and
-  back. Packages written by `mul-to-uop` carry `build/hues/huesmul_metadata.bin`, so
-  `uop-to-mul` gives back the identical `hues.mul`; EA's packages give exact colours
-  with defaulted table start/end, names and group headers.
-- `classicanim export` / `classicanim import`: Classic mobile frames of one body and
-  action, from an `AnimationFrame*.uop` `animationlegacyframe` entry or the five direction
-  entries of an `anim*.idx` / `anim*.mul` pair, as RGBA PNGs plus `classicanimation.kdl`
-  (anchors, frame numbers, palettes), and back into copies of the files (absolute output
-  paths; MUL: `--output` idx and `--mul-output`, changed entries appended; UOP: a changed
-  frames-per-direction needs `--sequence` and `--sequence-output`). Alpha 0 or 255 only.
-- `sequence dump <AnimationSequence.uop> <body> [--json]`: one sequence entry (Classic,
-  Enhanced Client, or Kingdom Reborn next to `UOKR.exe`; `--dialect` to force). Each action
-  shows what it plays: the resolved action's frame count and fps, the cycle (shown frames /
-  fps, skipped frames passed over), alias, skipped frames, frame effects and non-zero
-  offsets. Then the groups with their stand/walk/run actions, parent, default action,
-  transitions and typed actions.
-- `sequence set <in.uop> <out.uop> <body> <action> [--fps F] [--frame-count N]
-  [--alias A|none] [--skip i,j|none]`: write a copy with one action edited (absolute paths,
-  never the source; the entry keeps its dialect and compression). A frame count is refused
-  on an alias, or below a frame effect or skipped frame. The frame file's numbering depends
-  on it: direction d holds frames (d - 3) * N + 1 onwards.
-- `sequence scan <client dir> <report.md>`: check `AnimationSequence.uop` against the
-  `AnimationFrame*.uop` packages. It reports frame counts against the frames stored, aliases
-  the client resolves to the lowest plain action, plain actions without a frame file, frame
-  bodies without a sequence, and rider / mount cycle mismatches. A markdown report is written,
-  with a TSV beside it (`report.tsv`). Sequences pair with frame bodies through the
-  `tileart.uop` creature placeholders when the folder has them. Each finding is marked `own`,
-  `placeholder` (another body drawn with the sequence: it plays only the actions it has frames
-  for) or `fallback` (body 0). Riders are the race placeholders' sequences with a mounted
-  group (or 400 without placeholders). Mounts are horses 200 and 204, ostard 210, llama 220,
-  and every other sequence with a mounted group. The report must be outside the client
-  folder.
-- `classic-image export` / `classic-image import`: one Classic art (statics: item id +
-  0x4000) or gump id as a PNG, from `artidx.mul`/`art.mul`, `artLegacyMUL.uop`,
-  `gumpidx.mul`/`gumpart.mul` or `gumpartLegacyMUL.uop` (`--container` when both are
-  there), and an image back into copies in `--output-dir`: encoded as the shipped records
-  (land 44x44 with an opaque diamond; alpha 0 or 255; 5 bits per channel; opaque black as
-  0x0001), a MUL record appended to the data copy, a UOP entry replaced or added;
-  `--allow-resize` for another size than the record's.
-- `facet convert`: one facet between Classic (`mapN.mul` and/or `mapNLegacyMUL.uop`, with
-  `staidxN.mul`/`staticsN.mul`), Enhanced Client and Kingdom Reborn `facetN.uop`, in any
-  direction. Classic difs are baked into the map (`--difs`, a later id winning). The target
-  size comes from `--target-client` (its executable's size table) or `--size WxH`; a smaller
-  size is refused when content lies outside it unless `--crop`, a larger one is filled with
-  land 0x244 at z 0 (the shipped maps' void; `--fill-land`/`--fill-z`). `--target-client`
-  also picks the Classic container and checks the ids against its `tiledata.mul`. A facet
-  package with data the Classic files cannot hold (KR materials and subtypes other than the
-  land map's, graphics or hues above 0xFFFF, missing sectors) is refused unless
-  `--allow-lossy`; stale delimiters only warn, with their count, since the delimiter rule
-  rebuilds them. For a bigger map in an old client, patch its size table with
-  `uo-client-patcher-gui` instead. The output folder cannot be a source folder or the target
-  client's, whose files have the names of the ones written. Each file written is whole or
-  not there: a failed write leaves the file it would replace.
-  With `--to classic` and a `--target-client` that draws the world map images (7.0.x:
-  its executable names `facetNN.mul`), the facet's image is written too. The client reads
-  it without bounds checks, tile (x, y) at column x of row y, so an image of another size
-  than the map draws the wrong tiles. `--facet-image`:
-  - `update` (default): the target's image when the map is the target's, byte for byte;
-    the tiles that differ from the target's map re-rendered by the slope rule otherwise;
-    the whole image rendered when the sizes differ or the target has none;
-  - `keep`: the target's image as it is;
-  - `regenerate`: the whole image rendered;
-  - `none`: no image.
+The official patcher downloads edited package entries again and deletes added ones. Keep edited files in a copy of the
+client that the patcher never runs on.
 
-  `keep` and `none` are refused when the target's image is not the map's size. A whole
-  rendered image is an approximation: about 94 % of pixels match the shipped style. The
-  rule takes the radarcol colour of the highest static (else the land) and shifts every
-  channel by the land slope. Bit-15 (black) pixels of unchanged tiles are kept. A
-  variant edition leaves the image alone unless `regenerate`: the shipped images follow
-  the standard edition.
-- `facet patch-classic`: edit one cell of one Classic edition (land, z, statics added after
-  the cell's, removed or changed) and write it in the same container to `-o`. When the
-  folder has the facet's `facetNN.mul` (with `radarcol.mul` and `tiledata.mul`), the
-  edited tile is re-rendered into a copy in `-o`, as are the tiles left of and above it
-  when its land z changed. Only those rows change; the pixels touched are reported.
-- `facet list-area`: the statics of `--rect X0,Y0,X1,Y1` (corners included), of `--near X,Y
-  --radius N` or of the whole facet, each with its z, graphic, tile height, name, flags, hue
-  and the z of its land; `--land` lists the land cells too. Filters combine: `--graphic` ids
-  or ranges, `--flag` (all of them) and `--without-flag`, `--name` and `--not-name`, `--z`
-  and `--height` (`20`, `20..40`, `20..`, `..-5`). `--near` sorts by distance, `--limit N`
-  keeps the first ones and `--one-per SIDE` one a square of the map.
-- `facet count-statics`: how often each graphic is placed, with the same area and filters,
-  or with `--squares SIDE` how many statics each square of the map holds.
-- `facet find-cells`: the statics that pass those filters and share their cell with another
-  static (`--other-flag`, `--other-graphic`, ..., `--other-dz` for its z less the static's,
-  `--other-inside` for a z between the static's base and top) or stand at a given z from
-  the land (`--land-dz`, the land's z less the static's).
+## Find a command
 
-  These three read a Classic client folder or files, with the difs `facet convert` would
-  bake (`--difs`), or an Enhanced Client or Kingdom Reborn package (`--uop`, with a Classic
-  `--tiledata`). Records go to stdout, as text or with `--json` one object a line; what was
-  read and the totals go to stderr. Flags have the names of the Enhanced Client's tileart,
-  whose bits are those of `tiledata.mul`. The recipes are in
-  [the world-data-probe skill](../../skills/world-data-probe/SKILL.md).
-- `mul-convert extract|pack <directory> [--output-dir <directory>]`: convert the art,
-  gump, sound, multi, and map files found in the directory. Multi extraction writes a
-  High Seas `multi.mul` / `multiidx.mul` pair and the loose `housing.bin` when present.
-  Packing reads `housing.bin` beside the MUL pair and accepts both legacy and High Seas
-  MUL records. Use `--multi-layout legacy|high-seas` to choose the record size explicitly.
-  `pack --uop-template-dir <original UOP directory>` keeps map layout, original gump
-  path aliases, and multi data without a MUL equivalent, including part string tags.
-- `housing export <MultiCollection.uop|housing.bin> <directory>`: generate the seven
-  Classic housing tables and `housing-extra.kdl` from the binary catalog. The tables
-  use the catalog's row and slot assignments.
-- `housing pack <directory> <housing.bin>`: rebuild the binary from the seven tables.
-  Add `--base <MultiCollection.uop>` and give a UOP output path to replace `housing.bin`
-  in a copy of the package, preserving the other entries.
-- `housing export-kdl <MultiCollection.uop|housing.bin> <housing.kdl>`: export the
-  complete catalog to the same lossless single-file format as the editor GUI.
-- `housing pack-kdl <housing.kdl> <housing.bin>`: rebuild the binary from one KDL
-  file. Use `--base <MultiCollection.uop>` with a UOP output path to write a copy
-  of the package containing the rebuilt catalog.
+| Task | Command |
+|---|---|
+| Look up what a place of the map holds, or where a thing is placed | [`facet list-area`, `count-statics`, `find-cells`, `dump-cell`](#look-up-the-map) |
+| Convert a map between Classic, Enhanced and Kingdom Reborn, or change its size | [`facet convert`](#convert-a-map) |
+| Edit one cell of a map | [`facet patch-classic`, `facet patch-cell`](#edit-a-map) |
+| Redraw a world map image, or edit the region names and borders | [`facet rebuild-radar`, `dump-def`, `patch-def`](#edit-a-map) |
+| Make or read the map of a treasure map (`Multimap.rle`) | [`multimap`](#multimap) |
+| Convert whole Classic files between MUL and UOP | [`mul-convert`](#mul-and-uop-files) |
+| Export or import one Classic picture (art or gump) | [`classic-image`](#pictures-and-textures) |
+| Replace a texture or an image of a package | [`uop replace-texture`, `uop replace-image`](#pictures-and-textures) |
+| Replace or add any file of a package | [`uop replace-entry`, `uop add-entry`](#package-entries) |
+| List the image formats of a client | [`image census`](#pictures-and-textures) |
+| Convert hue tables | [`hues`](#hues) |
+| Export or import creature animation frames | [`animframe`, `classicanim`](#animations) |
+| Read, edit or check animation timing | [`sequence`](#animations) |
+| Edit animated items | [`animdef`](#animations) |
+| Make a `.vd` animation patch | [`export-anim-patch`](#animations) |
+| List, export, replace or add sounds and music | [`audio`, `sound`](#sounds-and-music) |
+| Edit the game's texts | [`strings`](#texts) |
+| Edit the pieces of custom houses | [`housing`](#housing) |
+| Change the map sizes or the login server of a client | [`exe`, `login`](#client-executables-and-login) |
 
-Edit ordinary rows in the generated `.txt` files. The companion keeps values that
-the table columns cannot express, including some tooltip IDs and exceptional slot
-lists. For example, `table 1 { row category=0 tooltip=1021826; }` assigns the first
-stairs row its localized tooltip. The file starts with `version 1`. Row keys use
-the category and style from the text table, and style defaults to zero. If a row
-with companion data is deleted or renumbered, update its companion key too.
-The ordered recipes in the companion use `column` for a value read from the text row
-and `slot` for a binary-only slot and ID. Clearing a text slot also clears its shadowed
-duplicates. The text row order becomes the order of the records in the rebuilt catalog.
-The seven tables can also be packed by themselves, with missing tooltip IDs set to
-zero. `suppinfo.txt` and the multi geometry are separate client data.
+## Maps and facets
 
-Supported animation sources:
+A **facet** is one of the game's maps: 0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas, 4 Tokuno, 5 Ter Mur. A **static** is
+an object placed on the map, such as a wall or a tree. Some facets have a second edition, the **x files** (`map0x`,
+`facet0x`), which a server can select. `--map-edition variant` reads those.
 
-- `classic-mul`: reads raw blocks from `anim*.idx` / `anim*.mul`.
-- `cc-animation-frame`: reads Classic Client `AnimationFrame*.uop` entries
-  (`build/animationlegacyframe/{body}/{group}.bin`, `--body` and `--group`).
-- `ec-animation-frame`: reads Enhanced Client `AnimationFrame*.uop` entries
-  (`build/animationframe/{body}/{group}.bin`, `--body` and `--group`).
-
-Example:
+### Look up the map
 
 ```sh
-uocf-cli export-anim-patch \
-  --source classic-mul \
-  --idx anim.idx \
-  --mul anim.mul \
-  --block 7 \
-  --format vd \
-  --output body_7.vd
+# The roofs around Britain's bank, nearest first
+uocf-cli facet list-area --client-dir <client> --facet 0 --near 1434,1699 --radius 20 --flag Roof
+
+# Which lamps stand in a rectangle, and how many of each
+uocf-cli facet count-statics --client-dir <client> --facet 0 --rect 1400,1500,1700,1800 --name lamp
+
+# Roofs with furniture or a floor at least 20 below them
+uocf-cli facet find-cells --client-dir <client> --facet 0 --flag Roof --other-flag Surface --other-dz ..-20 --limit 10
 ```
 
-Use `--format michelangelo-uop` for the old Michelangelo/UOAnimTool patch
-stream. This is not a modern Mythic UOP package.
+Each line gives the cell, the height (z), the graphic, its name and flags, and the z of the land. The filters are the
+same for the three commands, and combine:
+
+| Filter | Keeps |
+|---|---|
+| `--rect X0,Y0,X1,Y1`, `--near X,Y --radius N` | An area. Without one, the whole facet |
+| `--graphic` | Ids or ranges: `0x0B00..0x0B05` |
+| `--flag`, `--without-flag` | Tile flags, such as `Roof` or `Background,Surface` |
+| `--name`, `--not-name` | Text in the tile's name |
+| `--z`, `--height` | A value or a range: `20`, `20..40`, `20..`, `..-5` |
+
+- `list-area --land` lists the land too, and `--one-per SIDE` prints one static for each square of that size.
+- `count-statics --squares SIDE` counts by square of the map, to find the crowded places.
+- `find-cells` looks for a second static in the same cell (`--other-...`), or compares with the land (`--land-dz`).
+- `--json` prints one object a line. The totals go to the error output, so the list can be piped.
+
+For an Enhanced Client or Kingdom Reborn map, give `--uop facet0.uop --tiledata tiledata.mul` in place of
+`--client-dir`. `facet dump-cell` prints one cell of such a package as it is stored.
+
+### Convert a map
+
+```sh
+uocf-cli facet convert --client-dir <Classic client> --facet 0 --to enhanced \
+  --radarcol <Classic client>/radarcol.mul --output-dir converted
+```
+
+`--to` is `classic`, `enhanced` or `kr`. The source is a Classic folder, or a `facetN.uop` with `--uop`. The output goes
+to a new folder, never into a client.
+
+- **Size.** `--target-client` takes the size the target's executable expects; `--size WxH` sets it by hand. A larger map
+  is filled with empty land (`--fill-land`, `--fill-z`). A smaller one is refused if it would cut something, unless you
+  add `--crop`. The client must expect the same size: see [exe patch](#client-executables-and-login).
+- **Losses.** Enhanced and Kingdom Reborn maps can hold things that Classic files cannot. The command lists them and
+  stops, unless you add `--allow-lossy`.
+- **Dif files.** Some Classic clients keep map changes in `mapdif` and `stadif` files. By default they are included when
+  the source client uses them; `--difs bake` and `--difs ignore` decide it by hand.
+- **Kingdom Reborn.** Its map stores a ground material in place of each Classic land tile. The command stops at a land
+  tile without a known material, unless `--kr-fallback-land` names a land tile to use instead.
+- **World map image.** With `--radarcol`, Enhanced and Kingdom Reborn maps also get their `facetNN.dds`. A Classic
+  7.0.x target gets its `facetNN.mul`: `--facet-image` can `keep` the target's, `update` the tiles that changed (the
+  default), `regenerate` all of it, or write `none`. Redrawn tiles come close to the original style, but are not
+  identical.
+
+`facet from-classic` is an older, smaller command that only builds Enhanced or Kingdom Reborn maps from Classic ones. It
+is the one to use when a client's `verdata.mul` must be applied (`--use-verdata`).
+
+### Edit a map
+
+`facet patch-classic` edits one cell of a Classic map, and `facet patch-cell` one cell of a `facetN.uop`:
+
+```sh
+uocf-cli facet patch-classic --client-dir <client> --facet 0 --x 1434 --y 1699 \
+  --land 0x3EC --z 10 --add-static 0x0B24,10,0 --output-dir edited
+```
+
+Both take `--land`, `--z`, `--add-static GRAPHIC,Z,HUE`, `--set-static INDEX,GRAPHIC,Z,HUE` and `--remove-static INDEX`.
+They can also update the world map image around the cell.
+
+- `facet rebuild-radar` redraws the whole `facetNN.dds` of a package.
+- `facet dump-def` prints `facets.uop`: the names of the facets, their regions and the region borders. `facet patch-def`
+  edits one facet or region of it.
+
+### Multimap
+
+`Multimap.rle` is the black and white world map that Classic draws on treasure maps. `multimap dds-to-rle` draws one
+from an Enhanced Client map image, and `ktx2-to-rle` from a KTX2 texture:
+
+```sh
+uocf-cli multimap dds-to-rle --input facet00.dds --output multimap.rle
+```
+
+`--style classic` (the default) imitates the hand-drawn look, and `--style edge` traces the outlines. The `--source-...`
+options pick a part of the image. `rle-to-image` and `image-to-rle` convert to and from a BMP or PNG, and `dds-to-image`
+and `ktx2-to-image` unpack the source picture.
+
+## MUL and UOP files
+
+```sh
+uocf-cli mul-convert extract <folder> --output-dir mul
+uocf-cli mul-convert pack mul --output-dir uop --uop-template-dir <original UOP folder>
+```
+
+Converts the art, gump, sound, multi and map files it finds in the folder. A **multi** is an object made of many tiles,
+such as a house or a ship.
+
+- Without `--output-dir`, the files are written to the input folder.
+- `--uop-template-dir` keeps what the MUL files cannot hold: the layout of the maps, extra gump names and some data of
+  the multis. Use it when you have the original packages.
+- `housing.bin`, the pieces of custom houses, is extracted beside the multis and packed from there.
+- Multis have an older and a newer record size. The tool detects it; `--multi-layout legacy` or `high-seas` decides it
+  by hand.
+
+## Pictures and textures
+
+```sh
+uocf-cli classic-image export --ccdir <client> --kind gump --id 0x64 --output gump.png
+uocf-cli classic-image import --ccdir <client> --kind gump --id 0x64 --image gump.png --output-dir /work/client
+```
+
+`classic-image` handles one Classic art or gump picture. A **gump** is a picture of the user interface. For
+`--kind art`, ids below 0x4000 are land tiles; for an item, add 0x4000 to its id. Classic pictures have no partial
+transparency and 5 bits per colour channel, so colours are rounded. `--container mul` or `uop` chooses the source when
+the folder has both.
+
+For packages:
+
+- `uop replace-texture` replaces a DDS texture, and keeps its pixel format and mip levels.
+- `uop replace-image` replaces an entry of another image format, such as a Classic gump inside a package.
+- `image census <folder>` lists which image formats a client's packages use.
+
+An image of another size than the original is refused unless you add `--allow-resize`.
+
+## Package entries
+
+```sh
+uocf-cli uop replace-entry MainMisc.uop <entry> <file> --output /work/MainMisc.uop
+```
+
+`uop replace-entry` and `uop add-entry` put a file into a package. An entry is given by its name or by its hash. The
+file must be of the kind the entry holds; where the tool knows the format, it checks the content too.
+[`uoppackage-cli`](../uoppackage-cli/README.md) unpacks packages and replaces entries without these checks.
+
+## Hues
+
+A **hue** is a table of colours that recolours an item or a creature.
+
+```sh
+uocf-cli hues mul-to-uop --mul hues.mul --uop Hues.uop --base <original Hues.uop>
+uocf-cli hues uop-to-mul --uop Hues.uop --mul hues.mul
+```
+
+- `--base` keeps the original table of every hue you did not edit. Use it when you have the original package, whose
+  tables hold more shades than `hues.mul`.
+- `--hue-ramp linear` (the default) blends between the 32 colours of a hue, and `flat` keeps them as steps.
+- A package written by `mul-to-uop` converts back to an identical `hues.mul`. The official one gives exact colours, but
+  default values for the table start and end and for the group headers.
+
+## Animations
+
+`animframe` exports one action of an Enhanced Client or Kingdom Reborn creature as PNG files, and imports the edited
+folder. `classicanim` does the same for Classic frames, from `anim*.mul` or from `AnimationFrame*.uop`:
+
+```sh
+uocf-cli animframe export AnimationFrame1.uop --body 400 --action 0 --output frames
+uocf-cli animframe import AnimationFrame1.uop frames --output /work/AnimationFrame1.uop
+```
+
+A KDL text file beside the pictures holds the frame numbers and the anchor points. If the number of frames changes, the
+timing must change too: give `--sequence` and `--sequence-output`. A Classic MUL import also needs `--mul-output`.
+
+`sequence` works on `AnimationSequence.uop`, which sets the speed and the frame count of each action:
+
+- `sequence dump <package> <body>` prints what each action plays.
+- `sequence set <package> <copy> <body> <action>` changes it, with `--fps`, `--frame-count`, `--alias` and `--skip`. An
+  action with an **alias** plays the frames of another action.
+- `sequence scan <client> <report.md>` checks a whole client: missing frames, broken aliases, and riders that do not
+  move in step with their mounts.
+
+`animdef export` and `animdef import` turn `AnimationDefinition.uop`, the animated items such as fires and fountains,
+into KDL text files and back.
+
+`export-anim-patch` writes a `.vd` file, or the old `.uop` patch format of UOAnimTool, for other tools:
+
+```sh
+uocf-cli export-anim-patch --source classic-mul --idx anim.idx --mul anim.mul --block 7 --format vd --output body_7.vd
+```
+
+| `--source` | Reads | Needs |
+|---|---|---|
+| `classic-mul` | `anim*.idx` and `anim*.mul` | `--idx`, `--mul`, `--block` |
+| `cc-animation-frame` | Classic `AnimationFrame*.uop` | `--uop`, `--body`, `--group` |
+| `ec-animation-frame` | Enhanced Client `AnimationFrame*.uop` | `--uop`, `--body`, `--group` |
+
+## Sounds and music
+
+`audio` works on `Audio.uop` and on Classic sounds; `sound` works on the Classic files only.
+
+```sh
+uocf-cli audio list --client <client>
+uocf-cli audio export --client <client> --sound 41 --wav --output sounds
+uocf-cli audio replace --uop Audio.uop --sound 41 --input new.mp3 --output /work/Audio.uop
+uocf-cli sound import --ccdir <client> --slot 41 --input new.wav --output /work/client
+```
+
+- `audio export` takes one sound or music id, or `--all`. Files are written as stored; `--wav` adds a decoded WAV.
+- `audio replace` and `audio add` take an MP3 for an MP3 entry and a WAV for a WAV entry. A new sound also needs
+  `--table-path`, since the client plays only the sounds in its table.
+- `sound import` takes a 16-bit mono WAV at 22050 Hz. `--convert` accepts other sample formats and MP3 at that rate. A
+  new slot needs a `--name`.
+- `audio census` writes a report of every sound of one or more clients.
+
+There is no resampling and no MP3 encoder: convert the file first if the rate does not match.
+
+## Texts
+
+```sh
+uocf-cli strings export LocalizedStrings.uop --language enu --output texts
+uocf-cli strings import LocalizedStrings.uop texts/enu.kdl --output LocalizedStrings_new.uop
+```
+
+`strings` turns the numbered texts of the game (**clilocs**) into a KDL text file and back. It takes the Enhanced
+Client's `LocalizedStrings.uop` or a Classic `Cliloc.enu`.
+
+## Housing
+
+The pieces a player can choose when customizing a house are in `housing.bin`, inside `MultiCollection.uop`.
+
+```sh
+uocf-cli housing export MultiCollection.uop tables
+uocf-cli housing pack tables MultiCollection_new.uop --base MultiCollection.uop
+```
+
+- `export` writes the seven text tables that older Classic clients use, and `housing-extra.kdl` for what their columns
+  cannot hold.
+- `export-kdl` and `pack-kdl` use a single KDL file instead, the same one as the editor.
+- With `--base`, the output is a copy of the package. Without it, the output is a `housing.bin`.
+
+When you edit the tables:
+
+- The order of the rows becomes the order of the pieces.
+- `housing-extra.kdl` finds a row by its category and style. If you delete or renumber a row, change its key there too.
+- `housing-extra.kdl` can be left out. The tooltips are then lost.
+- `suppinfo.txt` and the shapes of the multis are separate files, and are not changed.
+
+## Client executables and login
+
+These commands do the work of the [client patcher](../uo-client-patcher-gui/README.md) without a window.
+
+| Command | What it does |
+|---|---|
+| `exe show <exe>` | Prints the map sizes, the login server and the encryption of a client. `--crypt-keys` adds the login keys |
+| `exe check-data <exe> <client>` | Checks that the map files have the sizes the executable expects |
+| `exe patch <exe> --output <copy>` | Writes a patched copy and its manifest. `--dry-run` only prints the changes |
+| `login show <client>` | Prints the login server a client uses |
+| `login set <client> --server HOST:PORT --output <file>` | Writes a new `login.cfg` for a Classic client |
+
+For example, a client with a larger Malas and a local server:
+
+```sh
+uocf-cli exe patch UOSA.exe --size 3=4096x4096 --login-server 127.0.0.1:2593 --output UOSA_local.exe
+```
+
+`--size` takes multiples of 8. `--wrap` (Classic) sets where a map wraps around, and `--split` or `--no-split` moves or
+removes the border at x = 5120 in Felucca and Trammel. The options for the login server and the encryption are explained
+in [Login server](../uo-client-patcher-gui/docs/LOGIN_SERVER.md) and
+[Encryption](../uo-client-patcher-gui/docs/ENCRYPTION.md).

@@ -1,42 +1,31 @@
 # uot-texture-codecs
 
-`uot-texture-codecs` provides GPU texture codec support for the UODynamapper
-conversion pipeline. It is feature-gated so that callers only compile what they
-need.
+Encodes and decodes the block-compressed textures of the project on the CPU. The GPU versions of the encoders are in `uot-gpu-compute`; they plug in here through `Bc7EncodeAccelerator` and `Bc7RdoAccelerator`.
 
-## Features
+| Module | What it does | Feature |
+|---|---|---|
+| `bc7` | Decodes BC7, whole or one rectangle; cuts rectangles out of block data; describes textures for upload | always |
+| `bc7` (encoder) | Encodes BC7 on several threads, with or without RDO | `bc7-encode` |
+| `bc1` | Encodes and decodes BC1 with straight colour and one bit of alpha | always |
+| `bc1::rdo` | RDO for BC1 | `bc7-encode` |
+| `premultiplied` | Multiplies colour by alpha before block compression, so that filtered edges do not darken, and back | always |
+| `ktx2` | Writes and reads a KTX2 file with one BC7 level and Zstd, for `pack-radar --format bc7ktx2` | `ktx2` |
 
-### `bc7-encode` (default: off)
+Both features are off by default. A crate that only reads textures needs neither.
 
-SIMD-assisted BC7 analytical encoder and decoder, translated and incrementally
-optimized from the basis-universal implementation.
+## RDO
 
-- Full BC7 mode support with analytical block encoding.
-- SIMD acceleration via the `wide` crate (SSE2 / AVX2 / NEON-compatible).
-- Parallel encoding via `rayon`.
-- **BC7 RDO pass** (Rate-Distortion Optimization): deliberately allows tiny,
-  bounded visual changes to make neighboring BC7 blocks more compressible by the
-  outer package compressor (zstd). This keeps textures GPU-ready while improving
-  disk size and streaming locality at no extra VRAM cost. It is an opt-in: the
-  packers default to lambda 0 (`NO_BC7_RDO_LAMBDA`), since the default request
-  lambda of 0.05 saves no bytes on the atlas pages measured.
+RDO (rate-distortion optimization) changes blocks a little so that Zstd packs them better. The texture stays a normal BC7 texture and takes the same video memory. The change is a loss, so it is off by default (`NO_BC7_RDO_LAMBDA`). A higher strength (lambda) changes more. `DEFAULT_BC7_RDO_LAMBDA`, what a request without a strength gets, is too weak to make a package smaller. Start at 1 and look at the result.
 
-The encoder is inspired by:
-- [basis-universal](https://github.com/BinomialLLC/basis_universal/tree/master/transcoder)
-  for the analytical BC7 codec.
-- [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) for the RDO pass.
+[The RDO optimization notes](../../../docs/agent_notes/bc7_rdo_optimization_notes.md) list the speed-ups that did not work, and how to test a new one.
 
-### `ktx2` (default: off)
+## Tests and benchmark
 
-KTX2 container reading/writing for single-level BC7 textures, with optional
-Zstd supercompression. Used by the `pack-radar` command in `udd-cli pack` and other
-paths that need GPU-ready KTX2 output.
+```sh
+cargo test -p uot-texture-codecs --features bc7-encode
+cargo bench -p uot-texture-codecs --features bc7-encode --bench bc7_encode
+```
 
-## Notes
+## Sources
 
-- When neither feature is enabled the crate is essentially a stub; it compiles
-  with no optional dependencies.
-- The BC7 decoder is always available (no feature gate) for reading DDS/BC7
-  blocks during inspection and conversion.
-- See [the RDO optimization notes](../../../docs/dev_wiki/impl_bc7/bc7_rdo_optimization_notes.md)
-  for measured attempts that were reverted and their validation constraints.
+The BC7 encoder is translated from [basis_universal](https://github.com/BinomialLLC/basis_universal/tree/master/transcoder), and the RDO follows [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo).

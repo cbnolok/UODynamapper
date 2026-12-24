@@ -1,6 +1,6 @@
 # KR executable collection coverage
 
-The supplied `/home/claudio/Scaricati/` collection contains 18 KR executables with versioned filenames. The original
+The collection studied contains 18 KR executables with versioned filenames. The original
 Old KR `UOKR.exe` (2.58.0.6) is a nineteenth audited executable outside that folder. The inventory below
 uses PE resource versions and decoded instructions, not filename-based version guesses. Originals are read only.
 
@@ -10,7 +10,7 @@ Exact function addresses and hashes are recorded in [the sibling-build table](uo
 The nineteen files are regression fixtures, not a version allowlist. Dynamic resolution accepts either verified
 instruction layout at new addresses, including unknown resource versions, after validating the complete helper
 graph. Unknown layouts, inconsistent dependencies and multiple matches remain refused. See
-[dynamic patch resolution](../DYNAMIC_PATCHING.md).
+[dynamic patch resolution](DYNAMIC_PATCHING.md).
 
 | Collection filename | PE resource version | Login address located | Login cipher located | Full encryption patch |
 |---|---|---|---|---|
