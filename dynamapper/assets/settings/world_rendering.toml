@@ -15,6 +15,7 @@ mobile_outline_width = "one_texel"
 mobile_bc7_quality = "ultra_fast"
 mobile_stop = "half_step_later"
 mobile_walk_pace = "match_the_ground"
+whole_pixel_camera = true
 
 [land_streaming]
 prepare_max_blocks_per_frame = 32768

@@ -85,7 +85,7 @@
 // on, or while UOD-Painterly's glow is above 0.
 
 use crate::render::uniform_state::UniformState;
-use crate::render::view::camera::{PlayerCamera, RenderZoom, ORTHO_SIZE_FACTOR};
+use crate::render::view::camera::{DrawnCameraShift, PlayerCamera, RenderZoom, ORTHO_SIZE_FACTOR};
 use crate::render::view::camera::perspective::sys_fit_perspective_depth;
 use crate::render::lighting::light_scene::LightClipMode;
 use crate::render::lighting::static_lights::{light_sprite_glow_strength, NO_LIGHT_SPRITE_GLOW};
@@ -645,11 +645,11 @@ fn sys_sync_client_night_composite(
     light_buffer: Option<Res<ClientLightBuffer>>,
     zoom: Res<RenderZoom>,
     mut cameras: Query<
-        (Entity, &Camera, &Projection, &Transform, Option<&mut ClientNightCompositeUniform>),
+        (Entity, &Camera, &Projection, &Transform, &DrawnCameraShift, Option<&mut ClientNightCompositeUniform>),
         With<PlayerCamera>,
     >,
 ) {
-    let Ok((entity, camera, projection, transform, current)) = cameras.single_mut() else {
+    let Ok((entity, camera, projection, transform, drawn, current)) = cameras.single_mut() else {
         return;
     };
     let settings = composite_settings(&uniform_state);
@@ -670,7 +670,7 @@ fn sys_sync_client_night_composite(
             let Some(half_view) = half_view_world(camera, projection, zoom.0) else {
                 return;
             };
-            let focus = DVec2::new(f64::from(transform.translation.x), f64::from(transform.translation.z));
+            let focus = drawn.drawn_focus(transform);
             ClientNightCompositeUniform::new(
                 &lighting,
                 shadow_intensity,

@@ -112,6 +112,7 @@ working directory. The reply's `changed` is false when the value was already in 
 | `mobile_bc7_quality` | `ultra_fast`, `very_fast` |
 | `mobile_stop` | `half_step_later`, `at_once` |
 | `mobile_walk_pace` | `client_timing`, `match_the_ground` |
+| `whole_pixel_camera` | true, false: the orthographic camera draws the map on whole screen pixels |
 | `light_cover` (active style) | `uod`, `classicuo`, `clients` |
 | `player_floor_rule` (KR-like and UOD-Painterly) | `classicuo`, `kr` |
 | `land_texture_variation` (all styles but Classic) | true, false |

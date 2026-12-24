@@ -65,6 +65,13 @@ const HIDDEN_MULTI_PARTS_HOVER: &str = "Also draw the multi parts the client nev
 const HIDDEN_MULTI_PARTS_UNAVAILABLE_HOVER: &str = "No multis are placed: the map statics are plain items, never \
     multis. Multis appear only once a scene file, the control socket or a server places them, and this option then \
     applies.";
+/// Hover text of "Move the Map in Whole Pixels" (`world_rendering.whole_pixel_camera`).
+const WHOLE_PIXEL_CAMERA_HOVER: &str = "On: the map moves over the screen in whole-pixel steps as the camera follows \
+    the player, so the art's textures keep their pixels and do not shimmer while walking. Off: it moves smoothly by \
+    fractions of a pixel, and the art's textures shimmer as their texels fall on other pixels.";
+/// Hover text of "Move the Map in Whole Pixels" with the perspective camera, which it does not apply to.
+const WHOLE_PIXEL_CAMERA_PERSPECTIVE_HOVER: &str = "The perspective camera always moves smoothly: this applies to the \
+    flat (orthographic) camera.";
 /// The range of the UI scale and the overlay scale sliders.
 const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
@@ -555,6 +562,10 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
 
             ui.add_space(4.0);
             ui.checkbox(&mut draft.app.window.perspective_camera, "Perspective Camera Mode");
+            ui.add_enabled(!draft.app.window.perspective_camera,
+                egui::Checkbox::new(&mut draft.world_rendering.whole_pixel_camera, "Move the Map in Whole Pixels"))
+                .on_hover_text(WHOLE_PIXEL_CAMERA_HOVER)
+                .on_disabled_hover_text(WHOLE_PIXEL_CAMERA_PERSPECTIVE_HOVER);
             ui.checkbox(&mut draft.world_rendering.enable_statics, "Render Static Items");
             ui.indent("preferences_static_items", |ui| {
                 ui.add_enabled(draft.world_rendering.enable_statics,
