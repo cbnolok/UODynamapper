@@ -345,28 +345,53 @@ pub(super) fn stand_in_light(drawn: Option<StaticVisualKind>, land_style: Static
         .map_or([1.0; 3], |&(_, light)| light)
 }
 
-/// Statics of still liquid, in the texture of the land's own.
-const STILL_WATER: u16 = 0x1798;
+/// Statics of still liquid, in the texture of the land's own. This water has a height, unlike 0x1798, so in the draw
+/// order it lies over a floor at its z, such as the pavers of a basin (map 0 at 5447,3121).
+const STILL_WATER: u16 = 0x3494;
 const STILL_SWAMP: u16 = 0x326A;
-/// The items, with their frames, whose stand-ins are seen through, the still liquid they belong on, and the way it runs
-/// on, by cell: the foot of a waterfall and the water before it, facing either way, and the ripples of the swamp, each
-/// of which can be a pool.
-const STAND_INS_OVER_LIQUID: &[(std::ops::RangeInclusive<u16>, u16, IVec2)] = &[
-    (0x34FF..=0x350A, STILL_WATER, IVec2::X),
-    (0x351D..=0x3528, STILL_WATER, IVec2::Y),
-    (0x3213..=0x3213, STILL_SWAMP, IVec2::ZERO),
-];
-/// The crests of the waterfalls, with their frames.
-const WATERFALL_CRESTS: [std::ops::RangeInclusive<u16>; 2] = [0x34ED..=0x34F8, 0x350B..=0x3516];
-
-/// The static of still liquid the stand-in of `graphic` belongs on, where nothing below it draws that liquid, as on
-/// the tiers of a waterfall and in the pools of the dungeons; and the way that liquid runs on, by cell.
-pub(super) fn liquid_under_stand_in(graphic: u16) -> Option<(u16, IVec2)> {
-    STAND_INS_OVER_LIQUID.iter().find(|(items, ..)| items.contains(&graphic)).map(|&(_, liquid, way)| (liquid, way))
+/// A stand-in that is seen through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SeenThrough {
+    /// The foot of a waterfall, which faces this way, by cell.
+    Foot(IVec2),
+    /// The stirred water before a waterfall that faces this way, by cell.
+    StirredWater(IVec2),
+    Ripples,
 }
 
-pub(super) fn is_waterfall_crest(graphic: u16) -> bool {
-    WATERFALL_CRESTS.iter().any(|items| items.contains(&graphic))
+/// The items, with their frames, whose stand-ins are seen through, and the still liquid they belong on.
+const STAND_INS_OVER_LIQUID: &[(std::ops::RangeInclusive<u16>, u16, SeenThrough)] = &[
+    (0x34FF..=0x3504, STILL_WATER, SeenThrough::Foot(IVec2::X)),
+    (0x3505..=0x350A, STILL_WATER, SeenThrough::StirredWater(IVec2::X)),
+    (0x351D..=0x3522, STILL_WATER, SeenThrough::Foot(IVec2::Y)),
+    (0x3523..=0x3528, STILL_WATER, SeenThrough::StirredWater(IVec2::Y)),
+    (0x3213..=0x3213, STILL_SWAMP, SeenThrough::Ripples),
+];
+
+/// The static of still liquid the stand-in of `graphic` belongs on, where nothing below it draws that liquid, as on
+/// the tiers of a waterfall and in the pools of the dungeons; and what the stand-in is.
+pub(super) fn liquid_under_stand_in(graphic: u16) -> Option<(u16, SeenThrough)> {
+    STAND_INS_OVER_LIQUID.iter().find(|(items, ..)| items.contains(&graphic)).map(|&(_, liquid, kind)| (liquid, kind))
+}
+
+/// A fall that faces one way: its pieces, the crests, the walls, the feet and the water before them, and the walls
+/// among them, all with their frames.
+pub(super) struct Fall {
+    pub(super) pieces: std::ops::RangeInclusive<u16>,
+    pub(super) walls: std::ops::RangeInclusive<u16>,
+}
+
+/// The waterfall and the lava fall that face south-east, then those that face south-west.
+const FALLS: [Fall; 4] = [
+    Fall { pieces: 0x34ED..=0x350A, walls: 0x34F9..=0x34FE },
+    Fall { pieces: 0x1A19..=0x1A42, walls: 0x1A1E..=0x1A36 },
+    Fall { pieces: 0x350B..=0x3528, walls: 0x3517..=0x351C },
+    Fall { pieces: 0x1A47..=0x1A70, walls: 0x1A4C..=0x1A64 },
+];
+
+/// The fall `graphic` is a piece of.
+pub(super) fn fall_of(graphic: u16) -> Option<&'static Fall> {
+    FALLS.iter().find(|fall| fall.pieces.contains(&graphic))
 }
 
 /// Whether the Enhanced Client shows the item `graphic` by an effect alone: its Enhanced art is blank

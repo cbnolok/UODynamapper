@@ -249,10 +249,18 @@ the style.
   - Over KR land a light for the waterfalls and one for the lava falls (`STAND_IN_LIGHT_OVER_KR_LAND`) bring them to
     its darker water and lava.
   - A waterfall's foot, the stirred water before it and the ripples are seen through. Where the style draws no liquid on
-    their cell, as on the tiers of a fall and in the dungeon pools, the land's still water (0x1798) or swamp (0x326A) is
-    drawn under them as a tile of its own, and picked as the item. Under a foot and the stirred water only where the
-    water runs on in the cell before or behind (liquid, another foot or stirred water, or the next crest below): the
-    foot of a lone cascade on a ledge or on dry land would show a dark diamond (`still_liquid_under`).
+    their cell, as on the tiers of a fall and in the dungeon pools, the land's still water (0x3494) or swamp (0x326A) is
+    drawn under them as a tile of its own, and picked as the item (`still_liquid_under`).
+  - **Still water lies under a foot and the stirred water unless the way ahead of them is open and dry**: there, on a
+    ledge or on dry land, it would show as a dark diamond (map 3 at 330,1880). The way is not dry where liquid or the
+    next step of the fall is ahead, or that step begins in the cell itself; it is not open where something rises ahead
+    over the piece's z, as the wall of a basin does (map 2 at 1762,41). Stirred water with its fall behind it is itself
+    the water ahead of that fall.
+  - Two things about the land under them. Liquid land within two cells of other land has some of its rock or sand
+    blended into it, so still water covers it too (map 5 at 1175,1069). Still water takes the dye of the item, which
+    the land's liquid has not, so a dyed foot on liquid land has none (map 1 at 6332,468).
+  - The still water is 0x3494 and not 0x1798, which looks the same, for its height: with it, it lies over a floor at its
+    z in the draw order, such as the pavers of a basin (map 0 at 5447,3121).
   - A foot or stirred water of the map 2 to 8 z under all four corners of its cell's liquid land is left out: only the
     teeth of its spray stood out of the water (map 5 at 945,480). Where that land slopes down to it, it shows (map 1 at
     5190,789).
@@ -281,12 +289,14 @@ the style.
 
   Source: user decision (2026-12-23) and the client study above. Code: `static_visual_kind`,
   `effect_shows_enhanced_item`, `stand_in_light`, `liquid_under_stand_in` (`art/static_source.rs`),
-  `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid`, `still_liquid_under`, `STAND_IN_FLAGS`
-  (`art/statics_collect.rs`), `light_scene_fragment` (`sh/art/main.wesl`); the pictures: `effect_stand_ins.rs`, their
-  repair `stand_in_repair.rs` (`udd-conv`). Tests: `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
+  `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid`, `still_liquid_under`, `stands_in_water`,
+  `STAND_IN_FLAGS` (`art/statics_collect.rs`), `light_scene_fragment`
+  (`sh/art/main.wesl`); the pictures: `effect_stand_ins.rs`, their repair `stand_in_repair.rs` (`udd-conv`). Tests:
+  `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
   `canonical_items_an_effect_alone_shows_take_sprites`, `canonical_effect_items_are_picked_as_the_sprites_they_show`,
   `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`,
-  `still_liquid_lies_under_a_stand_in_where_none_is_drawn`; in `udd-conv`
+  `still_liquid_lies_under_a_stand_in_where_none_is_drawn`,
+  `canonical_still_water_is_that_of_the_shores_over_a_floor`; in `udd-conv`
   `a_real_client_paints_its_lava_waterfalls_and_swamps`, `neighbouring_tiles_of_a_fall_join` and the other tests of
   `stand_in_repair.rs`.
 
