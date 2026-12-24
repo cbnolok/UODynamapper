@@ -134,11 +134,15 @@ Builds, releases and platforms:
 
 - Animated statics play their frames (`render/statics/item_frames.rs`). Left in Enhanced art:
   - The items their client shows by an effect alone, such as most waterfalls, lava falls and fires, are drawn as sprites
-    (`world_rendering.effect_items_as_sprites`) until the particle effects are ("Effects, Sound"): the lava falls and
-    bubbles from painted pictures of the EC art, the others from their Classic art. For the user to judge: whether the
-    waterfalls and the swamp ripples take their painted pictures too (`STAND_INS_KEPT_CLASSIC`,
-    `render/statics/static_source.rs`). The later frames of these items placed as statics of their own (187 statics,
-    such as 26 of the fire 0x19AC) have neither a picture nor an effect in the Enhanced Client, and show nothing.
+    (`world_rendering.effect_items_as_sprites`) until the particle effects are ("Effects, Sound"): the waterfalls,
+    lava falls, swamp ripples and bubbles from painted pictures of the EC art, repaired as `tex_art_ec.uddp` is
+    packed, the others from their Classic art. The later frames of these others placed as statics of their own, such as
+    26 of the fire 0x19AC, have neither a picture nor an effect in the Enhanced Client, and show nothing.
+  - For the user to judge in the painted ones ([STYLE_RULES](dev_wiki/rendering/STYLE_RULES.md) §1): the light of the
+    waterfalls and the lava falls over KR land (`STAND_IN_LIGHT_OVER_KR_LAND`, `render/statics/static_source.rs`),
+    where the KR-like grade dulls the lava land itself; and the pools of swamp whose ripples lie on dry land (map 1 at
+    5181,729 and 5185,650), where the still swamp under the rings and the swamp tiles 0x3236 and 0x3241 show their
+    diamonds.
   - Some items hop by one to three pixels, as their frames differ in size: the skull candle 0x1858 and 0x34B0, 0x34B1
     and 0x34B4 (54 statics), the rocks 0x3486-0x3489 and 0x34AC-0x34AF (48), the floor spikes and saw 0x119B, 0x11A1
     and 0x11AD (5). Unread: where the client's quad holds a smaller picture.

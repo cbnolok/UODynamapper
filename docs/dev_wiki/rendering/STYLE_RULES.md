@@ -204,8 +204,8 @@ the style.
 - **Items the Enhanced Client shows by a particle effect alone are drawn as sprites**, in the styles with EC art and
   until we draw the effects: most waterfalls, lava falls, fires, fields of fire and swamp bubbles. Such an item is
   drawn, lit, picked and animated as one that EC art lacks: by its Classic art, tile data and `animdata.mul` frames;
-  the lava falls and the bubbles by painted pictures of the EC art instead (the next paragraph but one). The rule has
-  three parts, all of the EC data:
+  the waterfalls, lava falls, swamp ripples and bubbles by painted pictures of the EC art instead (the next paragraph
+  but one). The rule has three parts, all of the EC data:
   - its art is blank: its own picture, or most of its animation's frames (`shown_by_effect_alone`);
   - its tileart record holds an effect. 651 of the 783 items with a blank picture have none, and stay empty as in the
     client, though Classic art has pictures for them: the parts of trees, sails and lighthouses that the art of the part
@@ -224,40 +224,69 @@ the style.
   does not name (it names the blank one). `tex_art_ec.uddp` holds them as stand-ins for the effect
   ([UDDP_FORMATS](../UDDP_FORMATS.md) §2). An item drawn from them is an EC sprite like any other: EC scale, tile data
   and dye, its frames and their seconds from `AnimationDefinition.uop`, which the client itself does not play for it.
-  An item with a frame that has no picture has none at all: no item shows both arts. `STAND_INS_KEPT_CLASSIC` is the
-  one list of the items that keep their Classic art all the same; a line taken out gives its items their pictures:
+  An item with a frame that has no picture has none at all: no item shows both arts. A frame of these items that the
+  map places by itself, as those of the waterfalls on map 5, shows its picture too. So do, to match the parts beside
+  them, some parts whose records name pictures of their own: the lower walls 0x1A2D and 0x1A32 and the burst 0x1A43 of
+  the lava fall that faces south-east, and the further pictures of the small crest 0x34ED (to 0x34F2) and of the
+  stirred water 0x3505 (to 0x350A), which the client does not play. With a package that has no stand-ins the items
+  shown by an effect alone keep their Classic art, and those parts and frames the picture their record names.
 
-  | Items | Drawn from | Why |
-  |---|---|---|
-  | the 17 lava falls 0x1A19-0x1A71, the lava bubbles 0x1A75 and 0x3459, the swamp bubbles 0x322C | painted pictures | complete, in the style of the lava around them; the swamp bubbles are paler than the swamp |
-  | 0x352D, 0x1A7C, 0x1A4D-0x1A50 | painted pictures | complete; on none of the six maps |
-  | the 8 waterfalls 0x34F3-0x3523 and their stills 0x34ED, 0x3505, 0x3513 | Classic art | each tile of the painted falls shows, as a chequered drop with seams along its lip and foot, and they are paler than the water; 9 of their 48 frames are only the faded backing of the effect, so that the frame before is held twice as long |
-  | the swamp ripples 0x3213 | Classic art | the painted ones are paler than the EC and KR swamp land, which the Classic ones nearly match |
+  The client covers these pictures with its effects: each tile has its own light and shade and a hard, ragged side, and
+  its colour is not that of the land's liquid. So the packer repairs them, for the liquids of the EC land
+  (user decision, 2026-12-23: smooth, blended into the land beside them, rather than Classic):
 
-  With a package that has no stand-ins all of them keep their Classic art.
+  | Items | The repair |
+  |---|---|
+  | the waterfalls 0x34ED-0x3528 and the lava falls 0x1A19-0x1A42, 0x1A47-0x1A70 | painted anew from the light and shade of the client's pictures: the threads of the water or the crust of the lava run on from tile to tile and from step to step; the lava's runs down from frame to frame; the crest fades out of the liquid above, the foot into the one below; the colours go from the land's liquid to foam or glow |
+  | the bursts 0x1A43, 0x1A71 and 0x352D | their own light in those colours, faded round the rim |
+  | the swamp ripples 0x3213 | the rings alone, as light and shade over the swamp |
+  | the lava bubbles 0x1A75, 0x1A7C and 0x3459, the swamp bubbles 0x322C | none |
 
-  A whole tile of liquid among the map's statics (Wet, with Classic art of 44 × 44 px: the swamp 0x3213, the ripples
-  0x34D1, the lava 0x343B and seven more; a placed item is always drawn, or it could not be picked) is left out, and not hovered, whichever art it takes, where the style draws liquid on its cell within 1 z of it:
-  EC or KR liquid land, or a static drawn from that land's liquid, such as the water 0x179A. There the client shows the
-  effect over the seamless liquid, which the tile would cover with a diamond of another colour. Elsewhere it is drawn,
-  as it is mostly the pool itself: the dungeon pools of 0x3220 and 0x3226. Of the 965 on the six maps, 835 lie on
-  liquid land, 9 on a liquid static and 121 on neither. Always drawn: the bubbles 0x322C and 0x3459, smaller than a
-  tile, and the tiles that are not Wet: the whirlpools 0x34B5 and 0x3490, nowhere on liquid at their height, and the
-  lava 0x1A71, one of the tiles that make up a lava burst (map 4 at 1176,678), whose own lava shows around it.
+  They are drawn so in the three styles with EC art:
+
+  - They blend by their own alpha, whatever the terrain transitions are set to, are graded as the land is, and are
+    shaded evenly, as flat art: a foot and a top of their own would show at every step of a fall.
+  - Over KR land a light for the waterfalls and one for the lava falls (`STAND_IN_LIGHT_OVER_KR_LAND`) bring them to
+    its darker water and lava.
+  - A waterfall's foot, the stirred water before it and the ripples are seen through. Where the style draws no liquid on
+    their cell, as on the tiers of a fall and in the dungeon pools, the land's still water (0x1798) or swamp (0x326A) is
+    drawn under them as a tile of its own, and picked as the item. Under a foot and the stirred water only where the
+    water runs on in the cell before or behind (liquid, another foot or stirred water, or the next crest below): the
+    foot of a lone cascade on a ledge or on dry land would show a dark diamond (`still_liquid_under`).
+  - A foot or stirred water of the map 2 to 8 z under all four corners of its cell's liquid land is left out: only the
+    teeth of its spray stood out of the water (map 5 at 945,480). Where that land slopes down to it, it shows (map 1 at
+    5190,789).
+  - At night they are no static to the lights (the light scene leaves them out), so a light falls on all of a fall and
+    is not cut along the wall behind it.
+
+  A whole tile of liquid among the map's statics (Wet, with Classic art of 44 × 44 px: the swamp 0x3220, the ripples
+  0x34D1, the lava 0x343B and five more; a placed item is always drawn, or it could not be picked) that is drawn from
+  Classic art is left out, and not hovered, where the style draws liquid on its cell within 1 z of it: EC or KR liquid
+  land, or a static drawn from that land's liquid, such as the water 0x179A. There the client shows the effect over the
+  seamless liquid, which the tile would cover with a diamond of another colour. Elsewhere it is drawn, as it is mostly
+  the pool itself: the dungeon pools of 0x3220 and 0x3226. The swamp 0x3213 is such a tile too with a package that has
+  no stand-ins; its painted rings are always drawn. Of the 965 on the six maps, 667 of them 0x3213, 835 lie on liquid
+  land, 9 on a liquid static and 121 on neither. Always drawn: the bubbles 0x322C and 0x3459, smaller than a tile, and
+  the tiles that are not Wet: the whirlpools 0x34B5 and 0x3490, nowhere on liquid at their height, and the lava 0x1A71,
+  one of the tiles that make up a lava burst (map 4 at 1176,678), whose own lava shows around it.
   Two placements known to show as a diamond on drawn liquid are left so: the swamp 0x3213 at map 4 266,1129, whose land
-  is a swamp's shore, not liquid, and the whirlpool 0x34B5 at map 3 358,1959, 5 z over its cell's water.
+  is a swamp's shore, not liquid (with stand-ins, the still swamp under its rings), and the whirlpool 0x34B5 at map 3
+  358,1959, 5 z over its cell's water.
 
   These sprites cast no shadow, neither KR-like's nor UOD-Painterly's projected one (`client_shadow_flags` decides
   both), as the effect they stand in for casts none. The KR client's own shadow is a copy of its picture of the item:
   blank for all but the 12 above, whose still picture's shadow is left out with that picture.
 
   Source: user decision (2026-12-23) and the client study above. Code: `static_visual_kind`,
-  `effect_shows_enhanced_item`, `STAND_INS_KEPT_CLASSIC` (`art/static_source.rs`), `stands_in_for_effect`,
-  `is_effect_liquid_tile`, `lies_on_drawn_liquid` (`art/statics_collect.rs`); the pictures: `effect_stand_ins.rs`
-  (`udd-conv`). Tests: `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
+  `effect_shows_enhanced_item`, `stand_in_light`, `liquid_under_stand_in` (`art/static_source.rs`),
+  `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid`, `still_liquid_under`, `STAND_IN_FLAGS`
+  (`art/statics_collect.rs`), `light_scene_fragment` (`sh/art/main.wesl`); the pictures: `effect_stand_ins.rs`, their
+  repair `stand_in_repair.rs` (`udd-conv`). Tests: `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
   `canonical_items_an_effect_alone_shows_take_sprites`, `canonical_effect_items_are_picked_as_the_sprites_they_show`,
-  `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`; `a_real_client_paints_its_lava_waterfalls_and_swamps`
-  (`udd-conv`).
+  `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`,
+  `still_liquid_lies_under_a_stand_in_where_none_is_drawn`; in `udd-conv`
+  `a_real_client_paints_its_lava_waterfalls_and_swamps`, `neighbouring_tiles_of_a_fall_join` and the other tests of
+  `stand_in_repair.rs`.
 
 ## 2. Geometry
 

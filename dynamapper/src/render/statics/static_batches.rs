@@ -114,7 +114,8 @@ pub struct SpriteInstance {
     pub priority_z_units: f32,
     /// Tiledata flags packed for the GPU.
     /// Bit 0: is_wet (`static_tile_renders_wet` → animated water UV distortion in sprite shader).
-    /// Bit 1: ground surface blend; bits 2..9: NW,N,NE,W,E,SW,S,SE same-material neighbors.
+    /// Bit 1: ground surface blend, or an upright picture that stands in for an effect (`BLEND_BY_OWN_ALPHA`); bits
+    /// 2..9: NW,N,NE,W,E,SW,S,SE same-material neighbors.
     /// Bit 10: `STATIC_FLAG_CLIENT_GRUNGE`, the KR client grunges the static (art/client_grunge.wesl).
     /// Bit 11: `STATIC_FLAG_FLAT_ART`, the upright card shows flat art (art/shading.wesl).
     /// Bit 24: `STATIC_FLAG_CAP_MEETS_FLOOR`, a wall with a floor on its top in the farther row (art/depth.wesl).

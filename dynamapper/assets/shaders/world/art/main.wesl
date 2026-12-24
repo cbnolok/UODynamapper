@@ -789,8 +789,10 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         if (!light_scene_drawn(in.position, out.depth, scene_frame.perspective_depth)) {
             discard;
         }
-        if (sprite_flat_quad(inst) < 2u && sprite_page_tap(page,
-            clamp(uv, inst.uv_min, inst.uv_max), in.instance_index).a < LIGHT_SCENE_MIN_ALPHA) {
+        // An upright picture that blends stands in for an effect: no static to the lights, which light all of it.
+        if (sprite_flat_quad(inst) < 2u && ((inst.is_wet_flags & STATIC_FLAG_GROUND_BLEND) != 0u
+            || sprite_page_tap(page, clamp(uv, inst.uv_min, inst.uv_max), in.instance_index).a
+                < LIGHT_SCENE_MIN_ALPHA)) {
             discard;
         }
         let lies_flat = sprite_flat_quad(inst) != 0u || (inst.is_wet_flags & STATIC_FLAG_FLAT_ART) != 0u;
@@ -845,8 +847,9 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     let sample_uv = pixel_art_atlas_nearest_uv(uv, inst.uv_min, inst.uv_max, atlas_size);
     // The alpha test's cutoff (below), taken before the sampling so that the pixel-art box can skip the texels the
     // test discards.
+    // Without the Enhanced transitions the patches of ground keep hard edges, not the upright stand-ins for an effect.
     let blend_surface = (inst.is_wet_flags & STATIC_FLAG_GROUND_BLEND) != 0u
-        && (effects.terrain_transition_flags & 2u) == 0u;
+        && (sprite_flat_quad(inst) < 2u || (effects.terrain_transition_flags & 2u) == 0u);
     let alpha_cutoff = select(sprite_params.alpha_cutoff, 0.9999,
         surface_header.x != 0u || blend_surface || filter_wide_water
             || inst.color_rgba.a < OPAQUE_INSTANCE_MIN_ALPHA);

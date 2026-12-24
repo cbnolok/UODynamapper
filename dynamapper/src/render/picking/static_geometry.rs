@@ -344,8 +344,8 @@ mod tests {
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
     fn canonical_effect_items_are_picked_as_the_sprites_they_show() {
-        const WATERFALL: u16 = 0x3517;
-        const LAVA_FALL: u16 = 0x1A47;
+        const FIRE: u16 = 0x19AB;
+        const FALLS: [u16; 2] = [0x3517, 0x1A47];
         let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
             .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
         let cc = udd_assets::tex_art_cc::TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap();
@@ -358,7 +358,7 @@ mod tests {
         let resolve_item = |item, source, land_style, effect_items_as_sprites| resolve_static_art_geometry(packages,
             source, land_style, effect_items_as_sprites, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
             &ItemFrameTable::still(Some(&meta)), item, 3.0, 4.0, 5).expect("drawn");
-        let resolve = |source, land_style, effect_items_as_sprites| resolve_item(WATERFALL, source, land_style,
+        let resolve = |source, land_style, effect_items_as_sprites| resolve_item(FIRE, source, land_style,
             effect_items_as_sprites);
         let classic = resolve(ClientTextureSource::Cc, StaticLandStyle::Classic, false);
         let shown = resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, true);
@@ -367,17 +367,20 @@ mod tests {
             (classic.origin, classic.local_min, classic.local_max, classic.flat_quad));
         assert!(matches!(resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, false).route,
             StaticArtRoute::EcArt(_)));
-        let fall = resolve_item(LAVA_FALL, ClientTextureSource::Ec, StaticLandStyle::Enhanced, true);
-        match ec.effect_stand_in(LAVA_FALL.into()).map(|slot| ec.present_slot(slot).expect("a stand-in's slot")) {
-            Some(picture) => {
-                assert!(matches!(fall.route, StaticArtRoute::EcArt(slot) if slot == picture.art_id));
-                let geometry = ec.sprite_geometry(picture.art_id).expect("a stand-in's geometry");
-                let bounds = static_placement::resolve_static_billboard_bounds(geometry.legacy_pixel_ratio(),
-                    picture.draw_offset_x, picture.draw_offset_y, picture.logical_width(), picture.logical_height());
-                assert_eq!((fall.local_min, fall.local_max), (Vec2::new(bounds.local_min_x, bounds.local_min_y),
-                    Vec2::new(bounds.local_max_x, bounds.local_max_y)));
+        for item in FALLS {
+            let fall = resolve_item(item, ClientTextureSource::Ec, StaticLandStyle::Enhanced, true);
+            match ec.effect_stand_in(item.into()).map(|slot| ec.present_slot(slot).expect("a stand-in's slot")) {
+                Some(picture) => {
+                    assert!(matches!(fall.route, StaticArtRoute::EcArt(slot) if slot == picture.art_id));
+                    let geometry = ec.sprite_geometry(picture.art_id).expect("a stand-in's geometry");
+                    let bounds = static_placement::resolve_static_billboard_bounds(geometry.legacy_pixel_ratio(),
+                        picture.draw_offset_x, picture.draw_offset_y, picture.logical_width(),
+                        picture.logical_height());
+                    assert_eq!((fall.local_min, fall.local_max), (Vec2::new(bounds.local_min_x, bounds.local_min_y),
+                        Vec2::new(bounds.local_max_x, bounds.local_max_y)));
+                }
+                None => assert!(matches!(fall.route, StaticArtRoute::CcArt(_))),
             }
-            None => assert!(matches!(fall.route, StaticArtRoute::CcArt(_))),
         }
     }
 

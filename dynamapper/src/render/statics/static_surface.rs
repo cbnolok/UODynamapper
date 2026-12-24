@@ -13,6 +13,9 @@ use udd_assets::{tex_art_ec::TexArtEcPackage, tilemeta::{EcMaterialStableRole, T
 
 const BLEND_ENABLED: u32 = 1 << 1;
 const NEIGHBOR_SHIFT: u32 = 2;
+/// The flags (`SpriteInstance::is_wet_flags`) that blend a picture with what is behind it by its own alpha alone: as
+/// a patch of ground with all its neighbours, which fades at none of its sides.
+pub(super) const BLEND_BY_OWN_ALPHA: u32 = BLEND_ENABLED | (u8::MAX as u32) << NEIGHBOR_SHIFT;
 const OFFSETS: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
 /// Tiledata Wall flag. With `TILE_FLAG_SURFACE`, `TILE_FLAG_DOOR` and `TILE_FLAG_TRANSPARENT` it marks the statics
 /// that close a patch's side (`CLOSING_STATIC_FLAGS`): walls (with their posts, windows and door frames) and surfaces

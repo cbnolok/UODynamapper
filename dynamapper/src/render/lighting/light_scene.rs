@@ -6,7 +6,8 @@
 //!   there, from the fragment whose depth is the one drawn. On a wall or a solid static the z is the height of the
 //!   point of its face under the pixel, so a floor over a light cuts the wall it meets, and its top, its cap, is a
 //!   floor at its top z (the static's tiledata height rides in its flags, `static_light_class_flags`). The land, the
-//!   mobiles and whatever else is not a static leave 0. The class comes from the tile flags
+//!   mobiles and whatever else is not a static leave 0, and so does a picture that stands in for an effect
+//!   (`StaticVisualKind::EffectStandIn`), which is lit all over. The class comes from the tile flags
 //!   (`static_light_class_flags`): a wall, a solid static, or any other (a floor, a roof, flat art).
 //! - **The clip.** The glows, the clients' light sprites (`light_sprite_draw`) and Classic's light.mul lights
 //!   (`LightClipMaterial`), read the light scene under each fragment and drop it where the light does not reach
