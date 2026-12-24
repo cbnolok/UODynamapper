@@ -128,6 +128,7 @@ How tileart texture items reach the shaders (item position to shader map index, 
 How the client sizes and places classic (TileArtLegacy) art next to EC world art (descriptor modes, pixel unit, Z step, legacy window anchors) and how TileArtLegacy images compare with Classic art are traced in [`ghidra-legacy-art-scale`](ghidra-legacy-art-scale/README.md).
 Why EC's tileart cuts 215 creature statuettes' world art (an enhanced window the EC never reads, copied from the legacy window, where KR's own record fits the figure), which window each client reads, and the proposed fix are in [`world-art-windows`](world-art-windows/README.md).
 How TerrainDefinition.uop layers bind to the terrain texture stages (per layer class: item position to stage and role), what the stretch value does, whether any role, primary layer or "smooth" flag comes from data or file names, and what a missing definition does are traced in [`ghidra-terrain-layers`](ghidra-terrain-layers/README.md).
+Whether the EC and KR terrain textures have mip levels, and whether their terrain draws sample them (no, in both clients), is answered in [`ghidra-texture-mips`](ghidra-texture-mips/README.md).
 Facet sectors (`facetN.uop`, the unread `data.map` entry, the `facetNx.uop` variants), `facets.uop`
 FacetDefinition records and the `facetNN.dds` radar images are decoded in [`ghidra-facets`](ghidra-facets/README.md).
 The same document covers the facet size table, with a cross-build recipe for patching map sizes, and the
@@ -136,6 +137,8 @@ UOKR.exe (Kingdom Reborn) sector format and format deltas (`results/uokr_facets.
 [`ghidra-terrain`](ghidra-terrain/README.md).
 Audio is traced in [`ghidra-audio`](ghidra-audio/README.md): how the clients drive Miles and DirectSound, with the SDK's names carried to the shipped Miles binaries, the EC sound and music tables and play path (which file plays for a sound id, what a missing entry does), the audio UOP names, what Miles 7.2c (`mss32.dll`, `mssmp3.asi`) accepts as WAV and MP3, the KR `audio_*.csv` grammar, the Classic `Sound.def` parser, sound header and playback rate, and the `CONFIG.TXT` loop flag.
 `Paperdoll.uop` is traced in [`ghidra-paperdoll`](ghidra-paperdoll/README.md): its two entries are the male and female paperdoll image sets in the AMOU format, loaded as `PaperdollFrameSet` assets 0x40 and 0x41 and searched by gender and body or item id.
+How the Enhanced Client picks the gump, body gump, positions, hue and draw order of its old-style 2D paperdoll (tileart props2 Paperdoll, else Appearance, else the item's own graphic; + 50,000 or + 60,000) is traced in [`ghidra-ec-paperdoll-gump`](ghidra-ec-paperdoll-gump/README.md).
+How the Enhanced Client draws the single gumps of `Interface.uop` and treats their transparency (the TGA as stored, no colour key) is traced in [`ghidra-gump-art`](ghidra-gump-art/README.md).
 How Kingdom Reborn darkens and tints the scene (the light-level and night-map composite, gamma, sprite shadows, the baked half-Lambert terrain shade, and the absence of sun, ambient, fog, tonemap, bloom and grading), with an item-by-item comparison against Dynamapper's KR-like preset, is traced in [`ghidra-kr-atmosphere`](ghidra-kr-atmosphere/README.md).
 WGSL translations of the EC and KR post-process and sprite shaders, from the `Shaders.uop` dump (bloom pipeline, sprite base and hue, the EC death effect), with a reference note each, are in [`client-shader-translations`](client-shader-translations/ec/ec_shaders_reference.md) (`ec/` and `kr/`); none is compiled into Dynamapper.
 The Classic `client.exe` facet table is decoded in [`ghidra-classic-facets`](ghidra-classic-facets/README.md),
@@ -145,6 +148,17 @@ and the client versions that still apply them.
 The Classic custom-house tables, `suppinfo.txt`, `prof.txt`, `keynames.txt`, `palette.mul`, `animinfo.mul` and
 `sjis2uni.mul` readers, and the files the client never opens (`Arttable.cfg`, `Tile256/1024.txt`, `gamegen.txt`),
 are traced in [`ghidra-classic-text-tables`](ghidra-classic-text-tables/README.md).
+How the Classic client reads the art records of `art.mul` and `artLegacyMUL.uop` (the art id alone says land tile or static,
+the bytes carry no kind) is traced in [`ghidra-classic-art`](ghidra-classic-art/README.md).
+How it reads and draws mobile animation frames from `anim*.mul` and `AnimationFrame*.uop`, and how it picks and paces
+movement actions, is traced in [`ghidra-classic-frames`](ghidra-classic-frames/README.md).
+The Classic readers of `art.def`, `body.def`, `bodyconv.def` and `Equipconv.def`, and the Enhanced Client's loader of
+Interface XML with the reason it drops `startmenu.xml`, are in [`ghidra-classic-defs`](ghidra-classic-defs/README.md).
+The code that draws the world map images `facet00.mul`-`facet05.mul`, their format, and UO Gold's course gump are in
+[`ghidra-classic-map-image`](ghidra-classic-map-image/README.md).
+The readers and writers of `entitled.def`, `desktop.nwb` and `.uos`, `credits.dat`, `helpindx.dat`, `assetmap.xml` and the
+chat filter lists, and which of them the client only writes, are in
+[`ghidra-classic-ui-files`](ghidra-classic-ui-files/README.md).
 How the 7.0.115.0 Classic client reads its compressed `Cliloc.*` files (the length word, the Mythic stream, no
 path for plain files) is traced in [`classic-compressed-cliloc`](classic-compressed-cliloc/README.md).
 

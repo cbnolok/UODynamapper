@@ -17,6 +17,8 @@ Prepare an isolated temporary working/settings directory using the application's
 
 For KDE desktop placement, use the sibling [kde-x11-preview skill](../kde-x11-preview/SKILL.md) when the test must stay on a named desktop. Otherwise use the environment's appropriate isolated preview mechanism. Preserve any desktop constraint specified by the user.
 
+Places on map 0 that show one kind of Enhanced surface each: road (2518,561), bridge (2834,987), town (1647,1682), coast (1445,1790), lava (5744,2928), swamp (1872,2416), hued chairs (6404,2600). To learn which route the renderer draws at a place, don't trust `renderer_decision` or the runtime slot printed by the `inspect_ec_tile_surface_signals` example of `udd-conv-cli`: they come from a separate, older resolver.
+
 ## Capture the real output
 
 Prefer an existing renderer-native screenshot mechanism. Wait for scene loading, atlas uploads, and shader compilation to settle before capture. Check the produced image and logs rather than assuming a fixed sleep produced a usable frame.

@@ -58,13 +58,13 @@ carries its material's item 0 stretch, so the fallback serves only the 10
 direct-slot tiles without a material (103, 109-112, 128, 16380-16383), which no
 shipped facet places.
 
-The renderer reads terrain roles from the role-specific land pages only. The
-[table usage audit](../../agent_notes/terrain_layer_table_usage.md) found no
-tiles reaching the table-driven secondary-base/ripple shader paths in its
-canonical-package census, and those paths were removed on 2026-11-06.
+The renderer reads terrain roles from the role-specific land pages only. There
+is no table of terrain layers any more: no tile of the canonical packages reached
+its shader paths
+([why it went](LAND_TEXTURES_AND_TRANSITIONS.md#ec-ownership-and-routing)).
 
 For item surfaces, [source geometry](../../agent_notes/ec_sprite_descriptor_geometry.md)
-and [direct item-water acceptance](../../reviews/2026-11-01-item-water-materials.md)
+and [direct item water](../../agent_notes/ec_original_water_code.md#direct-item-water-without-a-terrain-proxy)
 describe native windows, primary extents and constructor-specific UVs. Keep
 logical XYZ separate from rendering geometry; the calibrated height conversion
 is documented in [the height notes](../../agent_notes/static_height_calibration.md).

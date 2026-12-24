@@ -26,7 +26,7 @@ comments cite the client addresses and the Gamebryo 2.6 SDK sources they rely on
 - **`hued`**: hued NIF effects (`UOHuedParticleEffectNif`): the half-speed clock, the offscreen target and
   the hue quad with the `uoeffects.psh` formula.
 - **`codec`**: the binary form of `ChaosSystemDesc` and `NifEffectDesc`. It is stored in `effects_ec.uddp`
-  (see the `udd-assets` README). Each blob has a magic, a desc version and a codec version.
+  ([layout](../../../docs/dev_wiki/UDDP_FORMATS.md#10-effects_ecuddp)). Each blob has a magic, a desc version and a codec version.
 - **`mips`**: the mip levels the client's textures have, shared by the packer and the previews. It covers
   stored DDS levels, generated chains and the `MIP_DEFAULT` rule.
 - **`rng`**: the client's MT19937 (Chaos) and the MSVC `rand()` (NIF particle systems).
@@ -41,6 +41,18 @@ Examples: `chaos_preview` and `nif_preview` write contact sheets of real client 
 `real_files` and `nif_real_files` compile and run every effect of a client (`UO_EC_CLIENT_DIR`,
 `--ignored`).
 
+## Rules to know before changing or previewing an effect
+
+Traced in the two research documents above; these four are easy to get wrong.
+
+- **Effects are camera-aligned.** In an effect's local frame X is camera right, Y the view direction and Z camera up. A
+  preview must look along local +Y (`CameraFrame::client_view`); with a world-axis camera every effect looks wrong.
+- **Chaos effects are never hued**, whatever the definition's `hued` flag says. Only `.nif` particles on an object with a
+  hue other than 0 are.
+- **Some meshes are black in the client too.** No light reaches effects, so an `E_A_D` material shows only its emissive
+  colour, and the 33 drawables with neither emissive nor glow draw black.
+- **Embedded NIF textures need unique names.** The packer names them `<nif name>#<index>`; see item 24 for the preview.
+
 ## Known differences from the client
 
 These are the places where the simulation, the preview renderer or the packer knowingly differ from
@@ -52,6 +64,9 @@ to match the client, and the research docs mark it **confirmed**. Each item give
 - **Evidence:** the UOSA.exe address or the SDK file and line.
 - **Impact:** what would look different.
 - **Verify:** whether it can be checked, and how.
+
+Most likely to matter on screen: the gravity axis (7), the rotation sign of rotated POINT quads (8), the hue atlas width
+(20), the MESH clone details (4 to 6) and the draw order edge cases (1, 2).
 
 ### Draw order
 
@@ -315,7 +330,7 @@ to match the client, and the research docs mark it **confirmed**. Each item give
   last one loaded wins.
 - **Client:** Each NIF's texture object is its own.
 - **Evidence:** `tools/uocf-editor-gui/src/logic/effect_preview.rs`, `nif_textures` (`embedded` map). The
-  packer has no such problem: it renames them `<nif name>#<index>` (`udd-assets` README, `effects_ec.uddp`).
+  packer has no such problem: it renames them `<nif name>#<index>` ([UDDP formats](../../../docs/dev_wiki/UDDP_FORMATS.md#103-systems)).
 - **Impact:** Wrong texture on one of the meshes, in the inspector only. No shipped Chaos part is known to
   hit it.
 - **Verify:** Yes: key the map by NIF name and texture index.

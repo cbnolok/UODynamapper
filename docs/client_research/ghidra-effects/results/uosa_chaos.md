@@ -25,7 +25,7 @@ Conventions:
 - **confirmed** means read in the assembly. **probable** means inferred from use or from one code path.
   **unknown** means not established.
 - Every float is IEEE single precision unless noted. SSE arithmetic (`SUBSS`/`MULSS`/`ADDSS`) is used
-  throughout, so an f32 simulator matches the rounding, except for `rand01` (see [RNG](#rng)).
+  throughout, so an f32 simulator matches the rounding, except for `rand01` (see [RNG](#sampling-and-rng)).
 - Survey numbers ("used N times") are from the 61 `.ems` files of `EffectTexture.uop` (135 sequences).
 
 ## Overview

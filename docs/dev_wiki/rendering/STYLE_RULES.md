@@ -11,7 +11,7 @@ Where the styles differ, a table shows them side by side; a rule stated once hol
 | Short | Meaning |
 |---|---|
 | `art/` | `dynamapper/src/render/statics/` |
-| `world/` | `dynamapper/src/render/scene/world/` |
+| `world/` | `dynamapper/src/world/` |
 | `sh/` | `dynamapper/assets/shaders/world/` |
 | `conv/` | `lib/udd-conv/src/textures/` |
 | CC client | Classic `client.exe` 7.0.102.3 (PE FileVersion) |
@@ -48,94 +48,62 @@ UOD-Painterly share shading mode 2 and the KR post-process profile and differ on
 | Client grunge, chroma knee | off | off | on | off |
 | Fog (bundled) | off | off | off (the KR client draws none) | on |
 
-- **UOD-Painterly samples its art with the KR client's filter.** Its statics, ground-drawn art and mobiles take
-  KR-like's sampling, the KR client's plain bilinear with its box of taps past the client's view
-  (`art_texture_filter` 1); its land keeps pixel art (`texture_filter` 0). Source: user, 2026-12-12 ("I'd like
-  painterly to take the kr approach for art sampling, i think it fits more."). Code: `art_texture_filter`
-  (`LandEffectsUniform`, `terrain/mesh_material.rs`), its readers in `sh/art/main.wesl` and `sh/art/ground.wesl`,
-  `sh/client_filter.wesl`. Test: `kr_like_and_painterly_alone_take_the_client_texture_filter_on_the_art`.
-- **The chroma knee softens the land and the foliage alone.** KR-like's knee (0.55, slope 0), tuned to bring the KR
-  textures' grass to the KR screenshots, acts on the land, on the statics that continue it (`static_continues_land`:
-  grass, liquids, swamp, lava fields) and on the foliage (Foliage in the tile data the static is drawn by,
-  `drawn_tile_data`); furniture, walls, trunks and the other statics keep their own colour. Source: user, 2026-11-18
-  (the knee on every material turned the shops' counters and the Minoc tables the grey-brown of their floors; without
-  it the leaves stood out of the KR screenshots' foliage). Code: `STATIC_FLAG_LAND_GRADE`, `land_grade_flag`
-  (`art/statics_collect.rs`), `grade_color_vibrant`'s `land_grade` (`postprocess/color_grading.wesl`). Test:
-  `canonical_statics_that_continue_the_land_take_its_style`. Fixtures: `britain-shop-counter-keeps-its-colour`, `minoc-hall-tables-zview`, `minoc-grass-land-like-statics`,
+- **UOD-Painterly samples its art with the KR client's filter** (`art_texture_filter` 1): statics, ground-drawn art and
+  mobiles; its land keeps pixel art (`texture_filter` 0). Source: user, 2026-12-12. Code: `art_texture_filter`
+  (`terrain/mesh_material.rs`), `sh/client_filter.wesl`. Test:
+  `kr_like_and_painterly_alone_take_the_client_texture_filter_on_the_art`.
+- **The chroma knee softens the land and the foliage alone.** KR-like's knee (0.55, slope 0) acts on the land, on the
+  statics that continue it and on the foliage; furniture, walls, trunks and the rest keep their own colour. Source: user,
+  2026-11-18 ([reasons](../../agent_notes/krlike_reference_tuning.md#the-chroma-knee-implemented)). Code:
+  `STATIC_FLAG_LAND_GRADE`, `land_grade_flag` (`art/statics_collect.rs`), `grade_color_vibrant`
+  (`postprocess/color_grading.wesl`). Test: `canonical_statics_that_continue_the_land_take_its_style`. Fixtures:
+  `britain-shop-counter-keeps-its-colour`, `minoc-hall-tables-zview`, `minoc-grass-land-like-statics`,
   `yew-forest-canopy`.
-- **The client grunge fades out past the KR client's view.** KR-like's grunge, the KR client's multiply of the
-  statics it grunges (walls, roofs, floors, trees, plants and many small items) by its noise texture, one repeat
-  every 16 tiles, is the client's at zoom 1 and fades from there to the texture's mean, flat from zoom 4, on every
-  grunged static, the plants included: its blotches keep their contrast at every zoom while the straw and grain under
-  them shrink, so from zoom 2 out they dominated the thatch and at zoom 4 read as dark cloudy smudges. The mean, made
-  once when the texture is built (KR's 0.840, the Enhanced Client's stand-in 0.898), keeps a grunged static's mean
-  brightness. A rule keeping the plants' and the other non-architecture statics' full grunge, the fade on the Roof,
-  Wall, Surface, Bridge and Door statics alone, is built and off (`CLIENT_GRUNGE_PLANTS_KEEP_FULL`). Source: user,
-  2026-12-12 (KR-like's thatched roofs looked bad from zoom 2 out; zoom 1 matches the KR screenshots; the plants fade
-  too). Code: `apply_client_grunge`, `CLIENT_GRUNGE_FADE_START_ZOOM`, `CLIENT_GRUNGE_FADE_END_ZOOM`,
-  `CLIENT_GRUNGE_PLANTS_KEEP_FULL` (`sh/art/client_grunge.wesl`), `ClientGrungeMean`, `client_grunge_fades`
-  (`art/client_grunge.rs`). Tests: `the_mean_is_of_the_colour_bytes_as_sampled`,
-  `canonical_grunge_textures_have_the_measured_means`, `the_grunge_fades_on_the_architecture_alone`. Fixture:
-  `britain-barn-thatch-kr-grunge-zoom-4`.
-- **Projected shadows follow the sun and the casters' shapes.** UOD-Painterly's sprite shadows lie on the plane of
-  the caster's base and lean away from the sun: a point h world units up falls h × Length × (the sun's run over the
-  default sun's, at most 4×) along the ground, so azimuth turns them and elevation lengthens or shortens them; an
-  overhead sun casts none. Only what the KR client casts a shadow for casts one (no Roof, Surface, Rotated or
-  NoShadow item, no floor, Background static or EC item surface), so a roof's or a stair's tiles no longer shade the
-  tiles beside them. A wall (the light scene's wall class) casts its two faces, the south and the east edge of its
-  cell, as a parallelogram along the ground, with its doors and windows read through its art; trees and the other
-  casters keep the card laid on the ground in a soft ellipse. A shadow is as dark as the sun's share of flat
-  ground's light, Sun Strength × the sun's height ÷ (ambient + that), times its Strength: a stronger or higher sun
-  darkens the shadows, more ambient light lightens them, as a real sun does. UOD-Painterly's Strengths are that
-  share's inverse at their own sun, so the presets' shadows are as dark as before. Source: user, 2026-11-25 (roof
-  tiles shaded one another, walls cast round blobs, the sun settings did not move the shadows; Sun Strength had no
-  visible effect). Code: `projected_shadow_casts`, `projected_shadow_step`, `projected_shadow_sun_share`,
-  `wall_shadow_face_point`, `wall_shadow_card_corner` (`sh/art/projected_shadow.wesl`), the `PASS_MODE_SHADOW`
-  branches of `sh/art/main.wesl`. Tests: `projected_shadow_tests.rs`,
-  `painterly_shadows_and_headroom_look_as_before_at_their_own_sun`. Known gap: a shadow lies at its caster's base z,
-  so an upper storey's wall casts a band in the air over the storey under it.
-- **Sun Strength lights the land in every style.** It is Classic's and UOD-Painterly's sun term, and in KR-like and
-  Enhanced it scales the clients' per-vertex grey, which is all sun light: 1, their presets', is the clients' light.
-  The per-pixel headroom ceiling, 1 − Headroom Reserve (Enhanced: 0.9), rises in proportion to a Sun Strength above
-  1, so the cap no longer swallows the slider (UOD-Painterly's day sun lit flat land to 1.75× the old fixed ceiling,
-  and the slider did nothing from about 0.65 up); UOD-Painterly's day reserves are re-expressed so that the ceiling
-  at its own sun stays 0.85. Source: user, 2026-11-25 (Sun Strength did not look effective). Code:
-  `land_headroom_ceiling` (`sh/land/shading.wesl`), the client per-vertex branch of `shade_land` (`sh/land/main.wesl`).
-  Tests: `painterly_shadows_and_headroom_look_as_before_at_their_own_sun`, `gpu_the_headroom_ceiling_rises_with_the_sun`,
-  `a_new_sun_strength_reaches_the_art_materials`.
-- **The art shading controls reach every style that shows them.** Without Fake Normals (Classic, Enhanced), Shadow
-  Shape and Light Catch keep their strength as their amount up to a knee at 0.15, above the Classic presets' 0.12 and
-  0.08, and rise past it to 1.85 and 2 at the slider's end: a wall's foot about two thirds darker, its top about twice
-  as bright. With the strength itself the end of the slider darkened a foot by a third and brightened a top by half,
-  gradients the tiling of wall pieces hid. Contact Shadows, which did nothing without Fake Normals, darkens an upright
-  sprite's lower part toward its foot, from 40 % of its height and in full from 85 % (where a wall meets the ground
-  along the tile's lower edges), by up to 70 % at 1; each wall piece darkens at its own foot, so upper storeys band at
-  high values. Flat art, which has no foot, takes none. Mottle's patches are three times their former amplitude,
-  about ±⅛ on a wall and ±⅓ on a roof at 1.5. Every preset keeps its look: Contact Shadows is 0 wherever Fake
-  Normals are off, Mottle is 0 everywhere, and the fake-normal path (UOD-Painterly) is unchanged. Source: user, 2026-11-25 (Shadow Shape, Contact Shadows, Mottle and Light Catch showed
-  no effect on Classic art). Code: `apply_art_surface_shading`, `art_plain_amount` (`sh/art/shading.wesl`). Tests:
-  `gpu_the_art_controls_change_classic_art_plainly`, `gpu_shadow_shape_and_light_catch_keep_the_classic_presets`,
-  `gpu_mottle_breaks_up_the_art_plainly` (`dynamapper/src/render/shading_reach_tests.rs`),
+- **The client grunge fades out past the KR client's view.** KR-like's grunge is the client's at zoom 1 and fades to its
+  texture's mean, flat from zoom 4, on every grunged static, the plants included (`CLIENT_GRUNGE_PLANTS_KEEP_FULL` is
+  built and off). Source: user, 2026-12-12 (thatched roofs looked bad from zoom 2 out). Code: `apply_client_grunge`
+  (`sh/art/client_grunge.wesl`, whose header explains it), `ClientGrungeMean` (`art/client_grunge.rs`). Tests:
+  `the_mean_is_of_the_colour_bytes_as_sampled`, `canonical_grunge_textures_have_the_measured_means`,
+  `the_grunge_fades_on_the_architecture_alone`. Fixture: `britain-barn-thatch-kr-grunge-zoom-4`.
+- **Projected shadows follow the sun and the casters' shapes** (UOD-Painterly). They lie on the plane of the caster's base,
+  turn with the azimuth, lengthen as the sun sinks and are as dark as the sun's share of flat ground's light; only what
+  the KR client casts a shadow for casts one, and a wall casts its two faces, not its card. Source: user, 2026-11-25.
+  Code: `projected_shadow_casts`, `projected_shadow_step`, `projected_shadow_sun_share`, `wall_shadow_face_point`
+  (`sh/art/projected_shadow.wesl`, whose comments explain them). Tests: `projected_shadow_tests.rs`,
+  `painterly_shadows_and_headroom_look_as_before_at_their_own_sun`. Known gap: an upper storey's wall casts a band in the
+  air over the storey under it, as a shadow lies at its caster's base z.
+- **Sun Strength lights the land in every style.** It is Classic's and UOD-Painterly's sun term, and in KR-like and Enhanced
+  it scales the clients' per-vertex grey (1 is the clients' light); above 1 the per-pixel headroom ceiling rises with it,
+  or the cap would swallow the slider. Source: user, 2026-11-25. Code: `land_headroom_ceiling` (`sh/land/shading.wesl`),
+  `shade_land` (`sh/land/main.wesl`). Tests: `painterly_shadows_and_headroom_look_as_before_at_their_own_sun`,
+  `gpu_the_headroom_ceiling_rises_with_the_sun`, `a_new_sun_strength_reaches_the_art_materials`.
+- **The art shading controls reach every style that shows them.** Without Fake Normals, Shadow Shape and Light Catch keep
+  their strength up to a knee at 0.15 (above the Classic presets' 0.12 and 0.08) and rise faster past it, and Contact
+  Shadows darkens an upright sprite toward its foot, each wall piece at its own, so upper storeys band at high values.
+  Source: user, 2026-11-25 (they showed no effect on Classic art). Code: `apply_art_surface_shading`, `art_plain_amount`
+  (`sh/art/shading.wesl`). Tests: `gpu_the_art_controls_change_classic_art_plainly`,
+  `gpu_shadow_shape_and_light_catch_keep_the_classic_presets`, `gpu_mottle_breaks_up_the_art_plainly`,
   `classic_art_strengths_lie_below_the_plain_knee`.
-- **The KR Color Wash shows past its knee.** Up to 0.75, above every preset's strength, the wash's amount is the
-  strength, a shift of a few percent at most, so the presets look as before; past it the amount rises to 10 at 1.5,
-  where the patches shift the value by up to 0.4 and take the warm or the cool wash's colour in full. The
-  patches are Scale tiles wide; the presets' 64 to 80 are wider than the screen, so the wash changes only as you
-  travel, and the slider now goes down to 4. Source: user, 2026-11-25 (the wash did not look effective). Code:
-  `kr_color_wash_amount` (`dynamapper/assets/shaders/postprocess/kr_color_wash.wesl`). Tests:
+- **Fake normals are a choice for every art source, on in UOD-Painterly alone** (`enable_art_fake_normals`). On Classic art
+  they add bright and dark bands along walls, as its light is painted in (mean difference 4.08 levels on the road fixture,
+  2026-11-04); limiting them to KR art was tried and reverted the same day, because the user wants the option available.
+  Code: `apply_art_surface_shading` (`sh/art/shading.wesl`), the presets in
+  `dynamapper/assets/defaults/shader_presets.toml`.
+- **The KR Color Wash shows past its knee.** Up to 0.75, above every preset, the wash's amount is its strength; past it the
+  amount rises to 10 at 1.5. Its patches are Scale tiles wide, so at the presets' 64 to 80 the wash changes only as you
+  travel. Source: user, 2026-11-25. Code: `kr_color_wash_amount`
+  (`dynamapper/assets/shaders/postprocess/kr_color_wash.wesl`). Tests:
   `gpu_the_kr_color_wash_keeps_the_presets_and_shows_past_the_knee`, `the_kr_color_wash_sliders_match_the_shader`.
-- **The fog drifts over the map, never from the screen's edges.** Fog is soft cloud banks, a domain-warped gradient
-  noise read on the camera plane at the map position under each pixel, so the banks pan with the map, and the wind
-  carries them Drift Speed tiles a second toward its bearing while their warp moves at 0.55 of it, so they change
-  shape as they go. Each pixel mixes toward the fog colour by up to Amount where a bank is thickest; nothing depends
-  on the pixel's place on the screen, so the corners fog no more than the centre. The night tint turns the colour a
-  dark blue at night and in caves, and the client composite then dims it with the scene. On in UOD-Painterly alone:
-  the KR client draws no fog (its sky and fog code is dead), and KR-like's moving cloud look at night is the night
-  map's world-anchored blotches. Source: user, 2026-11-26 (the fog whitened the four corners; it should be a slight
-  cloudy moving layer). Code: `fog_uniform` (`dynamapper/src/render/postprocess/fog_pass.rs`), `fog_density`
+- **The fog drifts over the map, never from the screen's edges** (UOD-Painterly alone: the KR client's fog code is dead). It
+  is cloud banks anchored to the map that the wind carries, and nothing depends on a pixel's place on the screen. Source:
+  user, 2026-11-26 (the old fog whitened the four corners). Code: `fog_uniform`
+  (`dynamapper/src/render/postprocess/fog_pass.rs`, whose header explains it), `fog_density`
   (`sh/effects/fog_noise.wesl`). Tests: `a_map_point_keeps_its_cloud_when_the_camera_pans`,
   `the_wind_carries_the_fog_toward_its_bearing`, `gpu_coverage_runs_from_wisps_to_a_veil`,
-  `gpu_the_fog_repeats_on_its_period_and_has_no_grain`, `only_uod_painterly_has_the_fog_on_and_every_slot_shares_its_clouds`.
+  `gpu_the_fog_repeats_on_its_period_and_has_no_grain`,
+  `only_uod_painterly_has_the_fog_on_and_every_slot_shares_its_clouds`.
+
+For the table and the preset groups as a whole:
 
 - Source: user decisions recorded in [`CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md`](CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md);
   KR client trace [`uokr_atmosphere.md`](../../client_research/ghidra-kr-atmosphere/results/uokr_atmosphere.md).
@@ -179,91 +147,58 @@ the style.
   Code: `kingdom_reborn_static_visual_kind`, `KrStaticPackages::sources` (filtered on `StaticLandStyle::KingdomReborn`).
   Tests: `kingdom_reborn_kinds_read_the_kingdom_reborn_records`, `canonical_statics_that_continue_the_kingdom_reborn_land_take_its_items`.
   Fixtures: `deceit-kr-rotated-surfaces`, `minoc-mine-mouth-kr-land-night`.
-- **Animated items play the frames of the client whose art they are drawn from**, in every style and at one moment for
-  all the statics of an item. CC art: an item with the Animation flag and an `animdata.mul` record, by the Classic
-  Client's ticks of 100 ms (interval, start index, phase). EC art: an item whose tileart holds a tile animation
-  (`ec_animated`) and an `AnimationDefinition.uop` definition, by the definition's seconds. Kingdom Reborn's items and
-  statics drawn from land textures stay still, and so does one with a frame that has no art, or that is drawn another
-  way than the item (sprite, surface or land texture). A frame changes the picture and its place around the anchor;
-  hue, draw order, flags and lights stay the placed item's. An EC frame of the item's size lies where the item's own art
-  does, as the client draws all frames in one quad on the item's place; one of another size lies by its own offset, by
-  which the pictures line up. Our clock is one for all; the Enhanced Client's starts with each object.
-  `world_rendering.animate_static_items` turns it off.
-  An item the Enhanced Client shows by an effect alone has a blank picture in EC art (`00005703_blank.tga`): the
-  waterfall 0x3517 is still and blank there, and plays in CC art, which it is drawn from by default in every style (the
-  next rule). In EC art an item whose own picture is blank stays so, even if its frames have pictures: most of these,
-  such as the lava fall 0x1A47, have the Animation flag in tileart's `flags2` alone, by which the client plays
-  Classic-style art, not the art we draw. The torch 0x0A07 has it there alone too, and plays, as its EC art has a
-  picture in each frame. An item most of whose frames are blank also stays still (the magic fields, such as 0x398C).
-  Source:
-  [client study](../../client_research/ghidra-item-animation/README.md). Code: `art/item_frames.rs`,
-  `resolve_animated_item` (`art/statics_collect.rs`), `sh/art/item_frames.wesl`. Tests:
-  `classic_frames_follow_the_clients_ticks`, `the_client_of_the_art_decides_which_statics_animate`,
-  `a_frame_lies_where_a_static_of_its_item_would`, `canonical_enhanced_items_play_in_their_place`. The harness holds
-  them still.
-- **Items the Enhanced Client shows by a particle effect alone are drawn as sprites**, in the styles with EC art and
-  until we draw the effects: most waterfalls, lava falls, fires, fields of fire and swamp bubbles. Such an item is
-  drawn, lit, picked and animated as one that EC art lacks: by its Classic art, tile data and `animdata.mul` frames;
-  the lava falls and the bubbles by painted pictures of the EC art instead (the next paragraph but one). The rule has
-  three parts, all of the EC data:
-  - its art is blank: its own picture, or most of its animation's frames (`shown_by_effect_alone`);
-  - its tileart record holds an effect. 651 of the 783 items with a blank picture have none, and stay empty as in the
-    client, though Classic art has pictures for them: the parts of trees, sails and lighthouses that the art of the part
-    beside them holds (they would show twice), markers, light sources, and the later frames of a fire or a waterfall;
-  - it is not a HoverOver item, whose effect the client leaves out too (the sparkle 0x5683).
-
-  They are 143 items (2026-12-23), 78 of them on the six maps with 9,767 statics. Under KR land the lava 0x343B takes
-  its KR texture instead; no other item with an effect is drawn from KR art that is blank. CC art changes nowhere. An
-  item with an effect beside a picture (torches, braziers, fireplaces) keeps its EC picture.
-  `world_rendering.effect_items_as_sprites` (Preferences: "Sprites Instead of Particle Effects") turns it off: they show
-  nothing, but for 12, mostly magic fields, whose EC art has a still picture and mostly blank frames. With
-  `animate_static_items` off, those 12 show their Classic first picture too, not the EC one: a field of fire its flames,
-  the paralysis fields 0x3967 and 0x3979 a row of dots, from which their Classic frames grow.
-
-  Painted stand-ins: for 38 of the 143 the EC and KR art has a painted picture of each frame, which the item's record
-  does not name (it names the blank one). `tex_art_ec.uddp` holds them as stand-ins for the effect
-  ([UDDP_FORMATS](../UDDP_FORMATS.md) §2). An item drawn from them is an EC sprite like any other: EC scale, tile data
-  and dye, its frames and their seconds from `AnimationDefinition.uop`, which the client itself does not play for it.
-  An item with a frame that has no picture has none at all: no item shows both arts. `STAND_INS_KEPT_CLASSIC` is the
-  one list of the items that keep their Classic art all the same; a line taken out gives its items their pictures:
-
-  | Items | Drawn from | Why |
-  |---|---|---|
-  | the 17 lava falls 0x1A19-0x1A71, the lava bubbles 0x1A75 and 0x3459, the swamp bubbles 0x322C | painted pictures | complete, in the style of the lava around them; the swamp bubbles are paler than the swamp |
-  | 0x352D, 0x1A7C, 0x1A4D-0x1A50 | painted pictures | complete; on none of the six maps |
-  | the 8 waterfalls 0x34F3-0x3523 and their stills 0x34ED, 0x3505, 0x3513 | Classic art | each tile of the painted falls shows, as a chequered drop with seams along its lip and foot, and they are paler than the water; 9 of their 48 frames are only the faded backing of the effect, so that the frame before is held twice as long |
-  | the swamp ripples 0x3213 | Classic art | the painted ones are paler than the EC and KR swamp land, which the Classic ones nearly match |
-
-  With a package that has no stand-ins all of them keep their Classic art.
-
-  A whole tile of liquid among the map's statics (Wet, with Classic art of 44 × 44 px: the swamp 0x3213, the ripples
-  0x34D1, the lava 0x343B and seven more; a placed item is always drawn, or it could not be picked) is left out, and not hovered, whichever art it takes, where the style draws liquid on its cell within 1 z of it:
-  EC or KR liquid land, or a static drawn from that land's liquid, such as the water 0x179A. There the client shows the
-  effect over the seamless liquid, which the tile would cover with a diamond of another colour. Elsewhere it is drawn,
-  as it is mostly the pool itself: the dungeon pools of 0x3220 and 0x3226. Of the 965 on the six maps, 835 lie on
-  liquid land, 9 on a liquid static and 121 on neither. Always drawn: the bubbles 0x322C and 0x3459, smaller than a
-  tile, and the tiles that are not Wet: the whirlpools 0x34B5 and 0x3490, nowhere on liquid at their height, and the
-  lava 0x1A71, one of the tiles that make up a lava burst (map 4 at 1176,678), whose own lava shows around it.
-  Two placements known to show as a diamond on drawn liquid are left so: the swamp 0x3213 at map 4 266,1129, whose land
-  is a swamp's shore, not liquid, and the whirlpool 0x34B5 at map 3 358,1959, 5 z over its cell's water.
-
-  These sprites cast no shadow, neither KR-like's nor UOD-Painterly's projected one (`client_shadow_flags` decides
-  both), as the effect they stand in for casts none. The KR client's own shadow is a copy of its picture of the item:
-  blank for all but the 12 above, whose still picture's shadow is left out with that picture.
-
-  Source: user decision (2026-12-23) and the client study above. Code: `static_visual_kind`,
-  `effect_shows_enhanced_item`, `STAND_INS_KEPT_CLASSIC` (`art/static_source.rs`), `stands_in_for_effect`,
-  `is_effect_liquid_tile`, `lies_on_drawn_liquid` (`art/statics_collect.rs`); the pictures: `effect_stand_ins.rs`
-  (`udd-conv`). Tests: `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
-  `canonical_items_an_effect_alone_shows_take_sprites`, `canonical_effect_items_are_picked_as_the_sprites_they_show`,
-  `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`; `a_real_client_paints_its_lava_waterfalls_and_swamps`
-  (`udd-conv`).
+- **Animated items play the frames of the client whose art they are drawn from**, in every style, all statics of an item at
+  one moment ([client study](../../client_research/ghidra-item-animation/README.md)). `world_rendering.animate_static_items`
+  turns it off, and the harness holds them still.
+  - CC art: the Animation flag and an `animdata.mul` record, by the Classic client's ticks of 100 ms. EC art: a tileart tile
+    animation (`ec_animated`) with an `AnimationDefinition.uop` definition, by its seconds.
+  - A frame changes the picture and its place around the anchor; hue, draw order, flags and lights stay the placed item's.
+    An EC frame of the item's size lies where the item's own art does, one of another size by its own offset.
+  - Still: KR items, statics drawn from land textures, an item with a frame that has no art, and in EC art an item whose
+    own picture, or most of whose frames, are blank (next rule).
+  - Code: `art/item_frames.rs`, `resolve_animated_item` (`art/statics_collect.rs`), `sh/art/item_frames.wesl`. Tests:
+    `classic_frames_follow_the_clients_ticks`, `the_client_of_the_art_decides_which_statics_animate`,
+    `a_frame_lies_where_a_static_of_its_item_would`, `canonical_enhanced_items_play_in_their_place`.
+- **Items the EC client shows by a particle effect alone are drawn as sprites** in EC art until we draw the effects: most
+  waterfalls, lava falls, fires, fields of fire and swamp bubbles. Source: user, 2026-12-23.
+  `world_rendering.effect_items_as_sprites` ("Sprites Instead of Particle Effects") turns it off: they show nothing, but
+  for 12, mostly magic fields, whose EC art has a still picture.
+  - **Which:** the EC art is blank (its own picture or most of its frames) **and** the tileart record holds an effect, and it
+    is not a HoverOver item: 143 items, 78 of them on the six maps with 9,767 statics (2026-12-23). A blank item with no
+    effect stays empty as in the client (651 of 783): mostly parts of trees, sails and lighthouses that the part beside
+    them draws, which would show twice.
+  - **Drawn from:** its Classic art, tile data and frames; or, for the 17 lava falls 0x1A19-0x1A71, the lava bubbles 0x1A75
+    and 0x3459, the swamp bubbles 0x322C and 0x352D, 0x1A7C, 0x1A4D-0x1A50, painted EC pictures packed as stand-ins
+    ([UDDP_FORMATS](../UDDP_FORMATS.md#73-tex_art_ecuddp) §7.3). The waterfalls and the swamp ripples 0x3213 have stand-ins too and keep
+    Classic art: each tile of the painted falls shows, and the ripples are paler than the swamp land.
+    `STAND_INS_KEPT_CLASSIC` is the one list of those exceptions. Under KR land the lava 0x343B takes its KR texture.
+  - **A whole Wet tile of liquid is left out** (map statics only, neither drawn nor hovered) where the style draws liquid
+    on its cell within 1 z: the client shows the effect over the seamless liquid, which the tile would cover with a diamond
+    of another colour. Elsewhere it is the pool itself and is drawn. Known leftovers: the swamp 0x3213 at map 4 266,1129
+    and the whirlpool 0x34B5 at map 3 358,1959.
+  - **They cast no shadow** of either kind (`client_shadow_flags`), as the effect they stand in for casts none.
+  - Code: `static_visual_kind`, `effect_shows_enhanced_item`, `STAND_INS_KEPT_CLASSIC` (`art/static_source.rs`),
+    `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid` (`art/statics_collect.rs`),
+    `shown_by_effect_alone` (`art/item_frames.rs`), `conv/effect_stand_ins.rs`. Tests:
+    `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
+    `canonical_items_an_effect_alone_shows_take_sprites`,
+    `canonical_effect_items_are_picked_as_the_sprites_they_show`,
+    `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`,
+    `a_real_client_paints_its_lava_waterfalls_and_swamps`.
+- **Classic Translucent art is drawn at 3/4 source, and at 1/4 when it is also Foliage**; EC world art is not
+  ([evidence](../../agent_notes/classic_static_translucency.md)). Source: CC client 0x0044e3a0, 0x005d8000, 0x005d8050.
+  Code: `static_sprite_opacity` (`art/static_batches.rs`). Test:
+  `legacy_translucency_follows_original_foliage_and_source_dispatch`.
+- **Art blends straight, in two passes**: texels of alpha 0.5 and over in the opaque pass, the rest in the sorted
+  transparent one, colour never premultiplied nor doubled, or canopies get a dark contour
+  ([alpha passes](../../agent_notes/art_alpha_passes.md)). Source: KR client's blend state 0x00c933ec. Code:
+  `PASS_MODE_OPAQUE`, `PASS_MODE_TRANSPARENT` (`sh/art/main.wesl`).
 
 ## 2. Geometry
 
 | Rule | Source | Code | Guard |
 |---|---|---|---|
-| A cell is the 44 × 44 px Classic diamond; one z unit is 4 px, `UO_Z_TO_WORLD_SCALE` = 4/44 world units. | CC art grid | `dynamapper/src/util_lib/uo_coords.rs`, `sh/uo_coords.wesl`; `CC_TILE_PIXEL_WIDTH` (`art/statics_collect.rs`) | Test `upright_art_projects_square_pixels_and_four_pixels_per_z_unit` |
+| A cell is the 44 × 44 px Classic diamond; one z unit is 4 px, `UO_Z_TO_WORLD_SCALE` = 4/44 world units. | CC art grid | `world/coords.rs`, `sh/uo_coords.wesl`; `CC_TILE_PIXEL_WIDTH` (`art/static_placement.rs`) | Test `upright_art_projects_square_pixels_and_four_pixels_per_z_unit` |
 | World axes: x = UO x, z = UO y, y up. The isometric camera is orthographic at `PlayerCamera::BASE_OFFSET_FROM_PLAYER` (5, 5, 5), looking along (-1, -1, -1); the lens stretches view y to make the diamond. | CC view | `dynamapper/src/render/view/camera.rs` | Tests `both_cameras_look_along_the_isometric_diagonal`, `default_camera_matches_legacy_tile_pixel_and_height_steps` |
 | The perspective camera (`graphics.perspective_camera`) orbits along the same `Vec3::ONE` direction at the distance that matches the orthographic framing, with the same lens stretch; no sprite-only scale. | Dynamapper ([isometric perspective notes](../../agent_notes/isometric_perspective_projection.md)) | `PlayerCamera::perspective_offset` | Tests `both_cameras_look_along_the_isometric_diagonal`, `orbit_distance_gives_the_focus_the_orthographic_scale_at_any_window_and_zoom`; fixtures `*-perspective` (e.g. `britain-castle-wall-walk-perspective-wall-tops`) |
 | The land quad of a cell splits along its NW–SE diagonal (corner 0 to 3), in every style and LOD; the cave mouth veil and the picking mesh cut theirs the same way. | Dynamapper | `QUAD_TRIANGLES` (`terrain/setup_base_mesh.rs`), `build_cell_quads_mesh` | Test `mouth_quads_lie_in_their_chunk_on_its_mesh_grid` |
@@ -274,8 +209,8 @@ the style.
 | Upright statics are camera-facing cards (`flat_quad` 0). | CC/KR clients | `STATIC_BILLBOARD_RIGHT_XZ` | Test `upright_art_projects_square_pixels_and_four_pixels_per_z_unit` |
 | CC flat art (`flat_quad` 1) lies flat: the Wet statics, and a dry 44 × 44 Background + Surface diamond of height 0 (not Wet, Roof, Foliage, Bridge) whose four land corners are at its z. | CC tiledata flags | `cc_static_tile_renders_flat`, `cc_ground_diamond`, `cc_static_uses_flat_geometry` | Tests `cc_flat_render_gate_targets_wet_water_not_surface_floors`, `cc_ground_diamond_requires_tile_sized_dry_background_without_volume`, `dry_cc_picking_and_rendering_require_all_four_resident_level_corners` |
 | EC item surfaces (`flat_quad` 2) lie flat over their cell; a Rotated item is an authored EC camera quad (`flat_quad` 3), a card at the EC anchor. | EC/KR tileart Rotated | `EC_CAMERA_QUAD_FLAG`, `ec_static_camera_quad`, `FLAT_QUAD_EC_SURFACE`, `FLAT_QUAD_EC_CAMERA` | Test `ec_camera_quad_uses_the_authored_flag_instead_of_wet_classification`; fixtures `deceit-swamp-rotated`, `deceit-swamp-rotated-perspective` |
-| From zoom 4 (`render_zoom`), an upright static's colour is its art's levels': the sprite shrunk by 4 to 32, each texel the alpha-weighted mean of the opaque texels (alpha ≥ `ART_ALPHA_CUTOFF`) of its block of the sprite's own texels, read at level log2(zoom), the nearest texels of the two levels about it mixed by the fraction. Its coverage stays its own texel's. Item surfaces, flat diamonds, liquids and mobiles keep their texels. The levels are measured on the GPU as each art page uploads. | user, 2026-12-12 (one texel a pixel speckled; one mean colour a sprite, a8fdbe99, flattened the art) | `ART_LEVELS_START_ZOOM` (`sh/art/main.wesl`), `art_levels_color` (`sh/art/art_stats.wesl`); `sprite_stats.wgsl` (`lib/support/uot-gpu-compute`); `ART_LEVELS_BUFFER`, `ArtSpriteLevels` (`dynamapper/src/render/assets/art.rs`) | Tests `measures_the_opaque_texels_of_each_sprite`, `page_sprites_place_each_rectangle_once`, `art_sprite_levels_keep_a_region_per_page`; fixtures `britain-walkway-tops-ec-surface-fade-zoom-4`, `britain-bay-static-sea-meets-terrain-sea-zoom-4` |
-| Every style hues Classic art as the client does: a hue has 32 colours, picked by the texel's 5-bit red, and an item with PartialHue in Classic's tiledata is hued only where its art is grey (r5 == g5 == b5); its other texels keep their colour. The grey test is made on the client's art when `tex_art_cc.uddp` is packed (BC7 does not keep it) and stored a bit a texel. A pixel that averages texels (the client's bilinear tap and mip box, the 3 × 3 box, a texel of the art's levels) is the average of the texels as hued: the grey ones' share of it, alpha included, takes the hue's colour for their mean red, and what the others brought stays. A grey texel counts there as its red in every channel: BC7 gives the greys beside a coloured texel a cast of its colour, which would otherwise be taken off the coloured ones. Only a flat Wet item with a mask (a sink's water: 0x9A19, hued once on map 0 and once on map 1) takes its hue whole from zoom 20. Hued Enhanced item surfaces and ground statics take their hue whole, by the same red (2026-12-23: hued log floors, nearly black by brightness, come out brown, as in Classic art); what the Enhanced Client does with a hued surface is unknown. | CC client: the draw's PartialHue 0x0044e3a0, the grey test and red index of its gump rows 0x005d8430, 0x005d83d0 | `static_grey_mask` (`conv/tex_art_cc.rs`); `page_sprites` (`dynamapper/src/render/assets/art.rs`); `write_level_texel` (`sprite_stats.wgsl`); `art_grey_mask`, `ArtLevelColor` (`sh/art/art_stats.wesl`), `greyed_client_filtered`, `greyed_pixel_art_box` (`sh/art/grey_filter.wesl`), `static_hue_mask` (`sh/art/main.wesl`), `apply_static_hue` (`sh/art/hue.wesl`) | Tests `a_package_holds_the_grey_masks_of_its_partial_hue_items`, `page_sprites_place_each_rectangle_once`, `gpu_a_pixel_is_the_mean_of_its_texels_the_grey_ones_hued_first`, `measures_the_opaque_texels_of_each_sprite`; fixtures `tent-roofs-partial-hue-keep-trim`, `tent-roofs-partial-hue-box-zoom-2-5`, `tent-roofs-partial-hue-levels-zoom-5`, `flowers-partial-hue-without-grey` |
+| From zoom 4 (`render_zoom`) an upright static's colour is read from its art's levels: the sprite shrunk by 4 to 32, each texel the alpha-weighted mean of the opaque texels it covers, at level log2(zoom), measured on the GPU as each art page uploads. Its coverage stays its own texel's; item surfaces, flat diamonds, liquids and mobiles keep their texels. | user, 2026-12-12 (one texel a pixel speckled; one mean colour a sprite, a8fdbe99, flattened the art) | `ART_LEVELS_START_ZOOM` (`sh/art/main.wesl`), `art_levels_color` (`sh/art/art_stats.wesl`); `sprite_stats.wgsl` (`lib/support/uot-gpu-compute`); `ART_LEVELS_BUFFER`, `ArtSpriteLevels` (`dynamapper/src/render/assets/art.rs`) | Tests `measures_the_opaque_texels_of_each_sprite`, `page_sprites_place_each_rectangle_once`, `art_sprite_levels_keep_a_region_per_page`; fixtures `britain-walkway-tops-ec-surface-fade-zoom-4`, `britain-bay-static-sea-meets-terrain-sea-zoom-4` |
+| Every style hues Classic art as the client does: a hue has 32 colours, picked by the texel's 5-bit red, and a PartialHue item is hued only where its art is grey (r5 == g5 == b5). BC7 does not keep the grey test, so `tex_art_cc.uddp` stores it a bit a texel, and a pixel that averages texels is the average of the texels as hued. Only a flat Wet item with a mask (a sink's water, 0x9A19) takes its hue whole from zoom 20. Hued EC item surfaces and ground statics take their hue whole, by the same red (2026-12-23; what the EC client does there is unknown). | CC client: the draw's PartialHue 0x0044e3a0, the grey test and red index of its gump rows 0x005d8430, 0x005d83d0 | `static_grey_mask` (`conv/tex_art_cc.rs`); `page_sprites` (`dynamapper/src/render/assets/art.rs`); `write_level_texel` (`sprite_stats.wgsl`); `art_grey_mask`, `ArtLevelColor` (`sh/art/art_stats.wesl`), `greyed_client_filtered`, `greyed_pixel_art_box` (`sh/art/grey_filter.wesl`), `static_hue_mask` (`sh/art/main.wesl`), `apply_static_hue` (`sh/art/hue.wesl`) | Tests `a_package_holds_the_grey_masks_of_its_partial_hue_items`, `page_sprites_place_each_rectangle_once`, `gpu_a_pixel_is_the_mean_of_its_texels_the_grey_ones_hued_first`, `measures_the_opaque_texels_of_each_sprite`; fixtures `tent-roofs-partial-hue-keep-trim`, `tent-roofs-partial-hue-box-zoom-2-5`, `tent-roofs-partial-hue-levels-zoom-5`, `flowers-partial-hue-without-grey` |
 | From zoom 20 (dot mode) an upright static is a radar dot: its art's opaque box shrunk about its centre to the area its opaque texels cover (a roof's keeps the whole box), coloured by the art's coarsest level mapped over the whole box and shaded as the art (no local light). A static whose art lies flat or is missing leaves its cell a dot of its radar colour, unshaded. | user, 2026-12-12 (a8fdbe99's dots took the radar colour) | `radar_dot`, `upright_card`, `shade_fragment` (`sh/art/main.wesl`); `art_stats_dot_card` (`sh/art/art_stats.wesl`); `emit_art_radar_dot`, `emit_dot_static_tile` (`art/statics_collect.rs`) | Fixtures `minoc-roofs-radar-dots-zoom-20`, `britain-perspective-zoom-20-draw-order` |
 
 ## 3. Draw order
@@ -285,8 +220,8 @@ removed rules and benchmarks: [`DEPTH_SCALE_AND_KR_CLIENT.md`](DEPTH_SCALE_AND_K
 
 | Rule | Source | Code | Guard |
 |---|---|---|---|
-| The nearer diagonal row x + y always wins, whatever the heights; within a row the priority z decides, then the tie level. | CUO `Map.cs AddGameObject`, `GameScene` draw | `logical_draw_distance`, `static_depth_key` (`art/statics_collect.rs`); `sh/art/depth.wesl` | Tests `a_nearer_row_beats_any_priority_z`, `within_a_row_priority_z_then_tie_level_decide`, `gpu_depth_follows_the_cpu_draw_order_in_both_cameras` |
-| `L = row + (priority z + tie level / 9) / 264`. 264 exceeds the priority z range, so z never crosses a row. | 2026-11-16 decision | `PRIORITY_Z_STEPS_PER_ROW`, `PRIORITY_TIE_LEVELS_PER_Z` (`depth.wesl` and `statics_collect.rs`) | Test `gpu_depth_follows_the_cpu_draw_order_in_both_cameras` |
+| The nearer diagonal row x + y always wins, whatever the heights; within a row the priority z decides, then the tie level. | CUO `Map.cs AddGameObject`, `GameScene` draw | `logical_draw_distance`, `static_depth_key` (`art/static_placement.rs`); `sh/art/depth.wesl` | Tests `a_nearer_row_beats_any_priority_z`, `within_a_row_priority_z_then_tie_level_decide`, `gpu_depth_follows_the_cpu_draw_order_in_both_cameras` |
+| `L = row + (priority z + tie level / 9) / 264`. 264 exceeds the priority z range, so z never crosses a row. | 2026-11-16 decision | `PRIORITY_Z_STEPS_PER_ROW`, `PRIORITY_TIE_LEVELS_PER_Z` (`depth.wesl` and `static_placement.rs`) | Test `gpu_depth_follows_the_cpu_draw_order_in_both_cameras` |
 | Static priority z = tile z, − 1 for Background, + 1 when the tiledata height is not 0, + 1 for MultiMovable. Surface adds nothing. | CUO | `resolve_priority_z_units` | Tests `priority_z_is_classicuo_z_with_its_adjustments`, `surface_like_tables_keep_classicuo_priority`, `bridge_stone_and_stairs_retain_volume_depth_and_height_priority` |
 | Land priority z = its average z − 2. The average z is CUO's `Land.AverageZ`: the mean of the corner pair along the diagonal that rises less. | CUO | `LAND_PRIORITY_Z_OFFSET`, `land_cell_average_z` (`sh/land/main.wesl`); `average_land_z` (`world/z_view.rs`) | Test `average_land_z_takes_the_flatter_diagonal`; fixtures `hill-tree-line-rising-ground`, `slope-fallen-logs` |
 | Tie levels: 0 for land, flat quads (1, 2) and ground art; upright sprites 1 + 2 × min(rank, 3) + (x mod 2), the later static of a cell and priority z nearer. A KR client shadow takes its caster's level − 1. | CUO (later wins) | `assign_sprite_tie_levels`, `SPRITE_TIE_CELL_RANKS` | Tests `later_statics_of_one_cell_and_priority_z_draw_nearer`, `equal_statics_of_neighbouring_cells_differ_by_x_parity_across_chunks`, `flat_quads_keep_tie_level_zero` |
@@ -294,11 +229,11 @@ removed rules and benchmarks: [`DEPTH_SCALE_AND_KR_CLIENT.md`](DEPTH_SCALE_AND_K
 | The land writes its depth per fragment from a flat varying of its cell and average z (`depth_cell`); fragments of another cell (coarse LODs, banks) read the corners from the tile atlas. | 2026-11-16 (4616c17c) | `sh/land/main.wesl` | Test `gpu_depth_follows_the_cpu_draw_order_in_both_cameras` |
 | A fragment of a coarser land mesh (zoom 4 and beyond) shows the full-detail surface's point on its line of sight, the first crossing seen from the camera, on the triangle the full-detail mesh's rounded corners give its pixel: its cell, colour and depth are that point's, so the static sea joins the terrain's sea as at full detail. | Dynamapper (2026-12-07, 2026-12-08) | `land_full_detail_point`, `land_full_detail_pixel_point`, `land_full_detail_plane` (`sh/land/main.wesl`) | Fixtures `britain-bay-static-sea-meets-terrain-sea-zoom-4`, `britain-bay-static-sea-meets-terrain-sea-zoom-18` |
 | Under MSAA the land's world position is interpolated at the centroid of the samples a fragment covers, so an edge fragment takes its own cell's colour, height and depth, not the next cell's. | Dynamapper (MSAA) | `LandVertexOutput.world_position` (`sh/land/main.wesl`) | Fixture `minoc-river-water-msaa` |
-| Wall caps: a wall with a Surface or Bridge laid on its top in the cell west or north moves the cap fragments whose line of sight meets the top in the farther row there, at the top's z − 2 and the highest tie level: off the screen's centre in the perspective camera, and in either camera where the Enhanced art overhangs the cell's far edges, within a quarter of a cell. Walls under a roof or another wall keep their caps. | Dynamapper (82b0f0fc; the overhang 2026-12-07) | `wall_cap_meets_floor_flag`, `STATIC_FLAG_CAP_MEETS_FLOOR`; `wall_cap_may_move`, `wall_cap_row_shift`, `wall_cap_priority_z`, `WALL_CAP_OVERHANG_CELLS` (`depth.wesl`) | Test `only_a_wall_with_a_floor_on_its_top_in_the_farther_row_moves_its_cap`; fixtures `britain-castle-wall-walk-perspective-wall-tops`, `britain-house-gable-palisade-perspective`, `britain-slate-roofs-ec-wall-overhang` |
+| Wall caps: a wall with a Surface or Bridge laid on its top in the cell west or north moves the cap fragments whose line of sight meets the top in the farther row there, at the top's z − 2 and the highest tie level: off the screen's centre in the perspective camera, and in either camera where the Enhanced art overhangs the cell's far edges, within a quarter of a cell. Walls under a roof or another wall keep their caps. | Dynamapper (82b0f0fc; the overhang 2026-12-07) | `wall_cap_meets_floor_flag`, `STATIC_FLAG_CAP_MEETS_FLOOR` (`art/static_batches.rs`); `wall_cap_may_move`, `wall_cap_row_shift`, `wall_cap_priority_z`, `WALL_CAP_OVERHANG_CELLS` (`depth.wesl`) | Test `only_a_wall_with_a_floor_on_its_top_in_the_farther_row_moves_its_cap`; fixtures `britain-castle-wall-walk-perspective-wall-tops`, `britain-house-gable-palisade-perspective`, `britain-slate-roofs-ec-wall-overhang` |
 | Projected shadows take the depth of the cell they fall on, at the caster's base z − 0.5, level 0. KR client shadows sort at their caster's priority depth. | KR client 0x00435120 (bias), P3.4 | `PROJECTED_SHADOW_PRIORITY_Z_OFFSET`, `client_shadow_logical_view_z` (`sh/art/main.wesl`); `CLIENT_SHADOW_TIE_LEVEL_OFFSET` (`sh/art/client_shadow.wesl`) | Test `shadows_sort_between_their_ground_and_their_caster`; fixture `britain-castle-wall-walk-kr-shadows` |
 | Caves drawn over the map are lifted toward the camera in view z. | Dynamapper | `cave_lifted_view_z` (`depth.wesl`) | Fixture `minoc-mine-entrance-zview-cave` |
-| A mobile's pixel below its anchor lies on the ground it covers: it takes the depth of the first cell, from the camera, where its line of sight meets the ground drawn there (the land as drawn, rising up to 2 z over the mobile's z, and the floors and carpets on it within 2 z; an Enhanced camera-quad floor as far as its art overhangs), at the mobile's priority z, level 0, as a projected shadow on its cell. Flat land, Background floors and flat items there stay under it (an ophidian's tail, body 86, over the next row's land; no seam where land rises 1 or 2 z in front or at a carpet's or a rug's edge); a static standing there at the mobile's z, a post or a trunk in front of a hoof, or land rising there more than 2 z, covers it. On a cell where a static with height stands at a priority z under the mobile's (a Background post or tree at its own z, ClassicUO's z - 1 + 1), its top over the mobile's z, the pixel lies at the lowest such priority z instead, under the static, however deep it stands (a tower's top rising out of a pit in front of a dragon's claws), unless a floor or the land of that cell at the mobile's level is drawn over it. The ground is read as far as the body's frames reach below the anchor. A pixel is never ordered farther than its card; a mount's and its rider's lie level, the rider drawn after. Both frame sources, both cameras, mounted (the plane is the mobile's whatever the layer's offset); shadows keep their own depth. | Dynamapper (2026-11-26, the ground 2026-11-27, deep statics and the frames' reach 2026-11-28), for what CUO `MobileView.DrawInternal` and UOSA `MobAnimTriShape::RenderImmediate` 0x004328b0 do with slices ordered rows nearer | `mobile_fragment_view_z`, `sight_plane_hit` (`depth.wesl`); `mobile_ground_hit`, `mobile_ground_priority_z` (`sh/art/mobile_ground.wesl`); `read_mobile_ground`, `StandingStatic`, `MobileGroundWindow`, `MobileGroundCache` (`mobiles/ground.rs`) | Tests `nothing_flat_at_the_mobiles_z_covers_its_frame`, `what_stands_in_front_covers_the_pixels_that_lie_on_its_cell`, `a_rider_and_its_mount_lie_level_on_the_ground_in_front`, `land_rising_a_little_in_front_leaves_no_seam_over_the_frame`, `a_carpet_in_front_and_its_fringe_leave_no_seam_over_the_frame`, `a_tie_on_a_cells_edge_goes_to_the_nearer_cell`, `a_background_static_in_front_covers_the_pixels_that_lie_on_its_cell` (`mobiles/draw.rs`), `the_ground_holds_the_land_and_the_floors_within_reach`, `the_ground_holds_what_stands_under_the_mobiles_priority`, `a_surface_drawn_over_a_sunk_static_leaves_the_pixels_over_it`, `the_ground_reaches_as_far_as_the_frames`, `the_ground_shader_validates` (`mobiles/ground.rs`); fixtures `mobiles-daemon-behind-post`, `mobiles-daemon-hoof-behind-post-zoomed`, `mobiles-yew-forest-behind-trunks`, `mobiles-ter-mur-*` and the other `mobiles` fixtures (`spawn_mobile`) |
-| A mobile's pixel above the roof or upper floor drawn over it lies under that ceiling: it takes the depth of the cell where its line of sight meets the ceiling's plane, at its z − 2.5, level 0, so the roof tiles there cover a tall body's head and where none is drawn (past the eaves) it shows. The ceiling is the player's ceiling rule for the mobile's cell and z (a floor on its cell more than 14 over it, or a roof on the next cell south-east at its roof's lowest z), raised to its z + 16; while the z-view's cut hides that static (the player in the same building) there is none and the mobile draws whole. | Dynamapper (2026-11-26); CUO `GameScene.UpdateMaxDrawZ` for the ceiling | `ceiling_over` (`world/z_view.rs`), `MobileCeilingCache`, `mobile_ceiling` (`mobiles/ceiling.rs`), `MOBILE_CEILING_PRIORITY_Z_OFFSET` (`depth.wesl`) | Tests `a_roof_covers_a_head_poking_through_it` (`mobiles/draw.rs`), `a_mobile_takes_the_players_ceiling`, `a_low_ceiling_plane_is_raised_to_the_headroom`, `only_a_drawn_ceiling_orders_the_pixels_above_it` (`mobiles/ceiling.rs`) |
+| A mobile's pixel below its anchor lies on the ground it covers: it takes the depth of the first cell where its line of sight meets the ground as drawn there (land rising up to 2 z, floors and carpets within 2 z), at the mobile's priority z, level 0. A static standing there at the mobile's z covers it, and so do land rising there more than 2 z and a static with height at a lower priority z whose top reaches over the mobile's z, unless a floor or land at the mobile's level is drawn over it. No pixel is ordered farther than its card. | Dynamapper (2026-11-26, the ground 2026-11-27, deep statics and the frames' reach 2026-11-28), for what CUO `MobileView.DrawInternal` and UOSA `MobAnimTriShape::RenderImmediate` 0x004328b0 do with slices ordered rows nearer | `mobile_fragment_view_z`, `sight_plane_hit` (`depth.wesl`); `mobile_ground_hit`, `mobile_ground_priority_z` (`sh/art/mobile_ground.wesl`); `read_mobile_ground`, `StandingStatic`, `MobileGroundWindow`, `MobileGroundCache` (`mobiles/ground.rs`) | Tests `nothing_flat_at_the_mobiles_z_covers_its_frame`, `what_stands_in_front_covers_the_pixels_that_lie_on_its_cell`, `a_rider_and_its_mount_lie_level_on_the_ground_in_front`, `land_rising_a_little_in_front_leaves_no_seam_over_the_frame`, `a_carpet_in_front_and_its_fringe_leave_no_seam_over_the_frame`, `a_tie_on_a_cells_edge_goes_to_the_nearer_cell`, `a_background_static_in_front_covers_the_pixels_that_lie_on_its_cell` (`mobiles/draw.rs`), `the_ground_holds_the_land_and_the_floors_within_reach`, `the_ground_holds_what_stands_under_the_mobiles_priority`, `a_surface_drawn_over_a_sunk_static_leaves_the_pixels_over_it`, `the_ground_reaches_as_far_as_the_frames`, `the_ground_shader_validates` (`mobiles/ground.rs`); fixtures `mobiles-daemon-behind-post`, `mobiles-daemon-hoof-behind-post-zoomed`, `mobiles-yew-forest-behind-trunks`, `mobiles-ter-mur-*` and the other `mobiles` fixtures (`spawn_mobile`) |
+| A mobile's pixel above the roof or upper floor over it takes the depth of the cell where its line of sight meets that ceiling, at its z − 2.5, level 0, so the tiles there cover a tall body's head. The ceiling is the player's ceiling rule for the mobile's cell and z; while the z-view hides that static there is none. | Dynamapper (2026-11-26); CUO `GameScene.UpdateMaxDrawZ` for the ceiling | `ceiling_over` (`world/z_view.rs`), `MobileCeilingCache`, `mobile_ceiling` (`mobiles/ceiling.rs`), `MOBILE_CEILING_PRIORITY_Z_OFFSET` (`depth.wesl`) | Tests `a_roof_covers_a_head_poking_through_it` (`mobiles/draw.rs`), `a_mobile_takes_the_players_ceiling`, `a_low_ceiling_plane_is_raised_to_the_headroom`, `only_a_drawn_ceiling_orders_the_pixels_above_it` (`mobiles/ceiling.rs`) |
 | The pick pass and the light scene use the same depth; the light scene accepts a drawn depth within 0.45 tie levels. | Dynamapper | `LIGHT_SCENE_DEPTH_TOLERANCE_LEVELS` (`sh/art/light_scene.wesl`) | Test `gpu_pick_owner_order_matches_sorted_sprite_and_ground_instances` |
 
 Not copied: the KR client weighs a row as 35.4 priority z (a static that much higher draws over a nearer one), and CUO
@@ -307,7 +242,7 @@ setting.
 
 Open items (full list in [DEPTH_SCALE_AND_KR_CLIENT.md § Open items](DEPTH_SCALE_AND_KR_CLIENT.md#open-items)):
 
-- the land's depth export cost KR-like 3.5 to 4 % on land views, 2 % in a city, over the geometric scale, before its early depth test came back on 2026-12-04; it is not measured since. Rerun the measure with [`frame_benchmark.py`](../../../skills/renderer-reference-validation/SKILL.md#frame-time-benchmark), not a test;
+- the land's depth export: 3.5 to 4 % of KR-like's frame on land when it came in, not measured since its early depth test came back on 2026-12-04;
 - a moved cap still loses to a static rising over the wall's top in the farther row; a wall with no floor on its top keeps a hairline where a perspective ray meets a farther floor at another z;
 - the player cube keeps its rasterised depth; a free perspective camera is row-dominant only near (1, 1, 1); statics beyond 4 ranks share the last tie level.
 
@@ -317,7 +252,7 @@ Open items (full list in [DEPTH_SCALE_AND_KR_CLIENT.md § Open items](DEPTH_SCAL
 |---|---|---|---|
 | Surface-like: an item authored SurfaceLike, with the Surface flag, or rendered wet (CC art: the Wet flag; EC art: the water shader where the item has an EC material). Surface-like items without Bridge take the `SurfaceLikeFloor` depth class; Bridge is walkable volume and stays Regular. | CC tiledata, EC tileart | `static_tile_is_surface_like`, `static_tile_renders_wet`, `resolve_static_depth_class` (`art/statics_collect.rs`) | Tests `depth_class_promotes_surface_like_floor_tiles`, `bridge_stone_and_stairs_retain_volume_depth_and_height_priority`, `wet_surface_like_tiles_keep_surface_depth_and_land_redirection`; fixture `britain-stacked-stairs` |
 | A floor's top for caves and wall caps: a Surface or Bridge, not a Roof nor impassable; z plus its height, half of it for a Bridge. | Dynamapper | `surface_top` (`world/caves.rs`), `client_shadow_surface_tops` | Test `surface_tops_skip_roofs_and_impassables_and_halve_bridges` |
-| Ground patches fade into the map at their open sides while the EC transitions are on, in every style that draws Enhanced art (or Classic art under Enhanced land). A patch is a height-0 Rotated item at the map's height with a world-UV base, and not Bridge, Wet, Foliage, Roof, NoDraw or Impassable (the lava rims draw their whole cell). A side is closed by the same patch at its Z, or by a Wall, Surface, Door or Transparent static (signposts, banners, rails) reaching its Z, or where the land beside it meets the patch cell's land with a hard edge (the upper EC material's coverage exponent 0, from the land source drawn: wooden floors of doorways and houses). | Dynamapper; KR Minoc yard (`Schermata_20261114_072854`), KR lava trench (`073402`) | `source_key`, `ClosingStatics`, `CLOSING_STATIC_FLAGS`, `land_terrain` (`art/static_surface.rs`); `EcTerrainParams::meets_with_hard_edge` (`render/terrain/coverage.rs`); `surface_blend.wesl` | Tests `walls_and_floors_beside_a_patch_close_its_side`, `doors_gates_and_signposts_beside_a_patch_close_its_side`, `impassable_lava_rims_are_not_patches`, `floor_land_meeting_a_patch_with_a_hard_edge_closes_its_side`, `the_upper_material_decides_whether_an_edge_is_hard`; fixtures `minoc-signpost-cobblestones`, `minoc-yard-floor-land-edges`, `minoc-hall-wall-feet-floor-land`, `lava-rim-crust` |
+| Ground patches fade into the map at their open sides while the EC transitions are on, wherever Enhanced art (or Classic art under Enhanced land) is drawn. A patch is a height-0 Rotated item at the map's height with a world-UV base, and not Bridge, Wet, Foliage, Roof, NoDraw or Impassable. A side is closed by the same patch, by a Wall, Surface, Door or Transparent static reaching its Z, or by land that meets the patch cell's with a hard edge (the upper EC material's coverage exponent 0). | Dynamapper; KR Minoc yard (`Schermata_20261114_072854`), KR lava trench (`073402`) | `source_key`, `ClosingStatics`, `CLOSING_STATIC_FLAGS`, `land_terrain` (`art/static_surface.rs`); `EcTerrainParams::meets_with_hard_edge` (`render/terrain/coverage.rs`); `surface_blend.wesl` | Tests `walls_and_floors_beside_a_patch_close_its_side`, `doors_gates_and_signposts_beside_a_patch_close_its_side`, `impassable_lava_rims_are_not_patches`, `floor_land_meeting_a_patch_with_a_hard_edge_closes_its_side`, `the_upper_material_decides_whether_an_edge_is_hard`; fixtures `minoc-signpost-cobblestones`, `minoc-yard-floor-land-edges`, `minoc-hall-wall-feet-floor-land`, `lava-rim-crust` |
 
 ### Show Only the Player's Floor (z-view)
 
@@ -336,7 +271,7 @@ Open items (full list in [DEPTH_SCALE_AND_KR_CLIENT.md § Open items](DEPTH_SCAL
 | A buried floor: a floor top at least 16 z (`CAVE_MIN_BURY_DEPTH`) under its cell's land. Outside caves it is hidden only under land that is drawn: land over the z-view's cut or NoDraw land covers nothing. | Dynamapper (66f50308, ecafc8d5) | `is_buried_floor`, `cave_floor` (`world/caves.rs`); `covering_land_z`, `TileAtlas::land_is_nodraw` | Tests `floors_buried_under_their_land`, `only_drawn_land_covers_a_buried_floor` |
 | Caves drawn over the map (`world_rendering.caves`): buried floors connected to a mouth by walking steps (2 z) show through the land; basements (stairs) and sealed floors stay hidden. | Dynamapper | `CaveMap`, `CaveMap::floor_z`, `WALK_STEP_Z` | Tests `cave_with_a_mouth_shows`, `basement_stays_hidden`, `sealed_floor_stays_hidden`, `cave_map_hides_and_lifts`; fixtures `minoc-mine-entrance-zview-cave`, `minoc-mine-inside-zview-cave` |
 | The player's cave: with the z-view on and the player on a buried floor, the cave (one 20-z level, walked to) is drawn whole with its rock walls, in place of both z-view rules. Outside it: dimmed (default) under CUO's cut, or black as the KR client shows a cave. | KR client (black); user decisions 0e0839cd, 72c19f3f, 1331d0bb | `PlayerCave`, `CaveSurroundings`, `player_cave_z_view_cut` | Tests `the_players_cave_is_the_floors_walked_to`, `the_players_cave_keeps_to_one_level`, `the_players_cave_draws_its_rock_walls`, `black_surroundings_hide_what_is_outside_the_players_cave`; fixtures `minoc-mine-mouth-player-cave-dimmed`, `minoc-mine-mouth-player-cave-black`, `yew-crypt-player-cave-dimmed`, `yew-crypt-player-cave-black` |
-| Mobiles take the caves' static rules at their cell and z: one on a cave's floor (the player on a mine floor, mounted or not) is lifted with the floor, which would otherwise cover it whole; one outside the player's cave is dimmed with what is around it, and one the player's cave would hide still draws, dimmed. | Dynamapper (player-floors fix, 2026-11-26) | `CavesRes::mobile_view`, `cave_instance_flags` (`static_batches.rs`), `mobile_cave_flags` (`mobiles/draw.rs`) | Tests `a_mobile_on_a_caves_floor_is_lifted_with_it`, `a_mobile_takes_the_cave_bits_of_where_it_stands`. No fixture: the harness cannot show the player body (`core.toml` is not among its overrides) |
+| Mobiles take the caves' static rules at their cell and z: one on a cave's floor (the player on a mine floor, mounted or not) is lifted with the floor, which would otherwise cover it whole; one outside the player's cave is dimmed with what is around it, and one the player's cave would hide still draws, dimmed. | Dynamapper (player-floors fix, 2026-11-26) | `CavesRes::mobile_view` (`world/caves.rs`), `cave_instance_flags` (`art/static_batches.rs`), `mobile_cave_flags` (`mobiles/draw.rs`) | Tests `a_mobile_on_a_caves_floor_is_lifted_with_it`, `a_mobile_takes_the_cave_bits_of_where_it_stands`. No fixture: the harness cannot show the player body (`core.toml` is not among its overrides) |
 | Outside the player's cave, land and statics keep `CAVE_OUTSIDE_SHADE` (0.3) of their brightness and `CAVE_OUTSIDE_SATURATION` (0.6) of their colour. | user, 2026-11-16 (1331d0bb) | `cave_outside_tone`, `STATIC_FLAG_CAVE_OUTSIDE` (`depth.wesl`) | Tests `the_cave_outside_tone_is_the_rules`, `gpu_cave_outside_tone_keeps_the_rules_share_of_brightness_and_colour`; fixture `minoc-mine-mouth-player-cave-dimmed` |
 | The cave mouth is the cave's: the land rising from an exit over the floor is drawn whole, undimmed, in front of the floor; what stands on the exit (the entrance arches) is lifted with the cave. A floor static on the land's face makes it a doorway, not a mouth. | Dynamapper (a7de9a29, 71afddf7) | `PlayerCave::owns_land` | Test `the_players_cave_owns_its_mouth`; fixtures `britain-north-cave-arch-player-cave`, `covetous-west-cave-arch-player-cave`, `shame-coast-cave-arch-player-cave`, `pentagram-alcove-player-cave` |
 | The mouth's black opening is see-through: the cave mouth veil draws it over what lies behind at `CAVE_MOUTH_OPENING_OPACITY` (0.65) at the land cut, 0.35 toward the cave and 0.9 toward the outside over 12 z, feathered over half a tile at its border. | user decisions (40369f15, b85fa051) | `cave_mouth_opening`, `cave_mouth_tunnel_opacity`, `cave_mouth_feather` (`sh/land/main.wesl`); `terrain/cave_mouth_veil.rs` | Fixtures `minoc-mine-mouth-opening-see-through-perspective`, `minoc-north-cave-mouth-opening-see-through-close`, `britain-north-cave-arch-mouth-edge-player-cave` |
@@ -355,13 +290,14 @@ comments of `world/caves.rs` and `world/z_view.rs`.
 | EC land routes Classic ids through `legacyterrainmap.csv` and the `TerrainTranscode.kdl` overlay embedded in `tex_land_ec.uddp`. KR land routes the ids measured on KR's facets. | EC `GameData.uop`; KR facets | `conv/tex_land_kr.rs` (`KrLandMap`) | Tests `kingdom_reborn_routes_replace_the_csv_ones_and_leave_the_routing_table` |
 | The KR land is an overlay over the EC land: only the textures that differ from the EC client's by more than `KR_IMAGE_EQUIVALENCE_THRESHOLD` (8 levels) are packed; the rest are the EC land's slots. | 0b308d79 | `TexLandEcPackage::kr_land`, `conv/tex_land_kr.rs` | Test `kingdom_reborn_definitions_come_first_and_the_enhanced_client_fills_the_rest`; fixture `painterly-kr-land-blur-layout` |
 | Transitions follow the land source, not the style: EC blending on and CC transitions off by default (`graphics.ec_terrain_transitions`, `cc_terrain_transitions`). EC-layout cells blend through coverage; a border with Classic or missing cells is a hard edge. | user ([terrain transition controls](../../agent_notes/terrain_transition_controls.md)) | `SectGraphics::terrain_transition_flags`, `apply_render_preset`; `sh/land/coverage.wesl`, `transitions.wesl` | Tests `bundled_terrain_transitions_blend_ec_land_and_leave_cc_land_hard`, `terrain_transition_controls_round_trip_independently_of_source_and_presets`, `every_style_keeps_the_terrain_transitions_as_set`; fixture `minoc-river-water-terrain` |
-| Classic transitions, when on, blend two dry Classic texmaps only where their facing edges' mean colours differ, so a hand-drawn transition texmap or a material's variant, painted to match, keeps its authored edge and same-texture ground stays exact. The neighbour is sampled from its own slot, mirrored across the shared edge, through a noise-broken boundary. Built surfaces (floors, flagstones, brick, by tiledata name), wet, liquid, black land, land art and missing cells keep hard edges; cobblestone roads blend. | user, 2026-11-26 (the old blend smeared every slot change into streaks) | `cc_texmap_edge_colors` (`assets/land.rs`), `is_built_land_name` (`assets/land/cache.rs`); `sh/land/cc_transitions.wesl` | Tests `cc_texmap_edge_colors_average_each_side_of_the_slot`, `built_land_names_are_floors_flagstones_and_brick`, `liquid_sampling_gpu_preserves_data_and_source_edges` (ignored, Vulkan); fixtures `britain-cc-terrain-transitions-paving`, `britain-cc-terrain-transitions-dirt-grass` |
+| Classic transitions, when on, blend two dry Classic texmaps only where their facing edges' mean colours differ, so ground painted to match keeps its authored edge. Built surfaces (floors, flagstones, brick, by tiledata name), wet, liquid, black land, land art and missing cells keep hard edges; cobblestone roads blend. | user, 2026-11-26 (the old blend smeared every slot change into streaks) | `cc_texmap_edge_colors` (`assets/land.rs`), `is_built_land_name` (`assets/land/cache.rs`); `sh/land/cc_transitions.wesl` | Tests `cc_texmap_edge_colors_average_each_side_of_the_slot`, `built_land_names_are_floors_flagstones_and_brick`, `liquid_sampling_gpu_preserves_data_and_source_edges` (ignored, Vulkan); fixtures `britain-cc-terrain-transitions-paving`, `britain-cc-terrain-transitions-dirt-grass` |
 | Black land (0x1AE, 0x1DB, 0x244) never blends, in any source. | KR client draws a cave floor's jagged edge against the opening | `is_black_land`, `cell_terrain_flags`, `TERRAIN_SHADER_FLAG_NEVER_BLENDS` (`assets/tile_atlas.rs`) | Test `only_black_land_never_blends`; fixtures `britain-northeast-hills-cave-mouth-player-cave`, `wrong-hills-cave-mouth-player-cave` |
 | Cave exit frames (0x1D3–0x1DA, 0x7EC–0x7F1, 0x834–0x839, 0x8C1–0x8C6) never blend only on the player's cave's mouth; elsewhere they blend, so the opening fades softly into the rock. | EC/KR draw them all black (materials 44, 45, 154); user (031e3dec) | `is_cave_exit_frame`, `cell_terrain_flags` | Tests `cave_exit_frames_are_not_black_land`, `cave_exit_frames_never_blend_only_on_the_player_caves_mouth`; fixtures `minoc-mine-mouth-outside`, `britain-north-cave-arch-outside` |
-| Missing EC terrain keeps the explicit missing-texture path; no silent substitution of Classic texmaps. | [ENGINEERING.md](../../../ENGINEERING.md) | `routing.rs` | Test `a_missing_selected_package_names_what_is_shown_instead` |
-| The KR material grain (UOD-Painterly's micro-contrast, KR profile) is seeded by world position alone, never by atlas page, layer or texture payload. The land blur reads blurred copies of each texture made once (`uot-gpu-compute` `tile_levels`), with no per-tile rotation left to seed. | d49b3366, 84b61085 | `apply_kr_material_micro_contrast`, `KR_MATERIAL_GRAIN_CELLS_PER_TILE` (`sh/land/main.wesl`); `blurred_albedo` (`sh/land/sampling.wesl`) | Test `the_kr_land_grain_is_seeded_by_the_world_position_alone` (it reads the shader source: the land shader does not compose in a test); fixture `painterly-kr-land-blur-layout` |
+| A missing selected land package is named in a notice, with what is drawn instead: the chain of the first row. | user, 2026-11-12 | `dynamapper/src/render/assets/land/routing.rs` | Test `a_missing_selected_package_names_what_is_shown_instead` |
+| Lava, water and swamp of the EC land stop at a rising bank: the liquid's coverage fades out at its own level, and bank vertices ease toward it. An intentional improvement over the client's ownership masks. | Dynamapper ([rules and reasons](../../agent_notes/ec_liquid_bank_transitions.md)) | `sh/land/liquid_bank.wesl`; its CPU copy `bank_vertex` (`dynamapper/src/render/picking/terrain_cursor.rs`) | Test `terrain_cursor_bank_relaxation_is_view_facing_and_keeps_liquid_level` |
+| The KR material grain (UOD-Painterly's micro-contrast) is seeded by world position alone, never by atlas page, layer or texture payload; the land blur reads blurred copies of each texture made once (`uot-gpu-compute` `tile_levels`). | d49b3366, 84b61085 | `apply_kr_material_micro_contrast`, `KR_MATERIAL_GRAIN_CELLS_PER_TILE` (`sh/land/main.wesl`); `blurred_albedo` (`sh/land/sampling.wesl`) | Test `the_kr_land_grain_is_seeded_by_the_world_position_alone` (it reads the shader source: the land shader does not compose in a test); fixture `painterly-kr-land-blur-layout` |
 | Land texture variation breaks up listed materials' repetition in Enhanced, KR-like and UOD-Painterly; Classic draws no EC materials. | user (279ee9d3, 085e2b6c) | `preset_group_has_land_texture_variation` | Test `bundled_presets_turn_the_land_texture_variation_on_in_every_style_but_classic`; fixture `yew-forest-canopy` |
-| The EC water, the terrain's and the statics' (EC water items) alike, fades its bump and the reflection the bump displaces to its calm colour as a pixel comes to span from one to four of the bump's texels: the reflection at its centre, displaced by the bump's mean. The bump has one level; past a texel a pixel it aliased, the reflection scattered into bright specks the farther the zoom. Zoom 1 is unchanged; from about zoom 5.5 the water is calm. | user (2026-12-08) | `ec_liquid_detail`, `EC_LIQUID_DETAIL_FULL_TEXELS`, `EC_LIQUID_DETAIL_NONE_TEXELS`, `ec_liquid_bump_mean` (`sh/ec_liquid.wesl`); `sample_ec_item_water` (`sh/ec_item_water.wesl`); the mean made once a bump when its atlas is packed, `liquid_bump_mean` (`dynamapper/src/render/assets/land/liquid_bump_mean.rs`) | Fixture `britain-bay-water-calm-zoom-7`; tests `ec_rows_hold_their_bump_means`, `item_water_graphs_hold_their_bump_means`, `liquid_bump_mean_matches_the_shader_taps_gpu` |
+| The EC water, terrain and statics alike, fades its bump and the reflection to its calm colour as a pixel comes to span one to four of the bump's texels, or it aliases into bright specks. Zoom 1 is unchanged; from about zoom 5.5 the water is calm. | user (2026-12-08) | `ec_liquid_detail`, `EC_LIQUID_DETAIL_FULL_TEXELS`, `EC_LIQUID_DETAIL_NONE_TEXELS`, `ec_liquid_bump_mean` (`sh/ec_liquid.wesl`); `sample_ec_item_water` (`sh/ec_item_water.wesl`); the mean made once a bump when its atlas is packed, `liquid_bump_mean` (`dynamapper/src/render/assets/land/liquid_bump_mean.rs`) | Fixture `britain-bay-water-calm-zoom-7`; tests `ec_rows_hold_their_bump_means`, `item_water_graphs_hold_their_bump_means`, `liquid_bump_mean_matches_the_shader_taps_gpu` |
 
 Details: [`LAND_TEXTURES_AND_TRANSITIONS.md`](LAND_TEXTURES_AND_TRANSITIONS.md).
 
@@ -375,7 +311,7 @@ Details: [`LAND_TEXTURES_AND_TRANSITIONS.md`](LAND_TEXTURES_AND_TRANSITIONS.md).
 
 | Rule | Source | Code | Guard |
 |---|---|---|---|
-| Light levels: 0 by day (the composite is the identity and does not run), 12 at night, 26 in caves; capped at 30. The level alone sets the night's blue: the KR screenshots' purple floors are a level of about 22, not a client tint. | ServUO's and RunUO's night and dungeon levels (night 12 since 2026-11-18, 10 before; user); KR client `OnGlobalLightLevel` 0x0056e8a0 | `MAX_CLIENT_LIGHT_LEVEL`, `CLIENT_LIGHT_LEVEL_DIVISOR` (`lighting/client_night.rs`) | Tests `full_day_is_the_identity`, `bundled_presets_dim_every_style_by_the_light_level`; fixtures `britain-lamp-posts-night-darkness`, `deceit-cave-candles-darkness`, `britain-slate-roofs-kr-night-level-22` |
+| Light levels: 0 by day (the composite is the identity and does not run), 12 at night, 26 in caves; capped at 30. The level alone sets the night's blue: the KR client has no tint. | ServUO's and RunUO's night and dungeon levels (night 12 since 2026-11-18, 10 before; user); KR client `OnGlobalLightLevel` 0x0056e8a0 | `MAX_CLIENT_LIGHT_LEVEL`, `CLIENT_LIGHT_LEVEL_DIVISOR` (`lighting/client_night.rs`) | Tests `full_day_is_the_identity`, `bundled_presets_dim_every_style_by_the_light_level`; fixtures `britain-lamp-posts-night-darkness`, `deceit-cave-candles-darkness`, `britain-slate-roofs-kr-night-level-22` |
 | light.mul values are signed (−31..31): a negative pixel deepens the darkness, white whatever the light's colour. | CC client 0x00448c80 | `STATIC_LIGHT_TEXTURE_FORMAT` = `Rgba8Snorm` (`lighting/static_lights.rs`) | Tests `classic_lights_take_their_value_off_the_darkness`, `a_light_texture_signs_its_darkening_pixels_whatever_the_hue` |
 | A light.mul light is its image at its pixel size on the screen, centred on its cell's centre at its z: a tile's diamond, 44 by 44 pixels, is √2 world units of the camera-facing quad across and √(2/3) up; the quad's axes are the screen's right and up, so the image is not mirrored. | CC client 0x00457f70 (the image's rect, its width and height from lightidx, centred 21 pixels below the cell's top vertex at its z) | `STATIC_LIGHT_BILLBOARD_WORLD_PER_TILE`, `static_light_quad_scale` (`lighting/static_lights.rs`) | Tests `a_tile_sized_light_covers_a_tile_diamond_on_screen`, `the_light_image_is_not_mirrored_on_screen`; fixtures `deceit-wall-torches-classic-light-level-16`, `britain-lamp-posts-night-darkness` |
 | Light sprites stand at the EC base point (x + 0.5, y + 1.5) at K × light_scale world units per pixel, moved by the tileart offsets. | KR client P3.3 ([light sprite trace](../../agent_notes/light_sprite_proposal.md)) | `lighting/client_light_sprites.rs` | Tests `the_base_point_is_the_ec_static_anchor`, `the_lantern_light_has_the_clients_bounds` |
@@ -391,8 +327,8 @@ Details: [`LAND_TEXTURES_AND_TRANSITIONS.md`](LAND_TEXTURES_AND_TRANSITIONS.md).
 | `clients` | Classic and Enhanced: the EC client's unclamped 20-z bands from the light cell's land (EC 0x00449f60). KR-like and UOD-Painterly: KR's 16 clamped layers, each from its own cell's averaged land (KR 0x004391d0). Both also hide a light under a floor or roof ≥ 5 z above it, which the clients' bands miss. | `LightCoverRule::of_style`, `client_light_is_hidden`, `kr_light_is_hidden`, `floor_covers_light` | Tests `clients_is_the_kr_rule_only_in_kr_like`, `the_clients_hide_a_light_under_a_higher_band`, `kr_counts_each_layer_from_its_own_cells_land`, `floors_and_roofs_over_a_light_cover_it_whatever_the_client_bands`; fixture `britain-door-view` |
 
 - Every rule takes the view's z limit: a static the limit cuts no longer covers. Multi parts cover as statics do.
-  Tests `the_z_limit_uncovers_lights_and_hides_its_own_cut`, `multi_parts_land_on_their_cells_at_their_expanded_z`;
-  fixture `keep-z72-zview-lights`.
+  Tests `the_z_limit_uncovers_lights_and_hides_its_own_cut`, `placed_items_land_on_their_cells_and_cover_lights`,
+  `a_placed_multis_hidden_parts_cover_only_when_shown`; fixture `keep-z72-zview-lights`.
 - In the player's cave a light goes with its static; outside the cave the lights, Classic's and the sprites alike,
   keep `CAVE_OUTSIDE_SATURATION` of their colour (greyed with the scene, 7fbbf27b). Code `CavesRes::light_view`.
   Test `lights_follow_the_players_cave`; fixture `minoc-mine-mouth-player-cave-dimmed`.

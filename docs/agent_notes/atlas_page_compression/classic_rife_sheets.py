@@ -3,10 +3,10 @@
 Usage: python3 -I -B classic_rife_sheets.py <dump dir> <out dir> <today tsv> <don't care tsv> <record>:<pair>:<tag> ...
 
 The dump folder holds, per record, the clip from the lossless frames (`lossless`), from today's BC7 UltraFast package
-(`ultrafast`, the bench built as it is) and from the "don't care" kernel's (`dontcare`, the bench built with
-dont_care.patch, whose runtime encode of the in-betweens is "don't care" too); the TSVs are `rife-rank`'s of the two
-builds. Each in-between is the game's: RIFE's, then BC7 UltraFast as the renderer stores it. Everything is drawn over
-a flat grey as the renderer draws the Classic frames (alpha from one half up opaque, the rest left out).
+(`ultrafast`, the bench built as it is) and from the "don't care" kernel's (`dontcare`, the bench built with that
+kernel, which was not adopted, for the package and the runtime encode of the in-betweens); the TSVs are `rife-rank`'s
+of the two builds. Each in-between is the game's: RIFE's, then BC7 UltraFast as the renderer stores it. Everything is
+drawn over a flat grey as the renderer draws the Classic frames (alpha from one half up opaque, the rest left out).
 
 Per subject `<tag>`, writes `<tag>-sheet.png` (the pair's two frames; its in-between from each input at 1x and 3x
 nearest; the difference from the lossless one, x4, the texels opaque in one only in magenta; RIFE's flow t->0 from the

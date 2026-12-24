@@ -1,8 +1,9 @@
 # Wide z protocol extension (10-bit world z)
 
-2026-11-28, on dev at 0bed0c0f. This is a proposal. Nothing is implemented, on either side.
+A deferred design of 2026-11-28 for a server that sends a z past a signed byte. Nothing of it is implemented, on either
+side, and its open questions wait for the user.
 
-Custom maps move to a 10-bit world z (-512..511): see
+The renderer and its packages already hold a 10-bit world z (-512..511) for custom maps: see
 [`wide_z_range_cost.md`](../agent_notes/wide_z_range_cost.md), § "Formats for custom maps".
 
 - Map cells and statics never travel in the protocol. Each client reads them from its own files.
@@ -463,8 +464,8 @@ The work:
 ### Map data
 
 `CUOMapMeter` (u16 id and `int8 m_z`, 3 bytes) and `CUOStaticItemRec` (`char m_z`, 7 bytes) mirror the MUL records.
-They stay for MUL maps. A wide map needs wide records and a reader for whichever source format is chosen (the wide-z
-note's open question 3). That choice is shared with this repo.
+They stay for MUL maps. A wide map needs wide records and a reader for its source format. Here editors write the UDDP
+packages directly (the wide-z note, § "Formats for custom maps"); what Sphere reads is open (question 7).
 
 Sphere doesn't stream map data to clients: its 0x3F receiver only logs, and it has no UltimaLive support. So nothing
 else on the wire changes.
@@ -491,9 +492,8 @@ That is about 40 files and 800-1200 changed lines. The packets and negotiation a
 
 ## 5. Client side: this repo's future network layer
 
-The repo has no packet code yet. The only socket is the local JSON control channel, whose `Teleport` and
-`SpawnMobile` carry `z: i8` (`dynamapper/src/input/dev_control.rs:35`, `:56`). It needs i16 once the renderer goes
-wide. When the network layer is written:
+The repo has no packet code yet. The only socket is the local JSON control channel, whose commands already carry an i16 z
+(`dynamapper/src/input/dev_control.rs`). When the network layer is written:
 
 - **Per-connection state:** a `committed_caps` set at COMMIT, plus the ACCEPT's `z_min` and `z_max`. Every z decoder
   and encoder takes it.
@@ -542,6 +542,7 @@ These are from memory and were not checked against source:
 5. **Bounds in the ACCEPT:** keep them, which allows 9-bit servers and a later i16 without a layout change, or fix the
    range in the version.
 6. **Edge packets:** widen 0xF4 (crash report), and 0x38, which Sphere never sends? Both are proposed as unchanged.
-7. **The custom map source format:** the wide-z note's question 3. Sphere needs a reader for it too.
+7. **The custom map source format on the server:** our packages, or a wide variant of the Classic files? Sphere needs a
+   reader for it.
 8. **ClassicUO:** should it be patched to speak the extension as well? Its handlers would need the same branches, and
    its 0xF6 and 0xD8 truncations would need fixing.

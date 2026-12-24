@@ -477,7 +477,7 @@ Facet sizes in the executable (`client::facet_dimensions`,
   - item `sampler_index`: not read by the client, which binds the items by
     their position in the block (item 0 the base map, the rest the shader
     maps); usually equal to the item position. Our libraries read the item
-    position (`item_index`) or the position role instead; dynapper's item
+    position (`item_index`) or the position role instead; dynamapper's item
     water and surface materials still match by `sampler_index`, which gives
     the same result on current client data.
   - item `uv_set`: the texture coordinate set index (low byte of the Gamebryo

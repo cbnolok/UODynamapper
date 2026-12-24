@@ -8,7 +8,7 @@ environment), the shared BENCHMARK_RUNNING marker and LaunchArgs.
                 [--capture] [--no-off] [--sample S] [--bench [--owner NAME]]
 
 A build without the prototype's HPDIAG line gives the GPU time of its render diagnostics' summary line instead
-(`RENDER_SUMMARY`): its total as `render/total/elapsed_gpu`, so hp_summary.py --gpu reads it, the rest under `dev/`.
+(`RENDER_SUMMARY`): its total as `render/total/elapsed_gpu`, the rest under `dev/`.
 """
 import argparse
 import contextlib

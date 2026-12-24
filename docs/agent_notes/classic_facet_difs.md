@@ -1,8 +1,10 @@
 # Classic facet resolution and dif files
 
+Which map, statics and dif files make up a facet in each Classic client edition. One resolver knows it; never look the
+files up per call site.
+
 - Every reader of a Classic facet (udd-conv `resolve_classic_map_source`, `uocf-cli facet from-classic`, the
-  real-file tests) goes through `uocf::classic::facet_sources::ClassicFacetSources::resolve`. Do not look up
-  `mapN.mul` / `staidxN.mul` / dif files per call site.
+  real-file tests) goes through `uocf::classic::facet_sources::ClassicFacetSources::resolve`.
 - UO Gold and Mondain's Legacy ship no `map1.mul`/`staidx1.mul`/`statics1.mul`: Trammel is `map0` + `staidx0` +
   `statics0` with `mapdif1`/`mapdifl1` and `stadif1`/`stadifl1`/`stadifi1` applied. The resolver does this
   automatically (warns), whatever the dif options. `MapPlane::for_facet` keeps the file's own map index for UOP
@@ -23,6 +25,6 @@
   error naming the files (7.0.20 ships only 0x/1x as MUL; 7.0.50+ ships 0x/1x/2x/5x); facets 3 and 4 have no
   variant and read their standard files, as the client does. Difs are applied to whichever edition is selected,
   with the same rules; verdata patches the standard map0/staidx0/statics0 only. `map_file_names` lists standard
-  names only (it used to include the `x` names as a UOP fallback). `from_files` infers the edition from the map's
+  names only. `from_files` infers the edition from the map's
   file name. The options: `--map-edition standard|variant` (udd-cli map/statics/radar pack commands,
   `uocf-cli facet from-classic`), the udd-conv-gui world tab selector, `ClassicPatchOptions::map_edition`.

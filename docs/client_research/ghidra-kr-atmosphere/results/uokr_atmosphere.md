@@ -317,7 +317,7 @@ brightest, not the darkest, and "facing the light" in the table below means faci
   - that helper has no code reference and no pointer in the image (a byte search for `00 13 6f 00` finds none);
   - even if reached, the `Shaders.uop` BrightPass constants (LumaScale 0.1, Luminance 2.0, BloomScale 2.0,
     fMiddleGray 0.18, fWhiteCutoff 0.8) give zero bloom for LDR input.
-  - The claim in `docs/agent_notes/proposals/visual_atmosphere_implementation_plan.md` that KR "crushes ambient
+  - The claim of an early atmosphere plan (in git history) that KR "crushes ambient
     light by ~90%" through this tonemap is therefore not supported.
 - **Vignette, desaturation, colour grading** (*confirmed* absent from the UO post-process classes): the UO
   effects are Lighting, Shadow and Death only (RTTI scan of `*PostProcessEffect`). Desaturation happens only in
@@ -856,7 +856,7 @@ group 0x00c931b4, which `UOLightingPostProcessEffect::Render` draws into B. The 
 - KR and EC agree on fields and texture for 585 of the 603 items that have a light in either client.
 - Since 2026-11-12 `tilemeta.uddp` stores them per item (`metadata/item_lights.bin`: texture entry, scale and
   offsets, from the EC tileart) and `tex_aux_ec.uddp` stores the textures they name, and Dynamapper's KR-like and
-  Enhanced draw these sprites (`art/client_light_sprites.rs`; `docs/dev_wiki/rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md`).
+  Enhanced draw these sprites (`dynamapper/src/render/lighting/client_light_sprites.rs`; `docs/dev_wiki/rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md`).
   `world_lights.uddp` holds only the Classic `light.mul` shapes (light id, flags, width, height).
 
 ### P3.4 Sprite shadow geometry

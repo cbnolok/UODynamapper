@@ -9,14 +9,15 @@
 # - art_ids:  static/art tile IDs   — loaded from tileart.uop
 # - notes:    human-readable context for this family
 #
-# Source: IDs derived from the Phase 0 owner-reference census in
-# docs/agent_notes/ec_material_audit/ec_material_owner_refs.csv.
+# Source: IDs derived from the owner-reference census that
+# `udd-cli pack audit-ec-material-refs` writes.
 # Exact visual correctness must be verified against EC screenshots; ID
 # membership in a family is based on path evidence, not visual confirmation.
 #
 # Validation use:
-# - Run inspect_ec_tile_surface_signals over art_ids to verify stable_role,
-#   speculative_role, readiness, and routing are consistent.
+# - Run inspect_ec_tile_surface_signals over art_ids to see the authored signals. Its
+#   runtime_slot and renderer_decision lines come from an old resolver and do not say
+#   how the renderer draws the tile.
 # - Run inspect_ec_tile_terrain_candidates over land_ids to verify
 #   primary-layer selection and material metadata.
 # - Screenshot comparisons should target each [[family]] section independently

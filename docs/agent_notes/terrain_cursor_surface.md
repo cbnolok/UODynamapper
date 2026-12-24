@@ -1,65 +1,41 @@
 # Terrain cursor surface query
 
-`world/land/picking.rs` supplies `TerrainCursor` to the position label, cell
-inspector and click-teleport helper. The old path intersected Y=0, rounded X/Y
-and either fetched the wrong cell's Z or teleported at zero height. This is a
-terrain-only query; visible static ownership remains the separate GPU query.
+Which map cell and height the pointer is on, used by the position label, the cell inspector and click teleporting. The
+query (`dynamapper/src/render/picking/terrain_cursor.rs`, resource `TerrainCursor`) meets the **drawn** terrain triangles, but
+gives the cell's **original** signed map z. It knows land only; the object under the pointer is
+[a separate GPU query](static_hover_geometry.md).
 
-## Geometry and identity
+## The hit
 
-The query uses only land chunk entities with an assigned mesh and current view
-visibility on the player's facet. `LandMeshHandles::grid` identifies the actual
-assigned handle, rather than predicting it from the current zoom. This matters
-because a scale handoff keeps the chunks of the scale before for some frames
-and wide meshes have different sample spacing.
-The dimension table is tested against all eight meshes from `setup_land_mesh`.
+`TerrainCursorHit` keeps two values apart:
 
-Triangles use the mesh's NW-SE diagonal. Positions read the CPU metadata atlas,
-the same calibrated signed-Z scale as WESL, and the bank vertex adjustments from
-`land/liquid_bank.wesl`. The CPU counterpart includes missing/Classic exclusions,
-bounded solid-height easing and the view-facing quarter-cell bevel. Six cases
-in the existing Vulkan liquid-sampling test compare CPU positions directly with
-the production bank shader. Changes to that shader must keep this parity check.
+- `world_position`: the point on the displayed surface, with the bank adjustments and the mesh's interpolation.
+- `logical`: the owning cell's X/Y, its original signed z and the facet, with the source graphic beside it. Ownership uses
+  `floor`, as the terrain fragment shader does, not the nearest vertex.
 
-The ray uses the physical pixel center, matching static picking, and respects
-inset viewports and scale factors. Front-face triangle intersection chooses the
-nearest surface, including terrain that hides more distant terrain. Ray/chunk
-height-band boxes restrict the search; vertices are reused within a query.
-Double-precision local ray differences avoid facet-sized origin cancellation.
-The hit also obeys camera clipping. There is no new rendering pass or readback.
+Click teleporting passes `logical` to `world::teleport::teleport_player`. Never derive a logical z from the drawn relief: the
+lava slope cell (5747,2925) on map 0 has z 40 and is drawn at about 3.49 world units. Outside the map, on back faces and over
+unloaded land there is no hit, not a clamped cell or a zero height.
 
-`TerrainCursorHit` keeps two distinct values:
+## Geometry
 
-- `world_position`: the continuous displayed surface point, including bank
-  presentation adjustments and the assigned mesh's interpolation.
-- `logical`: owning map cell X/Y, its **original signed map Z**, and facet.
-  The source graphic is retained alongside it. Ownership uses `floor`, matching
-  the terrain fragment shader, rather than rounding to the nearest vertex.
+- Only land chunks with an assigned mesh, visible in the current view and on the player's facet, take part.
+  `LandMeshHandles::grid` reads the mesh **actually assigned**, not the one the zoom predicts: a scale handoff keeps the
+  previous scale's chunks for some frames, and wide meshes have another sample spacing. A test compares its dimensions with
+  the meshes of `setup_land_mesh`.
+- Triangles use the mesh's NW-SE diagonal. Heights come from the CPU metadata atlas with the shaders' z scale, and the bank
+  vertices from `bank_vertex`, a CPU copy of `land/liquid_bank.wesl`. The Vulkan liquid-sampling test compares six bank
+  positions with the shader: **change both together**.
+- The ray goes through the physical pixel's centre, as static picking does, and respects inset viewports and scale factors.
+  The nearest front face wins, within the camera's clipping. Ray differences are taken locally in f64, because at facet
+  coordinates f32 cancels.
 
-Click teleporting uses `logical` through the existing validated
-`controls::teleport::teleport_player` operation. It never derives logical Z from
-visual relief or the interpolated point. Outside-map, back-facing and unloaded
-terrain do not fabricate an edge-clamped or zero-height destination.
+## When there is no hit
 
-## Streaming and invalidation
+- The query needs settled metadata: no pending atlas writes or uploads, and the submitted revision equal to the content's. A
+  triangle with a missing vertex is left out. So no hit can mean "still streaming"; `status.terrain` tells the two apart.
+- The hit is cached until the pointer, view, viewport, map, content, land package, readiness or admitted meshes change.
+- `status.terrain_cursor` shows the pointer and the hit. During camera motion it lags by the normal view-update latency.
 
-Do not query CPU metadata that has not reached the renderer. The query requires
-no pending atlas writes or upload operations, and equality between content and
-submitted metadata revisions. Missing vertex metadata rejects that triangle.
-A pointer, view/projection/viewport, map, content, EC package, upload-readiness or
-admitted mesh-grid change invalidates the cached hit. Static frames reuse it.
-
-`status.terrain_cursor` exposes the logical input pointer and optional hit with
-`logical`, `graphic` and `world_position`. A null hit can mean no rendered terrain
-or that streaming has not settled; `status.terrain` distinguishes readiness.
-Static inspection still works when there is no terrain hit underneath it.
-The query reads Bevy's computed camera/global transform in `Update`; during
-camera motion the diagnostic has the normal computed-view update latency.
-It is not a synchronous collision feed.
-
-This is an editing/inspection query, not a walkable-surface or collision system.
-It queries terrain underneath objects; it does not turn a bridge sprite into
-terrain or a walkable plane. Texture-only normal mapping does not move the mesh.
-MSAA edge samples can straddle two surfaces; terrain uses the pixel center,
-while the static GPU picker resolves sample coverage. Broader free-camera,
-facet and world editing cases need their own acceptance fixtures.
+It is an editing and inspection query, not a walking surface: a bridge sprite does not become terrain. MSAA edge samples can
+straddle two surfaces; land uses the pixel centre, while the static picker resolves sample coverage.

@@ -4,7 +4,7 @@ Inspectors and checks from the investigation of the Enhanced Client's water and
 terrain materials. The executable evidence, the addresses and the sampling contract
 are in [the water investigation](../../agent_notes/ec_original_water_code.md). The
 coverage model is now implemented in the renderer
-(`dynamapper/src/core/texture_cache/land/coverage.rs`); `terrain_coverage.py` stays
+(`dynamapper/src/render/terrain/coverage.rs`); `terrain_coverage.py` stays
 as the independent offline model of the client's bytes.
 
 ## Original material graph and image extraction

@@ -1,5 +1,5 @@
 """Folds a SPAN 48nf 4x checkpoint (safetensors) into the layout uot-gpu-compute's SPAN reads (the 44 tensors of
-models/span_4x_mssim_f16.safetensors), with numpy only, for the ec_frame_quantization note's option (c):
+models/span_4x_mssim_f16.safetensors), with numpy only, for the SPAN weights row of ec_frame_quantization.md:
 
     python3 -I -B fold_span.py <checkpoint.safetensors> <out.safetensors>
 

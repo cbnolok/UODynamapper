@@ -1,229 +1,212 @@
-# Renderer preview control
+# Driving a running preview
 
-`compare_frames.py` checks repeat frames or an overlap at a known pixel offset.
-It accepts PNGs or raw RGBA with `--size WIDTH HEIGHT`, supports `--guard`, and
-fails on differences or insufficient nonblack content. Repeat frames must have
-equal dimensions; nonzero offsets or `--overlap` explicitly select a partial
-comparison. For example:
+Scripts that steer a running Dynamapper over a local socket, compare its captures and time it. `control.py` moves
+the player, switches styles and settings, places items, multis and mobiles, sends keys and clicks and captures PNGs,
+all without activating the window. This file lists every command; the
+[control channel note](../../../docs/agent_notes/renderer_control_channel.md) explains what the replies prove and
+where they mislead.
+
+| Script | What it does |
+|---|---|
+| `control.py` | sends one command, or waits until the scene is ready |
+| `compare_frames.py` | checks two frames for equality, whole or where they overlap |
+| `seam_stats.py` | measures discontinuities at the borders of exported tiles |
+| `benchmark.py`, `pass_timings.py` | sample the frame rate at several places, and the GPU passes with it |
+| `shader_settings_audit.py` | measures what each preset setting changes on screen ([note](../../../docs/agent_notes/shader_settings_audit.md)) |
+| `krlike_reference_tuning.py` | measures KR-like against the KR client's screenshots ([note](../../../docs/agent_notes/krlike_reference_tuning.md)) |
+
+For timings with launches of their own, GPU time per pass, CPU per thread and before/after reports, use the
+[renderer-profiling skill](../../../skills/renderer-profiling/SKILL.md) instead of `benchmark.py`. For a scripted
+tour with recordings, use the [renderer-scripted-capture skill](../../../skills/renderer-scripted-capture/SKILL.md).
+Checks of packages, GPU features and codecs are in [udd-devtools-cli](../../../tools/udd-devtools-cli/README.md).
+
+## Start a preview that listens
+
+The socket exists on Unix only, and only when `DYNAMAPPER_CONTROL_SOCKET` names a fresh absolute path at launch. Give
+each run its own directory with its own copy of the settings: switched preferences are saved there. The
+[kde-x11-preview skill](../../../skills/kde-x11-preview/SKILL.md) keeps the window off the desktop in use:
+
+```sh
+DYNAMAPPER_CONTROL_SOCKET=/tmp/my-preview/control.sock \
+  python3 skills/kde-x11-preview/scripts/preview.py \
+  --desktop 'Desktop 4' --display :1 --cwd /tmp/my-preview --seconds 120 \
+  -- /path/to/dynamapper
+```
+
+Then, from another terminal:
+
+```sh
+ctl() { python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock "$@"; }
+ctl teleport 2518 561
+ctl wait-ready
+ctl capture /tmp/my-preview/transition.png
+ctl preset kr night
+ctl wait-ready
+```
+
+`--timeout SECONDS` (30 by default) bounds every wait and goes before the command.
+
+## Commands
+
+A command is one JSON object in one datagram, at most 4096 bytes: `{"command":"teleport","x":2518,"y":561,"z":0,"map":0}`.
+The reply is `{"ok":true,...}`, or `{"ok":false,"error":"..."}` when nothing was done. Unknown commands and fields are
+refused. A `?` marks a field that may be left out.
+
+The commands with a `control.py` form are sent with it. The others (marked "JSON only") go through its Python function:
+
+```sh
+PYTHONPATH=scripts/dev-helpers/renderer python3 -c "
+import control
+print(control.request('/tmp/my-preview/control.sock',
+                      {'command': 'place_item', 'graphic': 3821, 'x': 2111, 'y': 790, 'z': 0}, 30))"
+```
+
+### Look and capture
+
+| Command | `control.py` | What it does |
+|---|---|---|
+| `status` | `status` | the state of the app: see [What status reports](#what-status-reports) |
+| `frame_times` `after` | `frame-times SECONDS` | the length of every frame after the `after`-th |
+| `capture` `path` | `capture PATH` | saves the window as a PNG at an absolute path; the folder must exist, the file must not |
+| `teleport` `x y z map` | `teleport X Y [--z Z] [--map M]` | moves the player; refused outside an open map |
+| `free_camera_pose` `position turn? look_at?` | `free-camera-pose X HEIGHT Y [--turn YAW PITCH ROLL \| --look-at X HEIGHT Y]` | puts the free camera (`[window] free_camera`) at world units and degrees ([details](../../../docs/agent_notes/renderer_control_channel.md#free-camera-poses)) |
+
+`control.py` adds commands of its own, made of `status` requests:
+
+- `wait-ready`: waits until the scene is ready to capture. Run it after every teleport, switch or placement. When it
+  runs out of time, its error names what the scene still waited for.
+- `readiness`: the same list from one snapshot, such as `{"ready": false, "waits_for": ["pending_pages 3"]}`.
+- `wait-pick`: after a `pointer` command, waits until the object under the pointer is known. Turn the inspection or
+  highlighting on first; without it nothing is looked up.
+- `frame-times SECONDS`: prints the mean, the 50th, 95th and 99th percentile and the longest frame, how many took over
+  33, 66 and 100 ms, and the twelve longest of those at least twice the median, each with the second it came at. Python
+  scripts read the single lengths with `control.FrameTimes`.
+
+`capture` returns once the PNG is complete. Discard the first capture after a launch or a switch.
+
+### Switch styles and settings
+
+| Command | `control.py` | What it does |
+|---|---|---|
+| `preset` `style time` | `preset kr night` | the render style (`classic`, `enhanced`, `kr`, `painterly`) and the time of day (`morning`, `afternoon`, `night`, `cave`) |
+| `sources` `art land` | `sources ec kr` | the texture sources: art `cc` or `ec`, land `cc`, `ec` or `kr` |
+| `set` `key value` | `set zoom 1.5` | one setting of the list below; on the command line a bare word is a string |
+| `reload_land` | `reload-land` | drops the cached map blocks and statics, to check that they are built again the same |
+
+Preset switches stay in memory. The preferences among the others are saved into `cache/settings/` of the preview's
+working directory. The reply's `changed` is false when the value was already in force.
+
+| `set` key | Values |
+|---|---|
+| `zoom` | 0.25 to 50; refused with the free perspective camera |
+| `hide_player` | true, false |
+| `player_body`, `player_mount_body` | a body number, 0 for none |
+| `enable_statics`, `animate_static_items`, `effect_items_as_sprites`, `enable_static_lights`, `show_hidden_multi_parts` | true, false |
+| `show_only_player_floor`, `player_floor_building_only` | true, false |
+| `caves` | `hidden_until_entered`, `drawn_over_map` |
+| `cave_surroundings` | `dimmed`, `black` |
+| `cc_terrain_transitions`, `ec_terrain_transitions` | true, false |
+| `mobile_in_between_frames` | `off`, `crossfade`, `rife_x2`, `rife_x4` |
+| `mobile_upscale` | `off`, `balanced`, `always` |
+| `mobile_outline_width` | `one_texel`, `follows_upscale` |
+| `mobile_bc7_quality` | `ultra_fast`, `very_fast` |
+| `mobile_stop` | `half_step_later`, `at_once` |
+| `mobile_walk_pace` | `client_timing`, `match_the_ground` |
+| `light_cover` (active style) | `uod`, `classicuo`, `clients` |
+| `player_floor_rule` (KR-like and UOD-Painterly) | `classicuo`, `kr` |
+| `land_texture_variation` (all styles but Classic) | true, false |
+| `mobile_sharpening` (active style) | 0 to 2, multiplies the strengths of `runtime_specs/mobiles/Sharpening.kdl` |
+| `covered_sun` (active style) | 0 to 1, the sun's share on statics under a floor or roof; 1 is the open sun |
+
+A wrong key, type or range is refused, and the error names what is allowed.
+
+### Place items, multis and mobiles
+
+Placed objects draw over the map until they are removed. `map` is the player's when left out, `hue` 0 for none.
+
+| Command | `control.py` | What it does |
+|---|---|---|
+| `place_item` `graphic x y z hue? flags? map?` | JSON only | places an item; `flags` is the protocol's byte (0x80: hidden) |
+| `place_multi` `id x y z hue? map?` | JSON only | places a multi of `multis.uddp`, anchored at the cell |
+| `spawn_mobile` `x y z body mount facing clip_secs? hue? map?` | `spawn-mobile X Y BODY [--z Z] [--mount BODY] [--facing 0..7] [--clip-secs S]` | places a standing mobile; `mount` 0 for none, `facing` 0 north, clockwise to 7 north-west; `hue` is kept but not drawn yet |
+| `move` `id x y z map?` | JSON only | moves an object of any kind; `map` is its own when left out |
+| `remove` `id` | JSON only | removes an object of any kind |
+| `clear_mobiles` | `clear-mobiles` | removes the mobiles this channel placed |
+| `clear_placed` | JSON only | removes everything this channel placed, mobiles too |
+| `load_scene` `path` | JSON only | loads a [scene folder](../../../docs/scene_files.md) in place of the one loaded |
+| `unload_scene` | JSON only | removes the scene's objects and shows every map's statics again |
+
+The place commands and `spawn_mobile` reply with the `id` that `move` and `remove` take; the clears reply with how many
+they `removed`; `load_scene` replies with each map file's objects, or its error. See
+[Placed objects](../../../docs/agent_notes/renderer_control_channel.md#placed-objects) and
+[Test mobiles](../../../docs/agent_notes/renderer_control_channel.md#test-mobiles) for the limits, the draw order and
+when a change shows.
+
+### Keys and pointer
+
+Input reaches the preview alone. The desktop's pointer and focus stay where they are.
+
+| Command | `control.py` | What it does |
+|---|---|---|
+| `key` `key state text?` | `key F2 [--state tap\|press\|release] [--text T]` | a key by its Bevy `KeyCode` name: `Escape`, `Enter`, `ArrowDown`, `KeyG`, `ControlLeft` |
+| `text` `text` | `text 2518` | types into the focused field; Enter and Tab are keys, not text |
+| `pointer` `x y` | `pointer X Y` | moves the app's pointer, in logical window pixels |
+| `click` `x y button state` | `click X Y [--button left] [--state tap]` | `left`, `right`, `middle`, `back` or `forward`; press, move and release to drag |
+| `scroll` `x y` | `scroll X Y` | scrolls that many lines at the pointer |
+| `reset_input` | `reset-input` | drops queued input, releases held keys and buttons, gives focus and pointer back |
+
+For a shortcut, press the modifier, tap the key, release the modifier:
+
+```sh
+ctl key ControlLeft --state press
+ctl key KeyG
+ctl key ControlLeft --state release
+```
+
+`control.py` returns once the app has taken the input. A dialog can still be fading in, so wait a moment before a
+capture. At most 256 input frames wait in the queue, one is taken per app update, and a tap uses two. Run `reset-input`
+before using the window by hand.
+
+## What status reports
+
+| Field | Content |
+|---|---|
+| `position`, `rendered_position` | the player's cell `[x, y, z, map]` now and as last drawn |
+| `fps`, `frame_ms`, `longest_frame_ms`, `long_frames` | the frame rate, counted over 500 ms windows |
+| `total_frames`, `elapsed_seconds` | counters since the launch |
+| `terrain` | land chunks, uploads and pages still on their way |
+| `art` | statics in view, builds and pages still on their way, and a `digest` that is equal for equal statics |
+| `placed`, `scene`, `mobiles` | placed objects of each kind with the store's `revision`, the scene folder loaded, mobiles drawn and left out |
+| `render` | the active preset and the values its effects have now |
+| `static_lights`, `client_light_sprites`, `z_view` | lights collected, light sprites left after the light cover, the height limits of the player's floor |
+| `cave_surroundings`, `player_cave` | the setting, and the cave the player is in |
+| `picking`, `terrain_cursor`, `cursor_inspect` | the object and the land under the pointer, and the inspector's label |
+| `control` | the settings and sources in force, pipelines still compiling, frames since the last switch |
+| `input`, `window` | queued input and the pointer; the window's logical size and scale factor |
+
+To read the label of the inspector, turn the cursor overlay on in the preview's settings, tap `KeyI`, move the
+`pointer` and allow an update. A label can be stale while its panel is hidden.
+
+## Compare captures
+
+`compare_frames.py` takes PNGs, or raw RGBA with `--size WIDTH HEIGHT`, and fails on any difference or on frames that
+are nearly black. Frames must have the same size unless an offset or `--overlap` asks for the common part; `--guard`
+leaves out that many pixels at the edges:
 
 ```sh
 python3 scripts/dev-helpers/renderer/compare_frames.py a.rgba b.rgba \
   --size 4160 4160 --offset-x 3584 --guard 32
 ```
 
-`seam_stats.py TILE_LEVEL --frame-tiles 8` compares discontinuities at exported
-frame boundaries and ordinary tile boundaries. It reports statistics, not a
-pass/fail verdict; scene edges can also create outliers. Both helpers require
-Pillow and NumPy, and perform no capture. Verify readiness and shader logs in
-the capture driver separately. Rust package/GPU/codec diagnostics live in
-[udd-devtools-cli](../../../tools/udd-devtools-cli/README.md).
+`seam_stats.py TILE_LEVEL --frame-tiles 8` compares the steps at the borders of exported frames with those at ordinary
+tile borders. It prints statistics, not a verdict: the scene's own edges make outliers too.
 
-On Unix, set `DYNAMAPPER_CONTROL_SOCKET` to a fresh absolute socket path when
-launching Dynamapper. The opt-in socket is owner-only, nonblocking, and processes
-at most eight JSON datagrams per frame. The normal app creates no endpoint or
-polling system. Windows builds omit this Unix development transport.
+Both need Pillow and NumPy.
 
-Keep preview settings/caches isolated and use the KDE exact-PID preview helper
-on Desktop 4. Pass the environment variable to that helper; it is inherited by
-the child. The socket remains responsive on an inactive desktop. Do not activate
-the preview or move a terminal to reach it.
+## Sample the frame rate
 
-```sh
-DYNAMAPPER_CONTROL_SOCKET=/tmp/my-preview/control.sock \
-  python3 /path/to/kde-x11-preview/scripts/preview.py \
-  --desktop 'Desktop 4' --display :1 --cwd /tmp/my-preview --seconds 120 \
-  -- /path/to/dynamapper
-
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock status
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock teleport 2518 561
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock wait-ready
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock capture /tmp/my-preview/transition.png
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock key F2
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock click 250 350
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock reset-input
-```
-
-Use a separate terminal/tool call for commands while the bounded preview runs.
-Teleport validates loaded-map bounds and follows the same player/transform update
-and visible-chunk recompute as the UI dialog. `--z` and `--map` are explicit;
-every map plane in udd_path is open, and a map whose package is missing is
-rejected. Status reports player/rendered positions,
-elapsed time, and the frame rate counted over 500 ms windows. Its `terrain`
-object reports CPU/submitted metadata revisions, pending metadata uploads and the
-number of published terrain-cache chunks. Equal revisions with no pending writes
-establish metadata submission. Its `art` object reports the last collected map,
-visible chunk and emitted-instance counts, atlas misses, and queued sprite/ground
-pages, a `digest` of the collected static instances that does not depend on the
-loading order (equal digests: the same statics), and `land_invalidated_chunks`,
-the cached statics chunks rebuilt because the land they read changed. Terrain can be ready while the bridge's sprites are still streaming.
-
-Run `wait-ready` after teleporting and before capturing. It requires current and
-rendered positions to agree, submitted terrain metadata, settled land (every
-chunk built with the view's mesh, of the view's scale and LOD, and the chunk
-sync idle: `status.terrain.unbuilt_chunks`, `stale_mesh_chunks` and
-`chunk_sync_pending`; no land page loading nor a land source switch's pages:
-`status.terrain.land_pages.pending`), and art with no misses
-or pending pages across three stable snapshots. The timeout is bounded by
-`--timeout` (30 seconds by default). This guards known CPU collection/upload
-queues; it is not a GPU fence or proof that shader compilation and every color
-texture have finished. Inspect actual frames and compare multiple captures for
-animated fixtures. When it does not end, its error names what the scene still
-waited for; `readiness` prints that from one snapshot, such as
-`{"ready": false, "waits_for": ["pending_pages 3"]}`.
-
-`frame-times SECONDS` times every frame for that long by the app's own clock and
-prints the mean, the 50th, 95th and 99th percentile, the longest, how many frames
-took over 33, 66 and 100 ms, and the twelve longest of those at least twice the
-median one, each with the second it came at: the hitches of a walk or a switch,
-which an average hides. Scripts read the single lengths with `control.FrameTimes`.
-
-`status.render` exposes the effective preset name, global-light value and effect
-uniforms. `status.static_lights.instances` exposes the collector count,
-`status.client_light_sprites.instances` the light sprites left after the light
-cover, and `status.z_view` the z-view limit (`max_z`, `max_ground_z`,
-`hide_roofs`). Use these
-to verify the source state for an effect comparison, then inspect actual pixels;
-the count does not establish visible light decals or GPU completion.
-
-`status.picking` exposes the physical query pixel, request serial, render-seen
-serial, encoded serial, and ready/pending state. Encoded commands are not a GPU
-completion fence. After an app-only pointer command, use `wait-pick` before
-reading/capturing its inspector result:
-
-```sh
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock pointer 638 330
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock wait-pick
-```
-
-The command accepts a ready empty hit, rejects a stale pixel and waits for the
-following inspector update. Enable inspection/highlighting first; hidden
-inspection does not request queries. Animated scenes can have both a ready
-matching-view reply and a newer pending query.
-
-`status.terrain_cursor` reports the input pointer and an optional terrain hit.
-Its `logical` array preserves `[map_x, map_y, original_signed_z, facet]`;
-`world_position` is the displayed triangle point, and `graphic` is the source
-map cell. Bank easing and interpolation can change the displayed height without
-changing logical Z. Wait for scene readiness before interpreting a null hit as
-no terrain. Click teleporting uses the original logical cell height.
-
-`status.cursor_inspect` exposes the current cursor-inspection label for native
-picking probes. Enable the cursor overlay in the isolated settings, tap `KeyI`,
-then send an app-only `pointer` command. Allow an update before reading status.
-The text is the displayed diagnostic label, including logical object coordinates;
-it is not a collision query and can be stale while the panel is hidden.
-
-Capture requests enqueue native Bevy screenshots. The client waits for the PNG
-signature and final IEND chunk before reporting completion. Destinations must
-be new absolute PNG paths with an existing parent; existing files are refused.
-No arbitrary code, shell command or generic settings setter is exposed.
-
-## Runtime switches
-
-`preset`, `sources` and `set` switch what a launch otherwise fixes in its settings
-files, through the same code path as the UI control:
-
-```sh
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock preset kr night
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock sources ec kr
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock set show_only_player_floor true
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock set light_cover clients
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock set zoom 1.5
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock wait-ready
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock reload-land
-```
-
-`reload-land` drops the cached map blocks (as 60 idle seconds do) and the cached
-statics chunks; after `wait-ready`, `status.art.digest` must be unchanged, or the
-statics cache depended on land it no longer has.
-
-`spawn-mobile X Y BODY [--z Z] [--mount BODY] [--facing 0..7]` places a standing
-test mobile on the player's map, `clear-mobiles` removes them (see
-[the control channel note](../../../docs/agent_notes/renderer_control_channel.md#test-mobiles)).
-
-`free-camera-pose X HEIGHT Y [--turn YAW PITCH ROLL | --look-at X HEIGHT Y]` puts
-the free camera (`[window] free_camera` in the preview's settings) exactly there, in
-world units and degrees (see
-[the control channel note](../../../docs/agent_notes/renderer_control_channel.md#free-camera-poses)).
-
-`set` takes a JSON value; a bare word is a string. Its keys are an allowlist:
-`show_only_player_floor`, `caves`, `cave_surroundings`, `enable_statics`, `animate_static_items`,
-`effect_items_as_sprites`, `enable_static_lights`, `show_hidden_multi_parts`, `mobile_in_between_frames`, `mobile_upscale`, `mobile_outline_width`, `mobile_bc7_quality`, `mobile_stop`, `mobile_walk_pace`, `cc_terrain_transitions`,
-`ec_terrain_transitions`, the active style's `light_cover`, `player_floor_rule`,
-`land_texture_variation`, `mobile_sharpening` (0 to 2, the multiplier of `runtime_specs/mobiles/Sharpening.kdl`'s
-per-body strengths; the edge options there take none) and `covered_sun` (0 to 1, the sun's share on the statics under
-a floor or roof, 1 the open sun), and `zoom` (not with the free perspective camera). Other
-keys, types or ranges are refused with the allowed keys or the expected type. A
-reply's `changed` is false when the value was already in force.
-
-Preset switches stay in memory. Settings changes are saved, debounced, into
-`cache/settings/` of the preview's working directory, as a preference picked in
-the window is: keep that directory an isolated copy. `status.control` reports the
-applied values, the sources actually in use, compiling pipelines and the frames
-since the last switch. `wait-ready` also waits for those (see
-[the control channel note](../../../docs/agent_notes/renderer_control_channel.md#runtime-switches));
-discard the first capture after a switch, as after a launch.
-
-## App-only keyboard and pointer input
-
-Input commands feed Bevy's normal typed messages and ordered window-event stream.
-They target the primary app window, including egui, on an inactive desktop. They
-use no OS input/focus APIs. Pointer state is held separately from `Window` so winit
-does not interpret a test click as a request to move the real desktop cursor.
-World cursor inspection, click teleporting and mouse movement use that app-only
-position as well.
-
-- `key F2`: tap a physical Bevy `KeyCode`. Use names such as `Escape`, `Enter`,
-  `ArrowDown`, `KeyG` and `ControlLeft`. `--state press|release` holds/releases a key;
-  the default `tap` uses separate press/release frames. `--text '+'` supplies
-  logical character input alongside a named key when needed.
-- `text '2518'`: insert text at the current UI text cursor. Use named keys for
-  Enter/Tab and other control characters.
-- `pointer X Y`: move only the app pointer. Coordinates are logical window pixels;
-  `status.window` reports logical size and the physical/logical scale factor.
-- `click X Y --button left`: click at that app position. Left is the default;
-  right, middle, back and forward are supported. `--state press|release` permits
-  dragging with intervening pointer commands.
-- `scroll X Y`: send horizontal/vertical line deltas at the current app pointer.
-- `reset-input`: discard pending input, release controller-held keys/buttons,
-  clear the app pointer override and restore egui's normal focus input.
-
-For a shortcut, press the modifier, tap the key, then release the modifier:
-
-```sh
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock key ControlLeft --state press
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock key KeyG
-python3 scripts/dev-helpers/renderer/control.py --socket /tmp/my-preview/control.sock key ControlLeft --state release
-```
-
-The server acknowledges queuing; the client waits until `status.input.queued_frames`
-is zero. At most 256 input frames may be queued, drained one per app
-update. Capture rejects pending input. egui receives an internal focus override
-after the first input command, while `Window.focused` and desktop focus stay
-unchanged. Run `reset-input` when finished, before using the app with real input.
-Settings saves may be debounced. An empty input queue does not establish that
-settings have reached disk, material updates have reached the GPU, or a dialog's
-fade-in animation has settled. Allow settling before evaluating a screenshot.
-
-Raw datagram examples (all input states/buttons are explicit):
-
-```json
-{"command":"key","key":"F2","state":"tap"}
-{"command":"click","x":250,"y":350,"button":"left","state":"tap"}
-{"command":"reset_input"}
-```
-
-The server refuses an occupied socket path and only unlinks its own inode during
-normal shutdown. A force-terminated process can leave a stale socket: keep each
-run in its own temporary directory and clean up only that run's owned artifacts.
-
-`benchmark.py` and `pass_timings.py` below work against a preview you already run. For launches of their own, with
-per-pass GPU times, CPU per thread and before/after reports, use the
-[renderer-profiling skill](../../../skills/renderer-profiling/SKILL.md) instead.
-
-`benchmark.py` samples several locations in one running preview and writes a new
-JSON report with the raw status replies and per-fixture median/min/max sampled
-FPS. For example:
+`benchmark.py` visits places in one running preview and writes a JSON report with the median, lowest and highest
+sampled frame rate of each:
 
 ```sh
 python3 scripts/dev-helpers/renderer/benchmark.py \
@@ -232,21 +215,12 @@ python3 scripts/dev-helpers/renderer/benchmark.py \
   --fixture transition:2518:561 --fixture bridge:2834:987 --fixture lava:5744:2928
 ```
 
-Defaults allow eight seconds to settle and sample twenty seconds per fixture at
-four requests per second. Allocate enough time in the bounded preview helper.
-Each sample is a 500 ms window, so the sampled extrema are not raw frame
-percentiles. Position agreement does not prove that uploads have settled; check
-captures and upload diagnostics too. Use isolated settings to disable VSync,
-the frame limiter and unfocused throttling for uncapped comparisons. Record the
-build, camera, preset, package source, viewport and zoom in the label, keep other
-GPU work comparable, and benchmark after compilation finishes.
+By default it waits 8 seconds at a place, then samples for 20 at four requests a second. Turn VSync, the frame limiter
+and the throttling of unfocused windows off in the preview's settings, and let the shaders finish compiling first. A
+sample is a 500 ms window, so its extremes are not frame percentiles: use `frame-times` for those.
 
-For hardware pass measurements, enable `enable_render_diagnostics`,
-`dump_to_console` and `log_render_breakdown` in the isolated
-`world_rendering.toml` **before launch**. Set `dump_interval_sec = 1.0` and keep
-the owned preview's `app.log`. The benchmark records Unix timestamps for its
-measurement windows and replies, allowing the same-host console log to be
-correlated with each fixture:
+For GPU time per pass, set `enable_render_diagnostics`, `dump_to_console` and `log_render_breakdown` in the preview's
+`world_rendering.toml` before the launch, with `dump_interval_sec = 1.0`, and keep the preview's `app.log`:
 
 ```sh
 python3 scripts/dev-helpers/renderer/pass_timings.py \
@@ -254,36 +228,15 @@ python3 scripts/dev-helpers/renderer/pass_timings.py \
   --output /tmp/renderer-pass-timings.json
 ```
 
-This requires the current benchmark report and available hardware GPU diagnostics
-(supported Vulkan/DX12 adapter). It rejects windows with insufficient GPU samples.
-Console times have one-second resolution, so correlation excludes both boundary
-seconds. Results retain smoothed, rounded pass durations. `reported_gpu_ms` sums
-the renderer's timed spans; it is not complete frame wall time and overlapping
-spans can count the same work. Use the named opaque-pass timing for comparisons.
-When available, `main_opaque_fragments` retains the console's rounded fragment
-invocation count, and `passes_gpu_ms` every pass of the `Render passes` line,
-its views summed (the world camera and, at night, the light buffer camera share
-span names; that line lists them per view). Compare stable counts within
-matched fixture windows; a cold shader can leave terrain undrawn after metadata
-submission has completed.
-Metadata readiness alone must not turn such a frame into a benchmark result.
+It matches log lines to places by the clock, drops the first and last second of each window and refuses a window with
+too few samples. `reported_gpu_ms` adds up spans that can overlap, so compare a named pass such as the opaque one.
+`main_opaque_fragments` tells whether two runs drew the same: a shader still compiling leaves land undrawn, and such a
+window is no result.
 
-RADV compiler statistics (`RADV_DEBUG=shaderstats`) and their readers are in the
-[renderer-profiling skill](../../../skills/renderer-profiling/SKILL.md).
+To find what a single slow frame spent its time on, use the
+[span trace](../../../skills/renderer-profiling/scripts/span_trace/README.md) of the renderer-profiling skill.
 
-## Span trace
+## Clean up
 
-[span_trace/](../../../skills/renderer-profiling/scripts/span_trace/README.md), in the renderer-profiling skill, finds
-where a hitch's time goes: a per-span trace of a benchmark walk
-(`DYNAMAPPER_SPAN_TRACE`, with Bevy's system spans from the `span_trace` cargo feature), the long frames and spikes in
-it, and the perf callees under a span.
-
-## Temporary artifacts
-
-After each completed task, remove superseded captures, obsolete test fixtures and
-logs from the isolated temporary workspace. Keep current baselines, compact
-benchmark/validation reports, active settings/packages, reusable helpers and
-user-provided reference images. Archive useful small historical reports together.
-Scope preview-directory cleanup to owned paths whose own metadata confirms
-successful child/window cleanup. Record a retention/deletion manifest and verify
-that the active fixture and helper entry points still work afterward.
+A process that was killed leaves its socket behind, and a new launch refuses an occupied path: use a new directory for
+each run. Remove a run's captures and logs when the task is done, and only those of runs you started.

@@ -187,8 +187,10 @@ A world setting the control socket can switch needs no tree: `--toggle enable_st
 
 - **Probe savings are not additive.** Removing the land frees the early depth test for other work; removing the
   statics also removes their CPU work; a GPU saving in a CPU-bound frame does not shorten it.
-- Patched shader probes from earlier studies: [gpu_frame_profile.md](../../docs/agent_notes/gpu_frame_profile.md#method)
-  and its `gpu_frame_profile/make_trees.py`. To see where in the picture a branch is taken, rather than what it costs, use
+- To split a pass by surface, [`cull_probes.py`](scripts/cull_probes.py) writes asset trees in which the land, the opaque
+  statics, the transparent ones, the shadows or all the art is not drawn (`noland`, `noopaque`, `notransparent`,
+  `noshadow`, `noart`). What earlier studies found with them is in
+  [gpu_frame_profile.md](../../docs/agent_notes/gpu_frame_profile.md). To see where in the picture a branch is taken, rather than what it costs, use
   [shader-fault-isolation](../shader-fault-isolation/SKILL.md).
 
 ## Which CPU thread, system or function costs what?
@@ -513,6 +515,7 @@ frame), opened in AMD's Radeon GPU Profiler. Neither has been set up on this mac
 | [`test_paired_timing.py`](scripts/test_paired_timing.py) | its unit tests, without the app; after an edit run `python3 -I -B skills/renderer-profiling/scripts/test_paired_timing.py` |
 | [`capture_views.py`](scripts/capture_views.py) | stills and a zoom sweep of fixed views |
 | [`before_after_video.py`](scripts/before_after_video.py) | lossless before/after mp4s, split under 30 MiB; `--centre-on-change` enlarges what changed the most |
+| [`cull_probes.py`](scripts/cull_probes.py) | probe asset trees in which one surface is not drawn |
 | [`shader_registers.py`](scripts/shader_registers.py) | registers, waves, the values live at the peak and every stage's statistics, without the app |
 | [`shader_stats_table.py`](scripts/shader_stats_table.py) | RADV statistics of a run, by pipeline, as a table |
 | [`shader_stats.py`](scripts/shader_stats.py) | RADV statistics of one app log, as JSON |

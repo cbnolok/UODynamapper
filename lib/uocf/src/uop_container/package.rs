@@ -725,6 +725,11 @@ impl UopPackage {
 
     /// Unpack one file payload by hash, caching compressed payload bytes in this
     /// package when it was opened lazily.
+    ///
+    /// The cache has no bound: every payload loaded here stays in memory for the
+    /// package's lifetime. For a one-pass scan use
+    /// [`Self::unpack_file_by_hash_from_reader`] with one reader from
+    /// [`Self::open_payload_reader`].
     pub fn unpack_file_by_hash_cached(&mut self, filename_hash: u64) -> io::Result<Option<Vec<u8>>> {
         if self.get_file_by_hash(filename_hash).is_none() {
             return Ok(None);

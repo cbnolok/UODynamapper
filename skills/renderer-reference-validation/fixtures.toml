@@ -392,7 +392,7 @@ settings = { world_rendering = { show_only_player_floor = true } }
 [[fixture]]
 name = "britain-stacked-stairs"
 guards = """Stacked stone stairs and blocks on a raised wooden floor (1334,1741): Bridge volume keeps its own order \
-over the floor and the land (static_depth_ordering.md), steps over steps one row nearer."""
+over the floor and the land (DEPTH_SCALE_AND_KR_CLIENT.md), steps over steps one row nearer."""
 tier = "full"
 tags = ["draw-order", "stairs", "britain"]
 map = 1

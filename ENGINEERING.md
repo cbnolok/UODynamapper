@@ -1,8 +1,6 @@
 # ENGINEERING.md
 
-Shared reference for all AI agents working in this repository. **Read this before starting any task.**
-
-Before diving into source code for any non-trivial task, also read relevant files in `docs/agent_notes/` — they contain durable discoveries from prior sessions. Reading existing documentation beats re-deriving knowledge from scratch. Writing discoveries back beats holding them in session context.
+What every agent needs before working here: layout, build, coding rules and where knowledge is kept. **Read it before starting any task.** For a non-trivial one, then open the note on your subject before the source: [docs/agent_notes/README.md](docs/agent_notes/README.md) says which note answers which question.
 
 ---
 
@@ -16,22 +14,17 @@ UODynamapper is a 2D client/dynamic map renderer for Ultima Online, emulating Cl
 
 ## Workspace Layout
 
-- `dynamapper/` — Main Bevy application (rendering, UI, controls)
-- `lib/uocf/` — Ultima Online client file readers
-- `lib/udd-assets/`, `lib/udd-container/` — UODynamapper asset packaging and runtime readers
-- `lib/support/` — shared tooling plumbing: `uot-texture-codecs` (BC1/BC7 and KTX2 texture codecs), `uot-image-postprocess` (upscalers and filters), `uot-kdl` (strict KDL decoding), `uot-logging` (terminal logging for the tools), `uot-gui` (eframe helpers for the GUI tools), `uot-wgpu-backends` (the GPU backends and DirectX 12's compiler (DXC only) for the app and the tools, and the tools' adapter choice), `uot-error-box` (on Windows, where the app and the GUI tools have no console: the parent terminal's console, and a box for an error that stops them)
-- `tools/udd-conv-cli/` — CLI for building/inspecting converted packages (binary: `udd-cli tool|pack`)
-- `tools/uoppackage-cli/` — Content-agnostic UOP package operations (binary: `uoppackage-cli`)
-- `tools/uocf-cli/` — UO client file content operations: anim-patch, sound, multimap, MUL↔UOP (binary: `uocf-cli`)
-- `tools/webmap-export-cli/` — Static web map export: tile plan, spool consumer, WebP pyramid and Leaflet viewer (binary: `webmap-export-cli`)
-- `tools/uocf-devtools-cli/` — Research/diagnostic tools (feature flag: `dev-tool-tests`)
-- `tools/udd-devtools-cli/` — Converted-package comparisons, gump scoring, paperdoll migration checks and optional GPU/codec experiments
-- `tools/uot-shader-probe/` — Composes and compiles a render shader without the app, for the register report of `skills/renderer-profiling` (`shader_registers.py`)
-- `tools/uddp-inspector-gui/`, `tools/udd-conv-gui/`, `tools/uocf-editor-gui/` — GUI tools
+[WORKSPACE_COMPONENTS.md](docs/dev_wiki/WORKSPACE_COMPONENTS.md) lists every crate and tool. The folders to know at once:
 
-Crate name prefixes (2026-11-06): `uocf` is the UO client files (`lib/uocf` and the tools that work on client files),
-`udd` is UO Dynamapper data (the converted packages, their conversion and their readers), and `uot` is shared tooling
-plumbing with no tie to either, under `lib/support/`. Client-file tools don't depend on `udd*` crates.
+- `dynamapper/`: the Bevy application. `src/` is split into `app`, `settings`, `content`, `world`, `input`, `render`, `ui`, `export` and `diagnostics`; shaders, runtime specs and default settings are in `assets/`.
+- `lib/uocf/`: readers and writers of the original client files.
+- `lib/udd-container/`, `lib/udd-assets/`, `lib/udd-conv/`: the `.uddp` container, the readers of each package, and the packers.
+- `lib/support/`: shared plumbing, such as texture codecs, GPU compute and GUI helpers.
+- `tools/`: command-line and GUI tools. `docs/`: see [Documentation](#documentation). `skills/`: procedures for agents.
+
+Crate name prefixes: `uocf` is the UO client files (`lib/uocf` and the tools that work on them), `udd` is UO Dynamapper data
+(the converted packages, their conversion and their readers), `uot` is shared tooling with no tie to either, under
+`lib/support/`. Client-file tools don't depend on `udd*` crates.
 
 ---
 
@@ -47,7 +40,7 @@ just build-local-workspace-release-nightly       # release (nightly, best optimi
 just bevy-lint                                   # Bevy-specific lints
 ```
 
-**Cargo target directory**: keep the one configured in `.cargo/config.toml`. Never pass `CARGO_TARGET_DIR` or `--target-dir`.
+**Cargo target directory**: on the maintainer's machine, keep the one configured in `.cargo/config.toml` and never pass `CARGO_TARGET_DIR` or `--target-dir`. Elsewhere, set `CARGO_TARGET_DIR` as [docs/DEVELOPER_SETUP.md](docs/DEVELOPER_SETUP.md) says.
 
 **dynamapper debug build**: built for quick iteration, with no debug info and no symbol table (`[profile.dev.package.dynamapper]` in `Cargo.toml` gives the measurements). Rebuilds are about a third faster and the binary is less than half the size. Panics keep their message, file and line, but backtraces show no function names: use the `profiling` profile through the `just` recipes when you need names, for perf or for a backtrace.
 
@@ -70,14 +63,11 @@ compile-time log level features (`log`/`tracing` `max_level_*`): unification wou
 ### Minimal changes
 Modify only what is necessary. Preserve existing style, architecture, naming conventions, and formatting in lines you don't touch. Do not opportunistically refactor or clean up surrounding code. Do not remove pre-existing comments.
 
-### High-confidence execution
-Form one well-reasoned approach before editing. Inspect relevant source, find the established pattern, implement the minimal consistent change. Do not try multiple approaches and keep whichever happens to work. Trial-and-error is acceptable only when behavior cannot be determined statically and the experiment is narrowly scoped.
-
 ### No clutter
 Do not leave behind debug prints, scratch functions, commented-out experiments, dead branches, or temporary code. Production code contains only code that serves the final validated behavior.
 
 ### Validation
-Use the narrowest meaningful check: `cargo check -p <crate>`, a targeted test, or a type check. After any change, verify: does it implement the intended behavior? Is it minimal and consistent with the repository? Did it introduce unnecessary complexity?
+Use the narrowest meaningful check: `cargo check -p <crate>`, a targeted test, or a type check. The checks for visual, renderer and Bevy changes are in `AGENTS.md`.
 
 ### Configuration files
 Every TOML or KDL file a user or developer writes by hand (bundled settings, shader presets, conversion tables, profiles, tool configs) is read strictly: an unknown key, node or property is an error, and so is a missing required key. Use `#[serde(deny_unknown_fields)]` without `#[serde(default)]` (unless the format makes a key optional by design, then prefer `Option<T>` and say why), read TOML through `uocf::utils::config_toml::parse_strict`, and decode KDL through `uot_kdl::strict` (a `NodeSchema` names the allowed nodes and properties for the error message). Errors name the file, the line and column, the offending name and the allowed names; apps print them and exit with a non-zero code instead of panicking.
@@ -94,10 +84,17 @@ Dynamapper's hand-written specs under `assets/runtime_specs/` (KDL) have user co
 - Avoid mutably accessing materials in hot paths just to read them: mutation triggers re-extraction and rebinding.
 - Keep Rust material uniform bindings and shader declarations in agreement. When changing a uniform, update its Rust definition, populated value and shader declaration together.
 - Use the logging facade for diagnostics rather than printing from the application.
+- Desired chunk targets, resident rendered chunks and data that is ready on the GPU are three different states. Collection, lights and picking must each use the right one; an export waits for the GPU's.
+- A cache keeps its image and slot identity, generation, staging, upload and readiness coherent through resizing and eviction. A late upload must not land in a slot given to something else.
+- The terrain cursor's CPU copy of the liquid banks (`bank_vertex`, `render/picking/terrain_cursor.rs`) follows `land/liquid_bank.wesl`: change both together.
+- Keep the edits of the preset slot being left before switching to another.
+- Packages hold both BC1 and BC7 pages, and RGBA: don't design a path for BC7 alone.
 
-There are three shading modes and four render styles: Classic, Enhanced, KR-like and UOD-Painterly. KR-like and UOD-Painterly share a shading mode but have separate presets. Test visual changes across all four as required by `AGENTS.md`. `docs/dev_wiki/rendering/STYLE_RULES.md` lists the rules each style follows (geometry, draw order, surfaces, land, lights, tile data), with their sources, code and guards; check it first. The bundled shader preset comments and `docs/agent_notes/shader_settings_audit.md` provide additional context; check current settings and code when using the dated audit. `docs/dev_wiki/rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md` documents the clients' night composite, KR's static shadows and the clients' sun that KR-like and Enhanced reproduce.
+There are three shading modes and four render styles: Classic, Enhanced, KR-like and UOD-Painterly. KR-like and UOD-Painterly share a shading mode but have separate presets. [STYLE_RULES.md](docs/dev_wiki/rendering/STYLE_RULES.md) lists the rules each style follows, with their sources, code and guards: check it first.
 
-For missing Enhanced terrain textures, retain the explicit missing-texture behavior rather than silently substituting Classic texmaps. See `docs/dev_wiki/rendering/LAND_TEXTURES_AND_TRANSITIONS.md` for the terrain and transition constraints.
+A land id that the selected source lacks is drawn from the other sources: Enhanced and Kingdom Reborn stand in for each other, then Classic (its texmap, else its land art). Only an id that no source has gets the magenta and black checker. Classic never borrows Enhanced or Kingdom Reborn land. See the [fallback chain](docs/dev_wiki/rendering/LAND_TEXTURES_AND_TRANSITIONS.md#fallback-chain) for the rule and the transition constraints.
+
+The original clients' files and executables decide what Enhanced data means: file names do not give a texture its role ([evidence](docs/dev_wiki/rendering/EC_WORLD_SPACE_UV_EVIDENCE_MAP.md)). Package layouts are in [UDDP_FORMATS.md](docs/dev_wiki/UDDP_FORMATS.md).
 
 ### Shell scripts
 Standalone shell scripts are POSIX sh (`#!/bin/sh`, no bashisms: no `[[ ]]`, arrays, `BASH_SOURCE` or `pipefail`), so they behave the same whether run directly or as `sh`, `dash`, `bash` or `zsh` followed by the script path. Find the script's own folder with `$(dirname "$0")`, quote every expansion, and call `python3`, not `python`. `just check-shell` (run in CI) checks them with `shellcheck -s sh`. Justfile recipes are exempt: just runs them with bash.
@@ -107,35 +104,27 @@ Do not revert, reformat, or absorb pre-existing uncommitted user changes unless 
 
 ---
 
-## Agent Knowledge Base
+## Documentation
 
-`docs/agent_notes/` holds persistent notes written by AI agents across sessions. It is the right place to record durable discoveries that are not yet in `docs/dev_wiki/`.
+Every page belongs to one of two tiers. Know which reader you write for, and don't mix them.
 
-**Read** relevant files there at the start of any non-trivial task — before reading source.
+### For people
 
-**Write** to it before ending a session if you discovered something that would have saved time to know upfront:
-- Non-obvious module responsibilities or cross-crate coupling
-- Gotchas and pitfalls encountered during the session
-- Established patterns not evident from a single file
-- Debugging findings not yet captured in this file
+`README.md`, `docs/*.md` (but `TODO.md`), `docs/dev_wiki/*.md`, and the README of each tool and crate.
 
-Only record repo-level facts. Do not write session context, task-specific notes, or anything that will be stale within weeks. The test: *"would this have saved me an hour at the start of the session?"*
+- Clear, complete and concise: what the thing does today and how to use it, for a reader who was not there. No session history, no dates of changes, no measurements that only matter to us.
+- No links to agent notes; [docs/README.md](docs/README.md) names the agent folders once, for maintainers.
+- A new or changed feature is documented there in the same phase that builds it.
 
-Files in `docs/agent_notes/` are lower-confidence than `docs/dev_wiki/`. A human reviewer may promote, correct, or remove entries at any time.
+### For agents
 
-For EC renderer/UDDP work, start with `docs/dev_wiki/UDDP_FORMATS.md`,
-`docs/dev_wiki/rendering/LAND_TEXTURES_AND_TRANSITIONS.md` and the executable
-research linked from `docs/dev_wiki/rendering/EC_WORLD_SPACE_UV_EVIDENCE_MAP.md`.
-The former root `plan_ec_textures.md` and the old lighting/land-shader overview
-were retired after the executable-derived rework; retrieve them from git only
-for history. Dated reviews and `docs/agent_notes/ec_material_audit/` inventories
-record their original package revisions and hypotheses, not current contracts.
-Do not restore filename-based roles or reopen completed work from those records.
+`AGENTS.md`, this file, `skills/`, `docs/agent_notes/`, `docs/dev_wiki/rendering/`, `docs/client_research/`, `docs/protocol/`, `docs/TODO.md`.
 
----
-
-## Further Reference
-
-- `docs/dev_wiki/` — authoritative deeper technical notes
-- `docs/agent_notes/` — agent-discovered notes, lower confidence, periodically reviewed
-- `docs/TODO.md` — roadmap
+- Write down only what costs time to find out again: couplings between crates, traps, why a design is as it is, what was tried and failed, what a client does. The test: *"would this have saved me an hour at the start of the session?"* Nothing about the session itself, and nothing the code already says.
+- One note owns each subject. Update that note instead of adding another; add one only for a subject without an owner.
+- When a study is decided, cut its note to the decision, the reasons, the dead ends with their figures, and how to reproduce it.
+- Delete what turned false, in the commit that made it so. A note may be wrong: where it and the code disagree, the code decides, and the note is corrected.
+- Keep the index, [docs/agent_notes/README.md](docs/agent_notes/README.md), current: one line per note, with the question it answers.
+- `docs/TODO.md` holds only what is open, an item in one to three lines. What is done leaves it, and its history goes to the note of its subject.
+- Ghidra scripts stay with the study that used them, in `docs/client_research/`: the Ghidra project is not shared. Name the client's version beside a hard address.
+- A procedure that will be needed again becomes a skill, with its scripts.

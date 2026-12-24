@@ -1,8 +1,10 @@
 # Miles playback reference
 
-What a Rust playback path must do to sound like the clients. It describes how the Miles Sound System behaves, then
-what the Classic, Kingdom Reborn and Enhanced clients actually ask of it. For what the decoder accepts, see
-`docs/client_research/ghidra-audio/results/miles_audio.md` and `docs/agent_notes/ec_audio_formats.md`.
+What a Rust playback path must do to sound like the clients. Nothing here is built: Dynamapper plays no audio yet. The
+rules to follow are at the end, under [What our playback must do](#what-our-playback-must-do); before them come how the
+Miles Sound System behaves and what the Classic, Kingdom Reborn and Enhanced clients actually ask of it. For what the
+decoder accepts, see `docs/client_research/ghidra-audio/results/miles_audio.md` and
+[ec_audio_formats.md](ec_audio_formats.md).
 
 Everything here is in our own words. The SDK is third-party and proprietary, so none of its code or tables belong in
 this repository, and no reimplementation should be copied from it.
@@ -158,8 +160,8 @@ trailing ID3v1 tag is skipped by the frame seek.
 - More junk than that, or the end of the file, ends the stream normally with no error.
 - A last frame cut short still decodes. The zero-fill for a short read is written at the wrong place: at the buffer
   start plus the bytes read, instead of the write cursor plus the bytes read. So the frame decodes partly from stale
-  bytes, and a brief glitch is possible. This code is the same in 7.0x and 7.2c. It answers open question 2 of
-  `ec_audio_formats.md`, and it covers Kingdom Reborn's 13 cut files.
+  bytes, and a brief glitch is possible. This code is the same in 7.0x and 7.2c, so it covers Kingdom
+  Reborn's 13 cut files.
 
 **Looping** with `AIL_set_sample_loop_count` (0 = forever, 1 = once, the default) **[7.2a for the sample-side code,
 7.2c for the decoder]**:

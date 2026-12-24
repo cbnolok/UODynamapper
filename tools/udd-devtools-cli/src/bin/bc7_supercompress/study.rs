@@ -1,6 +1,6 @@
 //! The size-class, clip and crowd studies: bodies grouped by their largest frame, a body's frames laid out on pages of
 //! their own as the packer would (`repack.rs`), the decode of a body's clips per method, and a crowd appearing under
-//! the loader the user chose (`docs/agent_notes/uddp_anim_format_requirements.md`, "The loader the user chose"), with
+//! the loader the user chose (`docs/agent_notes/uddp_anim_format_requirements.md`, "Format and loading"), with
 //! and without a cache of decoded pages.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

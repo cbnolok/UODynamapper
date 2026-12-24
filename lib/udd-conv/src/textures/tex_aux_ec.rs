@@ -63,7 +63,7 @@ use crate::source_paths::find_first_existing_file;
 use crate::upscale_pipeline::{apply_upscale_passes_owned, UpscalePass};
 use uot_image_postprocess::upscaling::UpscaleFilter;
 
-/// Logical families a runtime consumer reads from `tex_aux_ec` (dynapper's EC item liquid, static
+/// Logical families a runtime consumer reads from `tex_aux_ec` (dynamapper's EC item liquid, static
 /// terrain surface and sprite hue mask all take block-0 WorldArt refs). Refs of other families are
 /// counted in [`TexAuxEcPackSummary::excluded_unread_family`] and not packed.
 pub const TEX_AUX_EC_PACKED_FAMILIES: [EcMaterialLogicalFamily; 1] = [EcMaterialLogicalFamily::WorldArt];

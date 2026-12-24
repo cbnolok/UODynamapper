@@ -72,7 +72,7 @@ const TAB_SECTIONS: &[Section] = &[
                each definition of the selection does in the preview, and why one does not play. Export writes PNG frames, \
                a contact sheet or a glTF file.\n\n\
                The preview is this tool's simulation, not the client: the known differences are listed in \
-               docs/agent_notes/effects_rendering_approximations.md.",
+               lib/ec-effects/particle-sim/README.md.",
     },
     Section {
         title: "Validation",

@@ -1,6 +1,8 @@
 """stride_hand_compare.py TSV...: the strides of `udd-cli tool strides measure --report` tables (or its stdout lines)
 against the strides counted by hand (docs/agent_notes/mobile_animation_motion.md, "Planted-foot measurement"): per clip
-the facings, the stride and the difference; then the mean |diff| and the count within 0.1."""
+the facings, the stride and the difference; then the mean |diff| and the count within 0.1.
+These are the counts the note's figures were made with. Strides.kdl has since replaced three Classic ones: horse gallop
+(200, action 1) 2.25, dog walk (217) 0.52, wolf walk (225) 0.7."""
 import sys
 import numpy as np
 
