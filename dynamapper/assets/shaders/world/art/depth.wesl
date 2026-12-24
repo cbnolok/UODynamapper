@@ -236,7 +236,8 @@ fn sight_plane_hit(point: vec3<f32>, plane_y: f32) -> vec4<f32> {
 //
 // A pixel above the ceiling shows the body poking through it: its line of sight meets the ceiling's plane behind the
 // mobile. It is ordered there, under the ceiling's z (MOBILE_CEILING_PRIORITY_Z_OFFSET), so the roof tiles drawn
-// there cover it, and where none is drawn (past the eaves) the head shows. A pixel is never ordered nearer than it was.
+// there cover it, and where none is drawn (past the eaves) the head shows, unless the clip leaves it out
+// (art/main.wesl). A pixel is never ordered nearer than it was.
 //
 // Both in view z, so they hold in the orthographic and the perspective camera; the pick pass and the light scene take
 // the same depth, the projected and client shadows their own.

@@ -117,12 +117,14 @@ struct FrameCrossfade {
     next_layer: u32,
 }
 
-// The roof or upper floor drawn over a mobile (`MobileCeiling`, render/mobiles/draw.rs and ceiling.rs;
-// art/depth.wesl mobile_fragment_view_z): its z, when `present` is not 0.
+// The roof or upper floor drawn over a mobile (`MobileCeiling`, render/mobiles/ceiling.rs; art/depth.wesl
+// mobile_fragment_view_z): its z, when `present` is not 0; with `clip` not 0 the mobile's pixels above it are left out
+// (art/main.wesl).
 struct MobileCeiling {
     z: f32,
     present: u32,
-    _pad: vec2<u32>,
+    clip: u32,
+    _pad: u32,
 }
 
 // The ground around a mobile (`MobileGroundHeader`, render/mobiles/ground.rs; art/mobile_ground.wesl): the first of

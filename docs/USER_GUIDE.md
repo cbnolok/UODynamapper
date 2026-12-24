@@ -136,6 +136,7 @@ The clients show a few frames per step. These choices, in F2 → Graphics → Wo
 ### Floors, caves and items
 
 - **Show Only the Player's Floor** removes the roof and the floors above you. **Only the Player's Building** keeps the roofs of the buildings around.
+- **Clip Mobiles Under Roofs** (default on) hides the parts of a creature standing under a roof or an upper floor that rise above it, such as a daemon's wing tips over the ridge; under a porch's roof its legs stay. The Classic clients do not clip: turn it off to see them as there. Nothing is clipped while that roof is hidden or with Render Static Items off, and the hidden parts still cast their shadows.
 - **Caves** can stay hidden until you enter, as in the clients, or be drawn over the map, connected to their mouths. To see a cave from inside, turn on **Show Only the Player's Floor**; **Around the Player's Cave** then dims or blackens what lies outside.
 - **Render Static Items** draws everything that stands on the land. **Animate Them** plays torches, fountains and the like.
 - **Sprites Instead of Particle Effects** concerns Enhanced art. The Enhanced Client draws fires, waterfalls and lava falls only as particle effects, which Dynamapper does not draw yet. With this on (default) they show a picture instead; off, most of them show nothing.

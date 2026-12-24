@@ -1,6 +1,11 @@
 //! The roof or upper floor over a mobile, under which the art shader orders the pixels of a tall body poking through
 //! it (art/depth.wesl `mobile_fragment_view_z`): a dragon in a house shows its head through the roof otherwise, the
-//! card standing at the mobile's depth and the roof tiles behind it ordered farther.
+//! card standing at the mobile's depth and the roof tiles behind it ordered farther. With
+//! `world_rendering.clip_mobiles_under_roofs` (`clips_under_roofs`) a mobile with a static of that ceiling drawn on
+//! its own cell leaves out its pixels above the ceiling's plane (art/main.wesl): the ceiling covers those that lie under
+//! it, and a daemon's wing tips no longer show over the ridge or past the gable of the roof it stands under. A mobile
+//! behind a porch's roof, whose ceiling is on the next cell alone, keeps them: its body rises over the roof in front.
+//! The Classic clients clip nothing.
 //!
 //! The ceiling is the player's (z_view.rs `ceiling_over`, ClassicUO's `GameScene.UpdateMaxDrawZ`): a floor on the
 //! mobile's cell more than `PLAYER_CEILING_MIN_RISE` above it, or a roof on the cell (x+1, y+1), which caps at the
@@ -8,16 +13,20 @@
 //! found when the mobile's cell, z or map changes, or the map data or the placed items around it do, and handed to the
 //! shader only while the z-view's cut draws the static that found it: with the player in the same building the roof
 //! goes, and the mobile draws whole.
+//!
+//! The clip reads the statics on the mobile's cell at the ceiling's z or above, found with it (`found_ceiling`); each
+//! frame it takes the ceiling while the z-view's cut draws one of them (`MobileCeilingCache::place`).
 
 use bevy::prelude::*;
+use bytemuck::{Pod, Zeroable};
 use crate::content::{MapPlanesRes, TileMetaPackageRes};
 use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
-use crate::settings::Settings;
+use crate::settings::{SectWorldRendering, Settings};
 use crate::world::coords::scale_bevy_units_to_uo_z;
 use crate::world::placed::PlacedObjectsRes;
 use crate::world::statics::StaticsStoreRes;
 use crate::world::z_view::{ceiling_over, region_cells, Ceiling, PackageLand, ZViewCells, ZViewCut, ZViewRegion,
-    NO_Z_VIEW_LIMIT, PLAYER_VIEW_HEADROOM, Z_VIEW_REGION_RADIUS};
+    CEILING_SKIP_FLAGS, NO_Z_VIEW_LIMIT, PLAYER_VIEW_HEADROOM, Z_VIEW_REGION_RADIUS};
 use uocf::enhanced::tileart::TaeFlag;
 use super::draw::mobile_depth_cell;
 use super::MobileOnMap;
@@ -27,8 +36,21 @@ use super::MobileOnMap;
 /// (`Z_VIEW_REGION_RADIUS`).
 const MOBILE_CEILING_PROBE_RADIUS: i32 = 1;
 
+/// The roof or upper floor drawn over a mobile, as the art sprite shader reads it (art/art_bindings.wesl
+/// `MobileCeiling`, art/depth.wesl `mobile_fragment_view_z`): the z of its plane, when `present` is not 0. The mobile's
+/// pixels above it are ordered under it there, so the roof tiles cover a head poking through them; with `clip` not 0
+/// they are left out (art/main.wesl, `MobileCeilingCache::place`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct MobileCeiling {
+    pub z: f32,
+    pub present: u32,
+    pub clip: u32,
+    pub _pad: u32,
+}
+
 /// The ceiling over a mobile, found when what it is found from changes (`sys_update_mobile_ceilings`).
-#[derive(Component, Clone, Copy, Debug, Default)]
+#[derive(Component, Clone, Debug, Default)]
 pub struct MobileCeilingCache {
     inputs: Option<MobileCeilingInputs>,
     /// The `PlacedObjects::revision` of the placed items it read, those within `Z_VIEW_REGION_RADIUS` of its cell.
@@ -48,20 +70,61 @@ struct MobileCeilingInputs {
     statics_revision: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FoundCeiling {
     ceiling: Ceiling,
     /// The z of the plane the mobile's pixels above it are ordered under.
     plane_z: i32,
     /// The averaged land z of the cell of a roof that found it, which KR's cut counts the roof's layer from.
     own_land_z: Option<i32>,
+    /// The statics on the mobile's cell at the ceiling's z or above, but see-through ones: the ceiling over the mobile
+    /// itself, while one of them is drawn (`MobileCeilingCache::place`).
+    over_mobile: Vec<CeilingStatic>,
+}
+
+/// A static on a mobile's cell at the z of the ceiling over it or above (`found_ceiling`): its cell, tile flags and z,
+/// and for a roof the averaged land z of its cell, which KR's cut counts its layer from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CeilingStatic {
+    x: i32,
+    y: i32,
+    flags: u64,
+    z: i16,
+    own_land_z: Option<i32>,
+}
+
+impl CeilingStatic {
+    /// Whether `cut` hides it, on the cells it cuts (`ZViewCut::hides_static_over_land`).
+    fn hidden_by(&self, cut: &ZViewCut) -> bool {
+        cut.cuts_cell(self.x, self.y) && cut.hides_static_over_land(self.flags, self.z, || self.own_land_z)
+    }
 }
 
 impl MobileCeilingCache {
     /// The z of the ceiling's plane, while `cut` draws the static that found it.
     pub fn drawn_plane_z(&self, cut: &ZViewCut) -> Option<i32> {
-        self.found.filter(|found| !found.ceiling.hidden_by(cut, found.own_land_z)).map(|found| found.plane_z)
+        self.drawn(cut).map(|found| found.plane_z)
     }
+
+    fn drawn(&self, cut: &ZViewCut) -> Option<&FoundCeiling> {
+        self.found.as_ref().filter(|found| !found.ceiling.hidden_by(cut, found.own_land_z))
+    }
+
+    /// The ceiling as the mobile's instances carry it, while `cut` draws the static that found it (`drawn_plane_z`):
+    /// with `clip` (`clips_under_roofs`) it clips the mobile while `cut` draws a static of it on the mobile's own
+    /// cell. A roof on the next cell alone, the one in front of a mobile behind a porch, orders its pixels but clips none.
+    pub fn place(&self, cut: &ZViewCut, clip: bool) -> MobileCeiling {
+        let Some(found) = self.drawn(cut) else { return MobileCeiling::default() };
+        let over_mobile = clip && found.over_mobile.iter().any(|item| !item.hidden_by(cut));
+        MobileCeiling { z: found.plane_z as f32, present: 1, clip: u32::from(over_mobile), _pad: 0 }
+    }
+}
+
+/// Whether the mobiles under a drawn roof or upper floor are clipped to it (`MobileCeilingCache::place`): with
+/// `world_rendering.clip_mobiles_under_roofs`, while the statics are drawn. With `enable_statics` off no roof is on
+/// screen, though the z-view's cut, which never reads that setting, counts it drawn.
+pub fn clips_under_roofs(world: &SectWorldRendering) -> bool {
+    world.clip_mobiles_under_roofs && world.enable_statics
 }
 
 /// The ceiling over a mobile on (`x`, `y`) at `z`, as over the player (`ceiling_over`), and the z of its plane: the cap
@@ -69,6 +132,21 @@ impl MobileCeilingCache {
 pub fn mobile_ceiling(x: i32, y: i32, z: i32, cells: &impl ZViewCells) -> Option<(Ceiling, i32)> {
     ceiling_over(x, y, z, cells, true, NO_Z_VIEW_LIMIT)
         .map(|ceiling| (ceiling, ceiling.z.max(z + PLAYER_VIEW_HEADROOM)))
+}
+
+/// The ceiling over a mobile on (`x`, `y`) at `z` (`mobile_ceiling`) with the statics on its cell the clip reads, from
+/// `cells`: those at the ceiling's z or above but see-through ones (`CEILING_SKIP_FLAGS`), `land_z` giving the averaged
+/// land z of a roof's cell.
+fn found_ceiling(x: i32, y: i32, z: i32, cells: &impl ZViewCells, mut land_z: impl FnMut(i32, i32) -> Option<i32>)
+    -> Option<FoundCeiling> {
+    let (ceiling, plane_z) = mobile_ceiling(x, y, z, cells)?;
+    let mut roof_land_z = |flags: u64, x, y| (flags & TaeFlag::Roof.bits() != 0).then(|| land_z(x, y)).flatten();
+    let over_mobile = cells.objects(x, y).iter()
+        .filter(|&&(flags, object_z)| i32::from(object_z) >= ceiling.z && flags & CEILING_SKIP_FLAGS == 0)
+        .map(|&(flags, object_z)| CeilingStatic { x, y, flags, z: object_z, own_land_z: roof_land_z(flags, x, y) })
+        .collect();
+    let own_land_z = roof_land_z(ceiling.flags, ceiling.x, ceiling.y);
+    Some(FoundCeiling { ceiling, plane_z, own_land_z, over_mobile })
 }
 
 /// Finds the ceiling over each mobile whose cell, z or map changed, or the placed items around whose cell did, or all
@@ -112,34 +190,33 @@ pub fn sys_update_mobile_ceilings(
         }
         let read = |radius| ZViewRegion::read(&mut statics_store.lock(), tilemeta.for_world_analyses(),
             placed, show_hidden_multi_parts, map_id, (inputs.x, inputs.y), radius);
-        let mut found = mobile_ceiling(inputs.x, inputs.y, inputs.z, &read(MOBILE_CEILING_PROBE_RADIUS));
-        if found.is_some_and(|(ceiling, _)| (ceiling.x, ceiling.y) != (inputs.x, inputs.y)) {
-            found = mobile_ceiling(inputs.x, inputs.y, inputs.z, &read(Z_VIEW_REGION_RADIUS));
+        let land_z = |x, y| land.averaged_land_z(map_planes.as_deref(), map_id, x, y);
+        let mut region = read(MOBILE_CEILING_PROBE_RADIUS);
+        // A roof on the next cell is followed to its lowest z over the player's region.
+        if mobile_ceiling(inputs.x, inputs.y, inputs.z, &region)
+            .is_some_and(|(ceiling, _)| (ceiling.x, ceiling.y) != (inputs.x, inputs.y)) {
+            region = read(Z_VIEW_REGION_RADIUS);
         }
-        cache.found = found.map(|(ceiling, plane_z)| FoundCeiling { ceiling, plane_z,
-            own_land_z: (ceiling.flags & TaeFlag::Roof.bits() != 0).then(|| land.averaged_land_z(map_planes.as_deref(),
-                map_id, ceiling.x, ceiling.y)).flatten() });
+        cache.found = found_ceiling(inputs.x, inputs.y, inputs.z, &region, land_z);
         cache.inputs = Some(inputs);
         cache.placed_revision = placed.revision();
     }
 }
 
+/// art/main.wesl's clip of a mobile under its ceiling, and the ceiling over a mobile among a few statics, for the tests
+/// of the clip (draw.rs).
 #[cfg(test)]
-mod tests {
+pub(super) mod mirror {
     use super::*;
-    use crate::world::z_view::compute_z_view_cut;
     use std::collections::HashMap;
+    use crate::world::coords::scale_uo_z_to_bevy_units;
 
-    const FLOOR: u64 = TaeFlag::Surface.bits() | TaeFlag::Background.bits();
-    const ROOF: u64 = TaeFlag::Roof.bits();
-    const FOLIAGE: u64 = TaeFlag::Foliage.bits();
-    const TRANSPARENT_ROOF: u64 = TaeFlag::Roof.bits() | TaeFlag::Transparent.bits();
-
+    /// The statics of a few cells, as (tile flags, z).
     #[derive(Default)]
-    struct Cells(HashMap<(i32, i32), Vec<(u64, i16)>>);
+    pub struct Cells(HashMap<(i32, i32), Vec<(u64, i16)>>);
 
     impl Cells {
-        fn with(mut self, x: i32, y: i32, flags: u64, z: i16) -> Self {
+        pub fn with(mut self, x: i32, y: i32, flags: u64, z: i16) -> Self {
             self.0.entry((x, y)).or_default().push((flags, z));
             self
         }
@@ -151,9 +228,31 @@ mod tests {
         }
     }
 
+    /// The ceiling over a mobile on (`x`, `y`) at `z` among `cells` (`found_ceiling`), over land at 0.
+    pub fn ceiling_among(x: i32, y: i32, z: i32, cells: &Cells) -> MobileCeilingCache {
+        MobileCeilingCache { found: found_ceiling(x, y, z, cells, |_, _| Some(0)), ..default() }
+    }
+
+    /// Whether the pixel at `point` on a mobile's card is left out under `ceiling`: above its plane, with the clip.
+    pub fn clips(point: Vec3, ceiling: &MobileCeiling) -> bool {
+        ceiling.clip != 0 && point.y > scale_uo_z_to_bevy_units(ceiling.z)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::mirror::{ceiling_among, Cells};
+    use crate::world::z_view::compute_z_view_cut;
+
+    const FLOOR: u64 = TaeFlag::Surface.bits() | TaeFlag::Background.bits();
+    const ROOF: u64 = TaeFlag::Roof.bits();
+    const FOLIAGE: u64 = TaeFlag::Foliage.bits();
+    const TRANSPARENT_ROOF: u64 = TaeFlag::Roof.bits() | TaeFlag::Transparent.bits();
+
     fn cache(found: Option<(Ceiling, i32)>) -> MobileCeilingCache {
-        MobileCeilingCache { inputs: None, placed_revision: 0,
-            found: found.map(|(ceiling, plane_z)| FoundCeiling { ceiling, plane_z, own_land_z: None }) }
+        MobileCeilingCache { inputs: None, placed_revision: 0, found: found.map(|(ceiling, plane_z)| FoundCeiling {
+            ceiling, plane_z, own_land_z: None, over_mobile: Vec::new() }) }
     }
 
     /// The ceiling over a mobile is the one the player's rule finds: a floor above on its cell, the lowest of the roof
@@ -205,5 +304,79 @@ mod tests {
         assert_eq!(downstairs.drawn_plane_z(&compute_z_view_cut(5, 5, 0, Some(0), &storeys)), None,
             "the player downstairs too: the storey above goes");
         assert_eq!(cache(None).drawn_plane_z(&ZViewCut::NONE), None);
+    }
+
+    /// With the clip, a ceiling with a static on the mobile's own cell clips the mobile while the z-view's cut draws that
+    /// static; on the next cell alone, the roof in front of a mobile behind a porch, it orders the pixels above it but
+    /// clips none, and so does a see-through static on the mobile's cell. Without the clip, or with the ceiling hidden,
+    /// none is clipped.
+    #[test]
+    fn the_clip_takes_a_ceiling_drawn_on_the_mobiles_cell() {
+        const ROOF_Z: i16 = 30;
+        // A higher roof over the mobile's cell, and where the cut below hides it.
+        const TOWER_ROOF_Z: i16 = 50;
+        const TOWER_CUT_Z: i32 = 40;
+        let mut house = Cells::default();
+        for (x, y) in (8..=12).flat_map(|x| (8..=12).map(move |y| (x, y))) {
+            house = house.with(x, y, ROOF, ROOF_Z);
+        }
+        let clipped = MobileCeiling { z: f32::from(ROOF_Z), present: 1, clip: 1, _pad: 0 };
+        let ordered = MobileCeiling { clip: 0, ..clipped };
+        let mobile = ceiling_among(10, 10, 0, &house);
+        assert_eq!(mobile.place(&ZViewCut::NONE, true), clipped);
+        assert_eq!(mobile.place(&ZViewCut::NONE, false), ordered, "the clip off");
+        assert_eq!(ceiling_among(7, 7, 0, &house).place(&ZViewCut::NONE, true), ordered, "behind the roof");
+        let leaves = Cells::default().with(11, 11, ROOF, ROOF_Z).with(10, 10, FOLIAGE, ROOF_Z);
+        assert_eq!(ceiling_among(10, 10, 0, &leaves).place(&ZViewCut::NONE, true), ordered, "under leaves");
+        let tower = Cells::default().with(11, 11, ROOF, ROOF_Z).with(10, 10, ROOF, TOWER_ROOF_Z);
+        let under_tower = ceiling_among(10, 10, 0, &tower);
+        assert_eq!(under_tower.place(&ZViewCut::NONE, true), clipped);
+        let tower_cut = ZViewCut { max_z: TOWER_CUT_Z, ..ZViewCut::NONE };
+        assert_eq!(under_tower.place(&tower_cut, true), ordered, "the roof over the mobile cut away");
+        let inside = compute_z_view_cut(9, 9, 0, Some(0), &house);
+        assert!(inside.hide_roofs);
+        assert_eq!(mobile.place(&inside, true), MobileCeiling::default(), "the player inside");
+        assert_eq!(ceiling_among(10, 10, 0, &Cells::default()).place(&ZViewCut::NONE, true), MobileCeiling::default(),
+            "in the open");
+    }
+
+    /// KR's cut hides a roof by its layer over the land of its own cell: the roof on the mobile's cell keeps the land z
+    /// of its own, so over lower land, whose layer is higher, it goes and clips nothing, while the roof on the next cell
+    /// that found the ceiling stays.
+    #[test]
+    fn the_clip_reads_the_roofs_layer_over_its_own_land() {
+        use crate::world::z_view::{kr_light_layer, kr_roof_is_hidden};
+        const ROOF_Z: i16 = 30;
+        const HIGH_LAND_Z: i32 = 30;
+        const LOW_LAND_Z: i32 = 0;
+        const X: i32 = 10;
+        const Y: i32 = 10;
+        let house = Cells::default().with(X, Y, ROOF, ROOF_Z).with(X + 1, Y + 1, ROOF, ROOF_Z);
+        let player_layer = kr_light_layer(ROOF_Z, HIGH_LAND_Z as i16);
+        assert!(kr_roof_is_hidden(ROOF_Z, LOW_LAND_Z, player_layer)
+            && !kr_roof_is_hidden(ROOF_Z, HIGH_LAND_Z, player_layer));
+        let kr = ZViewCut { roof_layer: Some(player_layer), ..ZViewCut::NONE };
+        let placed = |mobile_land_z: i32| {
+            let land_z = move |x, _| Some(if x == X { mobile_land_z } else { HIGH_LAND_Z });
+            let placed = MobileCeilingCache { found: found_ceiling(X, Y, 0, &house, land_z), ..default() }
+                .place(&kr, true);
+            (placed.present, placed.clip)
+        };
+        assert_eq!(placed(HIGH_LAND_Z), (1, 1));
+        assert_eq!(placed(LOW_LAND_Z), (1, 0), "the roof over lower land goes");
+    }
+
+    /// The clip follows its setting while the statics are drawn, and never without them: no roof is on screen then.
+    #[test]
+    fn the_clip_needs_the_statics_drawn() {
+        let mut world = crate::settings::bundled_settings().world_rendering;
+        world.enable_statics = true;
+        world.clip_mobiles_under_roofs = true;
+        assert!(clips_under_roofs(&world));
+        world.enable_statics = false;
+        assert!(!clips_under_roofs(&world), "the statics off");
+        world.enable_statics = true;
+        world.clip_mobiles_under_roofs = false;
+        assert!(!clips_under_roofs(&world), "the clip off");
     }
 }

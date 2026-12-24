@@ -594,6 +594,10 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
                          the buildings around keep their roofs.",
                     );
             });
+            ui.checkbox(&mut world_rendering.clip_mobiles_under_roofs, "Clip Mobiles Under Roofs").on_hover_text(
+                "Under a roof or upper floor that is drawn, hide the parts of a creature that would show above it, \
+                 past its edge. The Classic clients do not clip.",
+            );
             ui.horizontal(|ui| {
                 ui.label("Caves:");
                 egui::ComboBox::from_id_salt("preferences_caves")
