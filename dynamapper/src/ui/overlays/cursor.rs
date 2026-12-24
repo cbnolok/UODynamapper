@@ -3,7 +3,7 @@
 use crate::input::cursor_controls::{CursorBehavior, CursorMode};
 use crate::input::input_actions::ActionToggleCursorInspectPanel;
 use crate::input::{InjectedPointer, effective_cursor_position};
-use crate::render::statics::static_source::{static_tile_is_surface_like, static_tile_renders_wet};
+use crate::render::statics::static_source::{shown_item, static_tile_is_surface_like, static_tile_renders_wet};
 use crate::render::picking::cursor_map_id;
 use crate::render::picking::hovered_static::{HoveredStaticKind, hovered_static};
 use crate::render::picking::static_geometry::{StaticArtRoute, StaticPickingResources};
@@ -11,6 +11,7 @@ use crate::world::placed::{PlacedId, PlacedKind, PlacedObjects, PlacedObjectsRes
 use crate::world::player::Player;
 use crate::render::picking::terrain_cursor::{TerrainCursor, TerrainCursorSystems};
 use crate::render::view::camera::PlayerCamera;
+use crate::settings::ClientTextureSource;
 use crate::world::statics::StaticsStoreRes;
 use crate::content::{
     TexArtCcPackageRes, TexArtEcPackageRes, TexLandEcPackageRes, MapPlanesRes, TileMetaPackageRes,
@@ -660,9 +661,8 @@ fn describe_static_tile_line(
     tile: uocf::classic::statics::PackedStaticTile,
     own_hue: Option<u16>,
     route: Option<StaticArtRoute>,
-    art_source: Option<crate::settings::ClientTextureSource>,
+    art_source: Option<ClientTextureSource>,
 ) -> String {
-    use crate::settings::ClientTextureSource;
     let graphic = tile.graphic;
     // The tile data of the art the tile is drawn with (`TileMetaPackageRes::for_art`).
     let drawn_art = match route {
@@ -732,7 +732,8 @@ fn shorten_tile_name(name: &str) -> String {
     }
 }
 
-/// The source textures of the hovered tile, naming only the package slots that are absent.
+/// The source textures of the hovered tile, the Enhanced one that of the item whose picture it shows (`shown_item`),
+/// naming only the package slots that are absent.
 fn describe_static_tile_sources(
     tex_art_cc_res: Option<&TexArtCcPackageRes>,
     tex_art_ec_res: Option<&TexArtEcPackageRes>,
@@ -742,15 +743,16 @@ fn describe_static_tile_sources(
     route: Option<StaticArtRoute>,
 ) -> String {
     let graphic = u32::from(tile.graphic);
+    let ec_graphic = u32::from(shown_item(tile.graphic, Some(ClientTextureSource::Ec)));
     let cc_texture_id = tilemeta_res
         .and_then(|meta| meta.0.item_tile(graphic))
         .map(|item| item.cc_texture_id);
-    let ec_texture = tilemeta_res.and_then(|meta| meta.0.main_ec_texture_id_with_branch(graphic));
+    let ec_texture = tilemeta_res.and_then(|meta| meta.0.main_ec_texture_id_with_branch(ec_graphic));
     let cc_art_present = cc_texture_id
         .map(|id| id.saturating_add(CLASSIC_STATIC_ART_ID_OFFSET as u32))
         .and_then(|art_id| tex_art_cc_res.and_then(|package| package.0.present_slot(art_id)))
         .is_some();
-    let ec_art_present = tex_art_ec_res.and_then(|package| package.0.present_slot(graphic)).is_some();
+    let ec_art_present = tex_art_ec_res.and_then(|package| package.0.present_slot(ec_graphic)).is_some();
     let ec_land_present = match route {
         Some(StaticArtRoute::EcLand(slot)) => tex_land_ec_res.and_then(|package| package.0.present_slot(slot)).is_some(),
         _ => true,
@@ -806,6 +808,28 @@ mod tests {
         assert_eq!(shorten_tile_name("short"), "short");
         assert_eq!(shorten_tile_name(&"\u{e8}".repeat(CURSOR_INSPECT_NAME_CHARS + 1)).chars().count(),
             CURSOR_INSPECT_NAME_CHARS + CURSOR_INSPECT_NAME_ELLIPSIS.len());
+    }
+
+    /// The swamp tile 0x3236 names the Enhanced texture of 0x3241, whose picture it shows (`shown_item`), and its own
+    /// Classic one.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_a_static_names_the_enhanced_texture_it_shows() {
+        const TEAL_SWAMP: u16 = 0x3236;
+        const SWAMP: u16 = 0x3241;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let meta = TileMetaPackageRes::new(std::sync::Arc::new(
+            udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap())).unwrap();
+        let texture = |graphic: u16| meta.0.main_ec_texture_id_with_branch(graphic.into()).expect("a texture");
+        assert_ne!(texture(TEAL_SWAMP), texture(SWAMP));
+        let (shown, branch) = texture(SWAMP);
+        for graphic in [TEAL_SWAMP, SWAMP] {
+            let classic = meta.0.item_tile(graphic.into()).unwrap().cc_texture_id;
+            let tile = PackedStaticTile::new(graphic, 0, 0, 0, 0);
+            let sources = describe_static_tile_sources(None, None, None, Some(&meta), tile, None);
+            assert!(sources.starts_with(&format!("tex cc {classic} ec {shown} ({branch})")), "{graphic:#x}: {sources}");
+        }
     }
 
     /// A picked part names its multi, by its definition's id and its placed id, with its anchor and hue; an item's
