@@ -160,9 +160,9 @@ pub struct SectWorldRendering {
     /// is in (`z_view::building_area`): the multi's footprint, or the cells covered over the player connected to the
     /// player's. The buildings around keep their roofs. Off: hidden over the whole view, as the client does.
     pub player_floor_building_only: bool,
-    /// Under a roof or upper floor that is drawn, the parts of a mobile above it that would show past its edge, as a
-    /// daemon's wing tips over the ridge, are left out (render/mobiles/ceiling.rs). Off: they show, as in the Classic
-    /// clients. A view setting shared by every render style.
+    /// Under a roof or upper floor drawn over its cell, the parts of a mobile above it, which would show past its edge
+    /// as a daemon's wing tips over the ridge, are left out while the statics are drawn (render/mobiles/ceiling.rs).
+    /// Off: they show, as in the Classic clients. A view setting shared by every render style.
     pub clip_mobiles_under_roofs: bool,
     /// How the caves buried under the land show: hidden until the player enters one (with `show_only_player_floor`),
     /// as the client does, or drawn over the map, those connected to a cave mouth (caves.rs). A view setting shared by

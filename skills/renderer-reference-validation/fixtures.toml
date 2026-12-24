@@ -1591,8 +1591,7 @@ name = "mobiles-pitched-roof-over-tall-bodies"
 guards = """Tall bodies in a Britain house under a pitched slate roof (map 1, floor land 20, roof 40 at the eaves to \
 52 at the ridge), the player outside by its west wall: a dragon (12) and a daemon (9) standing inside have their \
 heads covered by the roof over them, never drawn over it (each mobile's ceiling, fcedcb44). The Classic dragon's \
-wing past the eaves, which showed over the slate roof, is left out (world_rendering.clip_mobiles_under_roofs, \
-212fc399)."""
+wing past the eaves, which showed over the slate roof, is left out (world_rendering.clip_mobiles_under_roofs)."""
 tier = "full"
 tags = ["mobiles", "roofs", "britain"]
 tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
@@ -1607,7 +1606,7 @@ mobiles = [{ x = 1488, y = 1688, z = 20, body = 12, facing = 3 },
 name = "mobiles-pitched-roof-unclipped"
 guards = """The view of mobiles-pitched-roof-over-tall-bodies with world_rendering.clip_mobiles_under_roofs off, as the \
 Classic clients draw it: the Classic dragon's wing past the eaves shows over the slate roof, and the heads under the \
-roof stay covered by it, the picture as before the clip (212fc399)."""
+roof stay covered by it, the picture as before the clip."""
 tier = "full"
 tags = ["mobiles", "roofs", "britain"]
 tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }

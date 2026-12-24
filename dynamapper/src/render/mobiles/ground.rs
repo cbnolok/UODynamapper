@@ -499,21 +499,15 @@ pub(super) mod mirror {
         Vec2::new(hit.x, hit.z)
     }
 
-    /// art/mobile_ground.wesl `mobile_window_code`: the code `bits` wide of the cell `cell` among the `dim` x `dim`
-    /// cells from `first_cell` whose codes start at the word `start` of `words`: 0 outside them.
-    pub fn window_code(words: &[u32], first_cell: IVec2, dim: u32, start: u32, cell: IVec2, bits: usize) -> u32 {
-        let local = cell - first_cell;
-        let dim = dim as i32;
+    /// The code `bits` wide of the cell `cell` among those from the word `start` of `ground`: 0 outside it.
+    fn packed(ground: &MobileGround, start: u32, cell: IVec2, bits: usize) -> u32 {
+        let local = cell - IVec2::from_array(ground.header.first_cell);
+        let dim = ground.header.dim as i32;
         if local.min_element() < 0 || local.max_element() >= dim {
             return 0;
         }
         let (index, per_word) = ((local.y * dim + local.x) as usize, u32::BITS as usize / bits);
-        words[start as usize + index / per_word] >> (index % per_word * bits) & ((1 << bits) - 1)
-    }
-
-    /// The code `bits` wide of the cell `cell` among those from the word `start` of `ground`: 0 outside it.
-    fn packed(ground: &MobileGround, start: u32, cell: IVec2, bits: usize) -> u32 {
-        window_code(&ground.words, IVec2::from_array(ground.header.first_cell), ground.header.dim, start, cell, bits)
+        ground.words[start as usize + index / per_word] >> (index % per_word * bits) & ((1 << bits) - 1)
     }
 
     pub fn code(ground: &MobileGround, cell: IVec2) -> u32 {
@@ -787,9 +781,9 @@ mod tests {
     }
 
     /// art/mobile_ground.wesl passes naga's validation, as the GPU's shader module creation runs it: no art shader is
-    /// composed in a test. Its imports are stood in for: the structs and constants as written, `sight_plane_hit` by a
+    /// composed in a test. Its imports are stood in for: the struct and constants as written, `sight_plane_hit` by a
     /// function of the same signature, the ground words by a storage buffer, and a fragment entry point reads a ground
-    /// header and a ceiling from others.
+    /// header from another.
     #[test]
     fn the_ground_shader_validates() {
         use wgpu::naga;
@@ -801,28 +795,16 @@ const MOBILE_GROUND_TIE_Z: f32 = 0.0625;
 fn sight_plane_hit(point: vec3<f32>, plane_y: f32) -> vec4<f32> { return vec4<f32>(point.x, plane_y, point.z, 1.0); }
 @group(0) @binding(0) var<storage, read> grounds: array<MobileGroundHeader>;
 @group(0) @binding(1) var<storage, read> mobile_ground_words: array<u32>;
-@group(0) @binding(2) var<storage, read> ceilings: array<MobileCeiling>;
 @fragment fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    if (mobile_ceiling_clips(position.xyz, ceilings[u32(position.y)])) {
-        discard;
-    }
     return mobile_ground_hit(position.xyz, 0.0, position.w, grounds[u32(position.x)]);
 }
 ";
-        let structure = |name: &str| BINDINGS_WESL.split(&format!("struct {name} {{")).nth(1)
-            .and_then(|rest| rest.split_once('}')).map(|(fields, _)| format!("struct {name} {{{fields}}}\n"))
-            .unwrap_or_else(|| panic!("{name} in art_bindings.wesl"));
-        let structures = structure("MobileGroundHeader") + &structure("MobileCeiling");
-        // An import statement may run over several lines.
-        let mut in_import = false;
-        let ground: String = mirror::GROUND_WESL.lines()
-            .filter(|line| {
-                let skipped = in_import || line.starts_with("import ");
-                in_import = skipped && !line.trim_end().ends_with(';');
-                !skipped
-            })
+        let structure = BINDINGS_WESL.split("struct MobileGroundHeader {").nth(1).and_then(|rest| rest.split_once('}'))
+            .map(|(fields, _)| format!("struct MobileGroundHeader {{{fields}}}\n"))
+            .expect("MobileGroundHeader in art_bindings.wesl");
+        let ground: String = mirror::GROUND_WESL.lines().filter(|line| !line.starts_with("import "))
             .map(|line| format!("{line}\n")).collect();
-        let wgsl = format!("{structures}{STANDINS}{ground}");
+        let wgsl = format!("{structure}{STANDINS}{ground}");
         let module = naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module).unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));

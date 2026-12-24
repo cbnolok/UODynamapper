@@ -118,9 +118,10 @@ LIVE_CHUNK_SECONDS = 60
 # The overrides the control socket switches at runtime (dynamapper's dev_control/settings.rs): a fixture whose
 # overrides are all here shares the switching launches; any other override needs launches of its own.
 LIVE_SETTINGS = {
-    'world_rendering': ('show_only_player_floor', 'player_floor_building_only', 'caves', 'cave_surroundings',
-                        'enable_statics', 'animate_static_items', 'effect_items_as_sprites', 'enable_static_lights',
-                        'show_hidden_multi_parts', 'mobile_in_between_frames', 'mobile_upscale'),
+    'world_rendering': ('show_only_player_floor', 'player_floor_building_only', 'clip_mobiles_under_roofs', 'caves',
+                        'cave_surroundings', 'enable_statics', 'animate_static_items', 'effect_items_as_sprites',
+                        'enable_static_lights', 'show_hidden_multi_parts', 'mobile_in_between_frames',
+                        'mobile_upscale'),
     'graphics': ('cc_terrain_transitions', 'ec_terrain_transitions'),
     'style': ('light_cover', 'player_floor_rule', 'land_texture_variation'),
 }

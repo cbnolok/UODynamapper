@@ -118,7 +118,7 @@ pub const NEAR_ROOF_MAX_STEP: i32 = 6;
 pub const Z_VIEW_REGION_RADIUS: i32 = 32;
 
 /// Statics on the player's cell that never cap the view: foliage and the see-through (ClassicUO's `0x20004`).
-const CEILING_SKIP_FLAGS: u64 = TaeFlag::Foliage.bits() | TaeFlag::Transparent.bits();
+pub const CEILING_SKIP_FLAGS: u64 = TaeFlag::Foliage.bits() | TaeFlag::Transparent.bits();
 /// Roofs on the next cell that never cap the view: the see-through and the walkable (ClassicUO's `0x204`).
 const ROOF_SKIP_FLAGS: u64 = TaeFlag::Transparent.bits() | TaeFlag::Surface.bits();
 /// Statics the rule ignores, as they are never drawn.
