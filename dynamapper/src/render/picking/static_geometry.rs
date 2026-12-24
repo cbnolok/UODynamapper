@@ -149,6 +149,7 @@ fn resolve_static_art_geometry(packages: StaticPickPackages<'_>, source: ClientT
     cache: &mut StaticSurfaceLikeResolutionCache, item_frames: &ItemFrameTable, graphic: u16, x: f32, y: f32, z: i16)
     -> Option<StaticArtGeometry> {
     let StaticPickPackages { cc, ec, aux, land, meta: enhanced_package, cc_art_meta, kr } = packages;
+    let graphic = static_source::shown_item(graphic, Some(source));
     let kind = static_source::static_visual_kind(source, land_style, effect_items_as_sprites, graphic,
         enhanced_package, cc, ec, land, kr, cache);
     let (package, meta) = static_source::drawn_tile_data(Some(kind), graphic, enhanced_package, cc_art_meta,
@@ -303,7 +304,7 @@ mod tests {
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
     fn canonical_kingdom_reborn_statics_are_picked_as_drawn() {
         /// Rotated (a camera quad) in Kingdom Reborn's tileart only.
-        const KR_ONLY_ROTATED_SURFACE: u16 = 0x3236;
+        const KR_ONLY_ROTATED_SURFACE: u16 = 0x3237;
         /// A sprite in Kingdom Reborn, whose art has its own size and draw offset; a land liquid in the Enhanced Client.
         const KR_SPRITE_WATER: u16 = 0x34D2;
         let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")

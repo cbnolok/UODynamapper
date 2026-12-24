@@ -138,11 +138,6 @@ Builds, releases and platforms:
     lava falls, swamp ripples and bubbles from painted pictures of the EC art, repaired as `tex_art_ec.uddp` is
     packed, the others from their Classic art. The later frames of these others placed as statics of their own, such as
     26 of the fire 0x19AC, have neither a picture nor an effect in the Enhanced Client, and show nothing.
-  - For the user to judge in the painted ones ([STYLE_RULES](dev_wiki/rendering/STYLE_RULES.md) §1): the light of the
-    waterfalls and the lava falls over KR land (`STAND_IN_LIGHT_OVER_KR_LAND`, `render/statics/static_source.rs`),
-    where the KR-like grade dulls the lava land itself.
-  - For the user to judge in the pools of swamp (map 1 at 5181,729 and 5185,650), closed since 2026-12-24: the swamp
-    tile 0x3236, which the Enhanced Client gives a teal picture of its own, shows as a diamond among the green pieces.
   - Some items hop by one to three pixels, as their frames differ in size: the skull candle 0x1858 and 0x34B0, 0x34B1
     and 0x34B4 (54 statics), the rocks 0x3486-0x3489 and 0x34AC-0x34AF (48), the floor spikes and saw 0x119B, 0x11A1
     and 0x11AD (5). Unread: where the client's quad holds a smaller picture.
@@ -223,10 +218,9 @@ Older captures apply to their recorded package revisions.
   - a present tileart-owned EC image wins over an `ec_land` match
   - otherwise try Classic art before the terrain-liquid fallback
   - never route normal art through unsafe `selected_texture_id -> canonical_slot_id` shortcuts
-- The swamp tile 0x3241 shows as a lighter diamond on the swamp's land in the Enhanced and KR-like styles, as at map 4
-  269,1125 and 270,1126 (2026-12-23). It is drawn from its own Enhanced picture, and 585 of its 603 placements lie on
-  liquid land within 1 z. Unread: how the Enhanced Client draws it there. If it shows no diamond, draw the tile from
-  the land's liquid, as the water statics are.
+- Unread: how the Enhanced Client draws the swamp tiles 0x3241 and 0x3236 on the swamp's land, as at map 4 269,1125 and
+  270,1126. There we leave them out since 2026-12-24, as they showed as diamonds
+  ([STYLE_RULES](dev_wiki/rendering/STYLE_RULES.md) §1).
 - Preserve the safe `ec_land` runtime rule:
   - direct populated slot wins
   - only then fall back through provenance or canonical mapping

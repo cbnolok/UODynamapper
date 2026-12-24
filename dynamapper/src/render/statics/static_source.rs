@@ -345,6 +345,20 @@ pub(super) fn stand_in_light(drawn: Option<StaticVisualKind>, land_style: Static
         .map_or([1.0; 3], |&(_, light)| light)
 }
 
+/// The two whole, animated tiles of swamp the maps place.
+const SWAMP_TILE: u16 = 0x3241;
+const TEAL_SWAMP_TILE: u16 = 0x3236;
+/// All the whole tiles of swamp, with their further frames.
+pub(super) const SWAMP_TILES: std::ops::RangeInclusive<u16> = 0x320D..=0x324A;
+
+/// The item whose picture a static of `graphic` shows in the art of `art_source`: its own, but the swamp tile 0x3236
+/// shows that of 0x3241 in Enhanced art, as in Kingdom Reborn's records. The Enhanced ones give it a teal picture,
+/// which nothing else in a pool has. Its further frames 0x3237-0x323F keep theirs: no map places them, and Kingdom
+/// Reborn gives them the pictures of the further frames of 0x3241, not that of 0x3241.
+pub(crate) fn shown_item(graphic: u16, art_source: Option<ClientTextureSource>) -> u16 {
+    if graphic == TEAL_SWAMP_TILE && art_source == Some(ClientTextureSource::Ec) { SWAMP_TILE } else { graphic }
+}
+
 /// Statics of still liquid, in the texture of the land's own. This water has a height, unlike 0x1798, so in the draw
 /// order it lies over a floor at its z, such as the pavers of a basin (map 0 at 5447,3121).
 const STILL_WATER: u16 = 0x3494;

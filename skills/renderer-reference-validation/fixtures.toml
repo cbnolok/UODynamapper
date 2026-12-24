@@ -1308,7 +1308,8 @@ z = -20
 [[fixture]]
 name = "deceit-swamp-rotated"
 guards = """The swamp pieces 0x3236-0x323F by Deceit (map 1) take Kingdom Reborn's Surface and Rotated \
-(TilemetaOverrides.kdl, 2026-11-17): surface-like, drawn as the client's camera quad."""
+(TilemetaOverrides.kdl, 2026-11-17): surface-like, drawn as the client's camera quad. The one here, 0x3236, shows the \
+green picture of 0x3241, not its own teal one (static_source.rs `shown_item`, 2026-12-24)."""
 tier = "full"
 tags = ["terrain", "surfaces", "tilemeta-overrides"]
 map = 1
@@ -1478,6 +1479,17 @@ z = 0
 sources = ["cc/cc", "ec/ec", "ec/kr", "ec/cc"]
 
 [[fixture]]
+name = "open-swamp-tile-left-out"
+guards = """Whole swamp tiles 0x3241 of the map on the swamp's land (map 4), left out in Enhanced art: each showed as a \
+diamond of an even green on the land's liquid (statics_collect.rs `is_pictured_liquid_tile`, 2026-12-24)."""
+tier = "full"
+tags = ["liquids", "swamp", "surfaces"]
+map = 4
+x = 269
+y = 1125
+z = 10
+
+[[fixture]]
 name = "sea-shore-foam-over-land"
 guards = """The sea's foam lines along the rock channels at 4340,3258 (map 1), by day and at night: the foam \
 statics 0x1796-0x17B2 and 0x346E-0x34D2 lie flat at the depth of the land beneath them and are blended. A strict \
@@ -1492,9 +1504,12 @@ times = ["afternoon", "night"]
 
 [[fixture]]
 name = "deceit-kr-rotated-surfaces"
-guards = """Statics 0x3236 by Deceit (map 1) under Kingdom Reborn land, which only Kingdom Reborn's tileart makes \
-surfaces and Rotated: drawn and picked by Kingdom Reborn's tile data, as the KR client draws its art by its own \
-tileart, they stand as camera quads, not as Enhanced ground quads (kr-tilemeta-drawn)."""
+guards = """Statics 0x3236 by Deceit (map 1) under Kingdom Reborn land: drawn from Kingdom Reborn's art and tile data \
+(kr-tilemeta-drawn) by the record of 0x3241 (static_source.rs `shown_item`, 2026-12-24), they stand as green camera \
+quads, not as ground quads. Both clients rotate 0x3241, so the picture no longer tells whose tile data is read: of the \
+statics drawn from it, only 0x3236-0x323F are Rotated by Kingdom Reborn alone, and the maps place none of them but \
+0x3236. The tests canonical_kingdom_reborn_statics_are_picked_as_drawn and \
+canonical_statics_that_continue_the_kingdom_reborn_land_take_its_items guard that."""
 tier = "full"
 tags = ["surfaces", "kr-land", "kr-art"]
 map = 1
