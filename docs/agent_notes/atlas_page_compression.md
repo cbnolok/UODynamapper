@@ -423,7 +423,7 @@ by default, each pair from the same client files. VRAM is worked out from the co
 | `gumps_cc`, single gumps (BC1) | 24.7 → 47.8 MB | none, decoded on the CPU | 28 % of the greys fail the client's 5-bit test; flat greys turn purple, small buttons and icons blur at 1x | lossless, lossy refused |
 | `mobile_anim_cc`, wearers and equipment (BC7) | 713.6 → about 738 MB | +32 MiB (a second atlas), +96 more under SPAN | 3.8 % of the wearers' greys and 24.8 % of the equipment's fail the 5-bit test: undyed blocks across a hued dress at 1x | lossless, lossy refused; before mobiles are hued |
 | `mobile_anim_cc`, creatures (BC7) | about +194 MB | in the same atlas | 33 % of their few greys (3.7 % of the texels) fail; not visible unhued | BC7, plus a grey mask (about 13 MB) when mobiles are hued |
-| `tex_art_cc` (BC7 and a grey mask) | 44.1 → 48.8 MB | +52 to 96 MiB in Britain, +120 on a tour of 12 towns, +324 for all of Britannia's graphics | which texels are grey is exact; the level moves by more than one of 32 steps on 1.6 % | BC7 |
+| `tex_art_cc` (BC7 and a grey mask) | 44.1 → 48.8 MB | +52 to 96 MiB in Britain, +120 on a tour of 12 towns, +324 for all of Britannia's graphics | which texels are grey is exact; the level moves by more than one of 32 steps on 1.6 % | BC7 at the Fast profile, about 49 MB |
 | `gumps_ec`, sharing with `gumps_cc` (BC7) | 32.8 → 82.3 MB | none | 5.6 % of the greys fail; no loss seen at 1x | BC7 |
 | `tex_art_ec` (BC7) | 39.9 → 56.2 MB | +120 MiB on the same tour | nothing seen at 1x; the client's own art is DXT | BC7 |
 | `tex_land_ec` (BC7) | 10.9 → 21.6 MB | up to +96 MiB | nothing seen at 3x; the client's own land is DXT | BC7 |
@@ -436,6 +436,17 @@ bounded; blocks where the GPU holds more pages the longer one plays, or where th
 
 - **`tex_art_cc` differs from the wearers** because its atlas has no byte budget: it evicts only when it holds every page of
   the package (`art.rs`), so lossless grows by hundreds of MiB in a session. The mobile atlas has a fixed number of pages.
+- **A slower BC7 profile helps the Classic art at the same VRAM.** 12 pages, 2233 pictures; the greys are those under the
+  mask. The other pages gain little: `tex_art_ec` goes from 95.6 to 96.0 at Fast for 20 % more disk, `tex_land_ec` from 94.0
+  to 95.1 for 35 %. The art packers have no option for the profile (`GPU_BC7_QUALITY`), only the mobile ones do.
+
+  | `tex_art_cc` | Disk | Median | 5th percentile | Under 80 | Greys off by more than one step |
+  |---|---:|---:|---:|---:|---:|
+  | UltraFast, today | 2.10 MB | 76.0 | 54.4 | 60.5 % | 1.43 % |
+  | VeryFast | 2.21 | 83.2 | 67.2 | 34.0 % | 0.63 % |
+  | Fast | 2.33 | 85.2 | 70.1 | 25.6 % | 0.47 % |
+  | Slow | 2.34 | 85.4 | 70.7 | 23.7 % | 0.44 % |
+  | lossless | 2.54 | | | | |
 - **Wearers and equipment, the other ways,** for the equipment's frames: lossless 166.7 MB, BC7 144.4, BC7 with a grey mask
   161.0 (exact greys, inexact level), palette indices 136.5 (lossless, 8 bits a texel, a new page format and a shader
   path). Lossless needs a pixel format per page and pages of one class; the mobile materials already bind an RGBA8 and a

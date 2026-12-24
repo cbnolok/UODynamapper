@@ -303,9 +303,10 @@ Quality on 3403 single gumps, SSIMULACRA2 over grey 128 (2026-11-06): `gumps_cc`
   which the score per texture does not see. On the study's bench BC3 had the higher median (98.8 at 6.5 MB, against 93.7
   at 9.2) but the lower worst (86.1 against 88.8). BC7 should win both, which points at the CPU encoder; not measured
   again.
-- **Classic land stays lossless in every pack.** BC7 would be 12.6 MB on disk against 11.2 MB lossless, at a median of
-  75.5 with 29 % of the textures at 80 or more, and would save only VRAM, 59 MB down to 15. The packers refuse it with
-  this reason (`CLASSIC_LAND_LOSSY_REFUSAL`).
+- **Classic land stays lossless in every pack** (2026-11-05, on 12.6 MB of BC7 against 11.2 MB lossless). On the package
+  of 2026-11-23, with 4116 textures, BC7 is 17.4 MB against 18.6, at a median of 76.1 with 30 % of the textures at 80 or
+  more (81.8 and 65 % at the Fast profile, 19.9 MB), and saves VRAM: 108 MiB down to 27 with every page loaded. The
+  packers refuse it (`CLASSIC_LAND_LOSSY_REFUSAL`).
 
 ## 9. Options set aside
 

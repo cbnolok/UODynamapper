@@ -355,7 +355,8 @@ Pictures:
 - **A decision for the user: which collections stay lossless, as the paperdolls do** (evaluated 2026-12-24,
   [table](agent_notes/atlas_page_compression.md#lossless-or-blocks-collection-by-collection)). Proposed: the single gumps
   of `gumps_cc`, and Classic wearers and equipment, which would confirm the decision of 2026-11-05 over the BC7 default
-  of 2026-11-22. The latter needs a pixel format per page, and must be in before mobiles are hued.
+  of 2026-11-22. The latter needs a pixel format per page, and must be in before mobiles are hued. Also proposed:
+  `tex_art_cc` stays BC7 but at the Fast profile, which needs a quality setting in the art packer.
 - Creatures in `mobile_anim_cc` need a grey mask, or partly hued ones lose a third of their greys, once mobiles are hued.
 - The BC1 encoder gives a block of one colour the nearest RGB565 colour, which tints flat greys purple
   (`lib/support/uot-gpu-compute/shaders/block_encode/bc1.wgsl`). Two end points mixed one to two would come within one
