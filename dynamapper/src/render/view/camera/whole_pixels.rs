@@ -9,13 +9,13 @@
 //! matrices from the projection, so what draws, culls or picks through them sees the drawn view: the GPU's view, the
 //! frusta, `viewport_to_world`, and the light buffer's camera, which copies the projection. What is placed from the
 //! camera's position by hand adds `DrawnCameraShift`: the player's drawing (mobiles/draw.rs), which keeps the player
-//! where the follow puts it on the screen, and the fog's and the night map's focus.
+//! where the follow puts it on the screen (not with the free camera, which does not follow it), and the fog's and the
+//! night map's focus.
 //!
 //! The perspective camera is drawn as it is, and the export, which owns the camera, is never snapped.
-use super::PlayerCamera;
+use super::{follow_pose, orthographic_pixels_per_view_unit, PlayerCamera};
 use crate::settings::Settings;
-use bevy::camera::CameraProjection;
-use bevy::math::{DAffine3, DVec2, DVec3};
+use bevy::math::{DAffine3, DMat3, DQuat, DVec2, DVec3};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -57,37 +57,38 @@ impl Default for WholePixelSnap {
     }
 }
 
-/// The snap of an orthographic camera at `transform` with `projection` in a viewport `viewport_px` physical pixels
-/// wide and tall: the viewport origin that brings the world's origin onto a pixel corner, each axis left as it is
-/// within `WHOLE_PIXEL_TOLERANCE_PX`. `None` for an empty viewport, or a camera looking along the ground.
+/// The snap of an orthographic camera at `transform` with `projection`, the one `sys_update_camera_projection_to_view`
+/// sets, in a viewport `viewport_px` physical pixels wide and tall of a window of scale factor `scale_factor`: the
+/// viewport origin that brings the world's origin onto a pixel corner, each axis left as it is within
+/// `WHOLE_PIXEL_TOLERANCE_PX`. `None` for an empty viewport, or a camera looking along the ground.
 ///
 /// The world's origin is the anchor every frame agrees on, so each point of the map keeps its place on the pixel grid
 /// from frame to frame at any zoom, and where a tile's corners lie whole pixels apart, as at zoom 1 in a window of
-/// scale factor 1, all of them land on whole pixels. Its pixel is computed in f64 from the camera's own rotation and position and Bevy's
-/// matrix of the centred projection, the f32 values the GPU's view takes, provided the rotation holds while the camera
-/// moves (`super::follow_pose`). Their rounding leaves the map off whole pixels by an offset that holds while the
-/// camera moves and grows with its distance from the origin: about a hundredth of a pixel at Britain, three hundredths
-/// at the far end of the largest map, under two steps of the shaders' rounding.
-pub(crate) fn whole_pixel_snap(transform: &Transform, projection: &OrthographicProjection, viewport_px: UVec2)
-    -> Option<WholePixelSnap> {
+/// scale factor 1, all of them land on whole pixels. The shaders project each point from its offset to the camera
+/// (world/projection.wesl), so the f32 rounding of the view's rotation and projection moves the map near the camera by
+/// no more than a ten-thousandth of a pixel. The origin can lie a million pixels from the camera, where that rounding
+/// comes to hundredths of a pixel, so its pixel is computed in f64 from the camera's f32 position, which the
+/// shaders subtract as it is, and from the rotation and scale without their rounding: the follow camera's
+/// (`exact_follow_rotation`) and `orthographic_pixels_per_view_unit`. A camera turned from the follow rotation (the free
+/// camera's keys can turn it) takes its own f32 rotation, and with it an offset of up to a few hundredths of a pixel
+/// that holds while it moves without turning.
+pub(crate) fn whole_pixel_snap(transform: &Transform, projection: &OrthographicProjection, viewport_px: UVec2,
+    scale_factor: f32) -> Option<WholePixelSnap> {
     if viewport_px.min_element() == 0 {
         return None;
     }
-    let mut centred = projection.clone();
-    centred.viewport_origin = CENTRED_VIEWPORT_ORIGIN;
-    let size = viewport_px.as_vec2();
-    centred.update(size.x, size.y);
-    let clip_from_view = centred.get_clip_from_view().as_dmat4();
-    let world_from_view = DAffine3::from_scale_rotation_translation(transform.scale.as_dvec3(),
-        transform.rotation.as_dquat(), transform.translation.as_dvec3());
-    let origin = clip_from_view.project_point3(world_from_view.inverse().transform_point3(DVec3::ZERO));
-    let half_viewport = viewport_px.as_dvec2() * 0.5;
-    // From the viewport's bottom left corner, y up.
-    let pixel = (origin.truncate() + DVec2::ONE) * half_viewport;
+    let follow_rotation = follow_pose(Vec3::ZERO, PlayerCamera::BASE_OFFSET_FROM_PLAYER).rotation;
+    let rotation =
+        if transform.rotation == follow_rotation { exact_follow_rotation() } else { transform.rotation.as_dquat() };
+    let world_from_view = DAffine3::from_scale_rotation_translation(transform.scale.as_dvec3(), rotation,
+        transform.translation.as_dvec3());
+    let origin = world_from_view.inverse().transform_point3(DVec3::ZERO);
+    let pixels_per_view_unit = orthographic_pixels_per_view_unit(projection.scale, scale_factor);
+    // From the viewport's bottom left corner, y up, in the centred view.
+    let pixel = viewport_px.as_dvec2() * 0.5 + origin.truncate() * pixels_per_view_unit;
     let residual = (pixel - pixel.round())
         .map(|offset| if offset.abs() <= WHOLE_PIXEL_TOLERANCE_PX { 0.0 } else { offset });
     // The camera moved by the residual, in view units, moves the world back by it, onto the grid.
-    let pixels_per_view_unit = DVec2::new(clip_from_view.x_axis.x, clip_from_view.y_axis.y) * half_viewport;
     let world_shift = world_from_view.transform_vector3((residual / pixels_per_view_unit).extend(0.0));
     // The same picture from a shift of the ground alone: less its part along the line of sight.
     let sight = world_from_view.transform_vector3(DVec3::Z);
@@ -99,6 +100,14 @@ pub(crate) fn whole_pixel_snap(transform: &Transform, projection: &OrthographicP
         viewport_origin: (CENTRED_VIEWPORT_ORIGIN.as_dvec2() - residual / viewport_px.as_dvec2()).as_vec2(),
         ground_shift: ground_shift.xz().as_vec2(),
     })
+}
+
+/// The follow camera's rotation (`super::follow_pose`) without the f32 rounding of its quaternion: looking along
+/// -`PlayerCamera::BASE_OFFSET_FROM_PLAYER` with world y up, built as `Transform::looking_to` builds it.
+fn exact_follow_rotation() -> DQuat {
+    let back = PlayerCamera::BASE_OFFSET_FROM_PLAYER.as_dvec3().normalize();
+    let right = DVec3::Y.cross(back).normalize();
+    DQuat::from_mat3(&DMat3::from_cols(right, back.cross(right), back))
 }
 
 /// Snaps the world camera's drawn view to whole pixels while `whole_pixel_camera` is on (`whole_pixel_snap`), and
@@ -116,7 +125,7 @@ pub(crate) fn sys_snap_camera_to_whole_pixels(
     };
     let snap = windows.single().ok()
         .filter(|_| settings.world_rendering.whole_pixel_camera)
-        .and_then(|window| whole_pixel_snap(transform, orthographic, window.physical_size()))
+        .and_then(|window| whole_pixel_snap(transform, orthographic, window.physical_size(), window.scale_factor()))
         .unwrap_or_default();
     // Compared through a shared borrow first: a mutable one marks the projection changed even when equal.
     if orthographic.viewport_origin != snap.viewport_origin
@@ -129,7 +138,9 @@ pub(crate) fn sys_snap_camera_to_whole_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{follow_pose, tests::follow_orthographic_projection};
+    use super::super::{tests::follow_orthographic_projection, UO_TILE_PIXEL_SIZE};
+    use crate::world::coords::UOVec3;
+    use bevy::camera::CameraProjection;
     use bevy::window::WindowResolution;
     use udd_assets::map_metadata::MapZBounds;
 
@@ -140,14 +151,16 @@ mod tests {
     /// A player between cells and heights, away from the map's origin, and a step and a half further, as a frame later.
     const TEST_PLAYER: Vec3 = Vec3::new(1496.37, 0.83, 1702.61);
     const TEST_STEP: Vec3 = Vec3::new(1.37, 0.0, -0.45);
-    /// A player on a cell's corner at height 0, near the map's origin: the follow view of zoom 1 already puts the map
-    /// on whole pixels, and the f32 rounding leaves the world's origin within `WHOLE_PIXEL_TOLERANCE_PX` of them.
-    const WHOLE_PIXEL_PLAYER: Vec3 = Vec3::new(100.0, 0.0, 200.0);
+    /// Players on a cell: near the map's origin at height 0, and far from it at heights 0 and 30. The follow view of
+    /// zooms 0.5, 1 and 2 puts the map on whole pixels already wherever they stand.
+    const WHOLE_PIXEL_PLAYERS: [UOVec3; 3] =
+        [UOVec3::new(100, 200, 0), UOVec3::new(5317, 742, 0), UOVec3::new(4622, 3560, 30)];
     /// The cells around the player whose corners are checked.
     const CHECKED_CELLS_REACH: i32 = 3;
-    /// How far off whole pixels, or off its place on them in another frame, a point may land: the f32 rounding of the
-    /// rotation and the projection (`whole_pixel_snap`) at the test player, within two steps of the shaders' rounding.
-    const PIXEL_TOLERANCE_PX: f64 = 1.0 / 32.0;
+    /// How far off whole pixels the world's origin may land, projected through the f32 rotation and projection from
+    /// the test player's camera: their rounding over that distance (`whole_pixel_snap`), within two steps of the
+    /// shaders' rounding. A point near the camera lands within `WHOLE_PIXEL_TOLERANCE_PX` of its place.
+    const ORIGIN_TOLERANCE_PX: f64 = 1.0 / 32.0;
 
     /// The follow view of the player at `player` at zoom `zoom`, in a window of `TEST_VIEWPORT` at `scale_factor`:
     /// its transform, projection and physical size.
@@ -205,38 +218,76 @@ mod tests {
             for scale_factor in TEST_SCALE_FACTORS {
                 let frames = [TEST_PLAYER, TEST_PLAYER + TEST_STEP].map(|player| {
                     let (transform, projection, viewport) = follow_view(player, zoom, scale_factor);
-                    let snap = whole_pixel_snap(&transform, &projection, viewport).unwrap();
+                    let snap = whole_pixel_snap(&transform, &projection, viewport, scale_factor).unwrap();
                     let drawn = snapped(projection.clone(), snap);
                     let origin = pixel_of(Vec3::ZERO, &transform, &drawn, viewport);
-                    assert!(off_whole_pixels(origin) < PIXEL_TOLERANCE_PX, "zoom {zoom} x{scale_factor}: {origin}");
+                    assert!(off_whole_pixels(origin) < ORIGIN_TOLERANCE_PX, "zoom {zoom} x{scale_factor}: {origin}");
                     let player_drawn = player + Vec3::new(snap.ground_shift.x, 0.0, snap.ground_shift.y);
                     let player_at = pixel_of(player, &transform, &projection, viewport);
                     let player_drawn_at = pixel_of(player_drawn, &transform, &drawn, viewport);
-                    assert!((player_drawn_at - player_at).abs().max_element() < PIXEL_TOLERANCE_PX,
+                    assert!((player_drawn_at - player_at).abs().max_element() < WHOLE_PIXEL_TOLERANCE_PX,
                         "zoom {zoom} x{scale_factor}: player at {player_at}, drawn at {player_drawn_at}");
                     (transform, drawn, viewport)
                 });
                 for corner in corners_around(TEST_PLAYER) {
                     let [first, second] = frames.each_ref()
                         .map(|(transform, drawn, viewport)| pixel_of(corner, transform, drawn, *viewport));
-                    let phase = |pixel: DVec2| pixel - pixel.round();
-                    assert!((phase(first) - phase(second)).abs().max_element() < PIXEL_TOLERANCE_PX,
+                    assert!(off_whole_pixels(first - second) < WHOLE_PIXEL_TOLERANCE_PX,
                         "zoom {zoom} x{scale_factor}: corner {corner} at {first}, then {second}");
                     if zoom == 1.0 && scale_factor == 1.0 {
-                        assert!(off_whole_pixels(first) < PIXEL_TOLERANCE_PX, "{corner} at {first}");
+                        assert!(off_whole_pixels(first) < WHOLE_PIXEL_TOLERANCE_PX, "{corner} at {first}");
                     }
                 }
             }
         }
     }
 
-    /// A view whose map is on whole pixels already keeps its projection and draws the player where it stands.
+    /// A view whose map is on whole pixels already keeps its projection and draws the player where it stands, far
+    /// from the map's origin too, where the f32 rounding of the camera's rotation and projection, taken over the
+    /// camera's distance from the origin, moved it by about a hundredth of a pixel.
     #[test]
     fn a_view_on_whole_pixels_is_left_as_it_is() {
-        const WHOLE_PIXEL_ZOOMS: [f32; 2] = [1.0, 2.0];
-        for zoom in WHOLE_PIXEL_ZOOMS {
-            let (transform, projection, viewport) = follow_view(WHOLE_PIXEL_PLAYER, zoom, 1.0);
-            assert_eq!(whole_pixel_snap(&transform, &projection, viewport), Some(WholePixelSnap::default()), "{zoom}");
+        const WHOLE_PIXEL_ZOOMS: [f32; 3] = [1.0, 2.0, 0.5];
+        for player in WHOLE_PIXEL_PLAYERS {
+            for zoom in WHOLE_PIXEL_ZOOMS {
+                let (transform, projection, viewport) = follow_view(player.to_vec3(), zoom, 1.0);
+                assert_eq!(whole_pixel_snap(&transform, &projection, viewport, 1.0), Some(WholePixelSnap::default()),
+                    "{} {} {} at zoom {zoom}", player.x, player.y, player.z);
+            }
+        }
+    }
+
+    /// The anchor's rotation and pixel scale are the follow camera's f32 rotation and Bevy's f32 matrix of the follow
+    /// projection, within their rounding, at each zoom and scale factor; together they put a cell's corners 22 px apart
+    /// either way at zoom 1 and scale factor 1.
+    #[test]
+    fn the_anchors_rotation_and_scale_are_the_follow_views_without_their_rounding() {
+        // The f32 values' relative rounding, a few units of f32 epsilon.
+        const F32_ROUNDING: f64 = 1.0e-6;
+        const CELL_STEP_TOLERANCE_PX: f64 = 1.0e-9;
+        let follow_rotation = follow_pose(TEST_PLAYER, PlayerCamera::BASE_OFFSET_FROM_PLAYER).rotation.as_dquat();
+        for axis in [DVec3::X, DVec3::Y, DVec3::Z] {
+            let turned = [exact_follow_rotation(), follow_rotation].map(|rotation| rotation * axis);
+            assert!(turned[0].distance(turned[1]) < F32_ROUNDING, "{axis}: {turned:?}");
+        }
+        for zoom in TEST_ZOOMS {
+            for scale_factor in TEST_SCALE_FACTORS {
+                let (_, mut projection, viewport) = follow_view(TEST_PLAYER, zoom, scale_factor);
+                let size = viewport.as_vec2();
+                projection.update(size.x, size.y);
+                let clip_from_view = projection.get_clip_from_view().as_dmat4();
+                let matrix_scale = DVec2::new(clip_from_view.x_axis.x, clip_from_view.y_axis.y) * viewport.as_dvec2() * 0.5;
+                let exact = orthographic_pixels_per_view_unit(zoom, scale_factor);
+                assert!((matrix_scale / exact - DVec2::ONE).abs().max_element() < F32_ROUNDING,
+                    "zoom {zoom} x{scale_factor}: {matrix_scale} against {exact}");
+            }
+        }
+        let view_from_world = exact_follow_rotation().inverse();
+        let pixels_per_view_unit = orthographic_pixels_per_view_unit(1.0, 1.0);
+        for step in [DVec3::X, DVec3::Z] {
+            let pixels = (view_from_world * step).truncate() * pixels_per_view_unit;
+            let half_tile = DVec2::splat(f64::from(UO_TILE_PIXEL_SIZE) / 2.0);
+            assert!((pixels.abs() - half_tile).abs().max_element() < CELL_STEP_TOLERANCE_PX, "{step}: {pixels}");
         }
     }
 
@@ -258,7 +309,7 @@ mod tests {
         assert!(app.world().resource::<Settings>().world_rendering.whole_pixel_camera, "on by default");
 
         app.update();
-        let expected = whole_pixel_snap(&transform, &projection, viewport).unwrap();
+        let expected = whole_pixel_snap(&transform, &projection, viewport, SCALE_FACTOR).unwrap();
         assert_ne!(expected, WholePixelSnap::default());
         let state = |app: &App| {
             let entity = app.world().entity(camera);

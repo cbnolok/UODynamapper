@@ -11,6 +11,7 @@ use crate::util_lib::math::Between;
 use bevy::anti_alias::{fxaa::Fxaa, smaa::Smaa};
 use bevy::camera::{CameraOutputMode, CameraUpdateSystems, ScalingMode};
 use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
+use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
 use bevy::ui::IsDefaultUiCamera;
@@ -63,6 +64,21 @@ pub(crate) const ORTHO_SIZE_FACTOR: f32 = {
     // Calculate correction factor to scale down the rendered size via the projection settings.
     DESIRED_TILE_PIXEL_SIZE / TILE_SIZE_FACTOR
 };
+
+/// ORTHO_SIZE_FACTOR and ORTHO_WIDTH_SCALE_FACTOR without their f32 rounding: 44 / sqrt 2 and sqrt 3, for
+/// `orthographic_pixels_per_view_unit`.
+const ORTHO_SIZE_FACTOR_EXACT: f64 = UO_TILE_PIXEL_SIZE as f64 / std::f64::consts::SQRT_2;
+const ORTHO_WIDTH_SCALE_FACTOR_EXACT: f64 = 1.732_050_807_568_877_2;
+
+/// The physical pixels a view unit spans across and up the screen in the orthographic projection
+/// `sys_update_camera_projection_to_view` sets, of scale `zoom`, in a window of scale factor `scale_factor`: from
+/// the definitions of its factors, without the f32 rounding of its matrix, which a point projected from the camera's
+/// distance to the map's origin takes to hundredths of a pixel (`whole_pixels::whole_pixel_snap`). At zoom 1 and scale
+/// factor 1 a cell's corners lie 22 px apart either way.
+pub(crate) fn orthographic_pixels_per_view_unit(zoom: f32, scale_factor: f32) -> DVec2 {
+    DVec2::new(1.0, ORTHO_WIDTH_SCALE_FACTOR_EXACT) * ORTHO_SIZE_FACTOR_EXACT * f64::from(scale_factor)
+        / f64::from(zoom)
+}
 
 /// The orthographic camera's depth range, near and far, for a view `view_height` view units tall (its
 /// `ScalingMode::Fixed` height times its scale, the zoom) on a map of the z band `z_band`: ORTHO_NEAR and ORTHO_FAR

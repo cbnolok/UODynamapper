@@ -378,8 +378,9 @@ pub fn sys_draw_mobiles(
     let upscaling = settings.world_rendering.mobile_upscale != MobileUpscale::Off && upscale_gate.open;
     let player = player_q.iter().next().map(|transform| transform.translation);
     // The player is drawn as far as the camera's drawn view stands from its pose: where the follow puts it on the
-    // screen.
-    let player_shift = drawn_camera.single().map_or(Vec2::ZERO, |shift| shift.0);
+    // screen. The free camera does not follow it, so it stays on its place on the ground.
+    let player_shift = drawn_camera.single().ok().filter(|_| !settings.app.window.free_camera)
+        .map_or(Vec2::ZERO, |shift| shift.0);
     if packages.is_changed() {
         sharpening.set_packages();
     }
