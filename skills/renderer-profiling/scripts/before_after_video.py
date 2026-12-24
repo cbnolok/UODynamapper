@@ -57,10 +57,10 @@ def tag(image, text, color, x=16):
     return image
 
 
-def encode(path, size, units):
-    """Encode the frames of every unit (a callable yielding (frame bytes, repeat)) into one lossless mp4."""
+def encode(path, size, units, fps=FPS):
+    """Encode the frames of every unit (a callable yielding (frame bytes, repeat)) into one lossless mp4 at fps."""
     process = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
-                                '-s', f'{size[0]}x{size[1]}', '-r', str(FPS), '-i', '-', '-c:v', 'libx264',
+                                '-s', f'{size[0]}x{size[1]}', '-r', str(fps), '-i', '-', '-c:v', 'libx264',
                                 '-preset', 'medium', '-qp', '0', '-pix_fmt', 'yuv444p', str(path)],
                                stdin=subprocess.PIPE)
     for unit in units:
@@ -71,10 +71,10 @@ def encode(path, size, units):
         raise SystemExit(f'ffmpeg failed on {path}')
 
 
-def encode_limited(out, name, size, units, limit):
+def encode_limited(out, name, size, units, limit, fps=FPS):
     """Encode units into OUT/NAME.mp4, or into parts each under `limit` bytes when the whole is larger."""
     whole = out / f'{name}.mp4'
-    encode(whole, size, units)
+    encode(whole, size, units, fps)
     if whole.stat().st_size <= limit:
         print(f'{whole}: {whole.stat().st_size / MIB:.1f} MiB')
         return
@@ -84,7 +84,7 @@ def encode_limited(out, name, size, units, limit):
         groups = [units[i:i + chunk] for i in range(0, len(units), chunk)]
         paths = [out / f'{name}-{i + 1}of{len(groups)}.mp4' for i in range(len(groups))]
         for path, group in zip(paths, groups):
-            encode(path, size, group)
+            encode(path, size, group, fps)
         if all(path.stat().st_size <= limit for path in paths) or chunk == 1:
             break
         for path in paths:

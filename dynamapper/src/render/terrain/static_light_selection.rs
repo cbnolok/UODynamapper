@@ -49,6 +49,11 @@ impl LandStaticLightIndex {
         let mut light_cells = Vec::with_capacity(lights.len());
         let mut unplaced = Vec::new();
         for (light_index, light) in lights.iter().enumerate() {
+            // A dark light lights no land: no selection scores it.
+            if !light.lights_around() {
+                light_cells.push(None);
+                continue;
+            }
             let place = Vec2::new(light.world_x, light.world_z);
             let strength = land_static_light_strength(light);
             if !place.is_finite() || !strength.is_finite() {
@@ -292,11 +297,22 @@ pub(super) mod tests {
             height_world: width_world,
             ceiling: None,
             cave_outside: false,
+            dark: false,
         }
     }
 
     fn uniform_of(lights: &[StaticLightInstance], focus_xz: Option<Vec2>) -> LandStaticLightUniform {
         build_land_static_light_uniform(lights, &LandStaticLightIndex::new(lights), focus_xz)
+    }
+
+    /// A dark light lights no land: it takes no place among the land's lights, however near and large.
+    #[test]
+    fn a_dark_light_lights_no_land() {
+        const LIT_X: u32 = 5;
+        let dark = StaticLightInstance { dark: true, ..test_light(0, 0, 8.0) };
+        let uniform = uniform_of(&[dark, test_light(LIT_X, 0, 1.0)], Some(Vec2::ZERO));
+        assert_eq!(uniform.params.x, 1);
+        assert_eq!(uniform.lights[0].x, LIT_X as f32);
     }
 
     #[test]

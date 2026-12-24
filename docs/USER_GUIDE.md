@@ -39,6 +39,8 @@ The default camera follows the player and shows the game's own flat (orthographi
 - **Perspective Camera Mode** draws the same view with depth.
 - **Free Camera Mode** detaches the camera from the player. The arrow keys pan it, and more keys raise and turn it: see [Free camera](keybindings.md#free-camera). The walking keys do nothing until you switch it off.
 
+Below them, **Move the Map in Whole Pixels** (on by default) sets how the flat view follows you. On, the map moves over the screen in whole-pixel steps, so the art's textures keep their pixels and do not shimmer while you walk. Off, it moves smoothly by fractions of a pixel, and the art shimmers. The perspective camera always moves smoothly, so the switch is greyed out with it.
+
 ## Windows
 
 | Key | Window | For |

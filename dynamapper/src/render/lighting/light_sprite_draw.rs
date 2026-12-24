@@ -13,6 +13,7 @@ use super::client_light_sprites::{
 use super::client_night::{LightBufferCamera, LIGHT_BUFFER_LAYER};
 use super::light_scene::{light_clip_tag, specialize_light_clip, LightClipMode, LightScene};
 use super::light_id_sprites::LightIdSprites;
+use super::static_lights::drawn_light_intensities;
 use crate::content::{TexAuxEcPackageRes, TileMetaPackageRes};
 use crate::render::statics::statics_draw::build_art_batch_mesh;
 use crate::render::uniform_state::UniformState;
@@ -36,6 +37,8 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bytemuck::{Pod, Zeroable};
 use std::collections::BTreeSet;
+use udd_assets::tex_aux_ec::TEX_AUX_EC_TERRAIN_TEXTURE_KEY_BASE;
+use udd_assets::world_lights::{WorldLightsPackage, LIGHT_FULL_INTENSITY};
 
 const LIGHT_SPRITES_SHADER: &str = "shaders/world/art/light_sprites.wesl";
 /// The most light textures loaded: the layers wgpu allows a texture by default. The clients' items name 30, the ones
@@ -43,6 +46,15 @@ const LIGHT_SPRITES_SHADER: &str = "shaders/world/art/light_sprites.wesl";
 const MAX_LIGHT_TEXTURES: usize = 256;
 /// Where a record's texture height starts in its `extent` (art/light_sprites.wesl).
 const RECORD_HEIGHT_SHIFT: u32 = 16;
+/// The keys of the dark lights' light.mul shapes among the light textures (`dark_light_shape_key`): tex_aux_ec.uddp
+/// keys its terrain textures with this bit set and their `TerrainTexture.uop` entry below it, so no entry has it.
+const DARK_LIGHT_SHAPE_KEYS: u32 = TEX_AUX_EC_TERRAIN_TEXTURE_KEY_BASE;
+/// A dark light's colour (`LightSpriteRecord::tint`): light taken away. Over an empty light buffer its sprite leaves
+/// minus its alpha, the shape's darkening over `LIGHT_FULL_INTENSITY`, which the night composite reads as as many
+/// light levels more (effects/client_night_composite.wesl).
+const DARK_LIGHT_TINT: [f32; 3] = [-1.0; 3];
+/// The largest channel value of the light textures' texels.
+const TEXEL_CHANNEL_MAX: u8 = u8::MAX;
 /// How far the camera's unit direction moves before the sprites are sorted again. The camera that follows the player
 /// works its direction out anew each frame, up to 4e-5 off in its rounding, as it walks.
 const SORT_DIRECTION_TOLERANCE: f32 = 1e-4;
@@ -55,11 +67,18 @@ pub(super) struct LightTexture {
     pub size: UVec2,
     /// Its colour where it shows (`light_texture_glow_rgb`).
     pub glow_rgb: [f32; 3],
+    /// A dark light's light.mul shape (`dark_light_shape_key`).
+    pub dark: bool,
+}
+
+/// The key of the light.mul shape of the dark light id `light_id` among the light textures (`LightTextures::get`).
+pub(super) fn dark_light_shape_key(light_id: u16) -> u32 {
+    DARK_LIGHT_SHAPE_KEYS | u32::from(light_id)
 }
 
 /// The light textures of every item light, of the placed lights and of the light id sprites, by their
-/// `TerrainTexture.uop` entry: each lies in the first corner of its own layer of `image`, whose layers are as large as
-/// the largest of them.
+/// `TerrainTexture.uop` entry, and the light.mul shapes of the dark light ids (`dark_light_shape_key`): each lies in
+/// the first corner of its own layer of `image`, whose layers are as large as the largest of them.
 pub(super) struct LightTextures {
     image: Handle<Image>,
     by_entry: HashMap<u32, LightTexture>,
@@ -67,17 +86,18 @@ pub(super) struct LightTextures {
 
 impl LightTextures {
     /// Reads them from `tex_aux`: those the items' lights name, every light texture it holds, which a placed light may
-    /// pick, and those of `light_id_sprites`. The sprites of a texture that is missing or cannot be read, which a
-    /// warning names, or that has no visible texel are not drawn.
+    /// pick, and those of `light_id_sprites`; and the shapes of its dark lights from `world_lights`
+    /// (`dark_light_shape_rgba`). The sprites of a texture that is missing or cannot be read, which a warning names,
+    /// or that has no visible texel are not drawn.
     pub(super) fn load(tilemeta: &TileMetaPackageRes, tex_aux: &TexAuxEcPackageRes, light_id_sprites: &LightIdSprites,
-        images: &mut Assets<Image>) -> Self {
+        world_lights: Option<&WorldLightsPackage>, images: &mut Assets<Image>) -> Self {
         // An item may have another light drawn with Classic art than with Enhanced art.
         let entries = ClientTextureSource::ALL
             .into_iter()
             .flat_map(|art| tilemeta.for_art(Some(art)).item_lights())
             .map(|light| light.light_texture_entry)
             .chain(tex_aux.0.light_texture_entries())
-            .chain(light_id_sprites.iter().map(|(_, sprite)| u32::from(sprite.texture)))
+            .chain(light_id_sprites.iter().filter_map(|(_, sprite)| sprite.texture.map(u32::from)))
             .collect::<BTreeSet<_>>();
         if entries.len() > MAX_LIGHT_TEXTURES {
             log::warn!("The items name {} light textures: the lights of those past {MAX_LIGHT_TEXTURES} are not drawn",
@@ -91,9 +111,22 @@ impl LightTextures {
                     log::warn!("No lights of texture {entry} are drawn, repack tex_aux_ec.uddp: {error:#}");
                 })
                 .ok()?;
-            Some((entry, UVec2::new(u32::from(width), u32::from(height)), rgba))
+            Some((entry, UVec2::new(u32::from(width), u32::from(height)), rgba, false))
         });
-        let (image, by_entry) = pack_light_textures(read);
+        let dark = light_id_sprites.iter().filter(|(_, sprite)| sprite.texture.is_none()).filter_map(|(light_id, _)| {
+            let shape = world_lights.and_then(|world_lights| {
+                let slot = world_lights.present_slot(u32::from(light_id))?;
+                let intensities = world_lights.read_light_intensities(u32::from(light_id)).ok()?;
+                Some((UVec2::new(u32::from(slot.width), u32::from(slot.height)), dark_light_shape_rgba(intensities)))
+            });
+            if shape.is_none() {
+                log::warn!(
+                    "Dark light {light_id} draws no sprite: world_lights.uddp has no light.mul shape {light_id}");
+            }
+            let (size, rgba) = shape?;
+            Some((dark_light_shape_key(light_id), size, rgba, true))
+        });
+        let (image, by_entry) = pack_light_textures(read.chain(dark));
         Self { image: images.add(image), by_entry }
     }
 
@@ -102,17 +135,33 @@ impl LightTextures {
     }
 }
 
-/// The RGBA8888 `textures` (entry, size, texels) as the layers of one image, without those that show nothing.
+/// A dark light's light.mul shape as a light texture: white, its alpha each pixel's darkening over
+/// `LIGHT_FULL_INTENSITY` (`drawn_light_intensities`), so the sprite drawn in `DARK_LIGHT_TINT` takes as many light
+/// levels off as Classic's does. A shape without a darkening pixel shows nothing.
+fn dark_light_shape_rgba(intensities: Vec<i8>) -> Vec<u8> {
+    let darkest = f32::from(LIGHT_FULL_INTENSITY);
+    drawn_light_intensities(intensities)
+        .into_iter()
+        .flat_map(|value| {
+            let darkening = (-f32::from(value)).clamp(0.0, darkest) / darkest;
+            let alpha = (darkening * f32::from(TEXEL_CHANNEL_MAX)).round() as u8;
+            [TEXEL_CHANNEL_MAX, TEXEL_CHANNEL_MAX, TEXEL_CHANNEL_MAX, alpha]
+        })
+        .collect()
+}
+
+/// The RGBA8888 `textures` (key, size, texels, a dark light's shape) as the layers of one image, without those that
+/// show nothing.
 ///
 /// The light buffer takes their 8-bit values unchanged (not sRGB), so it blends them as the client blends its sprites
 /// (SRCALPHA, INVSRCALPHA) and the composite reads them back. Linear filtering and clamped addressing, no mips, as the
 /// client's light map.
 fn pack_light_textures(
-    textures: impl IntoIterator<Item = (u32, UVec2, Vec<u8>)>,
+    textures: impl IntoIterator<Item = (u32, UVec2, Vec<u8>, bool)>,
 ) -> (Image, HashMap<u32, LightTexture>) {
     let textures = textures
         .into_iter()
-        .filter_map(|(entry, size, rgba)| Some((entry, size, light_texture_glow_rgb(&rgba)?, rgba)))
+        .filter_map(|(entry, size, rgba, dark)| Some((entry, size, light_texture_glow_rgb(&rgba)?, rgba, dark)))
         .collect::<Vec<_>>();
     let layer_size = textures.iter().fold(UVec2::ONE, |largest, (_, size, ..)| largest.max(*size));
     let row_bytes = |size: UVec2| size.x as usize * RGBA_TEXEL_BYTES;
@@ -120,11 +169,12 @@ fn pack_light_textures(
     // An image has a layer, also with no texture.
     let mut texels = vec![0; layer_bytes * textures.len().max(1)];
     let mut by_entry = HashMap::default();
-    for ((index, layer), (entry, size, glow_rgb, rgba)) in texels.chunks_exact_mut(layer_bytes).enumerate().zip(&textures) {
+    for ((index, layer), (entry, size, glow_rgb, rgba, dark)) in
+        texels.chunks_exact_mut(layer_bytes).enumerate().zip(&textures) {
         for (target, row) in layer.chunks_exact_mut(row_bytes(layer_size)).zip(rgba.chunks_exact(row_bytes(*size))) {
             target[..row.len()].copy_from_slice(row);
         }
-        by_entry.insert(*entry, LightTexture { layer: index as u32, size: *size, glow_rgb: *glow_rgb });
+        by_entry.insert(*entry, LightTexture { layer: index as u32, size: *size, glow_rgb: *glow_rgb, dark: *dark });
     }
     let layers = (texels.len() / layer_bytes) as u32;
     let mut image = Image::new(
@@ -151,7 +201,7 @@ struct LightSpriteRecord {
     layer: u32,
     /// The light texture's width, and its height from `RECORD_HEIGHT_SHIFT`.
     extent: u32,
-    /// `ClientLightSpriteInstance::tint`, zero for none.
+    /// `ClientLightSpriteInstance::tint`, zero for none; `DARK_LIGHT_TINT` for a dark light.
     tint: [f32; 3],
     /// `ClientLightSpriteInstance::intensity`.
     intensity: f32,
@@ -166,7 +216,7 @@ impl LightSpriteRecord {
             size: sprite.size.to_array(),
             layer: texture.layer,
             extent: texture.size.x | texture.size.y << RECORD_HEIGHT_SHIFT,
-            tint: sprite.tint.unwrap_or_default(),
+            tint: if sprite.dark { DARK_LIGHT_TINT } else { sprite.tint.unwrap_or_default() },
             intensity: sprite.intensity,
         }
     }
@@ -375,7 +425,7 @@ mod tests {
     const ENTRY: u32 = 7;
 
     fn textures() -> LightTextures {
-        let texture = LightTexture { layer: 0, size: UVec2::splat(256), glow_rgb: [1.0; 3] };
+        let texture = LightTexture { layer: 0, size: UVec2::splat(256), glow_rgb: [1.0; 3], dark: false };
         LightTextures { image: Handle::default(), by_entry: [(ENTRY, texture)].into_iter().collect() }
     }
 
@@ -391,6 +441,7 @@ mod tests {
             intensity: NEUTRAL_LIGHT_INTENSITY,
             ceiling: None,
             cave_outside: false,
+            dark: false,
         }
     }
 
@@ -432,7 +483,7 @@ mod tests {
             ..sprite(center)
         };
         let (width, height) = (200, 120);
-        let texture = LightTexture { layer: 3, size: UVec2::new(width, height), glow_rgb: [1.0; 3] };
+        let texture = LightTexture { layer: 3, size: UVec2::new(width, height), glow_rgb: [1.0; 3], dark: false };
         assert_eq!(LightSpriteRecord::new(&light, texture), LightSpriteRecord {
             centre: center.to_array(),
             tag: light_clip_tag(7, 11, -3, Some(20), true, center),
@@ -442,8 +493,21 @@ mod tests {
             tint: TINT,
             intensity: INTENSITY,
         });
-        // A sprite without a tint keeps its texture's colour.
+        // A sprite without a tint keeps its texture's colour; a dark light's takes light away, whatever its hue.
         assert_eq!(LightSpriteRecord::new(&sprite(center), texture).tint, [0.0; 3]);
+        let dark = ClientLightSpriteInstance { tint: Some(TINT), dark: true, ..sprite(center) };
+        assert_eq!(LightSpriteRecord::new(&dark, texture).tint, DARK_LIGHT_TINT);
+    }
+
+    /// A dark light's shape is white, as opaque as each pixel darkens out of `LIGHT_FULL_INTENSITY`; its lighting
+    /// pixels show nothing. Its key is no light texture's entry.
+    #[test]
+    fn a_dark_lights_shape_is_as_opaque_as_it_darkens() {
+        let opaque = |alpha: u8| [TEXEL_CHANNEL_MAX, TEXEL_CHANNEL_MAX, TEXEL_CHANNEL_MAX, alpha];
+        assert_eq!(dark_light_shape_rgba(vec![-LIGHT_FULL_INTENSITY, -17, 1, -1, 3]),
+            [opaque(255), opaque(140), opaque(0), opaque(8), opaque(0)].concat());
+        let key = dark_light_shape_key(32);
+        assert!(key & DARK_LIGHT_SHAPE_KEYS != 0 && key & !DARK_LIGHT_SHAPE_KEYS == 32);
     }
 
     /// As many as the buffer holds: an array in a storage buffer ends with the buffer.
@@ -462,16 +526,16 @@ mod tests {
         const LARGE: [u8; 4] = [50, 60, 70, 80];
         const EMPTY: [u8; 4] = [0; 4];
         let (image, by_entry) = pack_light_textures([
-            (1, UVec2::new(2, 1), SMALL.repeat(2)),
-            (2, UVec2::new(1, 1), vec![255, 255, 255, 0]),
-            (3, UVec2::new(3, 2), LARGE.repeat(6)),
+            (1, UVec2::new(2, 1), SMALL.repeat(2), false),
+            (2, UVec2::new(1, 1), vec![255, 255, 255, 0], true),
+            (3, UVec2::new(3, 2), LARGE.repeat(6), true),
         ]);
         assert_eq!(image.texture_descriptor.size, Extent3d { width: 3, height: 2, depth_or_array_layers: 2 });
         assert_eq!(image.data, Some([SMALL.repeat(2), EMPTY.repeat(4), LARGE.repeat(6)].concat()));
-        let place = |entry: u32| by_entry.get(&entry).map(|texture| (texture.layer, texture.size));
-        assert_eq!(place(1), Some((0, UVec2::new(2, 1))));
+        let place = |entry: u32| by_entry.get(&entry).map(|texture| (texture.layer, texture.size, texture.dark));
+        assert_eq!(place(1), Some((0, UVec2::new(2, 1), false)));
         assert_eq!(place(2), None);
-        assert_eq!(place(3), Some((1, UVec2::new(3, 2))));
+        assert_eq!(place(3), Some((1, UVec2::new(3, 2), true)));
     }
 
     /// One entity draws the sprites while there are any, as the light cover gives. It is made anew only when the power of

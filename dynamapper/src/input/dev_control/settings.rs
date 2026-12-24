@@ -50,6 +50,7 @@ pub(super) enum ControlSetting {
     MobileBc7Quality(MobileBc7Quality),
     MobileStop(MobileStop),
     MobileWalkPace(MobileWalkPace),
+    WholePixelCamera(bool),
     EnableStatics(bool),
     AnimateStaticItems(bool),
     EffectItemsAsSprites(bool),
@@ -153,8 +154,8 @@ impl ControlSettings<'_> {
             | S::ShowOnlyPlayerFloor(_) | S::PlayerFloorBuildingOnly(_) | S::ClipMobilesUnderRoofs(_) | S::Caves(_)
             | S::CaveSurroundings(_) | S::EnableStatics(_) | S::AnimateStaticItems(_) | S::EffectItemsAsSprites(_)
             | S::MobileInBetweenFrames(_) | S::MobileUpscale(_) | S::MobileOutlineWidth(_) | S::MobileBc7Quality(_)
-            | S::MobileStop(_) | S::MobileWalkPace(_) | S::EnableStaticLights(_) | S::ShowHiddenMultiParts(_)
-            | S::CcTerrainTransitions(_) | S::EcTerrainTransitions(_) => {
+            | S::MobileStop(_) | S::MobileWalkPace(_) | S::WholePixelCamera(_) | S::EnableStaticLights(_)
+            | S::ShowHiddenMultiParts(_) | S::CcTerrainTransitions(_) | S::EcTerrainTransitions(_) => {
                 let settings = self.settings.as_mut().ok_or("the settings are not loaded yet")?;
                 // Compared through a shared borrow first: a mutable one marks Settings changed even when equal.
                 if !Self::differs(settings, setting) {
@@ -178,6 +179,7 @@ impl ControlSettings<'_> {
                     S::MobileBc7Quality(value) => world.mobile_bc7_quality = value,
                     S::MobileStop(value) => world.mobile_stop = value,
                     S::MobileWalkPace(value) => world.mobile_walk_pace = value,
+                    S::WholePixelCamera(value) => world.whole_pixel_camera = value,
                     S::EnableStatics(value) => world.enable_statics = value,
                     S::AnimateStaticItems(value) => world.animate_static_items = value,
                     S::EffectItemsAsSprites(value) => world.effect_items_as_sprites = value,
@@ -255,6 +257,7 @@ impl ControlSettings<'_> {
             ControlSetting::MobileBc7Quality(value) => world.mobile_bc7_quality != value,
             ControlSetting::MobileStop(value) => world.mobile_stop != value,
             ControlSetting::MobileWalkPace(value) => world.mobile_walk_pace != value,
+            ControlSetting::WholePixelCamera(value) => world.whole_pixel_camera != value,
             ControlSetting::EnableStatics(value) => world.enable_statics != value,
             ControlSetting::AnimateStaticItems(value) => world.animate_static_items != value,
             ControlSetting::EffectItemsAsSprites(value) => world.effect_items_as_sprites != value,
@@ -286,6 +289,7 @@ impl ControlSettings<'_> {
                 "mobile_outline_width": world.mobile_outline_width, "mobile_bc7_quality": world.mobile_bc7_quality,
                 "mobile_stop": world.mobile_stop,
                 "mobile_walk_pace": world.mobile_walk_pace,
+                "whole_pixel_camera": world.whole_pixel_camera,
                 "enable_static_lights": world.enable_static_lights,
                 "show_hidden_multi_parts": world.show_hidden_multi_parts,
                 "cc_terrain_transitions": graphics.cc_terrain_transitions,
@@ -351,6 +355,8 @@ mod tests {
         assert!(ControlSetting::parse("mobile_bc7_quality", json!("slow")).is_err());
         assert_eq!(ControlSetting::parse("mobile_walk_pace", json!("client_timing")).unwrap(),
             ControlSetting::MobileWalkPace(MobileWalkPace::ClientTiming));
+        assert_eq!(ControlSetting::parse("whole_pixel_camera", json!(false)).unwrap(),
+            ControlSetting::WholePixelCamera(false));
         assert_eq!(ControlSetting::parse("light_cover", json!("clients")).unwrap(),
             ControlSetting::LightCover(LightCover::Clients));
         assert_eq!(ControlSetting::parse("player_floor_rule", json!("kr")).unwrap(),

@@ -195,6 +195,11 @@ pub struct SectWorldRendering {
     /// How a mobile's walk and run cycles are paced: at the clip's own frame time, as the clients play them, or one
     /// cycle in the time the steps take to cover its measured stride (render/mobiles/pace.rs).
     pub mobile_walk_pace: crate::render::mobiles::pace::MobileWalkPace,
+    /// The orthographic camera draws the map on whole screen pixels: each frame its view moves by less than a pixel
+    /// from where the camera follows the player, so the art's texels keep their pixels as the view moves instead of
+    /// shimmering, and the player is drawn with it (render/view/camera/whole_pixels.rs). Picking reads the view
+    /// drawn. The perspective camera is drawn as it is.
+    pub whole_pixel_camera: bool,
     pub land_streaming: SectLandStreaming,
     pub diagnostics: SectWorldRenderingDiagnostics,
     pub shader_simplification: SectWorldRenderingShaderSimplification,

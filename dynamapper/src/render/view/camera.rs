@@ -11,6 +11,7 @@ use crate::util_lib::math::Between;
 use bevy::anti_alias::{fxaa::Fxaa, smaa::Smaa};
 use bevy::camera::{CameraOutputMode, CameraUpdateSystems, ScalingMode};
 use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
+use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
 use bevy::ui::IsDefaultUiCamera;
@@ -24,6 +25,8 @@ pub const DEFAULT_ZOOM: f32 = 1.0;
 pub const MIN_ZOOM: f32 = 0.25;
 pub const MAX_ZOOM: f32 = 50.0;
 pub(crate) mod perspective;
+pub(crate) mod whole_pixels;
+pub(crate) use whole_pixels::{sys_snap_camera_to_whole_pixels, DrawnCameraShift};
 
 #[derive(Resource, Default)]
 pub struct UiCameraResource(pub Option<Entity>);
@@ -61,6 +64,21 @@ pub(crate) const ORTHO_SIZE_FACTOR: f32 = {
     // Calculate correction factor to scale down the rendered size via the projection settings.
     DESIRED_TILE_PIXEL_SIZE / TILE_SIZE_FACTOR
 };
+
+/// ORTHO_SIZE_FACTOR and ORTHO_WIDTH_SCALE_FACTOR without their f32 rounding: 44 / sqrt 2 and sqrt 3, for
+/// `orthographic_pixels_per_view_unit`.
+const ORTHO_SIZE_FACTOR_EXACT: f64 = UO_TILE_PIXEL_SIZE as f64 / std::f64::consts::SQRT_2;
+const ORTHO_WIDTH_SCALE_FACTOR_EXACT: f64 = 1.732_050_807_568_877_2;
+
+/// The physical pixels a view unit spans across and up the screen in the orthographic projection
+/// `sys_update_camera_projection_to_view` sets, of scale `zoom`, in a window of scale factor `scale_factor`: from
+/// the definitions of its factors, without the f32 rounding of its matrix, which a point projected from the camera's
+/// distance to the map's origin takes to hundredths of a pixel (`whole_pixels::whole_pixel_snap`). At zoom 1 and scale
+/// factor 1 a cell's corners lie 22 px apart either way.
+pub(crate) fn orthographic_pixels_per_view_unit(zoom: f32, scale_factor: f32) -> DVec2 {
+    DVec2::new(1.0, ORTHO_WIDTH_SCALE_FACTOR_EXACT) * ORTHO_SIZE_FACTOR_EXACT * f64::from(scale_factor)
+        / f64::from(zoom)
+}
 
 /// The orthographic camera's depth range, near and far, for a view `view_height` view units tall (its
 /// `ScalingMode::Fixed` height times its scale, the zoom) on a map of the z band `z_band`: ORTHO_NEAR and ORTHO_FAR
@@ -116,6 +134,7 @@ impl RenderZoom {
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 #[component(clone_behavior = Ignore)]
+#[require(DrawnCameraShift)]
 pub struct PlayerCamera;
 impl PlayerCamera {
     pub const BASE_OFFSET_FROM_PLAYER: Vec3 = Vec3::new(5.0, 5.0, 5.0);
@@ -165,6 +184,17 @@ impl Plugin for CameraPlugin {
                         .after(sys_free_camera_movement)
                         .after(sys_update_camera_projection_to_view),
                 )
+                    .run_if(not(resource_exists::<ExportJob>))
+                    .in_set(MovementSystems::UpdateCamera),
+            )
+            // The view drawn this frame, once the camera's pose and projection are set.
+            .add_systems(
+                Update,
+                sys_snap_camera_to_whole_pixels
+                    .after(sys_camera_zoom)
+                    .after(sys_camera_follow_player)
+                    .after(sys_free_camera_movement)
+                    .after(sys_update_camera_projection_to_view)
                     .run_if(not(resource_exists::<ExportJob>))
                     .in_set(MovementSystems::UpdateCamera),
             )
@@ -529,8 +559,7 @@ fn sys_camera_follow_player(
         PlayerCamera::BASE_OFFSET_FROM_PLAYER
     };
 
-    let desired_transform = Transform::from_translation(player_transform.translation + offset)
-        .looking_at(player_transform.translation, Vec3::Y);
+    let desired_transform = follow_pose(player_transform.translation, offset);
 
     if *camera_transform != desired_transform {
         *camera_transform = desired_transform;
@@ -547,6 +576,14 @@ fn sys_camera_follow_player(
             chunk_recompute_writer.write(RecomputeVisibleChunksEvent {});
         }
     }
+}
+
+/// The follow camera's pose: `offset` from `target`, looking at it. It looks along -`offset`, not from its position to
+/// the target, whose f32 difference rounds differently at each position: the camera then turned by up to 3e-5 radians
+/// from one frame to the next, which moves the picture of a far point by pixels, and the whole-pixel snap anchors to
+/// one, the world's origin (`whole_pixels::whole_pixel_snap`).
+pub(crate) fn follow_pose(target: Vec3, offset: Vec3) -> Transform {
+    Transform::from_translation(target + offset).looking_to(-offset, Vec3::Y)
 }
 
 /// While the free camera is on, keeps `FreeCameraFootprint` on the tiles its view covers, and asks for a recompute
@@ -600,7 +637,7 @@ mod tests {
 
     /// The follow camera's projection in a window `viewport` px at zoom `zoom` on a map of the z band `z_band`, as
     /// `sys_update_camera_projection_to_view` sets it.
-    fn follow_orthographic_projection(viewport: Vec2, zoom: f32, z_band: MapZBounds) -> Projection {
+    pub(super) fn follow_orthographic_projection(viewport: Vec2, zoom: f32, z_band: MapZBounds) -> Projection {
         let height = viewport.y / ORTHO_WIDTH_SCALE_FACTOR / ORTHO_SIZE_FACTOR;
         let (near, far) = orthographic_depth_range(height * zoom, z_band);
         Projection::Orthographic(OrthographicProjection {

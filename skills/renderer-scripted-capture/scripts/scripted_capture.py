@@ -20,6 +20,12 @@ A plan (read strictly: an unknown key is an error):
   pose = { position = [1409.5, 6, 1596.5], turn = [30, -10, 0] }    frees the camera; look_at instead of turn
   player = { body = 400, mount = 0 }                                draws the player, hidden otherwise
   inspect = true                turns the cursor inspector on, for pick to name statics
+  scene = "DIR"                 the build's --scene DIR (relative to the plan's folder): placed items, lights, multis
+  recording = { fps = 120, slow_motion = 8, box = [l, t, w, h] }   how record steps grab, by default 30 fps, the
+                                window, slow_motion 1. slow_motion = k (2 to 10, fps a multiple of it): the build
+                                draws fps / k frames a second and walks k times slower, hold and record last k times
+                                longer, and record folds each k grabs into a frame: every frame the build drew, once,
+                                at fps; for more fps than the shared machine draws evenly in real time
   [settings.world_rendering]    overrides, as a fixture's: also settings.graphics, settings.style, settings.preset
   steps = [ ... ]               (required) each one of:
 
@@ -33,7 +39,7 @@ A plan (read strictly: an unknown key is an error):
   { tap = "F2" }                     { click = [250, 350] }         { wait = 1.5 }
   { capture = "name" }                                              a stable picture: name.png (with player, one picture)
   { sweep = { name = "n", frames = 60, zoom = [4, 0.6] } }          n/000.png ...; or position = [[..], [..]]
-  { record = { name = "n", seconds = 6, keys = ["KeyD"], lead = 1 } }   n.mkv at 30 fps, with --virtual only
+  { record = { name = "n", seconds = 6, keys = ["KeyD"], lead = 1 } }   n.mkv at the recording's fps, --virtual only
   { status = "name" }                                               the control status: name.json
   { pick = { name = "n", points = [[640, 400]] } }                  what is under those window pixels: n.json
 
@@ -45,6 +51,8 @@ items); the first picture after each change discarded.
 Exit status: 0 done, 1 done with problems (listed, and in run.json), 2 failed.
 """
 import argparse
+import bisect
+import collections
 import json
 import os
 import shutil
@@ -62,7 +70,7 @@ import visual_harness as vh  # noqa: E402
 
 DEFAULT_OUT = vh.SCRATCH_ROOT / 'scripted-capture'
 PLAN_KEYS = {'start', 'zoom', 'style', 'time', 'art', 'land', 'camera', 'window', 'pose', 'player', 'inspect',
-             'settings', 'steps'}
+             'scene', 'recording', 'settings', 'steps'}
 PLAN_REQUIRED = ('start', 'steps')
 INSPECT_KEY = 'KeyI'
 INPUT_TIMEOUT_SECONDS = 30
@@ -82,6 +90,15 @@ SCREEN_MARGIN = (120, 100)
 # about one recording in eight did while the app ran on.
 SET_OFF_SECONDS = 0.5
 FROZEN_SECONDS = 0.5
+MAX_RECORD_FPS = 240
+# The slowest walker: user_preferences' movement_speed_multiplier takes 0.1 at least.
+MAX_SLOW_MOTION = 10
+# A folded recording may differ by a frame at each end of the span it is checked over from the frames the build drew.
+FOLD_SLACK_FRAMES = 1
+US_PER_SECOND = 1_000_000
+MS_PER_SECOND = 1000
+US_PER_MS = 1000
+DEFAULT_RECORDING = {'fps': pk.FPS, 'slow_motion': 1, 'box': None}
 
 
 class PlanError(vh.HarnessError):
@@ -193,6 +210,22 @@ def check_record(value, where):
     need(is_number(value.get('lead', 0)) and 0 <= value.get('lead', 0) <= MAX_SECONDS, where, 'lead is in seconds')
 
 
+def check_recording(value, window):
+    where = 'recording'
+    table(value, where, (), ('fps', 'slow_motion', 'box'))
+    for key, default in DEFAULT_RECORDING.items():
+        value.setdefault(key, default)
+    fps, slow, box = value['fps'], value['slow_motion'], value['box']
+    need(is_int(fps) and 0 < fps <= MAX_RECORD_FPS, where, f'fps must be a whole number, at most {MAX_RECORD_FPS}')
+    need(is_int(slow) and 1 <= slow <= MAX_SLOW_MOTION, where, f'slow_motion must be a whole 1 to {MAX_SLOW_MOTION}')
+    need(fps % slow == 0, where, 'fps must be a multiple of slow_motion: the build draws fps / slow_motion a second')
+    if box is not None:
+        need(isinstance(box, list) and len(box) == 4 and all(map(is_int, box)) and min(box) >= 0 and min(box[2:]) > 0,
+             where, 'box must be [left, top, width, height] in window pixels')
+        need(box[0] + box[2] <= window[0] and box[1] + box[3] <= window[1], where,
+             f'the box leaves the {window[0]}x{window[1]} window')
+
+
 def check_pick(value, where):
     table(value, where, ('name', 'points'))
     need(isinstance(value['points'], list) and value['points'], where, 'needs a point')
@@ -273,9 +306,16 @@ def read_plan(path):
         table(plan['player'], 'player', ('body',), ('mount',))
     plan.setdefault('inspect', False)
     need(isinstance(plan['inspect'], bool), 'inspect', 'must be true or false')
+    if 'scene' in plan:
+        need(isinstance(plan['scene'], str) and plan['scene'], 'scene', 'must be the path of a scene folder')
+        plan['scene'] = str((Path(path).parent / plan['scene']).resolve())
+        need(Path(plan['scene']).is_dir(), 'scene', f'{plan["scene"]} is not a folder')
+    check_recording(plan.setdefault('recording', {}), plan['window'])
     groups = ('world_rendering', 'graphics', 'style', 'preset')
     for group, values in table(plan.setdefault('settings', {}), 'settings', (), groups).items():
         need(isinstance(values, dict), f'settings.{group}', 'must be a table')
+    need(plan['recording']['slow_motion'] == 1 or not plan['settings'].get('graphics', {}).get('vsync'),
+         'recording', 'slow_motion needs vsync off: the frame limiter that paces it runs only then')
     need(isinstance(plan['steps'], list) and plan['steps'], 'steps', 'must be a list with a step in it')
     names = set()
     for number, step in enumerate(plan['steps'], 1):
@@ -312,7 +352,7 @@ class VirtualLaunch(vh.Launch):
 
     def start(self):
         screen = tuple(size + margin for size, margin in zip(self.ctx.window, SCREEN_MARGIN))
-        command = ([str(vh.LOWPRIO)] if vh.LOWPRIO.is_file() else []) + [str(self.ctx.binary)]
+        command = ([str(vh.LOWPRIO)] if vh.LOWPRIO.is_file() else []) + [str(self.ctx.binary), *self.arguments]
         self.kwin = pk.PrivateKwin(command, self.dir, screen,
                                    dict(self.env) | {'DYNAMAPPER_CONTROL_SOCKET': str(self.socket)})
         self.kwin.start()
@@ -341,8 +381,9 @@ class LaunchArgs:
         self.root, self.window, self.binary, self.tree, self.packages = out, tuple(window), binary, tree, packages
 
 
-def open_launch(out, label, window, binary, tree, packages, capture, virtual):
-    """A launch that starts at "capture", with its sockets and work folders under "out"."""
+def open_launch(out, label, window, binary, tree, packages, capture, virtual, arguments=()):
+    """A launch that starts at "capture", with its sockets and work folders under "out"; "arguments" follow the
+    binary on its command line."""
     if not binary.is_file():
         raise vh.HarnessError(f'--binary {binary}: no such file')
     if not vh.supports_switching(binary.resolve()):
@@ -357,6 +398,7 @@ def open_launch(out, label, window, binary, tree, packages, capture, virtual):
     vh.tempfile.tempdir = str(ctx.sockets)
     launch = (VirtualLaunch if virtual else vh.Launch)(ctx, 'run', [capture], live=True)
     launch.spawned = False
+    launch.arguments = tuple(arguments)
     return launch
 
 
@@ -386,6 +428,10 @@ class Runner:
 
     def __init__(self, launch, plan, out, virtual):
         self.launch, self.plan, self.out, self.virtual = launch, plan, out, virtual
+        # A plan that read_plan did not read, as state_stress.py's, records as one without "recording" does.
+        self.recording = plan.get('recording', DEFAULT_RECORDING)
+        # Real seconds for each second of the plan's walks and recordings.
+        self.slow = self.recording['slow_motion']
         self.view = View(plan)
         self.discards = 0
         self.stale = True
@@ -482,7 +528,7 @@ class Runner:
         self.settle()
 
     def hold(self, value):
-        self.press(value['keys'], value['seconds'])
+        self.press(value['keys'], value['seconds'] * self.slow)
         self.follow_player()
         self.settle()
         return {'position': self.view.position}
@@ -559,24 +605,35 @@ class Runner:
     def record(self, value):
         kwin = self.launch.kwin
         window = kwin.window()
+        fps, box = self.recording['fps'], self.recording['box']
         path = self.out / f'{value["name"]}.mkv'
+        grab = path.with_suffix('.grab.mkv') if self.slow > 1 else path
         keys, lead = value.get('keys', []), value.get('lead', DEFAULT_LEAD_SECONDS if value.get('keys') else 0.0)
-        total = lead + value['seconds']
-        began = time.monotonic()
-        recording = kwin.record(path, total, window)
+        drawn_before = self.launch.request({'command': 'status'}).get('total_frames', 0) if self.slow > 1 else None
+        began = time.time()
+        recording = kwin.record(grab, (lead + value['seconds']) * self.slow, window, fps, box)
         try:
-            time.sleep(lead)
-            pressed = time.monotonic() - began
-            self.press(keys, value['seconds'])
+            time.sleep(lead * self.slow)
+            pressed_at = time.time()
+            self.press(keys, value['seconds'] * self.slow)
         finally:
-            kwin.finish(recording)
-        hashes = pk.frame_hashes(path)
-        result = {'file': path.name, 'fps': pk.FPS, 'frames': len(hashes), 'size': kwin.window_size(window),
-                  'distinct_frames': len(set(hashes)), 'lead': lead, 'pressed': round(pressed, 3) if keys else 0.0,
-                  'seconds': value['seconds']}
+            grab_start = kwin.finish(recording)
+        if grab_start is None or abs(grab_start - began) > pk.FFMPEG_SLACK_SECONDS:
+            grab_start = began
+        # Real seconds from the first grab.
+        pressed = max(pressed_at - grab_start, 0.0)
+        hashes = pk.frame_hashes(grab)
+        result = {'file': path.name, 'fps': fps, 'slow_motion': self.slow, 'box': box,
+                  'size': kwin.window_size(window), 'lead': lead, 'seconds': value['seconds']}
+        if self.slow > 1:
+            hashes, pressed, proof = self.fold(grab, path, hashes, pressed, value['seconds'] if keys else 0,
+                                               drawn_before)
+            result |= proof
+        result |= {'frames': len(hashes), 'distinct_frames': len(set(hashes)),
+                   'pressed': round(pressed, 3) if keys else 0.0}
         if keys:
-            moving = hashes[round((pressed + SET_OFF_SECONDS) * pk.FPS):]
-            still = pk.longest_still(moving) / pk.FPS
+            moving = hashes[round((pressed + SET_OFF_SECONDS) * fps):]
+            still = pk.longest_still(moving) / fps
             result['longest_still_seconds'] = round(still, 2)
             if still > FROZEN_SECONDS:
                 self.problem(f'{path.name}: the picture held still for {still:.1f} s while keys were held: the '
@@ -586,6 +643,66 @@ class Runner:
             self.settle()
         path.with_suffix('.json').write_text(json.dumps(result, indent=1))
         return result
+
+    def fold(self, grab, path, hashes, pressed, moving_seconds, drawn_before):
+        """Folds the slow grab into path, a frame for every slow_motion grabs of each run of equal ones, and deletes
+        the grab. Returns the clip's frame hashes, the seconds into the clip the keys went down, and the figures that
+        tell whether it holds every frame the build drew once: the frames the build drew in any span as long as the
+        walk's, against the frames the clip has for the walk."""
+        runs = pk.runs(hashes)
+        counts = pk.fold_counts([length for _, length in runs], self.slow)
+        fps = self.recording['fps']
+        pk.fold(grab, path, [start for start, _ in runs], counts, fps)
+        times = pk.frame_times(grab)
+        grab.unlink()
+        starts = [start for start, _ in runs]
+        before = [0]
+        for count in counts:
+            before.append(before[-1] + count)
+
+        def clip_frames_before(grab_index):
+            return before[bisect.bisect_left(starts, grab_index)]
+
+        folded = [hashes[start] for start, count in zip(starts, counts) for _ in range(count)]
+        gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+        proof = {'grabs': len(hashes), 'grab_fps': round(len(gaps) / times[-1], 2) if gaps else None,
+                 'longest_grab_gap_ms': round(max(gaps, default=0) * MS_PER_SECOND, 1)}
+        if moving_seconds:
+            first = bisect.bisect_left(times, pressed + SET_OFF_SECONDS * self.slow)
+            last = min(bisect.bisect_left(times, pressed + moving_seconds * self.slow), len(times) - 1)
+            walk = [length for start, length in runs if first <= start < last]
+            proof['walk_runs'] = dict(sorted(collections.Counter(walk).items()))
+            proof['walk_frames'] = clip_frames_before(last) - clip_frames_before(first)
+            proof['walk_seconds'] = round(times[last] - times[first], 3)
+            drawn = self.drawn_frames(drawn_before)
+            walk_span = times[last] - times[first]
+            span = pk.frames_in_span([us / US_PER_SECOND for us in drawn], walk_span) if drawn else None
+            proof['drawn_in_walk_span'] = list(span) if span else None
+            if drawn:
+                # How evenly the walk moves: each frame moves as far as its length.
+                lengths = [us / US_PER_MS for us in drawn]
+                mean = sum(lengths) / len(lengths)
+                spread = (sum((length - mean) ** 2 for length in lengths) / len(lengths)) ** 0.5
+                proof['drawn_frame_ms'] = {'mean': round(mean, 2), 'sd': round(spread, 2), 'max': round(max(lengths), 2)}
+            if span and not span[0] - FOLD_SLACK_FRAMES <= proof['walk_frames'] <= span[1] + FOLD_SLACK_FRAMES:
+                self.problem(f'{path.name}: {proof["walk_frames"]} frames for the walk, but the build drew '
+                             f'{span[0]} to {span[1]} in that time: frames were lost or doubled. Record it again.')
+        return folded, clip_frames_before(bisect.bisect_left(times, pressed)) / fps, proof
+
+    def drawn_frames(self, after):
+        """The lengths in microseconds of the frames the build drew after the after-th, or None when it cannot tell."""
+        lengths = []
+        while True:
+            try:
+                reply = self.launch.request({'command': 'frame_times', 'after': after + len(lengths)})
+            except vh.HarnessError:
+                return None
+            # The reply starts at the frame after the after-th; older ones have left its history.
+            if reply.get('first_frame') != after + len(lengths) + 1:
+                return None
+            lengths += reply['frame_us']
+            if not reply['frame_us'] or after + len(lengths) >= reply['total_frames']:
+                return lengths
 
     def status(self, name):
         (self.out / f'{name}.json').write_text(
@@ -637,17 +754,25 @@ def run_plan(args, plan):
     if needs_recorder(plan) and not args.virtual:
         raise vh.HarnessError('a record step needs --virtual: a window on an inactive desktop cannot be recorded')
     launch = open_launch(args.out, args.label, plan['window'], args.binary, args.tree, args.packages,
-                         View(plan).capture(), args.virtual)
+                         View(plan).capture(), args.virtual, ('--scene', plan['scene']) if 'scene' in plan else ())
+    prefs = launch.dir / 'assets/settings/user_preferences.toml'
+    text = prefs.read_text()
     if plan['inspect']:
-        prefs = launch.dir / 'assets/settings/user_preferences.toml'
-        text = prefs.read_text()
         for key in ('show_overlay', 'show_cursor_inspect_overlay'):
             text = vh.toml_set(text, 'performance', key, True)[0]
-        prefs.write_text(text)
+    slow = plan['recording']['slow_motion']
+    if slow > 1:
+        # The frame limiter draws fps / slow frames a second, on a steady grid, and the walker goes slow times slower:
+        # each frame moves as far as one at fps would, and is on screen long enough for every grab to see it.
+        text = vh.toml_set(text, 'performance', 'frame_limit_enabled', True)[0]
+        text = vh.toml_set(text, 'performance', 'target_fps', plan['recording']['fps'] // slow)[0]
+        text = vh.toml_set(text, 'input', 'movement_speed_multiplier', 1 / slow)[0]
+    prefs.write_text(text)
     out.mkdir(parents=True)
     record = {'plan': str(args.plan), 'label': args.label, 'virtual': args.virtual,
               'binary': {'path': str(launch.ctx.binary), 'sha256': vh.file_sha256(launch.ctx.binary)},
-              'tree': vh.git_state(launch.ctx.tree), 'window': plan['window'], 'steps': [], 'problems': []}
+              'tree': vh.git_state(launch.ctx.tree), 'window': plan['window'], 'recording': plan['recording'],
+              'scene': plan.get('scene'), 'steps': [], 'problems': []}
     failure = None
     runner = Runner(launch, plan, out, args.virtual)
     try:

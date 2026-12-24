@@ -228,7 +228,12 @@ Placed lights draw in every style, at night, in caves and wherever the lights sh
   the file under `cache/runtime_specs/lights/` takes its place at the next start.
 - **Hue and intensity** work in every style: a hued light shines in the hue's colour, the texture's brightness kept;
   an intensity below 1 makes it fainter, above 1 brighter.
-- Lights 31 to 36, which darken in Classic, light in the other styles: no light texture of the Enhanced client darkens.
+- **Dark lights**, 31 to 36, take light away and make the night darker around them, in every style. Classic draws their
+  `light.mul` shape's darkening alone. The Enhanced client has no light texture that darkens, so the other styles draw
+  the same `light.mul` shape as a sprite that takes light away, at Classic's size (`dark=true scale=1.5` in
+  `LightIdSprites.kdl`). A `texture=N` of the row's own draws that light texture instead, which lights. A hue does not
+  tint a dark light. An intensity below 1 makes it fainter, above 1 darker. Like the other lights, they show at night
+  and in caves, not by day.
 
 An edited `lights` row changes that light alone, as for the other sections.
 
