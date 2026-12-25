@@ -45,11 +45,11 @@ use super::static_placement::{
     surface_like_static_world_anchor,
 };
 use super::static_source::{
-    KrStaticPackages, KrStaticSources, STILL_LAVA, SWAMP_TILES, SeenThrough, StaticArtSourceState, StaticLandStyle,
+    KrStaticPackages, KrStaticSources, STILL_LAVA, SeenThrough, StaticArtSourceState, StaticLandStyle,
     StaticSurfaceLikeResolutionCache, StaticVisualKind, classic_static_visual_kind, drawn_tile_data, fall_of,
-    land_grade_flag, liquid_under_stand_in, resolve_effective_art_source, shown_item, stand_in_light,
-    static_tile_renders_wet, static_visual_kind, static_visual_renders_wet, surface_like_ground_material_payload,
-    valid_texture_repetition,
+    is_fall_piece_or_swamp_tile, land_grade_flag, liquid_under_stand_in, resolve_effective_art_source, shown_item,
+    stand_in_light, static_tile_renders_wet, static_visual_kind, static_visual_renders_wet,
+    surface_like_ground_material_payload, valid_texture_repetition,
 };
 use super::static_batches::{
     CLIENT_SHADOW_FLAG_CASTS, CLIENT_SHADOW_FLAG_WALL, GroundTileInstance, RenderStaticChunkBatches,
@@ -872,10 +872,9 @@ pub(super) fn build_static_chunk(
             // The statics of the blocks beside this one, which hold the cells before and behind the pieces of a fall at
             // its ends (`stands_in_liquid`, `wall_up_to_next_piece`) and those around a swamp tile
             // (`joins_a_swamp_pool`). Their placed tiles are not read (`chunk_placed_cells`).
-            let looks_beside = |graphic| fall_of(graphic).is_some() || SWAMP_TILES.contains(&graphic);
             let mut statics_beside = Vec::new();
-            if statics_store.block_tiles(gx, gy).unwrap_or_default().iter().any(|tile| looks_beside(tile.graphic))
-                || block_placed.iter().any(|tile| looks_beside(tile.graphic)) {
+            if statics_store.block_tiles(gx, gy).unwrap_or_default().iter().map(|tile| tile.graphic)
+                .chain(block_placed.iter().map(|tile| tile.graphic)).any(is_fall_piece_or_swamp_tile) {
                 let (left, above) = (gx.checked_sub(1), gy.checked_sub(1));
                 let before = [(left, Some(gy)), (Some(gx), above), (left, above)];
                 let before = before.into_iter().filter_map(|(x, y)| x.zip(y));
@@ -906,7 +905,7 @@ pub(super) fn build_static_chunk(
                 let block_statics = || tiles.iter().map(|tile| static_cell_tile(gx, gy, *tile));
                 let nearby_statics = || block_statics().chain(statics_beside.iter().copied());
                 // Few statics are a piece of a fall or a tile of swamp: the others need not be asked for their liquid.
-                let piece = Some(render_tile).filter(|tile| looks_beside(tile.graphic));
+                let piece = Some(render_tile).filter(|tile| is_fall_piece_or_swamp_tile(tile.graphic));
                 // The liquid below shows instead of a map static of liquid (`lies_on_drawn_liquid`), and that above
                 // instead of the foot of a fall just under it.
                 if owner.is_none()
@@ -3971,17 +3970,17 @@ pub(crate) mod tests {
         PlacedId::new(index as u64 + 1).unwrap()
     }
 
-    /// Under a picture that stands in for an effect and is seen through, still liquid is drawn where the style draws
-    /// none on the cell, and is picked as that item; not with the setting off, nor in Classic art. Liquid land near
-    /// other land has some of that land in it. The foot of a fall and stirred water with no fall behind it have
-    /// none where the way ahead is open and dry; just under liquid land a foot is not drawn.
     /// A chunk asks no other static for the liquid under it.
     #[test]
     fn each_stand_in_over_liquid_is_a_piece_of_a_fall_or_a_swamp_tile() {
-        assert!((0..=u16::MAX).filter(|&item| liquid_under_stand_in(item).is_some())
-            .all(|item| fall_of(item).is_some() || SWAMP_TILES.contains(&item)));
+        assert!((0..=u16::MAX).filter(|&item| liquid_under_stand_in(item).is_some()).all(is_fall_piece_or_swamp_tile));
     }
 
+    /// Under a picture that stands in for an effect and is seen through, still liquid is drawn where the style draws
+    /// none on the cell, and is picked as that item; not with the setting off, nor in Classic art. Liquid land near
+    /// other land has some of that land in it. The foot of a fall and stirred water with no fall behind it have
+    /// none where the way ahead is open and dry, nor has the foot of a lava fall before a rise; just under liquid land
+    /// a foot is not drawn.
     #[test]
     fn still_liquid_lies_under_a_stand_in_where_none_is_drawn() {
         use crate::render::assets::tile_atlas::{AtlasParams, LAND_SOURCE_EC_ATLAS, Rg16u};

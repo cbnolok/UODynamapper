@@ -412,6 +412,12 @@ pub(super) fn fall_of(graphic: u16) -> Option<&'static Fall> {
     FALLS.iter().find(|fall| fall.pieces.contains(&graphic))
 }
 
+/// Whether `graphic` is a piece of a fall or a tile of swamp, as every stand-in with still liquid under it is
+/// (`liquid_under_stand_in`).
+pub(super) fn is_fall_piece_or_swamp_tile(graphic: u16) -> bool {
+    fall_of(graphic).is_some() || SWAMP_TILES.contains(&graphic)
+}
+
 /// Whether the Enhanced Client shows the item `graphic` by an effect alone: its Enhanced art is blank
 /// (`shown_by_effect_alone`), and its tileart record has an effect. An item with blank art and no effect shows nothing
 /// there: most are the parts of a tree, a sail or a lighthouse that the art of the part beside them holds. Nor does a

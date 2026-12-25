@@ -14,9 +14,9 @@ import bevy_pbr::render::mesh_view_bindings::view;
 // average z - 2). The client files' whole priority z range fits in one row, so the nearer row always wins, whatever the
 // heights; within a row the priority z decides, then the tie level. The world's 10-bit z spans about four rows: a z
 // crossing a row orders two objects whose art lies too far apart on screen to overlap
-// (docs/agent_notes/wide_z_range_cost.md, Option A). The point is the cell at a logical
-// height of the priority term in world units: the isometric view runs along (1, 1, 1), so its view z is L / sqrt 3
-// from the camera, and the active camera's projection maps it to the depth, orthographic or perspective alike.
+// (docs/agent_notes/wide_z_range_cost.md, Option A). The point is the cell at a logical height of the priority term in
+// world units: the isometric view runs along (1, 1, 1), so its view z is L / sqrt 3 from the camera, and the active
+// camera's projection maps it to the depth, orthographic or perspective alike.
 // statics_collect.rs `logical_draw_distance` is the same function on the CPU (depth_tests.rs checks the two agree).
 // ============================================================================
 
@@ -93,9 +93,9 @@ fn isometric_axis(view_z_axis: vec3<f32>) -> bool {
 // The anchor an upright sprite standing at `tile_xy` is ordered at by a camera whose backward axis is `view_z_axis`:
 // its own, or its cell's (CELL_DEPTH_ANCHOR) where a turned camera has that one nearer. The Enhanced art's own anchor,
 // (0.5, 1.5) from its cell's corner, shares the cell's row in the isometric view alone. Turned toward the x axis it
-// lies up to half a cell farther, and the land of its own cell covered the art: the crests and feet of falls, steps,
-// rocks and cobblestones were gone (2026-12-25). Turned toward the y axis it lies nearer, and stays. Classic art and
-// mobiles stand at their cell's anchor, whole numbers, which this keeps.
+// lies farther, and the land of its own cell covered the art: the crests and feet of falls, steps, rocks and
+// cobblestones were gone (2026-12-25). Turned toward the y axis it lies nearer, and stays. Classic art and mobiles
+// stand at their cell's anchor, whole numbers, which this keeps.
 fn upright_depth_anchor(tile_xy: vec2<f32>, view_z_axis: vec3<f32>) -> vec2<f32> {
     let cell_is_nearer = view_z_axis.x > view_z_axis.z && !isometric_axis(view_z_axis);
     return select(tile_xy, vec2<f32>(ceil(tile_xy.x), floor(tile_xy.y)), cell_is_nearer);
