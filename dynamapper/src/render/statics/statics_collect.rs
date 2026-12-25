@@ -64,7 +64,7 @@ use super::static_chunk_cache::{
     should_skip_unchanged_incomplete_static_retry, static_atlas_retry_signature,
 };
 use super::static_cover::{chunk_covers, covered_land_cells, covered_statics};
-use super::static_surface::BLEND_BY_OWN_ALPHA;
+use super::static_surface::{BLEND_BY_OWN_ALPHA, SWAMP_PIECE_REACH_Z};
 
 /// Tileart flags that cast no shadow: the client tests 0x10004200 (Surface, Roof and its bit 14, which is EC's
 /// Rotated; our tilemeta keeps EC's 64-bit layout, where bit 14 is the classic ArticleA) and EC adds NoShadow.
@@ -1125,10 +1125,12 @@ fn is_pictured_liquid_tile(
         && !package.is_some_and(|package| package.uses_water_shader(graphic.into()))
 }
 
-/// Whether an opaque piece of swamp lies on one of the four sides of `tile` at its z, among the `statics` of its block
-/// and of the blocks beside it: the two are parts of one pool, which would have a hole without the tile.
+/// Whether an opaque piece of swamp lies on one of the four sides of `tile`, near enough in z to close up with it
+/// (`SWAMP_PIECE_REACH_Z`), among the `statics` of its block and of the blocks beside it: the two are parts of one
+/// pool, which would have a hole without the tile.
 fn joins_a_swamp_pool(tile: StaticRenderTile, mut statics: impl Iterator<Item = StaticRenderTile>) -> bool {
-    statics.any(|other| OPAQUE_SWAMP_PIECES.contains(&other.graphic) && other.z == tile.z
+    statics.any(|other| OPAQUE_SWAMP_PIECES.contains(&other.graphic)
+        && (other.z - tile.z).abs() <= SWAMP_PIECE_REACH_Z
         && (other.world_x - tile.world_x).abs() + (other.world_z - tile.world_z).abs() == 1.0)
 }
 
@@ -4202,7 +4204,9 @@ pub(crate) mod tests {
                 (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X - 1, Y], 0)], true, "with a pool west of it"),
                 (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X, Y - 1], 0)], true, "with a pool north of it"),
                 (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y + 1], 0)], false, "with a pool at its corner"),
-                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y], 1)], false, "with a pool at another height"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y], 1)], true, "with a pool 1 z higher"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y], -1)], true, "with a pool 1 z lower"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y], 2)], false, "with a pool 2 z higher"),
                 (&[(SWAMP, [0, 0], 0)], false, "at the map's corner"),
             ] {
                 assert_eq!(is_drawn(tiles, frame), expected, "{place}, {effect_items_as_sprites}");

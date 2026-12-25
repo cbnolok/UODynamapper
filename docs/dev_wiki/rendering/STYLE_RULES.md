@@ -293,11 +293,12 @@ the style.
   A whole tile of swamp with an EC or KR picture of its own (0x3241 and 0x3236, and the further frames of these and of
   the swamp items above) is left out on that liquid too, whatever `effect_items_as_sprites` is set to: on the swamp's
   land it was a diamond of an even green. It stays where an opaque piece of a swamp pool (0x3258–0x326F) lies on one of
-  its four sides at its z, as the pool would have a hole without it (maps 0 and 1 at 5190,697, map 5 at 1023,1017 and
-  1105,3138). So do the items the water shader draws, such as the stain of blood 0x1CD9 on the lava of map 2 at
-  1724,1223, and the four tiles that hang 20 z over the swamp (maps 0 and 1 at 5684,2941 and 5721,3016). Of the 662 on
-  the six maps 622 are left out. How the client draws them there is unread. Source: Dynamapper (2026-12-24). Code:
-  `is_pictured_liquid_tile`, `joins_a_swamp_pool` (`art/statics_collect.rs`). Tests:
+  its four sides within 1 z of it, as far as the pieces of a pool close up, which would have a hole without it (maps 0
+  and 1 at 5190,697, map 5 at 1023,1017 and 1105,3138). So do the items the water shader draws, such as the stain of
+  blood 0x1CD9 on the lava of map 2 at 1724,1223, and the four tiles that hang 20 z over the swamp (maps 0 and 1 at
+  5684,2941 and 5721,3016). Of the 662 on the six maps 622 are left out. How the client draws them there is unread.
+  Source: Dynamapper (2026-12-24). Code: `is_pictured_liquid_tile`, `joins_a_swamp_pool` (`art/statics_collect.rs`),
+  `SWAMP_PIECE_REACH_Z` (`art/static_surface.rs`). Tests:
   `a_pictured_swamp_tile_is_left_out_on_drawn_liquid_unless_it_joins_a_pool`,
   `canonical_swamp_tiles_are_left_out_on_liquid_land_but_in_a_pool`; fixture `open-swamp-tile-left-out`.
 

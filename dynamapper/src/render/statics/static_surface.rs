@@ -44,9 +44,10 @@ const SWAMP_PLANTS_TEXTURE: u32 = 2000480;
 /// pieces side by side as one closed pool. Under a key for each picture the two kinds faded into each other, and the
 /// floor of the cave showed between them (map 1 at 5181,729).
 const SWAMP_KEY: MaterialKey = (SWAMP_WATER_TEXTURE, 5.0f32.to_bits());
-/// How far apart in z two pieces of a swamp side by side are still one pool (`same_ground`): the maps' pools have
-/// pieces 1 z off the others (map 0 at 1207,2292 and 1151,2280).
-const SWAMP_PIECE_REACH_Z: i16 = 1;
+/// How far apart in z two pieces of a swamp side by side are still one pool (`same_ground`,
+/// `statics_collect::joins_a_swamp_pool`): the maps' pools have pieces 1 z off the others (map 0 at 1207,2292 and
+/// 1151,2280).
+pub(super) const SWAMP_PIECE_REACH_Z: i16 = 1;
 type SurfaceCell = (u32, u32, i16, MaterialKey);
 
 /// The Z spans (bottom, top) of the walls, surfaces, doors and edge fixtures (`CLOSING_STATIC_FLAGS`) of each cell
