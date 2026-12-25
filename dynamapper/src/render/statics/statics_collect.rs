@@ -905,6 +905,8 @@ pub(super) fn build_static_chunk(
             for (render_tile, owner) in ordered {
                 let block_statics = || tiles.iter().map(|tile| static_cell_tile(gx, gy, *tile));
                 let nearby_statics = || block_statics().chain(statics_beside.iter().copied());
+                // Few statics are a piece of a fall or a tile of swamp: the others need not be asked for their liquid.
+                let piece = Some(render_tile).filter(|tile| looks_beside(tile.graphic));
                 // The liquid below shows instead of a map static of liquid (`lies_on_drawn_liquid`), and that above
                 // instead of the foot of a fall just under it.
                 if owner.is_none()
@@ -913,14 +915,15 @@ pub(super) fn build_static_chunk(
                                 && !joins_a_swamp_pool(render_tile, nearby_statics()))
                         && lies_on_drawn_liquid(render_tile, block_statics(), frame, resources,
                             surface_resolution_cache, &mut build)
-                        || is_sunk_foot(render_tile, frame, resources, surface_resolution_cache, &mut build)) {
+                        || piece.is_some_and(|foot|
+                            is_sunk_foot(foot, frame, resources, surface_resolution_cache, &mut build))) {
                     continue;
                 }
                 let nearby_tiles = || nearby_statics().chain(block_placed.iter().map(|tile| placed_render_tile(tile)));
-                let liquid = still_liquid_under(render_tile, nearby_tiles, frame, resources, surface_resolution_cache,
-                    &mut build);
-                let wall_top = wall_up_to_next_piece(render_tile, nearby_tiles(), frame, resources,
-                    surface_resolution_cache);
+                let liquid = piece.and_then(|piece| still_liquid_under(piece, nearby_tiles, frame, resources,
+                    surface_resolution_cache, &mut build));
+                let wall_top = piece.and_then(|piece| wall_up_to_next_piece(piece, nearby_tiles(), frame, resources,
+                    surface_resolution_cache));
                 let first_pick = build.pick_tiles.len();
                 for drawn in liquid.into_iter().chain([render_tile]).chain(wall_top) {
                     emit_static_render_tile_on_surfaces(
@@ -3972,6 +3975,13 @@ pub(crate) mod tests {
     /// none on the cell, and is picked as that item; not with the setting off, nor in Classic art. Liquid land near
     /// other land has some of that land in it. The foot of a fall and stirred water with no fall behind it have
     /// none where the way ahead is open and dry; just under liquid land a foot is not drawn.
+    /// A chunk asks no other static for the liquid under it.
+    #[test]
+    fn each_stand_in_over_liquid_is_a_piece_of_a_fall_or_a_swamp_tile() {
+        assert!((0..=u16::MAX).filter(|&item| liquid_under_stand_in(item).is_some())
+            .all(|item| fall_of(item).is_some() || SWAMP_TILES.contains(&item)));
+    }
+
     #[test]
     fn still_liquid_lies_under_a_stand_in_where_none_is_drawn() {
         use crate::render::assets::tile_atlas::{AtlasParams, LAND_SOURCE_EC_ATLAS, Rg16u};
