@@ -492,7 +492,8 @@ impl<R: CrtRng> NifEffectInstance<R> {
 
     /// The bound centre of particle system `system` in world space (`world`: the system's transform): with an
     /// `NiPSysBoundUpdateModifier`, the centre of the box of the particle positions sampled every `skip`
-    /// particles (`Update`, UOSA.exe 0x00815930); otherwise the bound stored in the file.
+    /// particles (`Update`, UOSA.exe 0x00815930); otherwise the bound stored in the file, where the node stands
+    /// also for a world-space system (0x00811883).
     fn system_bound_center(&self, system: usize, world: &Xf) -> Vec3 {
         let desc = &self.effect.desc.particle_systems[system];
         let skip = desc.modifiers.iter().find_map(|modifier| match modifier.kind {
@@ -500,7 +501,7 @@ impl<R: CrtRng> NifEffectInstance<R> {
             _ => None,
         });
         let particles = self.particles(system);
-        let local = match skip {
+        match skip {
             Some(skip) if !particles.is_empty() => {
                 let step = usize::try_from(skip).unwrap_or(0).max(1);
                 let mut sampled = particles.iter().step_by(step).map(|particle| particle.position);
@@ -508,11 +509,10 @@ impl<R: CrtRng> NifEffectInstance<R> {
                 let (min, max) = sampled.fold((first, first), |(min, max), p| {
                     (Vec3::new(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z)), Vec3::new(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z)))
                 });
-                (min + max) * 0.5
+                world.point((min + max) * 0.5)
             }
-            _ => Vec3::from_array(desc.bound_center),
-        };
-        world.point(local)
+            _ => self.scene.placed(&self.effect.desc, desc.node).point(Vec3::from_array(desc.bound_center)),
+        }
     }
 
     /// The lights reaching `node`, from the frame's [`Self::world_lights`].
@@ -866,6 +866,32 @@ mod tests {
         // About birth rate × mean life span alive, never more than the capacity.
         let count = a.particle_count();
         assert!(count <= 100 && count as f32 > BIRTH_RATE * 0.5, "{count}");
+    }
+
+    /// The fountain with its system at `NODE_SCALE`, after `FRAMES` updates at `node`.
+    fn scaled_fountain(world_space: bool, node: &NodeTransform) -> RenderFrame {
+        const NODE_SCALE: f32 = 0.25;
+        let mut desc = fountain_desc();
+        desc.particle_systems[0].world_space = world_space;
+        desc.nodes[1].transform.scale = NODE_SCALE;
+        let mut instance = NifEffectInstance::with_seed(Arc::new(NifEffect::prepare(desc)), SEED);
+        instance.start(0.0, true);
+        for _ in 0..FRAMES {
+            instance.update(FRAME_MS, node);
+        }
+        let mut frame = RenderFrame::default();
+        instance.render(&mut frame);
+        frame
+    }
+
+    #[test]
+    fn a_world_space_system_keeps_the_scale_of_its_node() {
+        const PLACEMENT_SCALE: f32 = 1.5;
+        let node = NodeTransform { scale: PLACEMENT_SCALE, ..NodeTransform::default() };
+        let (world, local) = (scaled_fountain(true, &node), scaled_fountain(false, &node));
+        // At the origin and unrotated, the scale is all that the node's transform holds.
+        assert!(!world.sprites.is_empty());
+        assert_eq!(world.sprites, local.sprites);
     }
 
     #[test]

@@ -234,25 +234,26 @@ impl SceneState {
         }
     }
 
-    /// The world transform of `node` from its parent's and its local transform; world-space particle systems
-    /// keep the identity (UOSA.exe 0x008116f0).
+    /// Where `node` stands: its parent's world transform and its own local one.
+    pub fn placed(&self, desc: &NifEffectDesc, node: usize) -> Xf {
+        let local = self.nodes[node].local;
+        desc.nodes[node].parent.map_or(local, |parent| self.nodes[parent].world.mul(&local))
+    }
+
+    /// The world transform of `node`. A world-space particle system leaves the place and the rotation of its node
+    /// but keeps its scale (UOSA.exe 0x00811771, UOKR.exe 0x009d28e1: the client overwrites the rotation and the
+    /// translation and never the scale, +0x90): speeds, forces and radii are in units of that scale.
     fn update_world(&mut self, desc: &NifEffectDesc, node: usize) {
-        let parent = desc.nodes[node].parent.map(|parent| self.nodes[parent]);
+        let placed = self.placed(desc, node);
         let world_space = match desc.nodes[node].kind {
             NifNodeKind::ParticleSystem { system } => desc.particle_systems.get(system).is_some_and(|s| s.world_space),
             _ => false,
         };
+        let parent_visible = desc.nodes[node].parent.is_none_or(|parent| self.nodes[parent].visible);
         let state = &mut self.nodes[node];
-        state.world = if world_space {
-            Xf::IDENTITY
-        } else {
-            match parent {
-                Some(parent) => parent.world.mul(&state.local),
-                None => state.local,
-            }
-        };
+        state.world = if world_space { Xf { scale: placed.scale, ..Xf::IDENTITY } } else { placed };
         let culled = state.flags & AV_FLAG_APP_CULLED != 0;
-        state.visible = !culled && parent.is_none_or(|parent| parent.visible);
+        state.visible = !culled && parent_visible;
     }
 
     /// `NiAVObject::Update(time)` of the root.

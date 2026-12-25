@@ -631,7 +631,7 @@ impl NifTexture {
 pub struct NifParticleSystem {
     /// The particle system node.
     pub node: usize,
-    /// Particles are simulated in world space (the system's own transform is ignored); otherwise in the
+    /// Particles are simulated in world space, of which only the scale is the system's own; otherwise in the
     /// system's local space.
     pub world_space: bool,
     /// Most particles alive at once: the vertex count of `NiPSysData`.
