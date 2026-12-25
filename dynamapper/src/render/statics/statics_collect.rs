@@ -1170,8 +1170,10 @@ fn still_liquid_under<Statics: Iterator<Item = StaticRenderTile>>(
 /// Whether `tile`, the foot of a fall that faces `way` or the stirred water before it, stands in its liquid: it does
 /// unless the way ahead is open and dry, on a ledge or on dry land, where still liquid would show as a dark diamond.
 /// The liquid runs on where there is liquid ahead, a piece of a lava shore too (map 0 at 6667,129), or where the next
-/// step of the fall begins, ahead or down from the tile's own cell; and it stays where something stands ahead that
-/// holds it in, as the wall of a basin does. Stirred water is itself the water ahead of the fall behind it.
+/// step of the fall begins, ahead or down from the tile's own cell; and water stays where something stands ahead that
+/// holds it in, as the wall of a basin does. Before a lava foot that is a boulder and no basin: still lava showed there
+/// at night as a dark patch in the bright foot (map 2 at 972,489). Stirred water is itself the water ahead of the fall
+/// behind it.
 fn stands_in_liquid<Statics: Iterator<Item = StaticRenderTile>>(
     tile: StaticRenderTile,
     way: IVec2,
@@ -1200,8 +1202,11 @@ fn stands_in_liquid<Statics: Iterator<Item = StaticRenderTile>>(
         FLAT_LAVA_PIECES.contains(&other.graphic) && is_at_height_of(tile, other.z.into());
     let is_wall = |graphic| fall_of(graphic).is_some_and(|fall| fall.walls.contains(&graphic));
     let (ahead, behind) = (beside(way), beside(-way));
-    let is_stirred = matches!(liquid_under_stand_in(tile.graphic), Some((_, SeenThrough::StirredWater(_))));
-    statics().any(|other| is_on(ahead, &other) && (is_next_step(&other) || rises(&other) || is_lava(&other))
+    let liquid = liquid_under_stand_in(tile.graphic);
+    let is_stirred = matches!(liquid, Some((_, SeenThrough::StirredWater(_))));
+    let is_water = !matches!(liquid, Some((STILL_LAVA, _)));
+    statics().any(|other| is_on(ahead, &other)
+                && (is_next_step(&other) || is_water && rises(&other) || is_lava(&other))
             || is_on(tile, &other) && is_next_step(&other) && is_wall(other.graphic)
             || is_stirred && is_on(behind, &other) && is_piece_within(&other, STIRRED_WATER_HEIGHT_Z))
         || [Some(ahead), is_stirred.then_some(behind)].into_iter().flatten().any(|cell|
@@ -4049,6 +4054,8 @@ pub(crate) mod tests {
             (&[(LAVA_FOOT, [X, Y], 0), (LAVA_SHORE, [X + 1, Y], 0)], true, "before a lava shore"),
             (&[(LAVA_FOOT, [X, Y], 2), (LAVA_SHORE, [X + 1, Y], 0)], false, "over a lava shore"),
             (&[(LAVA_FOOT_FACING_Y, [X, Y], 0), (LAVA_SHORE, [X, Y + 1], 0)], true, "facing the other way"),
+            // Boulders rise before a foot at map 2, 972,489 and 972,493.
+            (&[(LAVA_FOOT, [X, Y], 0), (BASIN_WALL, [X + 1, Y], 0)], false, "before a rise"),
         ] {
             let item = tiles[0].0;
             let expected = if has_liquid { pool(item) } else { vec![(item.into(), item)] };

@@ -255,8 +255,10 @@ the style.
   - **Still liquid lies under a foot and the stirred water unless the way ahead of them is open and dry**: there, on a
     ledge or on dry land, it would show as a dark diamond (map 3 at 330,1880). The way is not dry where liquid or the
     next step of the fall is ahead, or that step begins in the cell itself; a piece of a lava shore (0x12EE–0x134D) is
-    liquid too (maps 0 and 1 at 6667,129). It is not open where something rises ahead over the piece's z, as the wall of
-    a basin does (map 2 at 1762,41). Stirred water with its fall behind it is itself the water ahead of that fall.
+    liquid too (maps 0 and 1 at 6667,129). Before water it is not open where something rises ahead over the piece's z,
+    as the wall of a basin does (map 2 at 1762,41); before a lava foot that is a boulder, and still lava showed there at
+    night as a dark patch in the bright foot (map 2 at 972,489 and 972,493). Stirred water with its fall behind it is
+    itself the water ahead of that fall.
   - Two things about the land under them. Liquid land within two cells of other land has some of its rock or sand
     blended into it, so still water covers it too (map 5 at 1175,1069); under the foot of a lava fall that rock glows,
     and still lava would end in a hard corner beside it, so lava land gets none (map 2 at 862,509). Still liquid takes

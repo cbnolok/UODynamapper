@@ -1371,13 +1371,15 @@ z = -28
 name = "lava-falls-lower-walls"
 guards = """Lava falls down a cliff of several steps (map 2): the crust runs on from wall to wall down to the lava \
 land and over it, the lower walls 0x1A2D and 0x1A32 painted as the others are, though the client gives them pictures \
-of their own."""
+of their own. At night the foot in the middle is bright up to the boulders at its ends: with still lava under it \
+there, it had two dark patches (statics_collect.rs `stands_in_liquid`, 2026-12-25)."""
 tier = "full"
 tags = ["effect-stand-ins", "lava", "statics"]
 map = 2
 x = 971
 y = 490
 z = -56
+times = ["afternoon", "night"]
 tolerance = { pixel_threshold = 6, changed_pct = 0.05 }
 
 [[fixture]]
