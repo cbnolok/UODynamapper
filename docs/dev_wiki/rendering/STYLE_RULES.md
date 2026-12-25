@@ -202,10 +202,10 @@ the style.
   `a_frame_lies_where_a_static_of_its_item_would`, `canonical_enhanced_items_play_in_their_place`. The harness holds
   them still.
 - **Items the Enhanced Client shows by a particle effect alone are drawn as sprites**, in the styles with EC art and
-  until we draw the effects: most waterfalls, lava falls, fires, fields of fire and swamp bubbles. Such an item is
-  drawn, lit, picked and animated as one that EC art lacks: by its Classic art, tile data and `animdata.mul` frames;
-  the waterfalls, lava falls, swamp ripples and bubbles by painted pictures of the EC art instead (the next paragraph
-  but one). The rule has three parts, all of the EC data:
+  while `world_rendering.effect_items_as_sprites` is on, the default: most waterfalls, lava falls, fires, fields of
+  fire and swamp bubbles. Such an item is drawn, lit, picked and animated as one that EC art lacks: by its Classic
+  art, tile data and `animdata.mul` frames; the waterfalls, lava falls, swamp ripples and bubbles by painted pictures of
+  the EC art instead (the next paragraph but one). The rule has three parts, all of the EC data:
   - its art is blank: its own picture, or most of its animation's frames (`shown_by_effect_alone`);
   - its tileart record holds an effect. 651 of the 783 items with a blank picture have none, and stay empty as in the
     client, though Classic art has pictures for them: the parts of trees, sails and lighthouses that the art of the part
@@ -215,10 +215,11 @@ the style.
   They are 143 items (2026-12-23), 78 of them on the six maps with 9,767 statics. Under KR land the lava 0x343B takes
   its KR texture instead; no other item with an effect is drawn from KR art that is blank. CC art changes nowhere. An
   item with an effect beside a picture (torches, braziers, fireplaces) keeps its EC picture.
-  `world_rendering.effect_items_as_sprites` (Preferences: "Sprites Instead of Particle Effects") turns it off: they show
-  nothing, but for 12, mostly magic fields, whose EC art has a still picture and mostly blank frames. With
-  `animate_static_items` off, those 12 show their Classic first picture too, not the EC one: a field of fire its flames,
-  the paralysis fields 0x3967 and 0x3979 a row of dots, from which their Classic frames grow.
+  With the setting off (Preferences: "Sprites Instead of Particle Effects") those whose effect we draw give their
+  sprites up (the next rule), and the others keep them. For 12 of the 143, mostly magic fields, the EC art has a still
+  picture and mostly blank frames. With `animate_static_items` off, those 12 show their Classic first picture too, not
+  the EC one: a field of fire its flames, the paralysis fields 0x3967 and 0x3979 a row of dots, from which their
+  Classic frames grow.
 
   Painted stand-ins: for 38 of the 143 the EC and KR art has a painted picture of each frame, which the item's record
   does not name (it names the blank one). `tex_art_ec.uddp` holds them as stand-ins for the effect
@@ -320,6 +321,21 @@ the style.
   `canonical_still_liquid_is_that_of_the_land_and_lies_under_the_foot`; in `udd-conv`
   `a_real_client_paints_its_lava_waterfalls_and_swamps`, `neighbouring_tiles_of_a_fall_join` and the other tests of
   `stand_in_repair.rs`.
+- **With `world_rendering.effect_items_as_sprites` off, the map's statics and placed items play the Enhanced Client's
+  effects**, in the styles with EC art; Classic art never does. An item plays those of its tileart record that loop, by
+  the simulator `lib/ec-effects/particle-sim`: 117 items on 2026-12-25. It has its own picture beside them, as in the
+  client, and no sprite in place of the effect. An item keeps its sprite, and plays nothing, when one of its effects
+  cannot be drawn yet (it has meshes, as the waterfalls do, or the item has a hue) or when none of them ever shows
+  anything (the flames of the wall torches, which draw nothing in the client either: their frames are in the item's
+  picture). An effect stands at its item's base, is ordered as an upright picture there, and is hidden by what stands
+  in front of it. The night darkens it, the fog covers it, and outside the player's cave it is darkened as what stands
+  there (section 4). It casts no shadow. With `animate_static_items` off, all stand still at one moment of their play.
+  From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn. Source: the EC client
+  ([study](../../client_research/README.md)), user decision (2026-12-23). Code: `EffectItems`
+  (`effects/items.rs`), `sys_update_effects` (`effects/world.rs`), `wants_stand_in` (`art/static_source.rs`),
+  `emit_effect_anchor` (`art/statics_collect.rs`). Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`,
+  `an_anchor_goes_with_its_static`, `classic_art_draws_no_effects`, `the_effects_in_view_are_drawn_from_the_farthest_on`;
+  fixtures `effects-*`.
 
 ## 2. Geometry
 
@@ -400,7 +416,7 @@ Open items (full list in [DEPTH_SCALE_AND_KR_CLIENT.md § Open items](DEPTH_SCAL
 | Caves drawn over the map (`world_rendering.caves`): buried floors connected to a mouth by walking steps (2 z) show through the land; basements (stairs) and sealed floors stay hidden. | Dynamapper | `CaveMap`, `CaveMap::floor_z`, `WALK_STEP_Z` | Tests `cave_with_a_mouth_shows`, `basement_stays_hidden`, `sealed_floor_stays_hidden`, `cave_map_hides_and_lifts`; fixtures `minoc-mine-entrance-zview-cave`, `minoc-mine-inside-zview-cave` |
 | The player's cave: with the z-view on and the player on a buried floor, the cave (one 20-z level, walked to) is drawn whole with its rock walls, in place of both z-view rules. Outside it: dimmed (default) under CUO's cut, or black as the KR client shows a cave. | KR client (black); user decisions 0e0839cd, 72c19f3f, 1331d0bb | `PlayerCave`, `CaveSurroundings`, `player_cave_z_view_cut` | Tests `the_players_cave_is_the_floors_walked_to`, `the_players_cave_keeps_to_one_level`, `the_players_cave_draws_its_rock_walls`, `black_surroundings_hide_what_is_outside_the_players_cave`; fixtures `minoc-mine-mouth-player-cave-dimmed`, `minoc-mine-mouth-player-cave-black`, `yew-crypt-player-cave-dimmed`, `yew-crypt-player-cave-black` |
 | Mobiles take the caves' static rules at their cell and z: one on a cave's floor (the player on a mine floor, mounted or not) is lifted with the floor, which would otherwise cover it whole; one outside the player's cave is dimmed with what is around it, and one the player's cave would hide still draws, dimmed. | Dynamapper (player-floors fix, 2026-11-26) | `CavesRes::mobile_view`, `cave_instance_flags` (`static_batches.rs`), `mobile_cave_flags` (`mobiles/draw.rs`) | Tests `a_mobile_on_a_caves_floor_is_lifted_with_it`, `a_mobile_takes_the_cave_bits_of_where_it_stands`. No fixture: the harness cannot show the player body (`core.toml` is not among its overrides) |
-| Outside the player's cave, land and statics keep `CAVE_OUTSIDE_SHADE` (0.3) of their brightness and `CAVE_OUTSIDE_SATURATION` (0.6) of their colour. | user, 2026-11-16 (1331d0bb) | `cave_outside_tone`, `STATIC_FLAG_CAVE_OUTSIDE` (`depth.wesl`) | Tests `the_cave_outside_tone_is_the_rules`, `gpu_cave_outside_tone_keeps_the_rules_share_of_brightness_and_colour`; fixture `minoc-mine-mouth-player-cave-dimmed` |
+| Outside the player's cave, land and statics keep `CAVE_OUTSIDE_SHADE` (0.3) of their brightness and `CAVE_OUTSIDE_SATURATION` (0.6) of their colour. | user, 2026-11-16 (1331d0bb) | `cave_outside_tone`, `STATIC_FLAG_CAVE_OUTSIDE` (`depth.wesl`); particle effects: `cave_outside_cover` (`particle_effects.wesl`), whose light covers the ground there instead of adding to it, so it never outshines the tone's white | Tests `the_cave_outside_tone_is_the_rules`, `gpu_cave_outside_tone_keeps_the_rules_share_of_brightness_and_colour`, `no_effect_outside_the_cave_is_brighter_than_its_tone`; fixtures `minoc-mine-mouth-player-cave-dimmed`, `effects-outside-player-cave` |
 | The cave mouth is the cave's: the land rising from an exit over the floor is drawn whole, undimmed, in front of the floor; what stands on the exit (the entrance arches) is lifted with the cave. A floor static on the land's face makes it a doorway, not a mouth. | Dynamapper (a7de9a29, 71afddf7) | `PlayerCave::owns_land` | Test `the_players_cave_owns_its_mouth`; fixtures `britain-north-cave-arch-player-cave`, `covetous-west-cave-arch-player-cave`, `shame-coast-cave-arch-player-cave`, `pentagram-alcove-player-cave` |
 | The mouth's black opening is see-through: the cave mouth veil draws it over what lies behind at `CAVE_MOUTH_OPENING_OPACITY` (0.65) at the land cut, 0.35 toward the cave and 0.9 toward the outside over 12 z, feathered over half a tile at its border. | user decisions (40369f15, b85fa051) | `cave_mouth_opening`, `cave_mouth_tunnel_opacity`, `cave_mouth_feather` (`sh/land/main.wesl`); `terrain/cave_mouth_veil.rs` | Fixtures `minoc-mine-mouth-opening-see-through-perspective`, `minoc-north-cave-mouth-opening-see-through-close`, `britain-north-cave-arch-mouth-edge-player-cave` |
 | Classic darkness key: the veil's opacity ramps from black to rock between luminance 0.006 and 0.02, so a Classic frame texmap's rock stays solid around a see-through opening (its opening is at most 0.0044, its rock from 0.02); EC and KR frames are black throughout. | measured on the Classic texmaps | `cave_mouth_veil_opacity`, `CAVE_MOUTH_KEY_BLACK_LUMINANCE`, `CAVE_MOUTH_KEY_ROCK_LUMINANCE` | Tests `the_darkness_key_lies_between_a_classic_frames_opening_and_its_rock`, `classic_cave_exit_frames_paint_their_opening_and_rock_apart` (packages); fixture `minoc-mine-mouth-player-cave-dimmed` (cc/cc in Classic). The EC and KR frames' black is not tested |
@@ -516,7 +532,7 @@ tables (`TileMetaPackageRes::for_world_analyses`) whatever the art source. No vi
 |---|---|---|---|---|
 | KR and EC lights shown off their item: the tileart's default offsets ((−5, −4) on 378 items) throw the glow 4.78 tiles or more away. | user, 2026-11-14 | centre on items, on by default | `client_light_sprite_centred` | Fixture `britain-candelabra-light-centring` |
 | Lights through floors and roofs: the clients draw light sprites with no depth test, and their bands keep a light under a floor just above it in its band. | user, 2026-11-14 | `uod` light cover by default; `clients` also applies `floor_covers_light` | `lighting/light_scene.rs`, `floor_covers_light` | Fixtures `britain-windows-light-cover`, `keep-z50-zview-lights` |
-| Particles through floors (KR). | user, 2026-11-14 | no rule yet: the world view draws no particle effects | none | none: nothing is drawn to guard |
+| Particles through floors (KR). | user, 2026-11-14 | an effect is hidden by what stands or lies in front of it, as its item is | `effects/pass.rs`, `sh/effects/particle_effects.wesl` | Test `a_nearer_depth_hides_the_effects` |
 | CC client's coloured lights read their colour table before its start at a negative light.mul value, brightening the pixels the white lights darken. | 2026-11-16 (857e4c1f) | negative values darken, whatever the colour | `lighting/static_lights.rs` | Test `a_light_texture_signs_its_darkening_pixels_whatever_the_hue` |
 | KR counts each object's height layer from its own cell's land, dropping whole walls of a building on uneven land. | user (44e4212a) | layers counted from the player's cell; roofs keep KR's own count | `kr_layer_cut_z` | Test `kr_layers_count_from_the_players_cell`; fixture `britain-house-z30-zview-kr-rule` |
 | EC tileart data: copied legacy windows that cut 215 statuettes; Surface dropped from lava and swamp pieces; the ankh's light missing. | user, 2026-11-17 (70e54459, 8e214282) | KR's windows adopted; `TilemetaOverrides.kdl` | `adopt_kr_world_windows`, overrides | Section 2 and 7 guards |

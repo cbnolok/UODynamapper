@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use udd_assets::AtlasCacheOptions;
+use udd_assets::effects_ec::EFFECTS_EC_PACKAGE_FILE_NAME;
 use udd_assets::multis::MULTIS_FILE_NAME;
 use udd_assets::tex_art_cc::PagePixelFormat;
 use udd_assets::tilemeta::TileMetaPackage;
@@ -215,6 +216,11 @@ pub struct WorldLightsPackageRes(pub Arc<udd_assets::world_lights::WorldLightsPa
 pub struct PaperdollEcPackageRes(pub Arc<udd_assets::PaperdollEcPackage>);
 
 const PAPERDOLL_EC_FILE_NAME: &str = "paperdoll_ec.uddp";
+
+/// The Enhanced client's particle effects, an optional package that is read when they are first wanted
+/// (render/effects/load.rs). `None` without it: the items that an effect alone shows keep their painted sprite.
+#[derive(Resource)]
+pub struct EffectsEcPathRes(pub Option<PathBuf>);
 
 /// The optional mobile animation packages: without either, the player draws as the marker cube.
 const MOBILE_ANIM_CC_FILE_NAME: &str = "mobile_anim_cc.uddp";
@@ -764,6 +770,17 @@ pub fn sys_setup_uo_data(mut commands: Commands, mut settings: ResMut<Settings>)
         udd_assets::animation::mobile_anim_ec::MobileAnimEcPackage::load(&path)
             .map_err(|error| lg_err(&format!("Failed to load {}: {error:#}", path.display()))).ok());
 
+    let effects_ec_path = resolve_optional_uddp_path(&udd_path, EFFECTS_EC_PACKAGE_FILE_NAME);
+    match &effects_ec_path {
+        Some(path) => {
+            log_source_choice(&lg, "Enhanced particle effects", SourceContainerKind::Uddp, std::slice::from_ref(path));
+        }
+        None => lg(&format!(
+            "No Enhanced particle effects package selected: {EFFECTS_EC_PACKAGE_FILE_NAME} not found in udd_path. The \
+             items that an effect alone shows keep their painted sprite."
+        )),
+    }
+
     lg("Done loading UO Data.");
 
     // The CC-EC land routing table (TerrainTranscode.kdl) and the terrain overrides (EcTerrainOverrides.kdl) are
@@ -807,6 +824,7 @@ pub fn sys_setup_uo_data(mut commands: Commands, mut settings: ResMut<Settings>)
     }
     commands.insert_resource(crate::render::mobiles::anim_packages(
         mobile_anim_cc.map(Arc::new), mobile_anim_ec.map(Arc::new)));
+    commands.insert_resource(EffectsEcPathRes(effects_ec_path));
     if let Some(multis) = multi_definitions {
         commands.insert_resource(multis);
     }

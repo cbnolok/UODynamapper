@@ -81,6 +81,12 @@ def mobiles_settled(status):
     return not mobiles_waits(status)
 
 
+def effects_waits(status):
+    """What keeps the particle effects from showing: that they are wanted and still loading. None in a build without
+    status.effects."""
+    return [f'effects.{text}' for text in busy(status.get('effects') or {}, 'loading')]
+
+
 def scene_waits(status, position, statics=True, empty_view=False):
     """What the scene at `position` [x, y, z, map] still waits for, as texts; empty once a single snapshot shows it
     ready. Without `statics` (turned off in the settings) only the land counts. A view must have statics in it unless
@@ -103,7 +109,7 @@ def scene_waits(status, position, statics=True, empty_view=False):
             waits.append(f'the statics of map {position[3]}')
         if not (art['visible_chunks'] or empty_view):
             waits.append('visible statics chunks')
-        waits += mobiles_waits(status)
+        waits += mobiles_waits(status) + effects_waits(status)
     return waits
 
 

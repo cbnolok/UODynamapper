@@ -1,33 +1,23 @@
 //! Checks on the packed client effects (ignored: they need `effects_ec.uddp` in [`TEST_PACKAGE_DIR`]). Run with
-//! `cargo test -p effect-player --test real_package -- --ignored --nocapture`.
+//! `cargo test -p effect-player --features test-package --test real_package -- --ignored --nocapture`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::Cursor;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 
 use effect_player::clock::steps;
-use effect_player::flatten::{
-    EFFECT_UNIT_WORLD_Y, EffectBlend, EffectBox, EffectOutput, EffectRun, EffectState, EffectVertex, FlatFrame,
-    FlattenOptions, MAX_EFFECT_STAGES, StageRole,
-};
+use effect_player::flatten::{EffectOutput, EffectVertex, FlatFrame, FlattenOptions, MAX_EFFECT_STAGES};
 use effect_player::resolve::{NodeOutcome, ResolveContext, VariantKey, resolve, walk};
-use effect_player::textures::{LayerData, LayerFormat, LayerMip, TEXTURE_CLASSES, TextureLayers, TextureWord};
+use effect_player::test_pictures::*;
+use effect_player::textures::{LayerMip, TEXTURE_CLASSES, TextureLayers};
 use effect_player::variant::{LoopingVariant, OneShot, PreparedVariant, WARM_UP_MS};
 use particle_sim::nif::default_camera;
-use particle_sim::nif::desc::{
-    CompareFunction, CullMode, LightingMode, NifModifier, NifModifierKind, NifVertexColor, TextureAddressing,
-    TextureApplyMode, TextureFilter, TextureSlot, VertexColorSource,
-};
-use particle_sim::raster::{Canvas, OPAQUE_BLEND, OrthoView, RasterTexture, SceneDrawOptions};
-use particle_sim::render::{
-    AlphaTest, BlendFactor, BlendState, CLIENT_EFFECT_LIGHTING, DEFAULT_MATERIAL_COLORS, MeshDraw, MeshGeometry,
-    PARTICLE_DEPTH_STATE, SortKey, TextureStage, UvTransform,
-};
-use particle_sim::{EffectPlacement, Mat3, RenderFrame, Vec3};
+use particle_sim::nif::desc::{CompareFunction, NifModifier, NifModifierKind, TextureSlot};
+use particle_sim::raster::OPAQUE_BLEND;
+use particle_sim::render::{AlphaTest, BlendState, TextureStage};
+use particle_sim::{EffectPlacement, RenderFrame, Vec3};
 use udd_assets::EffectsEcPackage;
 use udd_assets::effects_ec::{
-    EffectNode, RGBA8_BYTES_PER_PIXEL, SYSTEM_KIND_CHAOS, mip_extent, normalize_resource_name, texture_level_len,
+    RGBA8_BYTES_PER_PIXEL, SYSTEM_KIND_CHAOS, mip_extent, normalize_resource_name, texture_level_len,
 };
 
 const TEST_PACKAGE_DIR: &str = "/home/claudio/test/uddp";
@@ -35,20 +25,6 @@ const PACKAGE: &str = "effects_ec.uddp";
 
 fn package() -> EffectsEcPackage {
     EffectsEcPackage::load(Path::new(TEST_PACKAGE_DIR).join(PACKAGE)).expect("the package opens")
-}
-
-/// A level of an array's format as RGBA8 rows.
-fn decoded(format: LayerFormat, width: u32, height: u32, bytes: &[u8]) -> Vec<u8> {
-    let format = match format {
-        LayerFormat::Bc7 => dds::Format::BC7_UNORM,
-        LayerFormat::Bc3 => dds::Format::BC3_UNORM,
-        LayerFormat::Bc1 => dds::Format::BC1_UNORM,
-        LayerFormat::Rgba8 => return bytes.to_vec(),
-    };
-    let mut rgba = vec![0; width as usize * height as usize * RGBA8_BYTES_PER_PIXEL];
-    let image = dds::ImageViewMut::new(&mut rgba, dds::Size::new(width, height), dds::ColorFormat::RGBA_U8).unwrap();
-    dds::decode(&mut Cursor::new(bytes), image, format, &dds::DecodeOptions::default()).expect("the level decodes");
-    rgba
 }
 
 /// Every texel of every level of a layer is the texel of its texture that wrapping brings there.
@@ -101,25 +77,6 @@ fn every_layer_holds_its_texture_repeated() {
     println!("{} with fewer levels than the package has: {}", shortened.len(), shortened.join(", "));
 }
 
-/// The root list of every entry, and every hue that a case of the package names.
-fn lists_and_hues(package: &EffectsEcPackage) -> (Vec<&[u32]>, BTreeSet<u32>) {
-    let lists = (package.collection().iter().map(|entry| (entry.list_first, entry.list_count)))
-        .chain(package.tileart().iter().map(|entry| (entry.list_first, entry.list_count)))
-        .chain(package.sequence_frames().iter().map(|entry| (entry.list_first, entry.list_count)))
-        .map(|(first, count)| package.list(first, count))
-        .collect();
-    let hues = (0..package.nodes().len() as u32)
-        .filter_map(|node| match package.node(node) {
-            EffectNode::PropertyFlag { property_mode: true, cases, .. } => Some(cases),
-            _ => None,
-        })
-        .flatten()
-        .map(|case| case.key)
-        .chain([ResolveContext::default().hue])
-        .collect();
-    (lists, hues)
-}
-
 /// Every entry plays with every hue its cases name, down to parts whose system can be read.
 #[test]
 #[ignore]
@@ -150,25 +107,6 @@ fn every_entry_resolves() {
     let hued = variants.iter().filter(|variant| variant.hued).count();
     println!("{} entries, hues {hues:?}: {} variants, {hued} of them hued", lists.len(), variants.len());
     println!("{without_payload} times a particle without a payload");
-}
-
-/// Every simulation that an entry asks for, by the name of its system.
-fn variants(package: &EffectsEcPackage) -> Vec<(String, VariantKey)> {
-    let (lists, hues) = lists_and_hues(package);
-    let contexts = hues.iter().map(|&hue| ResolveContext { hue, ..Default::default() });
-    let keys: HashSet<VariantKey> = contexts
-        .flat_map(|context| lists.iter().flat_map(move |roots| resolve(package, roots, &context)))
-        .map(|part| part.variant)
-        .collect();
-    let mut variants: Vec<(String, VariantKey)> = keys.into_iter().map(|key| (label(package, key), key)).collect();
-    variants.sort_by(|(a, _), (b, _)| a.cmp(b));
-    variants
-}
-
-fn label(package: &EffectsEcPackage, key: VariantKey) -> String {
-    let looping = if key.looping { " looping" } else { "" };
-    let hued = if key.hued { " hued" } else { "" };
-    format!("{} x{} {}s{looping}{hued}", package.system_name(key.system), key.scale(), key.duration())
 }
 
 /// What the installed package holds.
@@ -371,20 +309,11 @@ fn count_roles(flat: &FlatFrame, counts: &mut BTreeMap<Vec<u32>, u32>) {
     }
 }
 
-const COMPARED_SIDE_PX: usize = 128;
-/// The pixels of an effect unit in the client at its usual zoom.
-const CLIENT_PIXELS_PER_UNIT: f32 = 31.1;
-const COMPARED_CAMERA_DISTANCE: f32 = 1_000.0;
-const COMPARED_BACKGROUND: [f32; 4] = [0.35, 0.40, 0.20, 1.0];
-/// The ages at which the two pictures of an effect are compared.
-const COMPARED_AGES_MS: [u32; 4] = [250, 1_000, 3_000, 7_300];
 /// The largest difference of a channel that counts as none: the corners of a triangle are rounded once more in the flat
 /// frame, which shows where a texture is shrunk most.
 const COMPARED_TOLERANCE: f32 = 6.0 / 255.0;
 /// Pixels of a picture that may differ by more: that rounding can give a pixel on an edge to the neighbour.
 const COMPARED_EDGE_PIXELS: usize = 8;
-/// The one variant whose blend the flat frame only comes near to ([`EffectOutput::of_client`]).
-const APPROXIMATED: &str = "lich_howl.nif";
 
 /// A flat frame, turned back into meshes and drawn by the simulator's rasterizer, gives the picture the rasterizer
 /// makes of the simulator's own frame: the triangles, their order, their coordinates, textures and blending are the
@@ -394,169 +323,20 @@ const APPROXIMATED: &str = "lich_howl.nif";
 fn a_flat_frame_draws_as_the_rasterizer() {
     let package = package();
     let (textures, uploads) = TextureLayers::load(&package).unwrap();
-    let layers: HashMap<String, RasterTexture> = (0..package.textures().len() as u32)
-        .map(|index| textures.word(package.texture_name(index)).unwrap())
-        .map(|word| (layer_name(word), layer_texture(word, &uploads)))
-        .collect();
-    let placement = EffectPlacement::seen_by(Vec3::ZERO, &default_camera());
-    let (mut simulated, mut flat) = (RenderFrame::default(), FlatFrame::default());
+    let layers = layer_textures(&package, &textures, &uploads);
     let (mut pictures, mut drawn_pixels, mut different) = (0, 0, Vec::new());
-    for (name, key) in variants(&package).into_iter().filter(|(name, _)| !name.starts_with(APPROXIMATED)) {
-        let mut effect = PreparedVariant::load(&package, key).unwrap().instance(1);
-        let mut age_ms = 0;
-        for age in COMPARED_AGES_MS {
-            steps(age - age_ms).for_each(|step_ms| effect.update(step_ms, &placement));
-            age_ms = age;
-            simulated.clear();
-            effect.render(&mut simulated);
-            flat.clear();
-            let Some(span) = flat.append(&simulated, &FlattenOptions::default(), &textures) else { continue };
-            let expected = picture(&simulated, span.bounds, &|name| layers.get(&layer_name(textures.word(name)?)));
-            let actual = picture(&unflattened(&flat), span.bounds, &|name| layers.get(name));
-            let distance = |a: &[f32; 4], b: &[f32; 4]| (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max);
-            let distances: Vec<f32> = expected.iter().zip(&actual).map(|(a, b)| distance(a, b)).collect();
-            let off = distances.iter().filter(|&&distance| distance > COMPARED_TOLERANCE).count();
-            pictures += 1;
-            drawn_pixels += expected.iter().filter(|&&pixel| pixel != COMPARED_BACKGROUND).count();
-            if off > COMPARED_EDGE_PIXELS {
-                let worst = distances.iter().copied().fold(0.0, f32::max) * 255.0;
-                different.push(format!("{name} at {age} ms: {off} pixels off, by up to {worst:.0}"));
-            }
+    for_each_picture(&package, &textures, |name, simulated, flat, span| {
+        // Not filtered: the flat frame has one filter for all textures.
+        let view = view_of(span.bounds);
+        let expected = picture(simulated, &view, false, &|name| layers.get(&layer_name(textures.word(name)?)));
+        let actual = picture(&unflattened(flat), &view, false, &|name| layers.get(name));
+        let (off, worst) = difference(&expected, &actual, COMPARED_TOLERANCE);
+        pictures += 1;
+        drawn_pixels += expected.iter().filter(|&&pixel| pixel != PICTURE_BACKGROUND).count();
+        if off > COMPARED_EDGE_PIXELS {
+            different.push(format!("{name}: {off} pixels off, by up to {:.0}", worst * 255.0));
         }
-    }
+    });
     println!("{pictures} pictures, {drawn_pixels} pixels drawn on");
     assert!(different.is_empty(), "{} differ:\n{}", different.len(), different.join("\n"));
-}
-
-/// The pixels of a frame in a view that shows `bounds`. What the two frames differ in on purpose is off: the flat frame
-/// is drawn without a depth buffer and with one filter for all textures.
-fn picture<'t>(
-    frame: &RenderFrame,
-    bounds: EffectBox,
-    texture: &dyn Fn(&str) -> Option<&'t RasterTexture>,
-) -> Vec<[f32; 4]> {
-    let [width, height] = [0, 1].map(|axis| bounds.max[axis] - bounds.min[axis]);
-    let [right, up] = [0, 1].map(|axis| (bounds.min[axis] + bounds.max[axis]) * 0.5);
-    let center = Vec3::new(right, 0.0, up / EFFECT_UNIT_WORLD_Y);
-    let side = COMPARED_SIDE_PX;
-    let scale = (side as f32 / (width.max(height) * 1.5)).min(CLIENT_PIXELS_PER_UNIT);
-    let view = OrthoView::client_view(center, COMPARED_CAMERA_DISTANCE, scale, side, side);
-    let mut canvas = Canvas::new(side, side, COMPARED_BACKGROUND);
-    let options = SceneDrawOptions {
-        lighting: CLIENT_EFFECT_LIGHTING,
-        depth_buffer: false,
-        client_filtering: false,
-        ..SceneDrawOptions::default()
-    };
-    canvas.draw_scene(&view, frame, texture, &options);
-    canvas.pixels
-}
-
-/// The name [`unflattened`] gives the texture of a word.
-fn layer_name(word: TextureWord) -> String {
-    word.place().map_or_else(|| "white".to_owned(), |place| format!("{}/{}", place.class, place.layer))
-}
-
-/// One repeat of a layer.
-fn layer_texture(word: TextureWord, uploads: &[LayerData]) -> RasterTexture {
-    let place = word.place().unwrap();
-    let class = TEXTURE_CLASSES[place.class];
-    let layer = uploads.iter().find(|layer| (layer.class, layer.layer) == (place.class, place.layer)).unwrap();
-    let [width, height] = place.repeats_log2.map(|repeats| class.size >> repeats);
-    let levels: Vec<Vec<u8>> = (layer.mips.iter().zip(0..))
-        .map(|(mip, level)| {
-            let side = (class.size >> level) as usize;
-            let (width, height) = mip_extent(width, height, level);
-            let pixels = decoded(class.format, side as u32, side as u32, &mip.bytes);
-            let rows = pixels.chunks_exact(side * RGBA8_BYTES_PER_PIXEL).take(height as usize);
-            rows.flat_map(|row| &row[..width as usize * RGBA8_BYTES_PER_PIXEL]).copied().collect()
-        })
-        .collect();
-    RasterTexture::from_rgba8_levels(width as usize, height as usize, &levels).unwrap()
-}
-
-/// The frame of the simulator that a flat frame stands for: a mesh for each stretch of triangles with one state and one
-/// blending.
-fn unflattened(flat: &FlatFrame) -> RenderFrame {
-    let mut frame = RenderFrame::default();
-    for EffectRun { blend, indices } in &flat.runs {
-        let indices = &flat.indices[indices.start as usize..indices.end as usize];
-        let triangles: Vec<&[u32]> = indices.chunks_exact(3).collect();
-        let state = |triangle: &&[u32]| flat.vertices[triangle[0] as usize].state;
-        for alike in triangles.chunk_by(|a, b| state(a) == state(b)) {
-            // Short enough for the 16 bits of a mesh's indices.
-            for part in alike.chunks(usize::from(u16::MAX) / 3) {
-                let order = frame.mesh_draws.len() as u32;
-                let corners = part.iter().flat_map(|triangle| triangle.iter());
-                let vertices: Vec<EffectVertex> = corners.map(|&index| flat.vertices[index as usize]).collect();
-                frame.mesh_draws.push(mesh_of(&vertices, &flat.states[state(&part[0]) as usize], *blend, order));
-            }
-        }
-    }
-    frame
-}
-
-fn mesh_of(vertices: &[EffectVertex], state: &EffectState, blend: EffectBlend, order: u32) -> MeshDraw {
-    let of_stage = |stage| vertices.iter().map(|vertex| vertex.uvs[stage]).collect();
-    let count = vertices.len() as u16;
-    let place = |[right, up]: [f32; 2]| [right, 0.0, up / EFFECT_UNIT_WORLD_Y];
-    let geometry = MeshGeometry {
-        positions: vertices.iter().map(|vertex| place(vertex.position)).collect(),
-        normals: Vec::new(),
-        colors: vertices.iter().map(|vertex| vertex.color).collect(),
-        uv_sets: (0..MAX_EFFECT_STAGES).map(of_stage).collect(),
-        triangles: (0..count / 3).map(|triangle| [0, 1, 2].map(|corner| triangle * 3 + corner)).collect(),
-    };
-    let stages = (0..MAX_EFFECT_STAGES).filter_map(|stage| {
-        let role = |role: StageRole| state.role(stage) == role as u32;
-        let slot = match () {
-            _ if role(StageRole::Base) => TextureSlot::Base,
-            _ if role(StageRole::Dark) => TextureSlot::Dark,
-            _ if role(StageRole::Detail) => TextureSlot::Detail,
-            _ if role(StageRole::Decal) => TextureSlot::Decal(stage as u32),
-            // Both are added at the end.
-            _ if role(StageRole::Glow) || role(StageRole::Environment) => TextureSlot::Glow,
-            _ => return None,
-        };
-        let word = state.stages[stage];
-        let [clamp_s, clamp_t] = word.clamps();
-        Some(TextureStage {
-            slot,
-            texture: Arc::from(layer_name(word)),
-            uv_set: stage as u32,
-            uv_transform: UvTransform::IDENTITY,
-            addressing: TextureAddressing { wrap_s: !clamp_s, wrap_t: !clamp_t },
-            filter: TextureFilter::TRILERP,
-        })
-    });
-    MeshDraw {
-        order,
-        name: Arc::from(""),
-        geometry: Arc::new(geometry),
-        positions: None,
-        rotation: Mat3::IDENTITY,
-        translation: Vec3::ZERO,
-        scale: 1.0,
-        material: DEFAULT_MATERIAL_COLORS,
-        vertex_color: NifVertexColor { lighting: LightingMode::Emissive, source: VertexColorSource::Emissive },
-        apply_mode: TextureApplyMode::Modulate,
-        textures: stages.collect(),
-        blend: Some(client_blend(blend, state)),
-        alpha_test: state.drops_alpha_0().then_some(AlphaTest { function: CompareFunction::Greater, reference: 0.0 }),
-        depth: PARTICLE_DEPTH_STATE,
-        depth_function: CompareFunction::LessEqual,
-        cull: CullMode::None,
-        lights: Vec::new(),
-        env_map: None,
-        sort: SortKey::unsorted(Vec3::ZERO),
-    }
-}
-
-/// The client's blend that a state is drawn for.
-fn client_blend(blend: EffectBlend, state: &EffectState) -> BlendState {
-    let blends = BlendFactor::ALL.into_iter().flat_map(|src| BlendFactor::ALL.map(|dst| BlendState { src, dst }));
-    let same = |&client: &BlendState| {
-        EffectOutput::of_client(client).is_some_and(|(own, output)| own == blend && output as u32 == state.output())
-    };
-    blends.into_iter().find(same).unwrap()
 }

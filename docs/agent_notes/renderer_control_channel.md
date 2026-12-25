@@ -246,6 +246,14 @@ and the switch serial. This is
 still not a GPU fence: discard the first capture after a switch and require two
 identical frames, as after a launch.
 
+It waits for the particle effects too: `status.effects` (`EffectCounts`,
+`render/effects/world.rs`) has `loading` true from the moment they are wanted
+(`effect_items_as_sprites` off, Enhanced art) until their package is read and the
+items' effects are prepared. Its other fields count the last frame: `anchors` the
+statics of the chunks in view that play one, `variants` and `simulations` those
+of them in the view, `copies`, `draws` and `triangles` what is drawn. `playing`
+follows `animate_static_items`.
+
 ## Test mobiles
 
 The player is the one mobile the app draws, and the regression harness hides it.

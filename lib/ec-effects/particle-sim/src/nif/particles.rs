@@ -99,7 +99,7 @@ fn fast_sqrt(x: f32) -> f32 {
 /// One particle of `NiPSysData`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NifParticle {
-    /// In the particle system's space (world space for world-space systems).
+    /// In the particle system's space (for world-space systems, world space in units of the system's scale).
     pub position: Vec3,
     pub velocity: Vec3,
     pub age: f32,
@@ -210,7 +210,7 @@ pub(crate) struct SystemContext<'a> {
 }
 
 impl SystemContext<'_> {
-    /// The particle system's world transform (identity for world-space systems).
+    /// The particle system's world transform (only a scale for world-space systems).
     fn world(&self) -> Xf {
         self.nodes[self.desc.node].world
     }

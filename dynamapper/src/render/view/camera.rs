@@ -9,10 +9,10 @@ use crate::input::camera_input::{sys_camera_zoom, sys_free_camera_movement};
 use crate::prelude::*;
 use crate::util_lib::math::Between;
 use bevy::anti_alias::{fxaa::Fxaa, smaa::Smaa};
-use bevy::camera::{CameraOutputMode, CameraUpdateSystems, ScalingMode};
+use bevy::camera::{CameraMainTextureUsages, CameraOutputMode, CameraUpdateSystems, ScalingMode};
 use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
 use bevy::prelude::*;
-use bevy::render::render_resource::BlendState;
+use bevy::render::render_resource::{BlendState, TextureUsages};
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::Window;
 use udd_assets::map_metadata::MapZBounds;
@@ -194,6 +194,12 @@ fn sys_disable_gpu_light_clustering(settings: Option<ResMut<GlobalClusterSetting
     }
 }
 
+/// The uses of the main texture that the world camera and the UI camera share: Bevy gives two cameras of a target one
+/// texture only when their uses are the same. The particle effects are copied back into it (render/effects/pass.rs).
+fn shared_main_texture_usages() -> CameraMainTextureUsages {
+    CameraMainTextureUsages::default().with(TextureUsages::COPY_DST)
+}
+
 fn sys_setup_cam(
     mut commands: Commands,
     windows: Query<&Window>,
@@ -261,6 +267,7 @@ fn sys_setup_cam(
                 output_mode: CameraOutputMode::Skip,
                 ..default()
             },
+            shared_main_texture_usages(),
             projection,
             Transform::from_translation(player_start_pos + offset)
                 .looking_at(player_start_pos, Vec3::Y),
@@ -284,6 +291,7 @@ fn sys_setup_cam(
                 },
                 ..default()
             },
+            shared_main_texture_usages(),
             IsDefaultUiCamera,
             // Explicitly attach the egui context and its pass schedule to avoid
             // relying on insertion hooks/order nuances.
@@ -632,6 +640,23 @@ mod tests {
         let camera = app.world_mut().spawn(Camera3d::default()).id();
         assert!(matches!(app.world().get::<ClusterConfig>(camera), Some(ClusterConfig::None)));
         assert!(app.world().resource::<GlobalClusterSettings>().gpu_clustering.is_none());
+    }
+
+    /// The two cameras of the window share one main texture: Bevy gives them one only with the same uses of it and the
+    /// same sample count.
+    #[test]
+    fn the_world_and_the_ui_camera_share_the_main_texture() {
+        let mut app = App::new();
+        app.insert_resource(crate::settings::bundled_settings())
+            .init_resource::<RenderZoom>()
+            .add_systems(Startup, sys_setup_cam);
+        app.world_mut().spawn(Window::default());
+        app.update();
+        let mut cameras = app.world_mut().query_filtered::<(&CameraMainTextureUsages, &Msaa), With<Camera>>();
+        let cameras: Vec<_> = cameras.iter(app.world()).map(|(usages, msaa)| (usages.0, *msaa)).collect();
+        assert_eq!(cameras.len(), 2);
+        assert_eq!(cameras[0], cameras[1]);
+        assert!(cameras[0].0.contains(TextureUsages::COPY_DST), "the particle effects are copied back into it");
     }
 
     /// The free camera left at the follow camera's pose streams at least the chunks the follow view does.

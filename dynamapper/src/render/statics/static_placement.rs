@@ -214,7 +214,7 @@ impl StaticDepthClass {
 
 /// Priority z steps in one diagonal row (art/depth.wesl PRIORITY_Z_STEPS_PER_ROW): more than the priority z range, so
 /// the nearer row always wins. Keep in sync with the shader.
-const PRIORITY_Z_STEPS_PER_ROW: f64 = 264.0;
+pub(crate) const PRIORITY_Z_STEPS_PER_ROW: f64 = 264.0;
 /// Tie levels in one priority z (art/depth.wesl PRIORITY_TIE_LEVELS_PER_Z). Keep in sync with the shader.
 const PRIORITY_TIE_LEVELS_PER_Z: f64 = 9.0;
 /// The tie level of the land, the flat quads and the ground art; the upright sprites take the levels above.

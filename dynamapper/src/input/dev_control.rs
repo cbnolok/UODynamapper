@@ -18,6 +18,7 @@ use crate::render::view::camera::PlayerCamera;
 use crate::world::player::Player;
 use crate::world::placed::{ClipSecs, LightIntensity, LightSpriteScale, PlacedKind};
 use crate::world::maps::WorldGeoData;
+use crate::render::effects::world::EffectCounts;
 use crate::render::mobiles::{draw::MobileDrawProgress, mirror::MobileMirror};
 use crate::prelude::*;
 use bevy::{input::{InputSystems, keyboard::KeyCode}, prelude::*, render::view::screenshot::{Screenshot, save_to_disk}, window::PrimaryWindow};
@@ -254,10 +255,10 @@ fn poll_control(
         (Option<Res<crate::render::statics::static_batches::RenderStaticInstances>>,
             Option<Res<crate::render::statics::static_batches::RenderStaticLandInstances>>),
         Option<Res<MobileDrawProgress>>, Option<Res<crate::render::assets::art::ArtSpriteLevels>>,
-        Option<Res<MobileMirror>>),
+        Option<Res<MobileMirror>>, Option<Res<EffectCounts>>),
 ) {
     let (static_lights, art_stats, sprite_atlas, ground_atlas, picking, terrain_cursor, light_sprites, z_view,
-        caves, static_instances, mobiles, art_levels, mobile_mirror) = render_state;
+        caves, static_instances, mobiles, art_levels, mobile_mirror, effects) = render_state;
     let (windows, inspect_text, land_chunks, land_meshes, chunk_sync, land_cache) = view;
     let (mut capture_pending, mut switch, mut digests) = locals;
     if static_instances.0.as_ref().is_none_or(|sprites| sprites.is_changed())
@@ -412,6 +413,7 @@ fn poll_control(
                             "instances": progress.instances, "waiting_layers": progress.waiting_layers,
                             "dropped": progress.dropped,
                             "mirrored": mobile_mirror.as_ref().map_or(0, |mirror| mirror.len())})),
+                        "effects": effects.as_deref(),
                         "input": {"queued_frames": input.queued_frames(), "context_focus_override": input.focused,
                             "pointer": pointer.0.map(|position| [position.x, position.y])},
                         "cursor_inspect": inspect_text.single().ok().map(|text| &text.0),

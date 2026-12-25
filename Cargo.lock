@@ -2879,6 +2879,7 @@ dependencies = [
  "nohash-hasher",
  "paris",
  "parking_lot",
+ "particle-sim",
  "serde",
  "serde_json",
  "spin_sleep",

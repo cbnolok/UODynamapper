@@ -101,6 +101,9 @@ NAME_PATTERN = re.compile(r'^[a-z0-9]+(-[a-z0-9]+)*$')
 MAX_FIXTURE_MOBILES = 8
 MAX_BODY = 0xFFFF
 FACINGS = 8
+# A fixture's placed items (place_item): a few per view. Graphics and hues are u16, hue 0 for none.
+MAX_FIXTURE_ITEMS = 16
+MAX_ITEM_ID = 0xFFFF
 
 # A preview window two thirds of the screen or larger comes up maximized: keep at or under this size, or ask for the
 # maximized window, MAXIMIZED_WINDOW on this laptop.
@@ -144,6 +147,8 @@ SETTLE_SECONDS = 1.0
 # their clips, in-betweens and 2x frames may take.
 MOBILE_DRAW_FRAMES = 3
 MOBILE_TIMEOUT_SECONDS = 120
+# How long status.placed may take to count a fixture's items; the chunks that show them are waited for as any other.
+ITEM_TIMEOUT_SECONDS = 30
 # The zoom the app reports is an f32: compare it to the fixture's with this slack.
 ZOOM_TOLERANCE = 1e-4
 CAPTURE_TIMEOUT_SECONDS = 60
@@ -230,15 +235,18 @@ class Fixture:
     settings: dict
     reference: dict = None
     mobiles: tuple = ()    # dicts of spawn_mobile's x, y, z, body, mount, facing and clip_secs
+    items: tuple = ()      # dicts of place_item's graphic, x, y, z and hue
     pose: dict = None      # free_camera_pose's position and turn or look_at; without it the camera follows the player
 
     def view(self):
-        """Everything a capture of this fixture depends on: a baseline taken with another view is stale. The mobiles
-        and the pose count only when the fixture has them, so the views without keep their hashes."""
+        """Everything a capture of this fixture depends on: a baseline taken with another view is stale. The mobiles,
+        the items and the pose count only when the fixture has them, so the views without keep their hashes."""
         view = {'map': self.map, 'x': self.x, 'y': self.y, 'z': self.z, 'zoom': self.zoom, 'camera': self.camera,
                 'settings': self.settings}
         if self.mobiles:
             view['mobiles'] = list(self.mobiles)
+        if self.items:
+            view['items'] = list(self.items)
         if self.pose:
             view['pose'] = self.pose
         return view
@@ -259,7 +267,7 @@ class Fixture:
 
 FIXTURE_REQUIRED = ('name', 'guards', 'tier', 'map', 'x', 'y', 'z')
 FIXTURE_OPTIONAL = ('tags', 'times', 'styles', 'sources', 'zoom', 'camera', 'tolerance', 'settings', 'reference',
-                    'mobiles', 'pose')
+                    'mobiles', 'items', 'pose')
 DEFAULTS_REQUIRED = ('times', 'styles', 'zoom', 'camera', 'tolerance', 'sources', 'quick_sources')
 TOLERANCE_KEYS = ('pixel_threshold', 'changed_pct')
 SETTINGS_KEYS = ('world_rendering', 'graphics', 'style', 'preset')
@@ -267,6 +275,8 @@ REFERENCE_REQUIRED = ('path', 'note')
 REFERENCE_OPTIONAL = ('crop',)
 MOBILE_REQUIRED = ('x', 'y', 'z', 'body', 'facing')
 MOBILE_OPTIONAL = ('mount', 'clip_secs')
+ITEM_REQUIRED = ('graphic', 'x', 'y', 'z')
+ITEM_OPTIONAL = ('hue',)
 POSE_REQUIRED = ('position',)
 POSE_AIMS = ('turn', 'look_at')
 
@@ -359,6 +369,25 @@ class FixtureFile:
                                        f'or more)')
             out.append({'x': x, 'y': y, 'z': z, 'body': body, 'mount': mount, 'facing': facing,
                         'clip_secs': clip_secs})
+        return tuple(out)
+
+    def item_list(self, value, where, line):
+        """The fixture's placed items, each as place_item takes it (hue 0 when left out)."""
+        self.typed(value, (list,), where, line, 'items')
+        if not 0 < len(value) <= MAX_FIXTURE_ITEMS:
+            raise self.error(line, f'{where}: "items" lists 1..{MAX_FIXTURE_ITEMS} items')
+        out = []
+        for index, item in enumerate(value):
+            at = f'{where}.items[{index}]'
+            self.typed(item, (dict,), where, line, f'items[{index}]')
+            self.check_keys(item, ITEM_REQUIRED, ITEM_OPTIONAL, at, line)
+            graphic, x, y, z = (self.typed(item[key], (int,), at, line, key) for key in ITEM_REQUIRED)
+            hue = self.typed(item.get('hue', 0), (int,), at, line, 'hue')
+            if not (0 <= graphic <= MAX_ITEM_ID and 0 <= x < MAX_COORD and 0 <= y < MAX_COORD and MIN_Z <= z <= MAX_Z
+                    and 0 <= hue <= MAX_ITEM_ID):
+                raise self.error(line, f'{at}: out of range (graphic and hue 0..{MAX_ITEM_ID}, x and y '
+                                       f'0..{MAX_COORD - 1}, z {MIN_Z}..{MAX_Z})')
+            out.append({'graphic': graphic, 'x': x, 'y': y, 'z': z, 'hue': hue})
         return tuple(out)
 
     def pose(self, value, where, line):
@@ -479,6 +508,7 @@ def load_fixtures(path=FIXTURES, settings_files=None):
             settings={group: dict(sorted(values.items())) for group, values in sorted(settings.items())},
             reference=reference,
             mobiles=reader.mobile_list(table['mobiles'], where, line) if 'mobiles' in table else (),
+            items=reader.item_list(table['items'], where, line) if 'items' in table else (),
             pose=reader.pose(table['pose'], where, line) if 'pose' in table else None)
         if settings_files is not None:
             try:
@@ -1077,11 +1107,13 @@ class Launch:
             self.request({'command': POSE_COMMAND} | f.pose)
             switched = True
         self.wait_ready(capture)
-        placed = self.place_mobiles(capture)
+        # The items first: clearing those of the view before clears its mobiles too.
+        placed = self.place_items(capture)
+        placed |= self.place_mobiles(capture)
         time.sleep(SETTLE_SECONDS)
         status = self.wait_ready(capture)
         if switched or placed:
-            # As after a launch: the first frame after a switch, or with new mobiles, may be stale.
+            # As after a launch: the first frame after a switch, or with new items or mobiles, may be stale.
             self.switches += 1
             self.capture_png(self.staging / f'0_discard.{self.switches}.png')
         path, attempts, stable, difference = self.capture_stable(capture)
@@ -1104,6 +1136,23 @@ class Launch:
         flag += ''.join(f'  PROBLEM: {problem}' for problem in problems)
         log(f'  {capture.key}  {result["seconds"]}s{flag}')
         return result
+
+    def place_items(self, capture):
+        """Place the fixture's items instead of those of the view before, unless they are the same. Returns whether
+        anything changed."""
+        items = capture.fixture.items
+        if items == self.items:
+            return False
+        self.request({'command': 'clear_placed'})
+        for item in items:
+            self.request({'command': 'place_item'} | item)
+        self.items = items
+        deadline = time.monotonic() + ITEM_TIMEOUT_SECONDS
+        while (counted := self.request({'command': 'status'})['placed']['items']) != len(items):
+            if time.monotonic() > deadline:
+                raise HarnessError(f'{capture.key}: {counted} placed items instead of {len(items)}')
+            time.sleep(SCENE_POLL_SECONDS)
+        return True
 
     def place_mobiles(self, capture):
         """Clear the mobiles placed before and spawn the fixture's, each held at its clip time, then wait until they
@@ -1135,6 +1184,7 @@ class Launch:
         self.state = {'sources': None, 'preset': None, 'settings': {}, 'zoom': None, 'position': None}
         self.position = []
         self.spawned = True
+        self.items = None
 
     def run(self):
         """Capture as many of the launch's captures as fit the budget, but at least the first; returns (results, the
@@ -1166,6 +1216,7 @@ class Launch:
                 self.state = live_state(self.ctx.files, first)
                 self.switches = 0
                 self.spawned = False
+                self.items = ()
                 for index, capture in enumerate(self.captures):
                     # The first is always taken: after a launch that was ready too late, the next would be as late.
                     if index and time.monotonic() - self.started > budget:
@@ -2293,6 +2344,48 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
         self.assertFalse(launch.place_mobiles(without))
         self.assertEqual(sent, [])
 
+    def test_items_read_strictly_and_count_in_the_view_only_when_listed(self):
+        listed = SAMPLE.replace('sources = ["ec/cc"]', 'sources = ["ec/cc"]\nitems = [{ ITEM }]')
+        fixtures = load_fixtures(self.write(listed.replace('ITEM', 'graphic = 0x19AB, x = 31, y = 40, z = -5')),
+                                 self.files)
+        plain = load_fixtures(self.write(SAMPLE), self.files)
+        self.assertEqual(fixtures[1].items, ({'graphic': 0x19AB, 'x': 31, 'y': 40, 'z': -5, 'hue': 0},))
+        self.assertNotIn('items', plain[1].view())
+        self.assertNotEqual(fixtures[1].view_hash(), plain[1].view_hash())
+        self.assertEqual(fixtures[0].view_hash(), plain[0].view_hash())
+        for item, words in (('graphic = 1, x = 1, y = 2', ('missing required key "z"',)),
+                            ('graphic = 65536, x = 1, y = 2, z = 0', ('out of range',)),
+                            ('graphic = 1, x = 1, y = 2, z = 0, hue = -1', ('out of range',)),
+                            ('graphic = 1, x = 1, y = 2, z = 0, body = 1', ('unknown key "body"',)),
+                            ('graphic = "1", x = 1, y = 2, z = 0', ('"graphic" must be int',))):
+            self.assert_rejected(listed.replace('ITEM', item), 'items[0]', *words)
+        self.assert_rejected(listed.replace('{ ITEM }', ''), f'1..{MAX_FIXTURE_ITEMS}')
+
+    def test_items_stay_for_the_views_that_share_them_and_clear_after(self):
+        item = {'graphic': 0x19AB, 'x': 1, 'y': 2, 'z': 0, 'hue': 0}
+        sent = []
+
+        class FakeLaunch(Launch):
+            def __init__(self):
+                self.items = ()
+
+            def request(self, command):
+                sent.append(command['command'])
+                return {'placed': {'items': sent.count('place_item')}}
+
+        launch = FakeLaunch()
+        fixture = load_fixtures(self.write(SAMPLE), self.files)[1]
+        without = Capture(fixture, 'classic', 'afternoon', 'cc', 'cc')
+        with_items = Fixture(**(fixture.__dict__ | {'items': (item,)}))
+        styles = [Capture(with_items, style, 'afternoon', 'cc', 'cc') for style in ('classic', 'enhanced')]
+        self.assertFalse(launch.place_items(without))
+        self.assertTrue(launch.place_items(styles[0]))
+        self.assertFalse(launch.place_items(styles[1]))
+        self.assertEqual(sent, ['clear_placed', 'place_item', 'status'])
+        sent.clear()
+        self.assertTrue(launch.place_items(without))
+        self.assertEqual(sent, ['clear_placed', 'status'])
+
     def posed(self, name, pose, more=''):
         """A [[fixture]] for SAMPLE with a pose, captured in Classic."""
         return (f'\n[[fixture]]\nname = "{name}"\nguards = "a pose"\ntier = "quick"\nmap = 1\nx = 10\ny = 20\nz = 5\n'
@@ -2351,7 +2444,7 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
                 self.staging = Path('staging')
                 self.control = Mock(wait_for_scene=lambda *args: sent.append(f'wait, empty {args[-1]}') or {})
                 self.forget_view()
-                self.spawned = False
+                self.spawned, self.items = False, ()
 
             def request(self, command):
                 sent.append(command.get('key', command['command']))

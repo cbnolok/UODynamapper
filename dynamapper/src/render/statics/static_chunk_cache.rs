@@ -8,6 +8,7 @@ use crate::world::caves::CavesRes;
 use crate::world::placed::PlacedObjects;
 use crate::world::z_view::ZViewCut;
 use crate::render::assets::art::{ArtPageGeometry, ArtPageKey, GroundArtPageAtlas, SpriteArtPageAtlas};
+use crate::render::effects::world::EffectAnchor;
 use bevy::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,7 +40,7 @@ pub(super) struct StaticChunkCacheConfig {
     pub(super) art_source: Option<ClientTextureSource>,
     /// `StaticArtSourceState::land_style`: a change redraws the statics that continue the land from the other art.
     pub(super) land_style: StaticLandStyle,
-    /// `StaticArtSourceState::effect_items_as_sprites`: a change redraws the items an effect alone shows.
+    /// `StaticCollectFrameConfig::effect_items_as_sprites`: a change redraws the items an effect alone shows.
     pub(super) effect_items_as_sprites: bool,
     // The art pages' atlas layers are not here: the chunks keep their pages, which assembling them binds to layers.
     /// The sprite and the ground atlases' pages, which the instances are placed on (`ArtPageGeometry`).
@@ -138,6 +139,8 @@ pub(super) struct CachedStaticChunk {
     pub(super) ground_pages: Vec<ArtPageKey>,
     /// The animated items its sprites' `layer`s name (`item_frames::item_record_bits`), ascending by record.
     pub(super) animated_items: Vec<Arc<AnimatedItem>>,
+    /// Its statics that play an effect, each with what the z-view's cut reads of it.
+    pub(super) effect_anchors: Vec<(EffectAnchor, StaticCut)>,
     pub(super) stats: CachedStaticChunkStats,
     pub(super) last_visible_tick: u64,
     /// The cells of the tile atlas the chunk read (`StaticChunkBuildState::land_cells`).
@@ -171,6 +174,8 @@ pub struct StaticChunkRenderCache {
     pub(super) last_assembly: Option<StaticAssembly>,
     /// The animated items of the chunks in the outputs, whose frames `sys_write_item_frames` keeps current.
     pub(super) animated_items: AnimatedItemsInView,
+    /// The statics that play an effect in the same chunks, less those the z-view's cut hides.
+    pub(crate) effect_anchors: Vec<EffectAnchor>,
     /// The chunk instances in the outputs, by chunk, of the sprites and the ground, where the last assembly left some
     /// out: their order in the batch's output range.
     pub(super) assembled_picks: [HashMap<StaticChunkBatchKey, Vec<u32>>; 2],
