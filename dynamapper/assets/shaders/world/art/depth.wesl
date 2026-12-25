@@ -11,9 +11,10 @@ import bevy_pbr::render::mesh_view_bindings::view;
 // (0.5, 1.5), but see upright_depth_anchor for a turned view); for the land, a flat quad or a ground art, its cell's
 // anchor (CELL_DEPTH_ANCHOR), the same for every fragment of the cell, as ClassicUO draws a cell's land and statics as
 // whole objects in its row. The priority z is ClassicUO's (statics_collect.rs resolve_priority_z_units; the land's
-// average z - 2). The client files' whole priority z range fits in one row, so the nearer row always wins, whatever the heights; within a row the priority z decides,
-// then the tie level. The world's 10-bit z spans about four rows: a z crossing a row orders two objects whose art lies
-// too far apart on screen to overlap (docs/agent_notes/wide_z_range_cost.md, Option A). The point is the cell at a logical
+// average z - 2). The client files' whole priority z range fits in one row, so the nearer row always wins, whatever the
+// heights; within a row the priority z decides, then the tie level. The world's 10-bit z spans about four rows: a z
+// crossing a row orders two objects whose art lies too far apart on screen to overlap
+// (docs/agent_notes/wide_z_range_cost.md, Option A). The point is the cell at a logical
 // height of the priority term in world units: the isometric view runs along (1, 1, 1), so its view z is L / sqrt 3
 // from the camera, and the active camera's projection maps it to the depth, orthographic or perspective alike.
 // statics_collect.rs `logical_draw_distance` is the same function on the CPU (depth_tests.rs checks the two agree).
