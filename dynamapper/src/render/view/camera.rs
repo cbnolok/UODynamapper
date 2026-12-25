@@ -551,7 +551,9 @@ fn sys_camera_follow_player(
         None => return,
     };
 
-    let offset = if settings.app.window.perspective_camera {
+    // The setting, not the projection, which sys_update_camera_projection_to_view may switch after this system.
+    let perspective = settings.app.window.perspective_camera;
+    let offset = if perspective {
         // The window is gone for the last frames of an exit.
         let Ok(window) = windows.single() else { return };
         PlayerCamera::perspective_offset(window.resolution.height(), render_zoom.0)
@@ -559,7 +561,7 @@ fn sys_camera_follow_player(
         PlayerCamera::BASE_OFFSET_FROM_PLAYER
     };
 
-    let desired_transform = follow_pose(player_transform.translation, offset);
+    let desired_transform = follow_pose(player_transform.translation, offset, perspective);
 
     if *camera_transform != desired_transform {
         *camera_transform = desired_transform;
@@ -578,12 +580,15 @@ fn sys_camera_follow_player(
     }
 }
 
-/// The follow camera's pose: `offset` from `target`, looking at it. It looks along -`offset`, not from its position to
-/// the target, whose f32 difference rounds differently at each position: the camera then turned by up to 3e-5 radians
-/// from one frame to the next, which moves the picture of a far point by pixels, and the whole-pixel snap anchors to
-/// one, the world's origin (`whole_pixels::whole_pixel_snap`).
-pub(crate) fn follow_pose(target: Vec3, offset: Vec3) -> Transform {
-    Transform::from_translation(target + offset).looking_to(-offset, Vec3::Y)
+/// The follow camera's pose: `offset` from `target`, looking at it. The `perspective` camera looks from its position to
+/// the target (`Transform::looking_at`): it is not snapped to whole pixels, and keeps the pictures of that pose. The
+/// orthographic one looks along -`offset` (`Transform::looking_to`): the f32 difference of its position and the target
+/// rounds differently at each position, so the camera turned by up to 3e-5 radians from one frame to the next, which
+/// moves the picture of a far point by pixels, and the whole-pixel snap anchors to one, the world's origin
+/// (`whole_pixels::whole_pixel_snap`).
+pub(crate) fn follow_pose(target: Vec3, offset: Vec3, perspective: bool) -> Transform {
+    let pose = Transform::from_translation(target + offset);
+    if perspective { pose.looking_at(target, Vec3::Y) } else { pose.looking_to(-offset, Vec3::Y) }
 }
 
 /// While the free camera is on, keeps `FreeCameraFootprint` on the tiles its view covers, and asks for a recompute
@@ -771,6 +776,75 @@ mod tests {
                 assert!((offset.normalize() - isometric).length() < DIRECTION_TOLERANCE,
                     "window height {height}, zoom {zoom}: {offset:?}");
             }
+        }
+    }
+
+    /// The perspective follow camera keeps the pose it had before the whole-pixel camera bit for bit: at its orbit
+    /// offset from the player, looking at the player (`Transform::looking_at`). The orthographic one looks along
+    /// -BASE_OFFSET_FROM_PLAYER (`Transform::looking_to`), the rotation the whole-pixel snap anchors to. The two
+    /// rotations differ at some of these players in either camera, so the test tells them apart.
+    #[test]
+    fn the_perspective_follow_pose_looks_at_the_player_and_the_orthographic_one_along_its_offset() {
+        // Players between cells and heights, the last one just short of x 2048 and z 4096: its camera's position, past
+        // them, rounds to a coarser step, so that looking at the player turns the orthographic camera too.
+        const PLAYERS: [Vec3; 5] = [Vec3::new(1496.37, 0.83, 1702.61), Vec3::new(7000.13, 9.7, 4000.77),
+            Vec3::new(0.5, -3.1, 0.25), Vec3::new(2542.0, -0.5, 488.0), Vec3::new(2046.37, 0.83, 4093.61)];
+        const WINDOW_HEIGHTS: [f32; 3] = [600.0, 1000.0, 1692.0];
+        // Every f32 of a pose as its bits, so that 0.0 and -0.0 differ too.
+        let bits = |pose: Transform| {
+            [pose.translation.to_array().as_slice(), &pose.rotation.to_array(), &pose.scale.to_array()].concat()
+                .into_iter().map(f32::to_bits).collect::<Vec<_>>()
+        };
+        let looking_at =
+            |player: Vec3, offset: Vec3| Transform::from_translation(player + offset).looking_at(player, Vec3::Y);
+        let looking_to =
+            |player: Vec3, offset: Vec3| Transform::from_translation(player + offset).looking_to(-offset, Vec3::Y);
+        // In the perspective camera and in the orthographic one.
+        let mut rotations_differ = [false; 2];
+        for player in PLAYERS {
+            for height in WINDOW_HEIGHTS {
+                for zoom in [MIN_ZOOM, DEFAULT_ZOOM, MAX_ZOOM] {
+                    let offset = PlayerCamera::perspective_offset(height, zoom);
+                    assert_eq!(bits(follow_pose(player, offset, true)), bits(looking_at(player, offset)),
+                        "{player}, window height {height}, zoom {zoom}");
+                    rotations_differ[0] |= looking_at(player, offset).rotation != looking_to(player, offset).rotation;
+                }
+            }
+            let offset = PlayerCamera::BASE_OFFSET_FROM_PLAYER;
+            assert_eq!(bits(follow_pose(player, offset, false)), bits(looking_to(player, offset)), "{player}");
+            rotations_differ[1] |= looking_at(player, offset).rotation != looking_to(player, offset).rotation;
+        }
+        assert_eq!(rotations_differ, [true; 2], "looking at the player and along the offset turn alike everywhere");
+    }
+
+    /// A live switch of the camera takes the other camera's follow pose on the next frame, either way.
+    #[test]
+    fn the_follow_takes_the_switched_cameras_pose_on_the_next_frame() {
+        // A player where the two poses differ in either camera, so that the check tells them apart.
+        const PLAYER: Vec3 = Vec3::new(2046.37, 0.83, 4093.61);
+        let mut app = App::new();
+        app.insert_resource(crate::settings::bundled_settings())
+            .insert_resource(RenderZoom::default())
+            .add_message::<RecomputeVisibleChunksEvent>()
+            .add_systems(Update, sys_camera_follow_player);
+        let viewport = TEST_VIEWPORT.as_uvec2();
+        app.world_mut()
+            .spawn(Window { resolution: bevy::window::WindowResolution::new(viewport.x, viewport.y), ..default() });
+        app.world_mut()
+            .spawn((Player { current_pos: None, prev_rendered_pos: None }, Transform::from_translation(PLAYER)));
+        let camera = app.world_mut().spawn((PlayerCamera, Transform::IDENTITY)).id();
+        for perspective in [false, true, false] {
+            app.world_mut().resource_mut::<Settings>().app.window.perspective_camera = perspective;
+            app.update();
+            let offset = if perspective {
+                PlayerCamera::perspective_offset(TEST_VIEWPORT.y, DEFAULT_ZOOM)
+            } else {
+                PlayerCamera::BASE_OFFSET_FROM_PLAYER
+            };
+            assert_ne!(follow_pose(PLAYER, offset, perspective), follow_pose(PLAYER, offset, !perspective),
+                "the poses differ, perspective {perspective}");
+            assert_eq!(app.world().get::<Transform>(camera), Some(&follow_pose(PLAYER, offset, perspective)),
+                "perspective {perspective}");
         }
     }
 
