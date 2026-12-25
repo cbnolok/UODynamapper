@@ -451,18 +451,18 @@ impl FloatInterp {
 }
 
 /// The time state of one controller (`NiTimeController` +0x1c start, +0x20 last time, +0x24 accumulated
-/// scaled time, `DontDoUpdate`'s last scaled time +0x28).
+/// scaled time, `DontDoUpdate`'s last scaled time +0x28), in f64 as [`super::NifEffectInstance`] counts it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ControllerClock {
-    last_time: Option<f32>,
-    accumulated: f32,
-    last_scaled: Option<f32>,
+    last_time: Option<f64>,
+    accumulated: f64,
+    last_scaled: Option<f64>,
 }
 
 impl ControllerClock {
-    /// `ComputeScaledTime` (0x006a4900). `range` is (lo, hi), `None` for the unbounded range
-    /// `NiPSysUpdateCtlr` uses.
-    pub fn scaled_time(&mut self, timing: &ControllerTiming, cycle: CycleType, range: Option<(f32, f32)>, time: f32) -> f32 {
+    /// `ComputeScaledTime` (0x006a4900) without a key range, as `NiPSysUpdateCtlr` uses it: the phase and all the
+    /// time run through.
+    fn unbounded_time(&mut self, timing: &ControllerTiming, time: f64) -> f64 {
         let delta = match self.last_time {
             None => {
                 self.accumulated = 0.0;
@@ -470,12 +470,15 @@ impl ControllerClock {
             }
             Some(last) => time - last,
         };
-        self.accumulated += timing.frequency * delta;
+        self.accumulated += f64::from(timing.frequency) * delta;
         self.last_time = Some(time);
-        let mut scaled = timing.phase + self.accumulated;
-        let Some((lo, hi)) = range else {
-            return scaled;
-        };
+        f64::from(timing.phase) + self.accumulated
+    }
+
+    /// `ComputeScaledTime` within the key range of the controller.
+    pub fn scaled_time(&mut self, timing: &ControllerTiming, cycle: CycleType, time: f64) -> f32 {
+        let mut scaled = self.unbounded_time(timing, time);
+        let (lo, hi) = (f64::from(timing.start_time), f64::from(timing.stop_time));
         let span = hi - lo;
         match cycle {
             CycleType::Loop => {
@@ -507,38 +510,45 @@ impl ControllerClock {
         if timing.reverse_direction {
             scaled = hi - (scaled - lo);
         }
-        scaled
+        scaled as f32
     }
 
-    /// `DontDoUpdate` (0x007a0d30) with `ComputeScaledTime`: the scaled time when the controller updates at
-    /// `time` (active, the time moved and the scaled time changed), `None` otherwise.
-    pub fn tick(&mut self, timing: &ControllerTiming, cycle: CycleType, range: Option<(f32, f32)>, time: f32) -> Option<f32> {
-        if !timing.active || self.last_time == Some(time) {
+    /// `DontDoUpdate` (0x007a0d30) with `ComputeScaledTime`: the scaled time within the key range when the
+    /// controller updates at `time` (active, the time moved and the scaled time changed), `None` otherwise.
+    pub fn tick(&mut self, timing: &ControllerTiming, cycle: CycleType, time: f64) -> Option<f32> {
+        if !self.is_due(timing, time) {
             return None;
         }
-        let scaled = self.scaled_time(timing, cycle, range, time);
-        if self.last_scaled == Some(scaled) {
+        let scaled = self.scaled_time(timing, cycle, time);
+        self.changed(f64::from(scaled)).then_some(scaled)
+    }
+
+    /// [`Self::tick`] without a key range.
+    pub fn tick_unbounded(&mut self, timing: &ControllerTiming, time: f64) -> Option<f64> {
+        if !self.is_due(timing, time) {
             return None;
         }
-        self.last_scaled = Some(scaled);
-        Some(scaled)
+        let scaled = self.unbounded_time(timing, time);
+        self.changed(scaled).then_some(scaled)
+    }
+
+    fn is_due(&self, timing: &ControllerTiming, time: f64) -> bool {
+        timing.active && self.last_time != Some(time)
+    }
+
+    /// Whether `scaled` is another scaled time than that of the last update, which it becomes.
+    fn changed(&mut self, scaled: f64) -> bool {
+        self.last_scaled.replace(scaled) != Some(scaled)
     }
 
     /// The controller's last update time (`+0x20`).
-    pub fn last_time(&self) -> Option<f32> {
+    pub fn last_time(&self) -> Option<f64> {
         self.last_time
     }
 
     /// `NiTimeController::Start` (0x006a48a0): the next update starts the accumulation again.
     pub fn restart(&mut self) {
         *self = Self::default();
-    }
-}
-
-impl ControllerTiming {
-    /// The (lo, hi) key range of the controller.
-    pub fn range(&self) -> Option<(f32, f32)> {
-        Some((self.start_time, self.stop_time))
     }
 }
 
@@ -665,9 +675,9 @@ mod tests {
         }
     }
 
-    fn scaled_at(cycle: CycleType, time: f32) -> f32 {
+    fn scaled_at(cycle: CycleType, time: f64) -> f32 {
         let timing = timing(cycle);
-        ControllerClock::default().scaled_time(&timing, cycle, timing.range(), time)
+        ControllerClock::default().scaled_time(&timing, cycle, time)
     }
 
     #[test]
@@ -687,19 +697,19 @@ mod tests {
         timing.reverse_direction = true;
         let mut clock = ControllerClock::default();
         // First update: delta = time (APP_TIME) -> 2 * 0.75 = 1.5 -> reversed 3 - 0.5 = 2.5.
-        assert_close(clock.scaled_time(&timing, timing.cycle, timing.range(), 0.75), 2.5);
+        assert_close(clock.scaled_time(&timing, timing.cycle, 0.75), 2.5);
         // Then deltas accumulate: + 2 * 0.25 = 2.0 -> 3 - 1 = 2.0.
-        assert_close(clock.scaled_time(&timing, timing.cycle, timing.range(), 1.0), 2.0);
+        assert_close(clock.scaled_time(&timing, timing.cycle, 1.0), 2.0);
     }
 
     #[test]
     fn controllers_skip_repeated_times() {
         let timing = timing(CycleType::Clamp);
         let mut clock = ControllerClock::default();
-        assert!(clock.tick(&timing, timing.cycle, timing.range(), 1.5).is_some());
-        assert!(clock.tick(&timing, timing.cycle, timing.range(), 1.5).is_none());
+        assert!(clock.tick(&timing, timing.cycle, 1.5).is_some());
+        assert!(clock.tick(&timing, timing.cycle, 1.5).is_none());
         // Both clamp to hi: the scaled time did not change.
-        assert!(clock.tick(&timing, timing.cycle, timing.range(), 5.0).is_some());
-        assert!(clock.tick(&timing, timing.cycle, timing.range(), 6.0).is_none());
+        assert!(clock.tick(&timing, timing.cycle, 5.0).is_some());
+        assert!(clock.tick(&timing, timing.cycle, 6.0).is_none());
     }
 }

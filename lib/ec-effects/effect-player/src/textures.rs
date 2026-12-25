@@ -38,14 +38,14 @@ impl LayerFormat {
     }
 
     /// Texels along a side of a block; a plain pixel is a block of one.
-    pub fn block_edge(self) -> u32 {
+    fn block_edge(self) -> u32 {
         match self {
             Self::Bc7 | Self::Bc3 | Self::Bc1 => BC_BLOCK_EDGE,
             Self::Rgba8 => 1,
         }
     }
 
-    pub fn block_bytes(self) -> usize {
+    fn block_bytes(self) -> usize {
         match self {
             Self::Bc7 | Self::Bc3 => BC3_BC7_BLOCK_BYTES,
             Self::Bc1 => BC1_BLOCK_BYTES,
@@ -127,7 +127,10 @@ impl TextureWord {
         )
     }
 
-    /// The same texture, clamped to its edge along the axes named.
+    /// The same texture, clamped to its edge along the axes named. The layer wraps all the same: whoever samples it
+    /// clamps the coordinate before dividing it by the repeats, for each mip level on its own, to half a texel within
+    /// 0..1. In level `n` the texture has `layer side >> repeats_log2 >> n` texels along the axis. A clamp to 0..1
+    /// would mix the opposite edge into the last half texel.
     pub fn addressed(self, clamp_s: bool, clamp_t: bool) -> Self {
         let bits = if clamp_s { CLAMP_S_BIT } else { 0 } | if clamp_t { CLAMP_T_BIT } else { 0 };
         Self(self.0 & !(CLAMP_S_BIT | CLAMP_T_BIT) | bits)
@@ -204,10 +207,11 @@ impl TextureLayers {
 
     fn add(&mut self, name: &str, texture: &TextureData) -> eyre::Result<LayerData> {
         let Fitted { class, repeats_log2, mips } = fit(texture)?;
+        let last_level = mips.len().checked_sub(1).ok_or_else(|| eyre!("smaller than a block, it cannot repeat"))?;
         let layer = self.layer_counts[class];
         ensure!(layer < MAX_ARRAY_LAYERS, "the array of {:?} is full", TEXTURE_CLASSES[class]);
         self.layer_counts[class] += 1;
-        let place = LayerPlace { class, layer, repeats_log2, last_level: mips.len() as u32 - 1 };
+        let place = LayerPlace { class, layer, repeats_log2, last_level: last_level as u32 };
         self.words.insert(name.to_owned(), TextureWord::new(place));
         Ok(LayerData { class, layer, mips })
     }
@@ -243,7 +247,8 @@ fn fit(texture: &TextureData) -> eyre::Result<Fitted> {
 }
 
 /// The levels of `texture`, each repeated along s and t. They end before the level that would be narrower than a block
-/// along an axis it repeats on: its copies would have to share a block.
+/// along an axis it repeats on: its copies would have to share a block. None is left of a texture that is as narrow
+/// itself.
 fn repeated_mips(texture: &TextureData, format: LayerFormat, repeats_log2: [u32; 2]) -> Vec<LayerMip> {
     let edge = format.block_edge();
     let [repeats_s, repeats_t] = repeats_log2.map(|log2| 1usize << log2);
@@ -348,8 +353,26 @@ mod tests {
         }
     }
 
+    /// A layer sampled as [`TextureWord::addressed`] says, at a level of detail from 0 to the last level.
+    fn sample_layer(layer: &RasterTexture, word: TextureWord, coordinates: [f32; 2], lod: f32) -> [f32; 4] {
+        let place = word.place().unwrap();
+        let in_level = |level: u32| {
+            let [s, t] = [0, 1].map(|axis| {
+                let texels = TEXTURE_CLASSES[place.class].size >> place.repeats_log2[axis] >> level;
+                let half_texel = 0.5 / texels as f32;
+                let coordinate = coordinates[axis];
+                let addressed =
+                    if word.clamps()[axis] { coordinate.clamp(half_texel, 1.0 - half_texel) } else { coordinate };
+                addressed / (1u32 << place.repeats_log2[axis]) as f32
+            });
+            layer.sample_filtered(s, t, level as f32, WRAP, TextureFilter::TRILERP)
+        };
+        let (finer, coarser) = (in_level(lod.floor() as u32), in_level(lod.ceil() as u32));
+        std::array::from_fn(|channel| finer[channel] + (coarser[channel] - finer[channel]) * lod.fract())
+    }
+
     #[test]
-    fn a_repeated_layer_wraps_like_its_texture() {
+    fn a_repeated_layer_is_sampled_like_its_texture() {
         // The width and height, the levels down to 1x1, and what is kept of them: the repeats and the levels before the
         // one half a texel high.
         for (width, height, levels, repeats_log2, kept) in
@@ -365,15 +388,20 @@ mod tests {
             let texture = raster_of(&texture);
             assert_eq!(texture.level_count(), levels as usize);
 
-            let scale = repeats_log2.map(|log2| (1u32 << log2) as f32);
+            let place = LayerPlace { class: RGBA8_128, layer: 0, repeats_log2, last_level: kept as u32 - 1 };
             let coordinate = |step: usize| COORDINATE_START + step as f32 * COORDINATE_STEP;
             let steps = (0..COORDINATE_COUNT * COORDINATE_COUNT).map(|i| (i % COORDINATE_COUNT, i / COORDINATE_COUNT));
             for (s, t) in steps.map(|(s, t)| (coordinate(s), coordinate(t))) {
-                for lod in [-1.0, 0.3, 1.0, 1.6, 2.0, 3.5].into_iter().filter(|&lod| lod <= (kept - 1) as f32) {
-                    let expected = texture.sample_filtered(s, t, lod, WRAP, TextureFilter::TRILERP);
-                    let sampled = layer.sample_filtered(s / scale[0], t / scale[1], lod, WRAP, TextureFilter::TRILERP);
-                    let near = expected.iter().zip(sampled).all(|(a, b)| (a - b).abs() < SAMPLE_TOLERANCE);
-                    assert!(near, "{width}x{height}, ({s}, {t}) at level {lod}: {expected:?} and {sampled:?}");
+                for [clamp_s, clamp_t] in [[false, false], [true, false], [false, true], [true, true]] {
+                    let word = TextureWord::new(place).addressed(clamp_s, clamp_t);
+                    let addressing = TextureAddressing { wrap_s: !clamp_s, wrap_t: !clamp_t };
+                    for lod in [0.0, 0.3, 1.0, 1.6, 2.0, 3.5].into_iter().filter(|&lod| lod <= (kept - 1) as f32) {
+                        let expected = texture.sample_filtered(s, t, lod, addressing, TextureFilter::TRILERP);
+                        let sampled = sample_layer(&layer, word, [s, t], lod);
+                        let near = expected.iter().zip(sampled).all(|(a, b)| (a - b).abs() < SAMPLE_TOLERANCE);
+                        assert!(near, "{width}x{height}, ({s}, {t}) at level {lod}, {addressing:?}: {expected:?} and \
+                                       {sampled:?}");
+                    }
                 }
             }
         }
@@ -400,6 +428,16 @@ mod tests {
         let full = fit(&TextureData { data: vec![7; length], ..full }).unwrap();
         assert_eq!((full.repeats_log2, full.mips.len() as u32), ([0, 0], side.ilog2() + 1));
         assert_eq!(full.mips.last().unwrap().bytes, block(7));
+    }
+
+    #[test]
+    fn a_texture_narrower_than_a_block_is_refused() {
+        for (width, height) in [(2, 2), (2, 128), (128, 1)] {
+            let length = udd_assets::effects_ec::texture_payload_len(TEXTURE_FORMAT_BC7, width, height, 1).unwrap();
+            let format = TEXTURE_FORMAT_BC7;
+            let texture = TextureData { width, height, format, mip_count: 1, data: vec![0; length] };
+            assert!(TextureLayers::default().add("tiny.tga", &texture).is_err(), "{width}x{height}");
+        }
     }
 
     #[test]

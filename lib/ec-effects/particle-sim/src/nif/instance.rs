@@ -251,6 +251,7 @@ pub fn texture_transform_matrix(transform: &NifTextureTransform) -> UvTransform 
 ///   down, and stops a non-looping effect once `duration <= elapsed` (the effect is then finished and not updated
 ///   again, as in the client: a non-looping effect with duration 0 stops at its first update); a looping effect
 ///   with a duration wraps the clock (`fmod`). The scene is then updated at the clock time.
+/// - The clock and the times taken from it are f64, where the client has f32: an effect may play for days here.
 /// - The node transform replaces the root's local transform (the client sets the root rotation, `fabs(scale)`
 ///   and position each frame).
 ///
@@ -267,7 +268,7 @@ pub struct NifEffectInstance<R: CrtRng = MsvcRand> {
     started: bool,
     looping: bool,
     duration: f32,
-    elapsed: f32,
+    elapsed: f64,
     /// Multiplies every update's time step ([`Self::set_time_scale`]).
     time_scale: f32,
     lifetime_ticks: Option<u32>,
@@ -332,7 +333,7 @@ impl<R: CrtRng> NifEffectInstance<R> {
     }
 
     /// The effect clock in seconds.
-    pub fn elapsed(&self) -> f32 {
+    pub fn elapsed(&self) -> f64 {
         self.elapsed
     }
 
@@ -372,11 +373,11 @@ impl<R: CrtRng> NifEffectInstance<R> {
         if !self.running {
             return;
         }
-        self.elapsed += dt * self.time_scale;
+        self.elapsed += f64::from(dt * self.time_scale);
         if let Some(ticks) = &mut self.lifetime_ticks {
             *ticks = ticks.saturating_sub(1);
         }
-        if !self.looping && self.duration <= self.elapsed {
+        if !self.looping && f64::from(self.duration) <= self.elapsed {
             self.running = false;
             return;
         }
@@ -384,7 +385,7 @@ impl<R: CrtRng> NifEffectInstance<R> {
             return;
         }
         if self.duration != 0.0 && self.looping {
-            self.elapsed %= self.duration;
+            self.elapsed %= f64::from(self.duration);
         }
         self.place_root(node);
         self.update_scene();
@@ -394,7 +395,7 @@ impl<R: CrtRng> NifEffectInstance<R> {
     /// start, duration or ticks): a Chaos MESH particle's clone, updated with the particle age
     /// ([`crate::chaos::MeshSource`]).
     pub fn pose_at(&mut self, time: f32, node: &NodeTransform) {
-        self.elapsed = time;
+        self.elapsed = f64::from(time);
         self.place_root(node);
         self.update_scene();
     }
@@ -892,6 +893,42 @@ mod tests {
         assert!(!looping.is_finished());
         looping.update(FRAME_MS, &NodeTransform::default());
         assert!(looping.is_finished());
+    }
+
+    #[test]
+    fn an_effect_moves_the_same_after_days() {
+        const AGEING_UPDATES: usize = 40;
+        /// More than an hour, whose seconds are exact in f32.
+        const LONG_MS: u32 = 4_096_000;
+        /// An update at 144 frames per second, and as many as fill a round of the emitter's controller.
+        const UPDATE_MS: u32 = 7;
+        const UPDATES: usize = 300;
+        const EPSILON: f32 = 1e-3;
+        let mut desc = fountain_desc();
+        let NifModifierKind::Emitter(emitter) = &mut desc.particle_systems[0].modifiers[1].kind else {
+            panic!("the fountain's emitter");
+        };
+        emitter.speed_var = 0.0;
+        emitter.life_span_var = 0.0;
+        emitter.shape = EmitterShape::Box { object: None, width: 0.0, height: 0.0, depth: 0.0 };
+        let effect = Arc::new(NifEffect::prepare(desc));
+        // All leave the origin at one speed, in directions that differ: their age and distance are compared.
+        let ages_and_distances = |ageing_ms: u32| {
+            let mut instance = NifEffectInstance::with_seed(Arc::clone(&effect), SEED);
+            instance.start(0.0, true);
+            for update_ms in [ageing_ms; AGEING_UPDATES].into_iter().chain([UPDATE_MS; UPDATES]) {
+                instance.update(update_ms, &NodeTransform::default());
+            }
+            let mut found: Vec<_> = instance.particles(0).iter().map(|p| [p.age, p.position.length()]).collect();
+            found.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            found
+        };
+        let round_ms = (timing().stop_time * crate::system::MS_PER_SECOND) as u32;
+        let (young, old) = (ages_and_distances(round_ms), ages_and_distances(LONG_MS));
+        assert!(young.len() > 10 && young.len() == old.len(), "{} {}", young.len(), old.len());
+        for (young, old) in young.iter().flatten().zip(old.iter().flatten()) {
+            assert!((young - old).abs() < EPSILON, "{young} {old}");
+        }
     }
 
     #[test]

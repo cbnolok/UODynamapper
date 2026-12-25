@@ -21,13 +21,14 @@ pub struct ResolveContext {
     pub hue: u32,
     /// The client's particle setting, 1 (low) to 3 (high).
     pub detail_level: u32,
-    /// Particles of attach mode 2 play as well. The client plays an item's only while the item flies.
-    pub projectile: bool,
+    /// The effect is of an item that stands in the world. The client leaves out its particles of attach mode 2, which
+    /// play when a packet shows the item's effect, flying or not.
+    pub standing_item: bool,
 }
 
 impl Default for ResolveContext {
     fn default() -> Self {
-        Self { hue: NO_HUE, detail_level: PARTICLE_LOD_DEFAULT, projectile: false }
+        Self { hue: NO_HUE, detail_level: PARTICLE_LOD_DEFAULT, standing_item: false }
     }
 }
 
@@ -46,7 +47,7 @@ pub struct NodeVisit<'a> {
 pub enum NodeOutcome<'a> {
     /// A particle. Whether its system can be drawn is not looked at: it may name none, or one without a payload.
     Plays(ParticleNode),
-    /// A particle of attach mode 2, which waits for its item to fly ([`ResolveContext::projectile`]).
+    /// A particle of attach mode 2, left out as its item stands in the world ([`ResolveContext::standing_item`]).
     ProjectileOnly(ParticleNode),
     /// A sound, an earthquake or a position offset.
     NotDrawn,
@@ -111,8 +112,9 @@ impl Walker<'_> {
         // The choice, the children and what the choice adds to their path.
         let (choice, children, branch) = match package.node(node) {
             EffectNode::Particle(particle) => {
-                let waits = particle.attach_mode == PARTICLE_ATTACH_PROJECTILE_ONLY && !self.context.projectile;
-                let outcome = if waits { NodeOutcome::ProjectileOnly(particle) } else { NodeOutcome::Plays(particle) };
+                let left_out = particle.attach_mode == PARTICLE_ATTACH_PROJECTILE_ONLY && self.context.standing_item;
+                let outcome =
+                    if left_out { NodeOutcome::ProjectileOnly(particle) } else { NodeOutcome::Plays(particle) };
                 return (self.visit)(NodeVisit { node, path, outcome });
             }
             EffectNode::Sound { .. } | EffectNode::Earthquake { .. } | EffectNode::PositionOffset { .. } => {
@@ -198,8 +200,8 @@ pub struct VariantKey {
     /// Index of the system in the package.
     pub system: u32,
     /// Bits of the `f32`s, which have no equality to hash by.
-    scale: u32,
-    duration: u32,
+    pub(crate) scale: u32,
+    pub(crate) duration: u32,
     pub looping: bool,
     /// Plays as the client's hued class ([`HueMode::Hued`]).
     pub hued: bool,
@@ -289,12 +291,12 @@ mod tests {
     }
 
     #[test]
-    fn projectile_nodes_are_left_out_for_items() {
+    fn a_standing_item_leaves_out_attach_mode_2() {
         let package = package();
         let roots = package.tileart_roots(ids::TILE);
-        assert_eq!(played(roots, &package, &ResolveContext::default()), [systems::SPARK]);
-        let flying = ResolveContext { projectile: true, ..Default::default() };
-        assert_eq!(played(roots, &package, &flying), [systems::MESH, systems::SPARK]);
+        assert_eq!(played(roots, &package, &ResolveContext::default()), [systems::MESH, systems::SPARK]);
+        let standing = ResolveContext { standing_item: true, ..Default::default() };
+        assert_eq!(played(roots, &package, &standing), [systems::SPARK]);
     }
 
     #[test]

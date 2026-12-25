@@ -260,7 +260,7 @@ impl SceneState {
         &mut self,
         desc: &NifEffectDesc,
         order: &SceneOrder,
-        time: f32,
+        time: f64,
         camera: &CameraFrame,
         rng: &mut impl CrtRng,
     ) {
@@ -292,7 +292,7 @@ impl SceneState {
         };
         for &controller in controllers {
             pose.controllers[controller] = ControllerState::default();
-            pose.run_controller(desc, controller, age, rng);
+            pose.run_controller(desc, controller, f64::from(age), rng);
         }
         pose
     }
@@ -309,22 +309,22 @@ impl SceneState {
         }
     }
 
-    fn run_controller(&mut self, desc: &NifEffectDesc, index: usize, time: f32, rng: &mut impl CrtRng) {
+    fn run_controller(&mut self, desc: &NifEffectDesc, index: usize, time: f64, rng: &mut impl CrtRng) {
         let controller = &desc.controllers[index];
         let timing = &controller.timing;
         let clock = &mut self.controllers[index].clock;
         match &controller.kind {
             NifControllerKind::ParticleUpdate => {
-                // NiPSysUpdateCtlr::Update (0x0080ddb0): unbounded range, CLAMP.
+                // NiPSysUpdateCtlr::Update (0x0080ddb0): unbounded range.
                 let ControllerTarget::ParticleSystem(system) = controller.target else { return };
-                if let Some(scaled) = clock.tick(timing, CycleType::Clamp, None, time) {
+                if let Some(scaled) = clock.tick_unbounded(timing, time) {
                     self.update_system(desc, system, scaled, rng);
                 }
             }
             NifControllerKind::ResetOnLoop => {
                 // NiPSysResetOnLoopCtlr::Update (0x0080a0d0): LOOP.
                 let ControllerTarget::ParticleSystem(system) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, CycleType::Loop, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, CycleType::Loop, time) else { return };
                 let state = &mut self.controllers[index];
                 let last = *state.reset_last.get_or_insert(scaled);
                 if scaled < last {
@@ -336,7 +336,7 @@ impl SceneState {
             }
             NifControllerKind::Emitter { modifier, birth_rate, active } => {
                 let ControllerTarget::ParticleSystem(system) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 let (Some(modifier), Some(state)) = (*modifier, self.systems.get(system)) else { return };
                 let mut emissions = Vec::new();
                 emitter_controller_emissions(
@@ -352,7 +352,7 @@ impl SceneState {
             }
             NifControllerKind::ModifierFloat { modifier, param, interp } => {
                 let ControllerTarget::ParticleSystem(system) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 let Some(value) = interp.as_ref().and_then(|interp| interp.eval(scaled)) else { return };
                 let Some(state) = modifier.and_then(|m| self.systems.get_mut(system)?.modifiers.get_mut(m)) else {
                     return;
@@ -361,7 +361,7 @@ impl SceneState {
             }
             NifControllerKind::ModifierActive { modifier, interp } => {
                 let ControllerTarget::ParticleSystem(system) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 let Some(value) = interp.as_ref().and_then(|interp| interp.eval(scaled)) else { return };
                 if let Some(state) = modifier.and_then(|m| self.systems.get_mut(system)?.modifiers.get_mut(m)) {
                     state.active = value;
@@ -369,14 +369,14 @@ impl SceneState {
             }
             NifControllerKind::Transform(interp) => {
                 let ControllerTarget::Node(node) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 if let Some(state) = self.nodes.get_mut(node) {
                     apply_transform(interp, scaled, &mut state.local);
                 }
             }
             NifControllerKind::Visibility(interp) => {
                 let ControllerTarget::Node(node) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 if let (Some(visible), Some(state)) = (interp.eval(scaled), self.nodes.get_mut(node)) {
                     if visible {
                         state.flags &= !AV_FLAG_APP_CULLED;
@@ -387,14 +387,14 @@ impl SceneState {
             }
             NifControllerKind::Alpha(interp) => {
                 let ControllerTarget::Material(material) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 if let (Some(alpha), Some(material)) = (interp.eval(scaled), self.materials.get_mut(material)) {
                     material.alpha = alpha;
                 }
             }
             NifControllerKind::MaterialColor { field, interp } => {
                 let ControllerTarget::Material(material) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 let (Some(color), Some(material)) = (interp.eval(scaled), self.materials.get_mut(material)) else {
                     return;
                 };
@@ -407,7 +407,7 @@ impl SceneState {
             }
             NifControllerKind::LightColor { ambient, interp } => {
                 let ControllerTarget::Light(light) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 let (Some(color), Some(light)) = (interp.eval(scaled), self.lights.get_mut(light)) else { return };
                 let color = color.map(|channel| channel.clamp(0.0, 1.0));
                 let black = [0.0; 3];
@@ -419,14 +419,14 @@ impl SceneState {
             }
             NifControllerKind::LightDimmer(interp) => {
                 let ControllerTarget::Light(light) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 if let (Some(dimmer), Some(light)) = (interp.eval(scaled), self.lights.get_mut(light)) {
                     light.dimmer = dimmer;
                 }
             }
             NifControllerKind::TextureTransform { slot, member, interp } => {
                 let ControllerTarget::Texturing(texturing) = controller.target else { return };
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 let Some(value) = interp.eval(scaled) else { return };
                 let Some(map) = desc.texturings.get(texturing).and_then(|t| t.maps.iter().position(|m| m.slot == *slot))
                 else {
@@ -443,7 +443,7 @@ impl SceneState {
                 }
             }
             NifControllerKind::Morph { mesh, weights } => {
-                let Some(scaled) = clock.tick(timing, timing.cycle, timing.range(), time) else { return };
+                let Some(scaled) = clock.tick(timing, timing.cycle, time) else { return };
                 let mesh = *mesh;
                 let Some(current) = self.morph_weights.get_mut(mesh) else { return };
                 for (weight, interp) in current.iter_mut().zip(weights) {
@@ -478,7 +478,7 @@ impl SceneState {
     }
 
     /// `NiParticleSystem::UpdateSystem` of system `index`, then the spawns it sent to other systems.
-    fn update_system(&mut self, desc: &NifEffectDesc, index: usize, time: f32, rng: &mut impl CrtRng) {
+    fn update_system(&mut self, desc: &NifEffectDesc, index: usize, time: f64, rng: &mut impl CrtRng) {
         if index >= self.systems.len() {
             return;
         }

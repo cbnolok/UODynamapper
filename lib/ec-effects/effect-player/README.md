@@ -23,8 +23,11 @@ the package through `udd-assets`, and how an effect looks is decided by [`partic
 
 - A layer is square. A smaller texture fills it by repeating, so wrapping works in hardware and the shader only divides
   the coordinates by the number of repeats. The stored blocks are copied, not decoded.
+- Clamping is the shader's work: before the division it clamps the coordinate to half a texel within 0..1, the texel
+  being that of the sampled mip level. A blend of two levels takes a coordinate and a sample for each
+  (`TextureWord::addressed`).
 - A texture that repeats has no levels below one block (4x4 texels for the BC formats): two copies cannot share a
-  block. The word holds the last level there is.
+  block. The word holds the last level there is. A texture that is itself narrower than a block is an error.
 - Plain pixels whose size does not divide a layer (125x125 and 129x128 in the client) are resampled to the layer with
   the simulator's sampler. A BC texture that does not divide its layer is an error that names it.
 - A texture without pixels in the package has no word. The client draws it white (`TextureWord::WHITE`).
@@ -38,7 +41,8 @@ the package through `udd-assets`, and how an effect looks is decided by [`partic
   view orders the drawables and is not kept.
 - Hidden faces are left out here, so the renderer draws both. The client's depth buffer is not used.
 - The client's camera has planes 1.87 units before and 2.13 behind an effect in the middle of its screen. A sprite or
-  triangle whose middle lies outside them is left out. An effect that lies wholly outside them is drawn whole.
+  triangle whose middle lies outside them is left out. An effect that has less than a tenth of its triangles between
+  them is drawn whole.
 - One blend is only approximated: `InvDestColor/InvSrcAlpha`, which `lich_howl.nif` alone has.
 
 ## Tests

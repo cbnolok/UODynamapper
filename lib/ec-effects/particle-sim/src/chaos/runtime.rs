@@ -61,9 +61,9 @@ pub struct ChaosParticle {
     /// +0x18, the clock events are compared with
     pub event_timer: f32,
     /// +0x1c
-    pub birth: f32,
+    pub birth: f64,
     /// +0x20
-    pub last_update: f32,
+    pub last_update: f64,
     /// +0x28, RGBA, not clamped
     pub color: [f32; 4],
     /// +0x38
@@ -95,7 +95,7 @@ pub struct ChaosParticle {
 
 impl ChaosParticle {
     /// The pool template.
-    fn template(time: f32) -> Self {
+    fn template(time: f64) -> Self {
         Self {
             size: TEMPLATE_SIZE,
             size_step: 0.0,
@@ -154,12 +154,12 @@ impl ChaosParticle {
     }
 
     /// `Particle::Update` (0x008b6fb0). Returns false when the particle died.
-    fn update(&mut self, time: f32, gravity: Vec3, flags: ChaosSequenceFlags, node_position: Vec3) -> bool {
-        self.age = time - self.birth;
+    fn update(&mut self, time: f64, gravity: Vec3, flags: ChaosSequenceFlags, node_position: Vec3) -> bool {
+        self.age = (time - self.birth) as f32;
         if self.age >= self.lifetime {
             return false;
         }
-        let dt = time - self.last_update;
+        let dt = (time - self.last_update) as f32;
         self.step = dt;
         self.event_timer += dt;
         self.previous_position = self.position;
@@ -267,7 +267,7 @@ struct SequenceState {
     /// Oldest first (the client's deque order).
     particles: Vec<ChaosParticle>,
     /// `last_emit` time of the sequence.
-    last_emit: f32,
+    last_emit: f64,
     /// Bound of the quad shape (centre and radius, in render space), from the last refresh; `None` before
     /// the first.
     bound: Option<(Vec3, f32)>,
@@ -292,7 +292,7 @@ pub struct ChaosEmitter {
     /// Node position at the previous update (+0x4c).
     previous_node_position: Option<Vec3>,
     /// Time of the last bound refresh (`ParticleSet` +0x24).
-    bound_time: f32,
+    bound_time: f64,
 }
 
 impl ChaosEmitter {
@@ -389,7 +389,7 @@ impl ChaosEmitter {
     }
 
     /// `Emitter::Update` (0x008a13c0) at manager time `time` (seconds) after a step of `dt` seconds.
-    pub fn update(&mut self, rng: &mut (impl Rng + ?Sized), time: f32, dt: f32, node: &NodeTransform) {
+    pub fn update(&mut self, rng: &mut (impl Rng + ?Sized), time: f64, dt: f32, node: &NodeTransform) {
         self.read_node(dt, node);
         if self.skip_first_update {
             self.skip_first_update = false;
@@ -422,8 +422,8 @@ impl ChaosEmitter {
     /// `ParticleSet::Update` (0x008b2de0): every [`BOUND_INTERVAL_S`], the bound of each quad sequence
     /// (POINT, AXIAL) with live particles: centre = the centre of the box of the particle positions, radius =
     /// the largest distance from it plus [`BOUND_RADIUS_MARGIN`]; every update, the MESH clones.
-    fn update_set(&mut self, time: f32) {
-        let refresh = time - self.bound_time >= BOUND_INTERVAL_S;
+    fn update_set(&mut self, time: f64) {
+        let refresh = (time - self.bound_time) as f32 >= BOUND_INTERVAL_S;
         if refresh {
             self.bound_time = time;
         }
@@ -473,7 +473,7 @@ impl ChaosEmitter {
         self.node = NodeSample { position: node.position, velocity, rotation: node.rotation, scale: node.scale };
     }
 
-    fn burst(&mut self, rng: &mut (impl Rng + ?Sized), time: f32) {
+    fn burst(&mut self, rng: &mut (impl Rng + ?Sized), time: f64) {
         for sequence in 0..self.sequences.len() {
             let count = sample_int_range(rng, self.system.desc().sequences[sequence].burst);
             for _ in 0..count {
@@ -490,7 +490,7 @@ impl ChaosEmitter {
         }
     }
 
-    fn emit_continuous(&mut self, rng: &mut (impl Rng + ?Sized), time: f32) {
+    fn emit_continuous(&mut self, rng: &mut (impl Rng + ?Sized), time: f64) {
         let movement = self.previous_node_position.map_or(0.0, |previous| (self.node.position - previous).length());
         for sequence in 0..self.sequences.len() {
             let desc = &self.system.desc().sequences[sequence];
@@ -506,7 +506,8 @@ impl ChaosEmitter {
             }
             let burst = desc.burst;
             // The client compares with a global substep time far in the past, so the first test always passes.
-            let mut last_substep: Option<f32> = None;
+            let mut last_substep: Option<f64> = None;
+            let interval = f64::from(interval);
             let mut t = interval + self.sequences[sequence].last_emit;
             'emit: while t <= time {
                 let count = sample_int_range(rng, burst);
@@ -517,7 +518,7 @@ impl ChaosEmitter {
                     }
                 }
                 self.sequences[sequence].last_emit = t;
-                let due = last_substep.is_none_or(|last| t - last >= SUBSTEP_INTERVAL_S);
+                let due = last_substep.is_none_or(|last| (t - last) as f32 >= SUBSTEP_INTERVAL_S);
                 if due && !self.sequences[sequence].particles.is_empty() {
                     self.update_sequence(rng, sequence, t);
                     last_substep = Some(t);
@@ -528,7 +529,7 @@ impl ChaosEmitter {
     }
 
     /// `ParticleEventSequence::CreateParticle` (0x008b7ae0).
-    fn create_particle(&mut self, rng: &mut (impl Rng + ?Sized), sequence: usize, time: f32) -> bool {
+    fn create_particle(&mut self, rng: &mut (impl Rng + ?Sized), sequence: usize, time: f64) -> bool {
         let desc = &self.system.desc().sequences[sequence];
         let state = &self.sequences[sequence];
         if state.particles.len() >= usize::from(desc.num_particles) {
@@ -565,7 +566,7 @@ impl ChaosEmitter {
 
     /// `ParticleEventSequence::Update` (0x008b7fb0): gravity sampled once, then every particle updated, the
     /// dead removed and the events of the living run.
-    fn update_sequence(&mut self, rng: &mut (impl Rng + ?Sized), sequence: usize, time: f32) {
+    fn update_sequence(&mut self, rng: &mut (impl Rng + ?Sized), sequence: usize, time: f64) {
         let desc: &ChaosSequenceDesc = &self.system.desc().sequences[sequence];
         let events = &self.system.prepared(sequence).events;
         let state = &mut self.sequences[sequence];

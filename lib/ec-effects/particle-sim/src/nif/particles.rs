@@ -104,7 +104,8 @@ pub struct NifParticle {
     pub velocity: Vec3,
     pub age: f32,
     pub life_span: f32,
-    pub last_update: f32,
+    /// On the clock of the effect, as every time of a particle system here.
+    pub last_update: f64,
     pub generation: u16,
     pub color: [f32; 4],
     pub radius: f32,
@@ -130,6 +131,13 @@ impl Default for NifParticle {
             rotation_speed: 0.0,
             rotation_axis: Vec3::Z,
         }
+    }
+}
+
+impl NifParticle {
+    /// Seconds from its last update to `time`.
+    fn since_update(&self, time: f64) -> f32 {
+        (time - self.last_update) as f32
     }
 }
 
@@ -175,7 +183,7 @@ pub(crate) struct SystemState {
     pub pool: ParticlePool,
     pub modifiers: Vec<ModifierState>,
     /// `NiParticleSystem` +0xf8, the last update time (`None`: the `-FLT_MAX` sentinel).
-    pub last_time: Option<f32>,
+    pub last_time: Option<f64>,
     /// +0xfc: set by `NiPSysResetOnLoopCtlr`.
     pub reset_pending: bool,
 }
@@ -186,8 +194,8 @@ pub(crate) struct DeferredSpawn {
     pub source_system: usize,
     pub target_system: usize,
     pub modifier: usize,
-    pub time: f32,
-    pub spawn_time: f32,
+    pub time: f64,
+    pub spawn_time: f64,
     pub particle: NifParticle,
 }
 
@@ -241,7 +249,7 @@ impl SystemState {
     pub fn update(
         &mut self,
         ctx: &SystemContext,
-        time: f32,
+        time: f64,
         rng: &mut impl CrtRng,
         deferred: &mut Vec<DeferredSpawn>,
     ) {
@@ -260,7 +268,7 @@ impl SystemState {
     }
 
     /// `NiPSysEmitter::EmitParticles` (0x00828e20) of emitter modifier `emitter`: one particle per age.
-    pub fn emit(&mut self, ctx: &SystemContext, emitter: usize, time: f32, ages: &[f32], rng: &mut impl CrtRng) {
+    pub fn emit(&mut self, ctx: &SystemContext, emitter: usize, time: f64, ages: &[f32], rng: &mut impl CrtRng) {
         let Self { pool, modifiers, .. } = self;
         let Some(NifModifierKind::Emitter(params)) = modifiers.get(emitter).map(|modifier| &modifier.kind) else {
             return;
@@ -289,7 +297,7 @@ impl SystemState {
             if ctx.desc.has_radii {
                 particle.radius = params.radius_var * symmetric_random(rng) + params.initial_radius;
             }
-            particle.last_update = time - age;
+            particle.last_update = time - f64::from(age);
             initialize_particle(modifiers, ctx.desc, &mut particle, rng);
             pool.added.push(particle);
         }
@@ -516,8 +524,8 @@ fn align_z_to(velocity: Vec3) -> Mat3 {
 pub(crate) fn spawn_particles(
     spawn: &NifSpawn,
     source: &NifParticle,
-    time: f32,
-    spawn_time: f32,
+    time: f64,
+    spawn_time: f64,
     pool: &mut ParticlePool,
     modifiers: &[ModifierState],
     desc: &NifParticleSystem,
@@ -544,8 +552,8 @@ pub(crate) fn spawn_particles(
 fn spawn_particle(
     spawn: &NifSpawn,
     source: &NifParticle,
-    time: f32,
-    spawn_time: f32,
+    time: f64,
+    spawn_time: f64,
     pool: &mut ParticlePool,
     modifiers: &[ModifierState],
     desc: &NifParticleSystem,
@@ -558,14 +566,14 @@ fn spawn_particle(
     let declination = spawn.spawn_dir_chaos * unit_random(rng) * PI;
     let planar = unit_random(rng) * TWO_PI;
     let velocity = align_z_to(source.velocity).mul_vec3(direction(declination, planar)) * speed;
-    let age = time - spawn_time;
+    let age = (time - spawn_time) as f32;
     let life_span = centered_random(rng, spawn.life_span, spawn.life_span_var);
     let mut particle = NifParticle {
         velocity,
         age,
         life_span,
         generation: source.generation.wrapping_add(1),
-        last_update: time - age,
+        last_update: spawn_time,
         ..*source
     };
     initialize_particle(modifiers, desc, &mut particle, rng);
@@ -578,7 +586,7 @@ fn update_modifier(
     modifiers: &[ModifierState],
     pool: &mut ParticlePool,
     ctx: &SystemContext,
-    time: f32,
+    time: f64,
     rng: &mut impl CrtRng,
     deferred: &mut Vec<DeferredSpawn>,
 ) {
@@ -591,7 +599,7 @@ fn update_modifier(
             // 0x00827a10.
             pool.resolve_added();
             for particle in &mut pool.active {
-                particle.position += particle.velocity * (time - particle.last_update);
+                particle.position += particle.velocity * particle.since_update(time);
                 particle.last_update = time;
             }
         }
@@ -630,7 +638,7 @@ fn update_modifier(
                 return;
             }
             for particle in &mut pool.active {
-                let mut angle = (time - particle.last_update) * particle.rotation_speed + particle.rotation_angle;
+                let mut angle = particle.since_update(time) * particle.rotation_speed + particle.rotation_angle;
                 if angle <= ROTATION_RESET_ANGLE {
                     while TWO_PI < angle {
                         angle -= TWO_PI;
@@ -663,7 +671,7 @@ fn update_modifier(
             }
             for particle in &mut pool.active {
                 let distance = (particle.position - transform.translation).length();
-                let scaled_dt = (time - particle.last_update) * DRAG_TIME_SCALE;
+                let scaled_dt = particle.since_update(time) * DRAG_TIME_SCALE;
                 let percent = if distance <= *range {
                     *percentage
                 } else if distance < *falloff {
@@ -697,7 +705,7 @@ fn age_death(
     modifiers: &[ModifierState],
     pool: &mut ParticlePool,
     ctx: &SystemContext,
-    time: f32,
+    time: f64,
     rng: &mut impl CrtRng,
     deferred: &mut Vec<DeferredSpawn>,
 ) {
@@ -705,7 +713,7 @@ fn age_death(
     while index > 0 {
         index -= 1;
         let particle = &mut pool.active[index];
-        particle.age += time - particle.last_update;
+        particle.age += particle.since_update(time);
         let particle = *particle;
         match spawn {
             None => {
@@ -715,7 +723,7 @@ fn age_death(
             }
             Some((target_system, modifier)) => {
                 if particle.life_span < particle.age {
-                    let spawn_time = particle.life_span + time - particle.age;
+                    let spawn_time = time - f64::from(particle.age - particle.life_span);
                     if target_system == ctx.index {
                         if let Some(NifModifierKind::Spawn(params)) = modifiers.get(modifier).map(|m| &m.kind) {
                             spawn_particles(params, &particle, time, spawn_time, pool, modifiers, ctx.desc, rng);
@@ -748,7 +756,7 @@ fn gravity(
     spherical: bool,
     turbulence: f32,
     turbulence_scale: f32,
-    time: f32,
+    time: f64,
     rng: &mut impl CrtRng,
 ) {
     if pool.active.is_empty() {
@@ -762,7 +770,7 @@ fn gravity(
     let has_decay = decay != 0.0;
     let has_turbulence = turbulence != 0.0;
     for particle in &mut pool.active {
-        let dt = time - particle.last_update;
+        let dt = particle.since_update(time);
         let (direction, distance) = if spherical {
             let offset = center - particle.position;
             (offset.normalize_or_zero(), offset.length())
@@ -793,7 +801,7 @@ fn bomb(
     delta_v: f32,
     decay_type: BombDecay,
     symmetry: BombSymmetry,
-    time: f32,
+    time: f64,
 ) {
     let (center, axis) = match object {
         Some(object) => {
@@ -824,7 +832,7 @@ fn bomb(
             BombDecay::Linear => (decay - distance) / decay,
             BombDecay::Exponential => (-distance / decay).exp(),
         };
-        particle.velocity += direction * (delta_v * factor * (time - particle.last_update));
+        particle.velocity += direction * (delta_v * factor * particle.since_update(time));
     }
 }
 
@@ -838,7 +846,7 @@ pub(crate) struct EmitterClock {
 /// One `EmitParticles` call of the emitter controller: the particle system time and the key interval.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Emission {
-    pub time: f32,
+    pub time: f64,
     pub current: f32,
     pub last: f32,
     pub start: f32,
@@ -877,7 +885,7 @@ pub(crate) fn emitter_controller_emissions(
     active: Option<&BoolInterp>,
     timing: &ControllerTiming,
     scaled: f32,
-    system_last_time: Option<f32>,
+    system_last_time: Option<f64>,
     out: &mut Vec<Emission>,
 ) {
     let (Some(rate), Some(active)) = (birth_rate, active) else {
@@ -888,7 +896,7 @@ pub(crate) fn emitter_controller_emissions(
         return;
     }
     // The client reads the sentinel as a time; a system that was never updated starts at the scaled time here.
-    let system_last = system_last_time.unwrap_or(scaled);
+    let system_last = system_last_time.unwrap_or(f64::from(scaled));
     let rate_at = |time: f32| rate.eval(time).unwrap_or(0.0);
     if active.is_posed() {
         let mut last = *clock.last_scaled.get_or_insert(scaled);
@@ -903,7 +911,7 @@ pub(crate) fn emitter_controller_emissions(
                 delta = scaled;
             }
             out.push(Emission {
-                time: system_last + delta,
+                time: system_last + f64::from(delta),
                 current: scaled,
                 last,
                 start: 0.0,
@@ -919,7 +927,7 @@ pub(crate) fn emitter_controller_emissions(
         if last > scaled {
             loop_delta = end - last;
             out.push(Emission {
-                time: system_last + loop_delta,
+                time: system_last + f64::from(loop_delta),
                 current: end,
                 last,
                 start: begin,
@@ -929,7 +937,7 @@ pub(crate) fn emitter_controller_emissions(
             last = begin;
         }
         out.push(Emission {
-            time: system_last + (scaled - last) + loop_delta,
+            time: system_last + f64::from(scaled - last + loop_delta),
             current: scaled,
             last,
             start: begin,
@@ -985,10 +993,10 @@ pub(crate) fn emitter_controller_emissions(
         };
         let mut base = system_last;
         if looped {
-            base += timing.stop_time - timing.start_time;
+            base += f64::from(timing.stop_time - timing.start_time);
         }
         out.push(Emission {
-            time: base + scaled - last,
+            time: base + f64::from(scaled - last),
             current,
             last: interval_last,
             start: start_time,
@@ -1166,7 +1174,7 @@ mod tests {
         ParticlePool { active: vec![particle], added: Vec::new(), capacity: usize::from(u16::MAX) }
     }
 
-    fn run(kind: NifModifierKind, particle: NifParticle, time: f32) -> ParticlePool {
+    fn run(kind: NifModifierKind, particle: NifParticle, time: f64) -> ParticlePool {
         let fixture = Fixture::new(vec![kind.clone()]);
         let mut pool = pool_with(particle);
         let modifiers = vec![ModifierState { active: true, kind: kind.clone() }];
@@ -1247,7 +1255,7 @@ mod tests {
         let moving = NifParticle { velocity: Vec3::new(0.0, 0.0, 10.0), ..Default::default() };
         let drag = NifModifierKind::Drag { object: Some(0), axis: [0.0, 0.0, 1.0], percentage: 1.0, range: 100.0, falloff: 200.0 };
         let dt = 0.01;
-        let velocity = run(drag, moving, dt).active[0].velocity;
+        let velocity = run(drag, moving, f64::from(dt)).active[0].velocity;
         assert!((velocity.z - 10.0 * (1.0 - dt * DRAG_TIME_SCALE)).abs() < 1e-3, "{velocity:?}");
 
         let off_centre = NifParticle { position: Vec3::new(2.0, 0.0, 0.0), ..Default::default() };

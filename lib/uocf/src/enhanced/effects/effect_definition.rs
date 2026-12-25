@@ -133,8 +133,8 @@ pub const EFFECT_ID_TARGET_INDICATOR: u32 = 10001;
 pub const USER_PREFERENCE_FOOTSTEPS: u32 = 0x1;
 
 /// `ParticleEffect::attach_mode` value: the client does not attach the effect to the world
-/// object; it plays only while the item is shown in flight (thrown models). Client data: 2 on
-/// thrown models, 0 on arrows, 1 elsewhere; the client treats 0 and 1 alike.
+/// object; it plays only when a packet shows the item's effect, flying or not (thrown models).
+/// Client data: 2 on thrown models, 0 on arrows, 1 elsewhere; the client treats 0 and 1 alike.
 pub const PARTICLE_ATTACH_PROJECTILE_ONLY: u8 = 2;
 
 /// `PropertyFlagEffect::property` value that keys the cases by the object hue (`UOObject::GetHue`, vtable +0x58;

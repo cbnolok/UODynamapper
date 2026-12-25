@@ -166,6 +166,15 @@ to match the client, and the research docs mark it **confirmed**. Each item give
 - **Impact:** None: no shipped script uses EMITTER.
 - **Verify:** Not needed until data uses it.
 
+**27. The clocks.**
+
+- **We:** An effect's clock and the times taken from it are f64 (`ChaosEffectInstance`, `NifEffectInstance`).
+- **Client:** They are f32. The Chaos clock runs on for the whole session.
+- **Evidence:** `uosa_chaos.md`, "Time source"; `NiTimeController` and `NiPSysData` of the SDK.
+- **Impact:** None for the first hours. After days without a pause, short updates round to nothing in f32 and the
+  client's looping effects stand still.
+- **Verify:** Known from the types. It would take a client that runs for days.
+
 ### Rendering state
 
 **11. Blend factor mapping.**

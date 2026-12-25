@@ -206,7 +206,7 @@ pub enum PartStatus {
     Unreadable { name: String, error: String },
     /// The particle names no system (the string dictionary lacks the name).
     NoSystem,
-    /// A tileart particle with attach mode 2: not played on the world object (only in flight).
+    /// A tileart particle with attach mode 2: not played on the world object, only by the effects of packets.
     ProjectileOnly { name: String },
     /// A sound, earthquake or position offset: nothing to draw.
     NotVisual { kind: &'static str },
@@ -353,7 +353,7 @@ impl PreviewScene {
                 let context = ResolveContext {
                     hue: settings.hue,
                     detail_level: settings.lod_level,
-                    projectile: !builder.tileart || settings.play_projectile_only,
+                    standing_item: builder.tileart && !settings.play_projectile_only,
                 };
                 let mut draw = Mt19937::new(settings.seed);
                 walk(package, roots, &context, &mut || draw.rand01(), &mut |visit| builder.visit(visit));

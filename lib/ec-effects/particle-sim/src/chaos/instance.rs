@@ -11,7 +11,8 @@ use crate::system::{NodeTransform, ParticleSystemInstance, SECONDS_PER_MS};
 /// A playing Chaos effect: an emitter, its RNG and its clock.
 ///
 /// - The clock starts at 0 and advances by `dt_ms * 0.001` seconds per update, as the client's
-///   `ParticleSystemManager` time does (one global clock there; one per instance here).
+///   `ParticleSystemManager` time does (one global clock there; one per instance here). It and the times taken
+///   from it are f64, where the client has f32: an effect may play for days here.
 /// - The client draws from one global MT19937 shared by every effect, so its sequence of draws depends on what
 ///   else plays. Here each instance owns its RNG: a fixed seed replays the same effect.
 /// - [`ParticleSystemInstance::is_finished`] follows the client (emission ended, the fade timer reached 5 s or
@@ -22,9 +23,9 @@ pub struct ChaosEffectInstance<R: Rng = Mt19937> {
     emitter: ChaosEmitter,
     rng: R,
     /// Manager time, seconds.
-    time: f32,
+    time: f64,
     /// +0x20
-    elapsed: f32,
+    elapsed: f64,
     /// +0x24
     active: bool,
     /// +0x25
@@ -66,12 +67,12 @@ impl<R: Rng> ChaosEffectInstance<R> {
     }
 
     /// The instance clock in seconds.
-    pub fn time(&self) -> f32 {
+    pub fn time(&self) -> f64 {
         self.time
     }
 
     /// Seconds since Start.
-    pub fn elapsed(&self) -> f32 {
+    pub fn elapsed(&self) -> f64 {
         self.elapsed
     }
 
@@ -100,9 +101,9 @@ impl<R: Rng + Send + Sync> ParticleSystemInstance for ChaosEffectInstance<R> {
     /// `ParticleSystemManager::Update` for this emitter, then the effect's `Update` (0x0041b370).
     fn update(&mut self, dt_ms: u32, node: &NodeTransform) {
         let dt = dt_ms as f32 * SECONDS_PER_MS;
-        self.time += dt;
+        self.time += f64::from(dt);
         self.emitter.update(&mut self.rng, self.time, dt, node);
-        self.elapsed += dt;
+        self.elapsed += f64::from(dt);
         if let Some(ticks) = &mut self.lifetime_ticks {
             *ticks = ticks.saturating_sub(1);
         }

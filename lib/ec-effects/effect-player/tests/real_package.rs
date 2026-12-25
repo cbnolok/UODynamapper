@@ -13,7 +13,7 @@ use effect_player::flatten::{
 };
 use effect_player::resolve::{NodeOutcome, ResolveContext, VariantKey, resolve, walk};
 use effect_player::textures::{LayerData, LayerFormat, LayerMip, TEXTURE_CLASSES, TextureLayers, TextureWord};
-use effect_player::variant::{LoopingVariant, PreparedVariant, WARM_UP_MS};
+use effect_player::variant::{LoopingVariant, OneShot, PreparedVariant, WARM_UP_MS};
 use particle_sim::nif::default_camera;
 use particle_sim::nif::desc::{
     CompareFunction, CullMode, LightingMode, NifModifier, NifModifierKind, NifVertexColor, TextureAddressing,
@@ -130,7 +130,7 @@ fn every_entry_resolves() {
     let mut without_payload = 0;
     for roots in &lists {
         for &hue in &hues {
-            let context = ResolveContext { hue, projectile: true, ..Default::default() };
+            let context = ResolveContext { hue, ..Default::default() };
             let mut played = 0;
             walk(&package, roots, &context, &mut || 0.0, &mut |visit| match visit.outcome {
                 NodeOutcome::Plays(_) => played += 1,
@@ -155,7 +155,7 @@ fn every_entry_resolves() {
 /// Every simulation that an entry asks for, by the name of its system.
 fn variants(package: &EffectsEcPackage) -> Vec<(String, VariantKey)> {
     let (lists, hues) = lists_and_hues(package);
-    let contexts = hues.iter().map(|&hue| ResolveContext { hue, projectile: true, ..Default::default() });
+    let contexts = hues.iter().map(|&hue| ResolveContext { hue, ..Default::default() });
     let keys: HashSet<VariantKey> = contexts
         .flat_map(|context| lists.iter().flat_map(move |roots| resolve(package, roots, &context)))
         .map(|part| part.variant)
@@ -175,8 +175,6 @@ fn label(package: &EffectsEcPackage, key: VariantKey) -> String {
 const VARIANTS_THAT_LOOP: usize = 219;
 const VARIANTS_THAT_END: usize = 246;
 const VARIANTS_THAT_NEVER_DRAW: usize = 7;
-/// The part of its triangles below which a variant barely shows between the client's planes.
-const BARELY_SHOWN: f32 = 0.1;
 /// The longest effect that ends does so after 48 s.
 const LONGEST_PLAY_MS: u32 = 60_000;
 /// How long a shared simulation is drawn after its warm-up.
@@ -185,8 +183,8 @@ const SHOWN_MS: u32 = 3_000;
 const UPDATES_PER_FRAME: usize = 5;
 
 /// Every variant loads, plays and is flattened into finite numbers, with a word for each texture and an output for each
-/// blend. Those with the loop flag never end, and the warm-up is as long as their particles live; the others end. Which
-/// of them draw nothing is printed.
+/// blend. Those with the loop flag never end, and the warm-up is as long as their particles live; the others end. No
+/// simulation of a variant that draws stays invisible. Which variants draw nothing is printed.
 #[test]
 #[ignore]
 fn all_variants_load_warm_up_and_flatten() {
@@ -195,14 +193,14 @@ fn all_variants_load_warm_up_and_flatten() {
     let placement = EffectPlacement::seen_by(Vec3::ZERO, &default_camera());
     let variants = variants(&package);
     let (mut looping, mut ending, mut alike) = (0, 0, 0);
-    let (mut never_drawn, mut drawn_whole, mut barely_shown) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut never_drawn, mut drawn_whole) = (Vec::new(), Vec::new());
     let (mut left_reach, mut frames, mut roles, mut longest_life) = (0, 0, BTreeMap::new(), 0.0_f32);
     let (mut simulated, mut flat) = (RenderFrame::default(), FlatFrame::default());
     for (name, key) in &variants {
         let prepared = PreparedVariant::load(&package, *key).unwrap_or_else(|error| panic!("{name}: {error:#}"));
 
         // From its start, as a spell plays.
-        let (mut whole, mut kept) = (0, 0);
+        let mut is_drawn = false;
         let mut effect = prepared.instance(0);
         for (update, step_ms) in steps(LONGEST_PLAY_MS).enumerate() {
             effect.update(step_ms, &placement);
@@ -219,19 +217,16 @@ fn all_variants_load_warm_up_and_flatten() {
             flat.append(&simulated, &FlattenOptions::default(), &textures);
             check_flat(name, &flat);
             count_roles(&flat, &mut roles);
-            whole += flat.indices.len();
-            flat.clear();
-            let cut = FlattenOptions { depth_cut: prepared.depth_cut(), ..FlattenOptions::default() };
-            flat.append(&simulated, &cut, &textures);
-            kept += flat.indices.len();
+            is_drawn |= !flat.indices.is_empty();
         }
         assert_eq!(effect.is_drained(), !key.looping, "{name}: the loop flag tells whether it ends");
-        if whole == 0 {
+        if !is_drawn {
             never_drawn.push(name.as_str());
         } else if prepared.depth_cut().is_none() {
             drawn_whole.push(name.as_str());
-        } else if (kept as f32) < whole as f32 * BARELY_SHOWN {
-            barely_shown.push(name.as_str());
+        }
+        for seed in 0..prepared.seed_count() {
+            assert_eq!(shows(&prepared, seed, &textures), is_drawn, "{name}, seed {seed}");
         }
         if !key.looping {
             ending += 1;
@@ -245,7 +240,7 @@ fn all_variants_load_warm_up_and_flatten() {
         longest_life = longest_life.max(life);
         let mut shared = LoopingVariant::warm_up(&prepared);
         assert_eq!(shared.seed_count(), prepared.seed_count());
-        assert_eq!(shared.reach().is_some(), whole > 0, "{name}: a reach is of something drawn");
+        assert_eq!(shared.reach().is_some(), is_drawn, "{name}: a reach is of something drawn");
         for (update, step_ms) in steps(SHOWN_MS).enumerate() {
             shared.step(step_ms);
             if update % UPDATES_PER_FRAME != 0 {
@@ -271,8 +266,7 @@ fn all_variants_load_warm_up_and_flatten() {
     }
     println!("{} variants: {looping} loop, {ending} end; {alike} loop without random numbers", variants.len());
     println!("{} never draw anything: {}", never_drawn.len(), never_drawn.join(", "));
-    println!("{} outside the client's planes, drawn whole: {}", drawn_whole.len(), drawn_whole.join(", "));
-    println!("{} nearly outside, cut: {}", barely_shown.len(), barely_shown.join(", "));
+    println!("{} mostly outside the client's planes, drawn whole: {}", drawn_whole.len(), drawn_whole.join(", "));
     println!("{left_reach} of {frames} frames left the reach known before them; stages by their roles {roles:?}");
     println!("a particle of a looping one lives for {longest_life} s at most");
     assert_eq!([looping, ending, never_drawn.len()], [VARIANTS_THAT_LOOP, VARIANTS_THAT_END, VARIANTS_THAT_NEVER_DRAW]);
@@ -304,6 +298,16 @@ fn longest_life_s(package: &EffectsEcPackage, key: VariantKey) -> f32 {
         first + born_later
     };
     desc.particle_systems.iter().map(|system| of_system(&system.modifiers)).fold(0.0, f32::max)
+}
+
+/// Whether a play with `seed` ever shows something.
+fn shows(prepared: &PreparedVariant, seed: u32, textures: &TextureLayers) -> bool {
+    let mut shot = OneShot::start(prepared, seed, None);
+    let mut flat = FlatFrame::default();
+    steps(LONGEST_PLAY_MS).any(|step_ms| {
+        shot.step(step_ms, [0.0; 2]);
+        shot.flatten(textures, &mut flat).is_some()
+    })
 }
 
 /// What `seed` draws after the warm-up.
