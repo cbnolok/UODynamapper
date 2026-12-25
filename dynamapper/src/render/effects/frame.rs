@@ -1,0 +1,68 @@
+//! What the particle effects of a frame draw: filled in the main world, taken over whole by the render world.
+
+use std::ops::Range;
+
+use bevy::prelude::*;
+use bevy::render::MainWorld;
+use bytemuck::{Pod, Zeroable};
+use effect_player::flatten::{EffectBlend, FlatFrame};
+
+/// `EffectCopy::flags` bit: `EffectCopy::ceiling` counts. Keep in sync with particle_effects.wesl.
+#[allow(dead_code)] // Only the tests set it: nothing plays effects on a mobile yet.
+pub(crate) const EFFECT_COPY_HAS_CEILING: u32 = 1;
+
+/// Where a copy of an effect stands, an element of an instance buffer. Keep in sync with EffectCopy in
+/// particle_effects.wesl, whose locations 5 to 9 are these fields.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct EffectCopy {
+    /// The world position of the effect's anchor.
+    pub anchor: [f32; 3],
+    /// `EFFECT_COPY_HAS_CEILING`, and the statics' `STATIC_FLAG_CAVE` and `STATIC_FLAG_CAVE_OUTSIDE`.
+    pub flags: u32,
+    /// The x and z that upright art there is ordered at, its priority z, and the world height of its base: the pixels
+    /// below it lie on the ground.
+    pub place: [f32; 4],
+    /// The world height and the z of the ceiling over the mobile the effect plays on.
+    pub ceiling: [f32; 2],
+    /// The z span of the map (`terrain::mesh_material::cave_lift_z`).
+    pub cave_lift_z: f32,
+}
+
+/// Triangles of `EffectFrame::flat`, drawn once for each of some of its copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EffectDraw {
+    pub blend: EffectBlend,
+    /// In `FlatFrame::indices`.
+    pub indices: Range<u32>,
+    /// In `EffectFrame::copies`.
+    pub copies: Range<u32>,
+}
+
+/// The effects of a frame. The two worlds swap theirs, so the vectors keep their room.
+#[derive(Resource, Default)]
+pub(crate) struct EffectFrame {
+    pub flat: FlatFrame,
+    pub copies: Vec<EffectCopy>,
+    /// In the order to draw them, the farthest first.
+    pub draws: Vec<EffectDraw>,
+    /// The pixels of the frame that the draws may touch; without them nothing is drawn, nor copied.
+    pub area: Option<URect>,
+}
+
+impl EffectFrame {
+    /// Empties it for the next frame.
+    pub fn clear(&mut self) {
+        self.flat.clear();
+        self.copies.clear();
+        self.draws.clear();
+        self.area = None;
+    }
+}
+
+/// Hands the main world's frame to the render world, and leaves the main world an empty one.
+pub(super) fn extract_effect_frame(mut main_world: ResMut<MainWorld>, mut frame: ResMut<EffectFrame>) {
+    let mut filled = main_world.resource_mut::<EffectFrame>();
+    std::mem::swap(&mut *filled, &mut *frame);
+    filled.clear();
+}

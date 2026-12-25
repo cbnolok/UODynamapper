@@ -47,6 +47,8 @@ the package through `udd-assets`, and how an effect looks is decided by [`partic
 
 ## Tests
 
-`cargo test -p effect-player` needs no files. The ignored tests in `tests/real_package.rs` read the installed package:
-they decode every layer and compare it with its texture, resolve every entry with every hue the cases name, play every
-variant to its end or for a minute, and compare the pictures of the flat frames with those of particle-sim's rasterizer.
+`cargo test -p effect-player` needs no files. The ignored tests in `tests/real_package.rs` read the installed package
+and need the feature `test-package` (the command is in the file): they decode every layer and compare it with its
+texture, resolve every entry with every hue the cases name, play every variant to its end or for a minute, and compare
+the pictures of the flat frames with those of particle-sim's rasterizer. The feature also gives the tests of other
+crates those pictures (`test_pictures`) and a small package (`test_package`).

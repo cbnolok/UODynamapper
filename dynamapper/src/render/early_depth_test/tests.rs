@@ -1,6 +1,7 @@
 use super::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use bevy::app::PluginGroupBuilder;
 use bevy::pbr::MATERIAL_BIND_GROUP_INDEX;
 use bevy::render::RenderPlugin;
 use bevy::render::renderer::initialize_renderer;
@@ -11,9 +12,10 @@ use wgpu::naga;
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 use crate::render::terrain::mesh_material::LandMaterialKey;
 
-/// The defs of the passes that draw the art again: the pick, the light scene, the light sprites (`LIGHT_CLIP`).
-const PASS_DEFS: [&[&str]; 6] = [&[], &["STATIC_PICK"], &["STATIC_PICK", "STATIC_PICK_MSAA"], &["LIGHT_SCENE"],
-    &["LIGHT_SCENE", "LIGHT_SCENE_MSAA"], &["LIGHT_CLIP"]];
+/// The defs of the passes that draw the art again: the pick, the light scene, the light sprites (`LIGHT_CLIP`); and
+/// those of the particle effects.
+const PASS_DEFS: [&[&str]; 8] = [&[], &["STATIC_PICK"], &["STATIC_PICK", "STATIC_PICK_MSAA"], &["LIGHT_SCENE"],
+    &["LIGHT_SCENE", "LIGHT_SCENE_MSAA"], &["LIGHT_CLIP"], &["EFFECT_DEPTH_MSAA"], &["EFFECT_MULTIPLY"]];
 /// The art's own variants: the statics, and the mobiles' frames.
 const ART_DEFS: [&[&str]; 2] = [&[], &["MOBILE_FRAMES"]];
 
@@ -21,33 +23,42 @@ const ART_DEFS: [&[&str]; 2] = [&[], &["MOBILE_FRAMES"]];
 const EARLY_DEPTH_TEST_SHADERS: [&str; 3] =
     ["shaders/world/art/ground.wesl", "shaders/world/art/main.wesl", "shaders/world/land/main.wesl"];
 
+pub(crate) fn assets_folder() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
+}
+
+/// Bevy's plugins for an app that opens no window and loads from the folder `assets`.
+pub(crate) fn windowless_plugins(assets: &Path, render: RenderPlugin) -> PluginGroupBuilder {
+    DefaultPlugins.build()
+        .disable::<bevy::log::LogPlugin>()
+        .disable::<bevy::winit::WinitPlugin>()
+        .set(AssetPlugin {
+            file_path: assets.to_str().unwrap().to_owned(),
+            watch_for_changes_override: Some(false),
+            ..default()
+        })
+        .set(render)
+}
+
 /// The entry shaders of the assets folder and Bevy's modules, composed as the app composes them. No GPU is needed.
-struct EntryShaders {
+pub(crate) struct EntryShaders {
     /// Every shader that has an entry point, with its path in the assets folder.
     shaders: Vec<(String, Handle<Shader>)>,
     composer: ShaderCache<String, ()>,
 }
 
 impl EntryShaders {
-    fn load() -> Self {
+    pub(crate) fn load() -> Self {
         const LOAD_LIMIT: Duration = Duration::from_secs(60);
         const LOAD_POLL: Duration = Duration::from_millis(1);
 
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let assets = assets_folder();
         // With no graphics backend Bevy makes no render world, but still loads the modules its pipelines are made of.
         let mut app = App::new();
-        app.add_plugins(DefaultPlugins.build()
-            .disable::<bevy::log::LogPlugin>()
-            .disable::<bevy::winit::WinitPlugin>()
-            .set(AssetPlugin {
-                file_path: assets.to_str().unwrap().to_owned(),
-                watch_for_changes_override: Some(false),
-                ..default()
-            })
-            .set(RenderPlugin {
-                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings { backends: None, ..default() })),
-                ..default()
-            }));
+        app.add_plugins(windowless_plugins(&assets, RenderPlugin {
+            render_creation: RenderCreation::Automatic(Box::new(WgpuSettings { backends: None, ..default() })),
+            ..default()
+        }));
         app.finish();
         app.cleanup();
         let server = app.world().resource::<AssetServer>().clone();
@@ -72,7 +83,7 @@ impl EntryShaders {
 
     /// Each entry shader's path, WGSL and module, composed with the shader defs `variant` beside those every mesh
     /// pipeline has.
-    fn modules(&mut self, variant: &[&'static str]) -> Vec<(String, String, naga::Module)> {
+    pub(crate) fn modules(&mut self, variant: &[&'static str]) -> Vec<(String, String, naga::Module)> {
         // What the land's mesh holds, the most of any.
         const MESH_DEFS: [&str; 6] = ["VERTEX_OUTPUT_INSTANCE_INDEX", "VERTEX_POSITIONS", "VERTEX_NORMALS",
             "VERTEX_UVS", "VERTEX_UVS_A", "VERTEX_UVS_B"];
@@ -366,7 +377,7 @@ fn components(inner: &naga::TypeInner) -> (naga::ScalarKind, u8, u32) {
 }
 
 /// The vertex buffer the module's vertex entry reads, its attributes packed one after another.
-fn vertex_attributes(module: &naga::Module, vertex: &naga::EntryPoint) -> Vec<wgpu::VertexAttribute> {
+pub(crate) fn vertex_attributes(module: &naga::Module, vertex: &naga::EntryPoint) -> Vec<wgpu::VertexAttribute> {
     use naga::ScalarKind::{Float, Sint, Uint};
     use wgpu::VertexFormat as Format;
     let mut offset = 0;

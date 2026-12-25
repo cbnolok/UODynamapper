@@ -1,0 +1,361 @@
+//! The pass itself, drawn without a window, against the simulator's rasterizer. The effects are those of the installed
+//! package.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bevy::app::PluginsState;
+use bevy::camera::{
+    Camera3dDepthLoadOp, CameraMainTextureUsages, ImageRenderTarget, RenderTarget, ScalingMode,
+};
+use bevy::prelude::*;
+use bevy::render::error_handler::RenderErrorHandler;
+use bevy::render::gpu_readback::{Readback, ReadbackComplete};
+use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
+use bevy::render::render_resource::TextureUsages;
+use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::storage::ShaderBuffer;
+use bevy::render::{RenderApp, RenderPlugin};
+use bevy::tasks::tick_global_task_pools_on_main_thread;
+use effect_player::flatten::{EFFECT_UNIT_WORLD_Y, EffectBlend, EffectOutput, EffectRun, EffectState};
+use effect_player::flatten::{EffectVertex, FlatFrame, MAX_EFFECT_STAGES, StageRole};
+use effect_player::test_pictures::{
+    PICTURE_BACKGROUND, PICTURE_SIDE_PX, client_view, difference, for_each_picture, layer_textures, picture_in_8_bits,
+    view_of,
+};
+use effect_player::textures::{TextureLayers, TextureWord};
+use particle_sim::raster::RasterTexture;
+use udd_assets::EffectsEcPackage;
+use udd_assets::effects_ec::EFFECTS_EC_PACKAGE_FILE_NAME;
+use udd_assets::map_metadata::MapZBounds;
+
+use super::frame::{EffectCopy, EffectDraw, EffectFrame};
+use super::pass::{EffectsDrawReady, EffectsPassPlugin};
+use super::textures::EffectTextures;
+use crate::render::early_depth_test::tests::{assets_folder, windowless_plugins};
+use crate::render::terrain::mesh_material::{SCENE_FRAME_BUFFER, SceneFrame};
+use crate::render::view::camera::{
+    ORTHO_SIZE_FACTOR, ORTHO_WIDTH_SCALE_FACTOR, PlayerCamera, orthographic_depth_range,
+};
+use crate::render::world_draw_hold::ExtractedWorldDrawHold;
+
+const TEST_PACKAGE_DIR: &str = "/home/claudio/test/uddp";
+/// A frame shows many pictures at once: its side in pictures, and in pixels.
+const FRAME_SIDE_PICTURES: usize = 16;
+const FRAME_SIDE_PX: usize = FRAME_SIDE_PICTURES * PICTURE_SIDE_PX;
+const PICTURES_PER_FRAME: usize = FRAME_SIDE_PICTURES * FRAME_SIDE_PICTURES;
+const TEST_FOCUS: Vec3 = Vec3::new(1496.0, 0.9, 1628.0);
+/// The frame's alpha before the effects, which none may change.
+const FRAME_ALPHA: f32 = 0.5;
+/// The parts of a pixel that the vertex shader rounds positions to (projection.wesl `SCREEN_SNAP_SUBPIXELS`).
+const SUBPIXELS: f32 = 64.0;
+const FAR_DEPTH: f32 = 0.0;
+const NEAR_DEPTH: f32 = 1.0;
+const TIME_LIMIT: Duration = Duration::from_secs(60);
+
+type Pixels = Vec<[f32; 4]>;
+
+/// An app with a camera like the world's and the pass, which draws into an image.
+struct Headless {
+    app: App,
+    target: Handle<Image>,
+    package: EffectsEcPackage,
+    textures: TextureLayers,
+    /// What the simulator's rasterizer samples.
+    layers: HashMap<String, RasterTexture>,
+}
+
+impl Headless {
+    /// The world is empty; its depth is `depth` everywhere.
+    fn new(msaa: Msaa, depth: f32) -> Self {
+        let mut app = App::new();
+        let render = RenderPlugin { synchronous_pipeline_compilation: true, ..default() };
+        app.add_plugins(windowless_plugins(&assets_folder(), render).disable::<PipelinedRenderingPlugin>())
+            .add_plugins(EffectsPassPlugin { registered_by: "test" })
+            // Bevy only logs an error of the GPU's, and stops drawing.
+            .insert_resource(RenderErrorHandler(|error, _, _| panic!("{}", error.description)));
+        app.sub_app_mut(RenderApp).init_resource::<ExtractedWorldDrawHold>();
+        while app.plugins_state() == PluginsState::Adding {
+            tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+
+        let package = EffectsEcPackage::load(&Path::new(TEST_PACKAGE_DIR).join(EFFECTS_EC_PACKAGE_FILE_NAME)).unwrap();
+        let (textures, uploads) = TextureLayers::load(&package).unwrap();
+        let layers = layer_textures(&package, &textures, &uploads);
+        let world = app.world_mut();
+        let (device, queue) = (world.resource::<RenderDevice>(), world.resource::<RenderQueue>());
+        let arrays = EffectTextures::upload(device, queue, &textures, &uploads);
+        world.insert_resource(arrays);
+        let scene_frame = ShaderBuffer::from(vec![SceneFrame::default()]);
+        world.resource_mut::<Assets<ShaderBuffer>>().insert(&SCENE_FRAME_BUFFER, scene_frame).unwrap();
+
+        let side = FRAME_SIDE_PX as u32;
+        let mut image = Image::new_target_texture(side, side, super::pass::FRAME_FORMAT, None);
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let target = world.resource_mut::<Assets<Image>>().add(image);
+        let [red, green, blue, _] = PICTURE_BACKGROUND;
+        let width = side as f32 / ORTHO_SIZE_FACTOR;
+        let height = width / ORTHO_WIDTH_SCALE_FACTOR;
+        let (near, far) = orthographic_depth_range(height, MapZBounds::CLIENT_FILES);
+        world.spawn((
+            Camera3d {
+                depth_load_op: Camera3dDepthLoadOp::Clear(depth),
+                depth_texture_usages: (TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING).into(),
+            },
+            Camera { clear_color: Color::srgba(red, green, blue, FRAME_ALPHA).into(), ..default() },
+            CameraMainTextureUsages::default().with(TextureUsages::COPY_DST),
+            RenderTarget::Image(ImageRenderTarget::from(target.clone())),
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::Fixed { width, height },
+                near,
+                far,
+                ..OrthographicProjection::default_3d()
+            }),
+            Transform::from_translation(TEST_FOCUS + PlayerCamera::BASE_OFFSET_FROM_PLAYER)
+                .looking_at(TEST_FOCUS, Vec3::Y),
+            msaa,
+        ));
+        Self { app, target, package, textures, layers }
+    }
+
+    /// The frame that shows `flats`, one in each picture of the frame, as rows of 8-bit values. Only the pixels of
+    /// `area` are the pass's to change.
+    fn draw(&mut self, flats: &[FlatFrame], area: URect) -> Vec<[u8; 4]> {
+        assert!(flats.len() <= PICTURES_PER_FRAME);
+        let start = Instant::now();
+        while !self.app.world().resource::<EffectsDrawReady>().get() {
+            assert!(start.elapsed() < TIME_LIMIT, "the pipelines do not compile");
+            self.app.update();
+        }
+        let read = Arc::new(Mutex::new(None));
+        let on_read = read.clone();
+        let world = self.app.world_mut();
+        let mut readback = world.spawn(Readback::texture(self.target.clone()));
+        let readback = readback.observe(move |event: On<ReadbackComplete>| {
+            on_read.lock().unwrap().get_or_insert_with(|| event.data.clone());
+        }).id();
+        loop {
+            fill(&mut self.app.world_mut().resource_mut::<EffectFrame>(), flats, area);
+            self.app.update();
+            if let Some(bytes) = read.lock().unwrap().take() {
+                self.app.world_mut().despawn(readback);
+                return bytes.as_chunks::<4>().0.to_vec();
+            }
+            assert!(start.elapsed() < TIME_LIMIT, "the frame does not come back");
+        }
+    }
+
+    /// The pictures of `flats` as the pass draws them.
+    fn pictures(&mut self, flats: &[FlatFrame]) -> Vec<Pixels> {
+        let frame = self.draw(flats, whole_frame());
+        let alpha = (FRAME_ALPHA * 255.0).round() as u8;
+        assert!(frame.iter().all(|pixel| pixel[3] == alpha), "the pass changed the frame's alpha");
+        let in_picture = |corner: UVec2| {
+            let rows = frame.chunks_exact(FRAME_SIDE_PX).skip(corner.y as usize).take(PICTURE_SIDE_PX);
+            let pixels = rows.flat_map(|row| &row[corner.x as usize..][..PICTURE_SIDE_PX]);
+            pixels.map(|pixel| pixel.map(|value| f32::from(value) / 255.0)).collect()
+        };
+        (0..flats.len()).map(|index| in_picture(picture_corner(index))).collect()
+    }
+
+    /// The picture of `flat` as the simulator's rasterizer draws it, at the size and place that the pass does.
+    fn expected(&self, flat: &FlatFrame) -> Pixels {
+        let view = client_view([0.0, 0.0], ORTHO_SIZE_FACTOR);
+        picture_in_8_bits(flat, &view, &|name| self.layers.get(name))
+    }
+
+    fn word(&self, texture: u32) -> TextureWord {
+        self.textures.word(self.package.texture_name(texture)).unwrap()
+    }
+}
+
+fn whole_frame() -> URect {
+    URect::new(0, 0, FRAME_SIDE_PX as u32, FRAME_SIDE_PX as u32)
+}
+
+/// The pixel at the top left of a picture in the frame.
+fn picture_corner(index: usize) -> UVec2 {
+    UVec2::new((index % FRAME_SIDE_PICTURES) as u32, (index / FRAME_SIDE_PICTURES) as u32) * PICTURE_SIDE_PX as u32
+}
+
+/// Puts each of `flats` in the middle of its picture.
+fn fill(frame: &mut EffectFrame, flats: &[FlatFrame], area: URect) {
+    let right = PlayerCamera::BASE_OFFSET_FROM_PLAYER.cross(Vec3::NEG_Y).normalize();
+    frame.clear();
+    frame.area = Some(area);
+    for (index, flat) in flats.iter().enumerate() {
+        let [vertex_base, index_base, state_base] =
+            [frame.flat.vertices.len(), frame.flat.indices.len(), frame.flat.states.len()].map(|len| len as u32);
+        let vertices = flat.vertices.iter().map(|vertex| EffectVertex { state: vertex.state + state_base, ..*vertex });
+        frame.flat.vertices.extend(vertices);
+        frame.flat.indices.extend(flat.indices.iter().map(|index| index + vertex_base));
+        frame.flat.states.extend_from_slice(&flat.states);
+        let copy = index as u32;
+        frame.draws.extend(flat.runs.iter().map(|EffectRun { blend, indices }| EffectDraw {
+            blend: *blend,
+            indices: indices.start + index_base..indices.end + index_base,
+            copies: copy..copy + 1,
+        }));
+        let middle = picture_corner(index).as_vec2() + (PICTURE_SIDE_PX as f32 - FRAME_SIDE_PX as f32) / 2.0;
+        let anchor = TEST_FOCUS + right * (middle.x / ORTHO_SIZE_FACTOR)
+            - Vec3::Y * (middle.y / ORTHO_SIZE_FACTOR * EFFECT_UNIT_WORLD_Y);
+        frame.copies.push(EffectCopy {
+            anchor: anchor.to_array(),
+            flags: 0,
+            place: [anchor.x, anchor.z, 0.0, anchor.y],
+            ceiling: [0.0; 2],
+            cave_lift_z: 0.0,
+        });
+    }
+}
+
+/// `flat` moved so that `center` is its anchor, and drawn larger so that the camera of the test, whose unit is
+/// `ORTHO_SIZE_FACTOR` pixels, shows it with `pixels_per_unit`. The corners are where the vertex shader puts them.
+fn placed(flat: &FlatFrame, center: Vec2, pixels_per_unit: f32) -> FlatFrame {
+    let heights = Vec2::new(1.0, EFFECT_UNIT_WORLD_Y);
+    let place = |position: [f32; 2]| {
+        let pixels = (Vec2::from(position) - center) / heights * pixels_per_unit;
+        ((pixels * SUBPIXELS).round() / SUBPIXELS / ORTHO_SIZE_FACTOR * heights).to_array()
+    };
+    let mut placed = FlatFrame::default();
+    let vertices = flat.vertices.iter().map(|vertex| EffectVertex { position: place(vertex.position), ..*vertex });
+    placed.vertices.extend(vertices);
+    placed.indices.extend_from_slice(&flat.indices);
+    placed.states.extend_from_slice(&flat.states);
+    placed.runs.extend_from_slice(&flat.runs);
+    placed
+}
+
+/// Draws `cases` both ways, and lists the pictures that have more than `pixels_off` pixels with a difference.
+fn assert_drawn_alike(headless: &mut Headless, cases: &[(String, FlatFrame)], pixels_off: usize) {
+    /// The largest difference of a channel that counts as none, two steps of 8 bits: the GPU filters textures with
+    /// fewer digits.
+    const TOLERANCE: f32 = 2.5 / 255.0;
+
+    let (mut different, mut all_off) = (Vec::new(), 0);
+    for batch in cases.chunks(PICTURES_PER_FRAME) {
+        let flats: Vec<FlatFrame> = batch.iter().map(|(_, flat)| placed(flat, Vec2::ZERO, ORTHO_SIZE_FACTOR)).collect();
+        let actual = headless.pictures(&flats);
+        for (((name, _), flat), actual) in batch.iter().zip(&flats).zip(&actual) {
+            let expected = headless.expected(flat);
+            let (off, worst) = difference(&expected, actual, TOLERANCE);
+            all_off += off;
+            if off > pixels_off {
+                different.push(format!("{name}: {off} pixels off, by up to {:.0}", worst * 255.0));
+            }
+        }
+    }
+    println!("{} pictures, {all_off} pixels off", cases.len());
+    assert!(different.is_empty(), "{} differ:\n{}", different.len(), different.join("\n"));
+}
+
+/// Every variant of the package, at a few ages.
+#[test]
+#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+fn the_pass_draws_as_the_rasterizer() {
+    // An edge that runs through the middle of a pixel can cover it in one picture alone, and where dozens of triangles
+    // lie over each other the last digits of a texel add up.
+    const PIXELS_OFF: usize = 24;
+
+    let mut headless = Headless::new(Msaa::Off, FAR_DEPTH);
+    let mut cases = Vec::new();
+    for_each_picture(&headless.package, &headless.textures, |name, _, flat, span| {
+        let view = view_of(span.bounds);
+        let center = Vec2::from(span.bounds.min).midpoint(Vec2::from(span.bounds.max));
+        cases.push((name, placed(flat, center, view.pixels_per_unit)));
+    });
+    assert_drawn_alike(&mut headless, &cases, PIXELS_OFF);
+}
+
+/// A square of `PICTURE_SIDE_PX` pixels less a margin, with the texture `word` from `uv.min` to `uv.max`.
+fn textured_square(word: TextureWord, uv: Rect) -> FlatFrame {
+    const HALF_SIDE_PX: f32 = 50.0;
+    let mut flat = FlatFrame::default();
+    let half_side = Vec2::new(1.0, EFFECT_UNIT_WORLD_Y) * HALF_SIDE_PX / ORTHO_SIZE_FACTOR;
+    let corners = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+    flat.vertices.extend(corners.map(|corner| EffectVertex {
+        position: ((corner * 2.0 - 1.0) * half_side).into(),
+        state: 0,
+        uvs: [(uv.min + corner * uv.size()).into(); MAX_EFFECT_STAGES],
+        color: [1.0; 4],
+    }));
+    flat.indices.extend([0, 1, 2, 0, 2, 3]);
+    flat.states.push(EffectState::new(EffectOutput::Opaque, false, [(StageRole::Base, word)].into_iter()));
+    flat.runs.push(EffectRun { blend: EffectBlend::Over, indices: 0..6 });
+    flat
+}
+
+/// A texture of every shape in every array, repeated and clamped along each axis, magnified over its edges and shrunk.
+/// The frame is multisampled, so its depth is.
+#[test]
+#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+fn textures_repeat_and_clamp_as_in_the_rasterizer() {
+    const RANGES: [(f32, f32); 5] = [(-0.1, 0.1), (0.9, 1.1), (-0.6, 1.6), (-3.1, 4.3), (1.7, -0.7)];
+
+    let mut headless = Headless::new(Msaa::Sample4, FAR_DEPTH);
+    let mut shapes = HashSet::new();
+    let mut cases = Vec::new();
+    for texture in 0..headless.package.textures().len() as u32 {
+        let word = headless.word(texture);
+        let place = word.place().unwrap();
+        if !shapes.insert((place.class, place.repeats_log2)) {
+            continue;
+        }
+        for (clamp_s, clamp_t) in [(false, false), (true, false), (false, true), (true, true)] {
+            for (from, to) in RANGES {
+                let name = headless.package.texture_name(texture);
+                let square = textured_square(word.addressed(clamp_s, clamp_t), Rect {
+                    min: Vec2::splat(from),
+                    max: Vec2::splat(to),
+                });
+                cases.push((format!("{name} {place:?}, clamped {clamp_s} {clamp_t}, {from} to {to}"), square));
+            }
+        }
+    }
+    assert_drawn_alike(&mut headless, &cases, 0);
+}
+
+/// The background as the frame holds it, and a square that covers a picture's middle.
+fn background_and_square() -> ([u8; 4], FlatFrame) {
+    let [red, green, blue, _] = PICTURE_BACKGROUND;
+    let background = [red, green, blue, FRAME_ALPHA].map(|value| (value * 255.0).round() as u8);
+    (background, textured_square(TextureWord::WHITE, Rect::new(0.0, 0.0, 1.0, 1.0)))
+}
+
+/// What the frame shows nearer than the effects hides them.
+#[test]
+#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+fn a_nearer_depth_hides_the_effects() {
+    let (background, square) = background_and_square();
+    for msaa in [Msaa::Off, Msaa::Sample4] {
+        let shown = |depth| {
+            let frame = Headless::new(msaa, depth).draw(std::slice::from_ref(&square), whole_frame());
+            frame.iter().filter(|&&pixel| pixel != background).count()
+        };
+        assert_eq!(shown(NEAR_DEPTH), 0, "{msaa:?}");
+        assert!(shown(FAR_DEPTH) > 0, "{msaa:?}");
+    }
+}
+
+/// The pass leaves the frame outside the area of its effects as it is.
+#[test]
+#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+fn only_the_area_of_the_effects_changes() {
+    let (background, square) = background_and_square();
+    let copy = |_| placed(&square, Vec2::ZERO, ORTHO_SIZE_FACTOR);
+    let squares: Vec<FlatFrame> = (0..PICTURES_PER_FRAME).map(copy).collect();
+    // Its sides run through squares.
+    let area = URect::new(200, 330, 951, 1207);
+    let frame = Headless::new(Msaa::Off, FAR_DEPTH).draw(&squares, area);
+    let mut changed: Option<URect> = None;
+    for (index, _) in frame.iter().enumerate().filter(|(_, pixel)| **pixel != background) {
+        let pixel = UVec2::new((index % FRAME_SIDE_PX) as u32, (index / FRAME_SIDE_PX) as u32);
+        let pixel = URect::from_corners(pixel, pixel + 1);
+        changed = Some(changed.map_or(pixel, |changed| changed.union(pixel)));
+    }
+    assert_eq!(changed, Some(area));
+}

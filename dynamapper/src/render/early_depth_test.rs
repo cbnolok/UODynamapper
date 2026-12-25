@@ -13,7 +13,7 @@ use bevy::shader::ShaderDefVal;
 use crate::prelude::*;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The shader def under which the fragment entries declare the early depth test. A pipeline without it draws the same.
 const EARLY_DEPTH_TEST_SHADER_DEF: &str = "EARLY_DEPTH_TEST";

@@ -512,12 +512,12 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 
 ### Effects, Sound
 
-- Draw the Enhanced Client's particle effects in the world: nothing in `dynamapper/src` loads `effects_ec.uddp` or the
-  simulator (`lib/ec-effects/particle-sim`), so items whose tileart names an effect show no smoke, sparks or flames; the
-  items that are nothing but their effect are drawn from Classic art or painted stand-ins meanwhile
-  (`world_rendering.effect_items_as_sprites`, on by default). The format they are stored in (`effects_ec.uddp`) stays
-  (the user, 2026-12-23: keep it if it is the easiest for Bevy to read and draw). glTF holds none of the 139 placed
-  variants completely, and the best particle plugin at most 59.
+- Draw the Enhanced Client's particle effects in the world: the pass that draws them is there
+  (`dynamapper/src/render/effects`), but nothing gives it the effects of the map yet, so items whose tileart names an
+  effect show no smoke, sparks or flames; the items that are nothing but their effect are drawn from Classic art or
+  painted stand-ins meanwhile (`world_rendering.effect_items_as_sprites`, on by default). The format they are stored in
+  (`effects_ec.uddp`) stays (the user, 2026-12-23: keep it if it is the easiest for Bevy to read and draw). glTF holds
+  none of the 139 placed variants completely, and the best particle plugin at most 59.
   [The study](agent_notes/proposals/2026-12-23-effects-storage-format.md) has the comparison and the phases of the
   drawing. Still open, for its phase 5: what to show for the 7 variants that end.
 - Sound and music: the clients' formats and playback rules are documented

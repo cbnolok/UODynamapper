@@ -57,7 +57,7 @@ const ROLE_BITS: usize = 3;
 const ROLE_MASK: u32 = (1 << ROLE_BITS) - 1;
 
 impl EffectState {
-    fn new(output: EffectOutput, alpha_test: bool, stages: impl Iterator<Item = (StageRole, TextureWord)>) -> Self {
+    pub fn new(output: EffectOutput, alpha_test: bool, stages: impl Iterator<Item = (StageRole, TextureWord)>) -> Self {
         let mut state = Self::zeroed();
         state.flags = output as u32 | if alpha_test { ALPHA_TEST_BIT } else { 0 };
         for (index, (role, word)) in stages.take(MAX_EFFECT_STAGES).enumerate() {
