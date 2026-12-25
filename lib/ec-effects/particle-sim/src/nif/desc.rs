@@ -288,6 +288,17 @@ pub enum CullMode {
     None,
 }
 
+impl CullMode {
+    /// Whether a triangle is drawn of which the viewer sees the front, or with `front` false the back.
+    pub fn draws(self, front: bool) -> bool {
+        match self {
+            Self::Back => front,
+            Self::Front => !front,
+            Self::None => true,
+        }
+    }
+}
+
 /// `NiAlphaProperty` (defaults: blending off, SRCALPHA / INVSRCALPHA, testing off, ALWAYS, reference 0).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NifAlpha {

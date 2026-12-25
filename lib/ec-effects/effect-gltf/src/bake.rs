@@ -13,15 +13,14 @@
 //!   alpha test and every texture stage of the batch (glow, detail and the others the client combines) are in the
 //!   material's `extras` only: a batch with a glow map but no base map (a fireball's flash) shows as its vertex
 //!   colour.
-//! - A frame's batches are its mesh's primitives in the client's draw order (the unsorted batches in scene
-//!   order, then the sorted ones far to near, as `particle_sim::raster::Canvas::draw_group` draws them); viewers
+//! - A frame's batches are its mesh's primitives in the client's draw order (`RenderFrame::draw_order`); viewers
 //!   that draw an object's primitives in order (Blender) then blend them in that order.
 //! - The output grows with the frame count and the particle count: a long or dense effect makes a large file.
 
 use particle_sim::nif::default_camera;
 use particle_sim::nif::desc::{FILTER_BILERP, TextureAddressing};
 use particle_sim::render::{
-    BatchState, BlendFactor, CameraFrame, DrawBatch, QUAD_INDICES, QuadVertex, UvTransform, expand_frame,
+    BatchState, BlendFactor, CameraFrame, DrawBatch, Drawable, QUAD_INDICES, QuadVertex, UvTransform, expand_frame,
 };
 use particle_sim::{NifEffectDesc, NodeTransform, ParticleSystemInstance, RenderFrame};
 use serde_json::{Value, json};
@@ -149,14 +148,12 @@ impl Exporter<'_> {
         let position = self.builder.vec3(&positions, Some(TARGET_ARRAY_BUFFER), true);
         let uv = self.builder.vec2(&uvs, Some(TARGET_ARRAY_BUFFER));
         let color = self.builder.vec4(&colors, Some(TARGET_ARRAY_BUFFER));
-        let mut order: Vec<(&DrawBatch, Option<&BatchState>)> =
-            frame.batches.iter().enumerate().map(|(index, batch)| (batch, frame.batch_state(index))).collect();
-        order.sort_by_key(|(_, state)| state.map_or(0, |state| state.order));
-        let (mut sorted, unsorted): (Vec<_>, Vec<_>) = order.into_iter().partition(|(batch, _)| batch.sort.sorted);
-        let depth = |batch: &DrawBatch| batch.sort.center.dot(camera.direction);
-        sorted.sort_by(|(a, _), (b, _)| depth(b).total_cmp(&depth(a)));
+        let mut order = Vec::new();
+        frame.draw_order(camera.direction, &mut order);
         let mut primitives = Vec::new();
-        for (batch, state) in unsorted.into_iter().chain(sorted) {
+        for drawable in order {
+            let Drawable::Batch(index) = drawable else { continue };
+            let (batch, state) = (&frame.batches[index], frame.batch_state(index));
             let count = batch.sprites.len();
             if count == 0 {
                 continue;

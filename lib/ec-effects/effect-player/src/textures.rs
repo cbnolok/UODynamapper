@@ -192,9 +192,9 @@ impl TextureLayers {
     }
 
     /// The word of a texture by any spelling of its name, wrapping along both axes; `None` when the package has no
-    /// pixels for it, which the client draws [`TextureWord::WHITE`].
+    /// pixels for it, which the client draws [`TextureWord::WHITE`]. The package's own spelling is found the fastest.
     pub fn word(&self, name: &str) -> Option<TextureWord> {
-        self.words.get(&normalize_resource_name(name)).copied()
+        self.words.get(name).or_else(|| self.words.get(&normalize_resource_name(name))).copied()
     }
 
     /// Layers in use of the array `class` (index in [`TEXTURE_CLASSES`]).

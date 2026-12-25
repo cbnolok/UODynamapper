@@ -97,7 +97,7 @@ glTF 2.0 binary (`.glb`) export of the Enhanced Client effects: Gamebryo NIF sce
 
 ### `lib/ec-effects/effect-player/`
 
-What the entries of `effects_ec.uddp` play, prepared for a renderer: which particle systems an entry reaches through its choices (hue, detail level, random, turns), and the package's textures as the layers of a few texture arrays. The effect inspector uses its rules. It contains no engine or GPU code.
+What the entries of `effects_ec.uddp` play, prepared for a renderer: which particle systems an entry reaches through its choices (hue, detail level, random, turns), the simulations that the copies of a placed effect share or that one play has, their frames as triangles with a few blend modes, and the package's textures as the layers of a few texture arrays. The effect inspector uses its rules. It contains no engine or GPU code.
 
 ## Tools
 

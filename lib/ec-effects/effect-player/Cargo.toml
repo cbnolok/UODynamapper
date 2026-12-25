@@ -2,7 +2,7 @@
 name = "effect-player"
 version = "0.1.0"
 edition = "2024"
-description = "What the entries of effects_ec.uddp play, prepared for a renderer: which particle systems, and the textures as array layers"
+description = "What the entries of effects_ec.uddp play, prepared for a renderer: which particle systems, their simulations, and their frames and textures laid out for the GPU"
 #resolver = "3"
 
 [lints.clippy]

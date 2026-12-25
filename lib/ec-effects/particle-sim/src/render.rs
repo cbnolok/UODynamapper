@@ -11,7 +11,7 @@
 //! `uosa_effects.md`, "Effect camera and lighting"). Sprites within a batch are drawn in order (oldest particle
 //! first, one batch per sequence). Every batch and mesh draw carries a [`SortKey`]: the client's alpha accumulator
 //! draws the unsorted drawables first, in scene order, then the sorted ones far to near by their bound centre
-//! (`uosa_effects.md`, "Draw order"; [`crate::raster::Canvas::draw_group`]).
+//! (`uosa_effects.md`, "Draw order"; [`RenderFrame::draw_order`], [`crate::raster::Canvas::draw_group`]).
 //!
 //! Quad layout (Chaos `ParticleTriShape::BuildVertices` 0x008c4c30): vertex k has base UV (0,1), (0,0), (1,0),
 //! (1,1), mapped into the sprite's [`UvRect`]; triangles are (0, 2, 1) and (0, 2, 3). Colour is per sprite
@@ -21,9 +21,10 @@
 //! transform, material, texture stages and render state) and [`RenderFrame::batch_states`] (the render state
 //! of their sprite batches that [`DrawBatch`] does not carry). Both carry a scene `order`: draw batches and mesh
 //! draws interleaved by it reproduce the scene graph's draw order. [`expand_mesh_draw`] lights and transforms a
-//! mesh draw into a triangle list for software rasterizers, and [`combine_textures`] is the client's pixel colour
-//! (`NiStandardMaterial`).
+//! mesh draw into a triangle list for software rasterizers, [`mesh_vertices`] gives its vertices once each for an
+//! indexed draw, and [`combine_textures`] is the client's pixel colour (`NiStandardMaterial`).
 
+use std::cmp::Ordering;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -138,6 +139,17 @@ impl SortKey {
     pub fn sorted(center: Vec3) -> Self {
         Self { sorted: true, center }
     }
+
+    /// Which of two drawables is drawn first, seen along `direction`: the unsorted ones before the sorted ones, and
+    /// these far to near. Equal ones are drawn in scene order, so the sort has to be a stable one (the client's
+    /// quicksort is not, `NiBackToFrontAccumulator.cpp:111`).
+    pub fn draw_order(&self, other: &Self, direction: Vec3) -> Ordering {
+        if self.sorted && other.sorted {
+            other.center.dot(direction).total_cmp(&self.center.dot(direction))
+        } else {
+            self.sorted.cmp(&other.sorted)
+        }
+    }
 }
 
 /// How a sprite becomes a quad.
@@ -221,6 +233,15 @@ pub struct MeshInstance {
     pub color: [f32; 4],
 }
 
+/// A drawable of a [`RenderFrame`], by its index there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawable {
+    /// One of [`RenderFrame::mesh_draws`].
+    Mesh(usize),
+    /// One of [`RenderFrame::batches`].
+    Batch(usize),
+}
+
 /// Everything to draw for one frame. Reuse it across frames: [`Self::clear`] keeps the allocations.
 #[derive(Debug, Clone, Default)]
 pub struct RenderFrame {
@@ -250,6 +271,32 @@ impl RenderFrame {
     /// The extra state of batch `batch`, if any.
     pub fn batch_state(&self, batch: usize) -> Option<&BatchState> {
         self.batch_states.iter().find(|state| state.batch == batch)
+    }
+
+    pub fn sort_key(&self, drawable: Drawable) -> SortKey {
+        match drawable {
+            Drawable::Mesh(index) => self.mesh_draws[index].sort,
+            Drawable::Batch(index) => self.batches[index].sort,
+        }
+    }
+
+    /// Fills `out` with the drawables in scene order: by [`MeshDraw::order`] and [`BatchState::order`] (0 for a batch
+    /// without a state), those of equal order as the frame holds them, mesh draws first.
+    pub fn scene_order(&self, out: &mut Vec<Drawable>) {
+        out.clear();
+        out.extend((0..self.mesh_draws.len()).map(Drawable::Mesh));
+        out.extend((0..self.batches.len()).map(Drawable::Batch));
+        out.sort_by_key(|&drawable| match drawable {
+            Drawable::Mesh(index) => self.mesh_draws[index].order,
+            Drawable::Batch(index) => self.batch_state(index).map_or(0, |state| state.order),
+        });
+    }
+
+    /// Fills `out` with the drawables in the order the client draws them, seen along `direction`
+    /// ([`SortKey::draw_order`]).
+    pub fn draw_order(&self, direction: Vec3, out: &mut Vec<Drawable>) {
+        self.scene_order(out);
+        out.sort_by(|&a, &b| self.sort_key(a).draw_order(&self.sort_key(b), direction));
     }
 
     /// Appends `other`'s draws after this frame's, its scene orders shifted by `order`; returns the next free
@@ -585,6 +632,23 @@ impl MeshDraw {
     pub fn local_positions(&self) -> &[[f32; 3]] {
         self.positions.as_deref().unwrap_or(&self.geometry.positions)
     }
+
+    /// The triangles to draw, as vertex indices: those with an index out of range are skipped.
+    pub fn triangles(&self) -> impl Iterator<Item = [usize; TRIANGLE_VERTICES]> + '_ {
+        let count = self.local_positions().len();
+        let triangles = self.geometry.triangles.iter().map(|triangle| triangle.map(usize::from));
+        triangles.filter(move |triangle| triangle.iter().all(|&index| index < count))
+    }
+
+    fn world_position(&self, index: usize) -> Vec3 {
+        self.translation + self.rotation.mul_vec3(Vec3::from_array(self.local_positions()[index])) * self.scale
+    }
+
+    /// The unit world normal of a vertex; `None` when the mesh has none.
+    fn world_normal(&self, index: usize) -> Option<Vec3> {
+        let normal = Vec3::from_array(*self.geometry.normals.get(index)?);
+        Some(self.rotation.mul_vec3(normal).normalize_or_zero())
+    }
 }
 
 /// The per-vertex colour `Kd` of `NiStandardMaterial` (per-vertex lighting, `HandleVertexLightingAndMaterials`):
@@ -687,86 +751,68 @@ pub fn combine_textures(
 /// Index of the alpha channel of an RGBA colour.
 const ALPHA_CHANNEL: usize = 3;
 
-/// The vertex indices of the triangles [`expand_mesh_draw`] emits (triangles with an index out of range are
-/// skipped).
-fn drawn_triangles(draw: &MeshDraw) -> impl Iterator<Item = [usize; TRIANGLE_VERTICES]> + '_ {
-    let count = draw.local_positions().len();
-    draw.geometry
-        .triangles
-        .iter()
-        .map(|triangle| triangle.map(usize::from))
-        .filter(move |triangle| triangle.iter().all(|&index| index < count))
-}
-
-/// Appends the texture coordinates of one texture stage for the vertices [`expand_mesh_draw`] emits (same order
-/// and count): the stage's UV set (zeros when the mesh lacks it) with the stage's transform.
-pub fn expand_mesh_stage_uvs(draw: &MeshDraw, stage: &TextureStage, out: &mut Vec<[f32; 2]>) {
-    let uvs = draw.geometry.uv_sets.get(stage.uv_set as usize);
-    for triangle in drawn_triangles(draw) {
-        for index in triangle {
-            out.push(uvs.and_then(|set| set.get(index)).map_or([0.0; 2], |&uv| stage.uv_transform.apply(uv)));
-        }
-    }
-}
-
-/// Appends the environment map coordinates ([`EnvironmentMap::uv`]) for the vertices [`expand_mesh_draw`] emits
-/// (same order and count), seen from `camera_position`; nothing when the draw has no environment map, the map is
-/// a cube map, or the mesh has no normals.
-pub fn expand_mesh_env_uvs(draw: &MeshDraw, camera_position: Vec3, out: &mut Vec<[f32; 2]>) {
-    let Some(env) = &draw.env_map else { return };
-    let normals = &draw.geometry.normals;
-    let positions = draw.local_positions();
-    if normals.len() < positions.len() {
-        return;
-    }
-    let start = out.len();
-    for triangle in drawn_triangles(draw) {
-        for index in triangle {
-            let position = draw.translation + draw.rotation.mul_vec3(Vec3::from_array(positions[index])) * draw.scale;
-            let normal = draw.rotation.mul_vec3(Vec3::from_array(normals[index])).normalize_or_zero();
-            let Some(uv) = env.uv(position, normal, camera_position) else {
-                out.truncate(start);
-                return;
-            };
-            out.push(uv);
-        }
-    }
-}
-
-/// Appends the triangles of a mesh draw as a triangle list (3 vertices per triangle, in index order): world
-/// positions, base-map UVs with the map's transform, and vertex colours `Kd` ([`light_vertex`] with `lighting`
-/// plus the draw's own [`MeshDraw::lights`] at the vertex ([`accumulate_lights`], world normals from the mesh
-/// normals); white when the textures replace the colour). The textures are not applied: combine the samples of
-/// every stage ([`expand_mesh_stage_uvs`]) and the environment map ([`expand_mesh_env_uvs`]) with
-/// [`combine_textures`].
-pub fn expand_mesh_draw(draw: &MeshDraw, lighting: &SceneLighting, out: &mut Vec<QuadVertex>) {
-    let positions = draw.local_positions();
-    let geometry = &draw.geometry;
-    let base = draw.base_texture();
-    let uvs = base.and_then(|stage| geometry.uv_sets.get(stage.uv_set as usize));
-    let uv_transform = base.map_or(UvTransform::IDENTITY, |stage| stage.uv_transform);
+/// The vertices of a mesh draw by their index in its geometry: world position, base-map UV with the map's transform,
+/// and vertex colour `Kd` ([`light_vertex`] with `lighting` plus the draw's own [`MeshDraw::lights`] at the vertex
+/// ([`accumulate_lights`], world normals from the mesh normals); white when the textures replace the colour). The
+/// textures are not applied: combine the samples of every stage ([`mesh_stage_uvs`]) and the environment map
+/// ([`mesh_env_uvs`]) with [`combine_textures`].
+pub fn mesh_vertices<'a>(draw: &'a MeshDraw, lighting: &'a SceneLighting) -> impl Fn(usize) -> QuadVertex + 'a {
+    let base_uv = draw.base_texture().map(|stage| mesh_stage_uvs(draw, stage));
     let replaces = draw.texture_replaces_color();
-    let vertex = |index: usize| -> QuadVertex {
-        let local = Vec3::from_array(positions[index]);
-        let position = draw.translation + draw.rotation.mul_vec3(local) * draw.scale;
-        let uv = uvs.and_then(|set| set.get(index)).map_or([0.0; 2], |&uv| uv_transform.apply(uv));
+    move |index| {
+        let position = draw.world_position(index);
+        let vertex_color = draw.geometry.colors.get(index).copied();
         let color = if replaces {
             [1.0; 4]
         } else if draw.lights.is_empty() {
-            light_vertex(&draw.material, geometry.colors.get(index).copied(), draw.vertex_color, lighting)
+            light_vertex(&draw.material, vertex_color, draw.vertex_color, lighting)
         } else {
-            let normal = geometry
-                .normals
-                .get(index)
-                .map(|&normal| draw.rotation.mul_vec3(Vec3::from_array(normal)).normalize_or_zero());
-            let lit = accumulate_lights(lighting, &draw.lights, position, normal);
-            light_vertex(&draw.material, geometry.colors.get(index).copied(), draw.vertex_color, &lit)
+            let lit = accumulate_lights(lighting, &draw.lights, position, draw.world_normal(index));
+            light_vertex(&draw.material, vertex_color, draw.vertex_color, &lit)
         };
-        QuadVertex { position, uv, color }
-    };
-    out.reserve(geometry.triangles.len() * TRIANGLE_VERTICES);
-    for triangle in drawn_triangles(draw) {
-        out.extend(triangle.map(vertex));
+        QuadVertex { position, uv: base_uv.as_ref().map_or([0.0; 2], |uv| uv(index)), color }
+    }
+}
+
+/// The texture coordinates of one texture stage by vertex index: the stage's UV set (zeros when the mesh lacks it)
+/// with the stage's transform.
+pub fn mesh_stage_uvs<'a>(draw: &'a MeshDraw, stage: &'a TextureStage) -> impl Fn(usize) -> [f32; 2] + 'a {
+    let uvs = draw.geometry.uv_sets.get(stage.uv_set as usize);
+    move |index| uvs.and_then(|set| set.get(index)).map_or([0.0; 2], |&uv| stage.uv_transform.apply(uv))
+}
+
+/// The environment map coordinates ([`EnvironmentMap::uv`]) by vertex index, seen from `camera_position`. `None` when
+/// the draw has no environment map, the map is a cube map, or the mesh has no normals: such a map is not drawn.
+pub fn mesh_env_uvs(draw: &MeshDraw, camera_position: Vec3) -> impl Fn(usize) -> Option<[f32; 2]> + '_ {
+    move |index| {
+        let env = draw.env_map.as_ref()?;
+        env.uv(draw.world_position(index), draw.world_normal(index)?, camera_position)
+    }
+}
+
+/// Appends the triangles of a mesh draw as a triangle list (3 vertices per triangle, in index order):
+/// [`mesh_vertices`] of [`MeshDraw::triangles`].
+pub fn expand_mesh_draw(draw: &MeshDraw, lighting: &SceneLighting, out: &mut Vec<QuadVertex>) {
+    out.reserve(draw.geometry.triangles.len() * TRIANGLE_VERTICES);
+    out.extend(draw.triangles().flatten().map(mesh_vertices(draw, lighting)));
+}
+
+/// Appends the texture coordinates of one texture stage ([`mesh_stage_uvs`]) for the vertices [`expand_mesh_draw`]
+/// emits (same order and count).
+pub fn expand_mesh_stage_uvs(draw: &MeshDraw, stage: &TextureStage, out: &mut Vec<[f32; 2]>) {
+    out.extend(draw.triangles().flatten().map(mesh_stage_uvs(draw, stage)));
+}
+
+/// Appends the environment map coordinates ([`mesh_env_uvs`]) for the vertices [`expand_mesh_draw`] emits (same order
+/// and count); nothing when a vertex has none.
+pub fn expand_mesh_env_uvs(draw: &MeshDraw, camera_position: Vec3, out: &mut Vec<[f32; 2]>) {
+    let start = out.len();
+    for uv in draw.triangles().flatten().map(mesh_env_uvs(draw, camera_position)) {
+        let Some(uv) = uv else {
+            out.truncate(start);
+            return;
+        };
+        out.push(uv);
     }
 }
 

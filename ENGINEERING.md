@@ -19,7 +19,7 @@ UODynamapper is a 2D client/dynamic map renderer for Ultima Online, emulating Cl
 - `dynamapper/` — Main Bevy application (rendering, UI, controls)
 - `lib/uocf/` — Ultima Online client file readers
 - `lib/udd-assets/`, `lib/udd-container/` — UODynamapper asset packaging and runtime readers
-- `lib/ec-effects/` — Enhanced Client particle effects, free of any engine: `gamebryo-nif` (NIF file reader and writer), `particle-sim` (the simulator, the source of truth for how an effect looks), `effect-player` (which systems an entry of `effects_ec.uddp` plays, and its textures as array layers), `effect-gltf` (glTF export)
+- `lib/ec-effects/` — Enhanced Client particle effects, free of any engine: `gamebryo-nif` (NIF file reader and writer), `particle-sim` (the simulator, the source of truth for how an effect looks), `effect-player` (which systems an entry of `effects_ec.uddp` plays, their simulations, and their frames and textures laid out for the GPU), `effect-gltf` (glTF export)
 - `lib/support/` — shared tooling plumbing: `uot-texture-codecs` (BC1/BC7 and KTX2 texture codecs), `uot-image-postprocess` (upscalers and filters), `uot-kdl` (strict KDL decoding), `uot-logging` (terminal logging for the tools), `uot-gui` (eframe helpers for the GUI tools), `uot-wgpu-backends` (the GPU backends and DirectX 12's compiler (DXC only) for the app and the tools, and the tools' adapter choice), `uot-error-box` (on Windows, where the app and the GUI tools have no console: the parent terminal's console, and a box for an error that stops them)
 - `tools/udd-conv-cli/` — CLI for building/inspecting converted packages (binary: `udd-cli tool|pack`)
 - `tools/uoppackage-cli/` — Content-agnostic UOP package operations (binary: `uoppackage-cli`)

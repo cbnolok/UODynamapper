@@ -2,11 +2,17 @@
 //! reads the package through udd-assets and leaves the look of an effect to particle-sim.
 //!
 //! - [`resolve`]: which particle systems an entry plays, and where on its anchor.
+//! - [`variant`]: their simulations, shared by the copies of a placed effect or for one play.
+//! - [`clock`]: the updates of the simulations.
+//! - [`flatten`]: a frame of the simulations as triangles for the GPU.
 //! - [`textures`]: the package's textures as the layers of a few texture arrays.
 //!
 //! Feature `test-package` adds a small synthetic package for the tests of the crates that use this one.
 
+pub mod clock;
+pub mod flatten;
 pub mod resolve;
 #[cfg(any(test, feature = "test-package"))]
 pub mod test_package;
 pub mod textures;
+pub mod variant;
