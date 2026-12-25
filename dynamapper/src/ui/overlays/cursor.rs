@@ -640,8 +640,7 @@ fn describe_static_tiles(
             let cell_tile = StaticRenderTile { graphic: tile.graphic, world_x: f32::from(x), world_z: f32::from(y),
                 z: tile.z(), hue: tile.hue };
             let is_drawn = owner.is_some() || picking.draws_map_static(cell_tile);
-            let route = picking.resolve(tile.graphic, cell_tile.world_x, cell_tile.world_z, cell_tile.z)
-                .filter(|_| is_drawn).map(|geometry| geometry.route);
+            let route = picking.resolve(cell_tile).filter(|_| is_drawn).map(|geometry| geometry.route);
             let own_hue = placed_object_hue(placed, *owner);
             let owner = owner.map_or_else(String::new, |owner| placed_object_label(placed, owner));
             let line = describe_static_tile_line(tilemeta_res, *tile, own_hue, route, picking.art_source());

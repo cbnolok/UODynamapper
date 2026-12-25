@@ -9,8 +9,11 @@ use crate::content::{
     KrItemPackagesRes, TexLandKrPackageRes, TexArtCcPackageRes, TexArtEcPackageRes, TexLandEcPackageRes, TileMetaPackageRes,
 };
 use crate::prelude::*;
+use crate::render::effects::items::EffectItems;
+use crate::render::effects::load::PlayableEffects;
 use bevy::prelude::*;
 use bevy::platform::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use super::item_frames::{enhanced_art_is_blank, shown_by_effect_alone, static_animation};
 use super::static_batches::STATIC_FLAG_LAND_GRADE;
 use uocf::enhanced::tileart::TaeFlag;
@@ -278,14 +281,14 @@ pub(super) fn present_classic_static_visual_kind(
 }
 
 /// What a static of `graphic` is drawn as from the art of `art_source` over the land of `land_style`, for all that draw
-/// or pick statics: Kingdom Reborn's (`kr`) where it continues that land, and with `effect_items_as_sprites` the
-/// painted picture that stands in for an effect (`effect_stand_in_visual_kind`), or else its Classic art where the
-/// Enhanced art leaves it to an effect (`StaticSurfaceLikeResolutionCache::effect_shows_item`), as for an item Enhanced
-/// art has no image of.
+/// or pick statics: Kingdom Reborn's (`kr`) where it continues that land, and with `effect_as_sprite`
+/// (`wants_stand_in`) the painted picture that stands in for an effect (`effect_stand_in_visual_kind`), or else its
+/// Classic art where the Enhanced art leaves it to an effect (`StaticSurfaceLikeResolutionCache::effect_shows_item`),
+/// as for an item Enhanced art has no image of.
 pub(crate) fn static_visual_kind(
     art_source: ClientTextureSource,
     land_style: StaticLandStyle,
-    effect_items_as_sprites: bool,
+    effect_as_sprite: bool,
     graphic: u16,
     tilemeta_package: Option<&udd_assets::tilemeta::TileMetaPackage>,
     tex_art_cc: Option<&udd_assets::tex_art_cc::TexArtCcPackage>,
@@ -299,7 +302,7 @@ pub(crate) fn static_visual_kind(
         tex_art_cc, tex_art_ec, tex_land_ec, cache);
     let kind = kr.and_then(|kr| kingdom_reborn_static_visual_kind(graphic, tilemeta_package, tilemeta, tex_art_ec,
         tex_land_ec, kr, cache)).unwrap_or(kind);
-    if !effect_items_as_sprites || !kind.is_enhanced_item_art() {
+    if !effect_as_sprite || !kind.is_enhanced_item_art() {
         return kind;
     }
     let by_effect_alone = cache.effect_shows_item(graphic, tilemeta_package, tex_art_ec);
@@ -314,6 +317,17 @@ pub(crate) fn static_visual_kind(
     } else {
         kind
     }
+}
+
+/// Whether a static of `graphic` and `hue` shows a picture in place of its effect: with `effect_items_as_sprites` every
+/// one does, else those whose effect draws nothing that lasts (`EffectItems::draws`). Without the `effects` none does.
+pub(crate) fn wants_stand_in(
+    effect_items_as_sprites: bool,
+    effects: Option<&EffectItems>,
+    graphic: u16,
+    hue: u16,
+) -> bool {
+    effect_items_as_sprites || effects.is_some_and(|effects| !effects.draws(graphic, hue))
 }
 
 /// The painted picture that stands in for the effect of the item `graphic`, when the package has one for each of its
@@ -737,8 +751,17 @@ pub struct StaticArtSourceState {
     /// The style of the land page atlas (`LandRoutes::atlas`), which the statics that continue the land take
     /// (`static_continues_land`).
     pub land_style: StaticLandStyle,
-    /// `world_rendering.effect_items_as_sprites` (`static_visual_kind`).
-    pub effect_items_as_sprites: bool,
+    /// The effects the statics play, once they can be drawn; `None` while the items are drawn as sprites instead
+    /// (`effect_items_as_sprites`).
+    pub(crate) effect_items: Option<Arc<EffectItems>>,
+}
+
+impl StaticArtSourceState {
+    /// Whether the items that an effect shows are all drawn as sprites (`wants_stand_in`): with
+    /// `world_rendering.effect_items_as_sprites`, in Classic art, and until the effects can be drawn.
+    pub(crate) fn effect_items_as_sprites(&self) -> bool {
+        self.effect_items.is_none()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -886,24 +909,36 @@ pub(super) fn resolve_effective_art_source(
     })
 }
 
-pub fn sys_sync_static_art_source(
+/// The effects the statics play when drawn from `art_source`, those they play now being `present`: none in Classic art
+/// nor with `effect_items_as_sprites`, else those `loaded`. They stay once there, even while the pass compiles its
+/// pipelines again.
+pub(super) fn played_effects(
+    present: Option<&Arc<EffectItems>>,
+    art_source: Option<ClientTextureSource>,
+    effect_items_as_sprites: bool,
+    loaded: impl FnOnce() -> Option<Arc<EffectItems>>,
+) -> Option<Arc<EffectItems>> {
+    if art_source != Some(ClientTextureSource::Ec) || effect_items_as_sprites {
+        return None;
+    }
+    present.cloned().or_else(loaded)
+}
+
+pub(crate) fn sys_sync_static_art_source(
     settings: Res<Settings>,
     tex_art_cc_res: Option<Res<TexArtCcPackageRes>>,
     tex_art_ec_res: Option<Res<TexArtEcPackageRes>>,
     tex_land_ec_res: Option<Res<TexLandEcPackageRes>>,
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
     land_cache: Option<Res<crate::render::assets::land::cache::LandTextureCache>>,
+    effects: PlayableEffects,
     mut source_state: ResMut<StaticArtSourceState>,
 ) {
     let land_style = land_cache.map_or(StaticLandStyle::Unknown,
         |cache| StaticLandStyle::of_land_atlas(cache.routes().atlas()));
-    // These two are written only on a change, like `warned_unavailable_source` below.
+    // This and the effects are written only on a change, like `warned_unavailable_source` below.
     if source_state.land_style != land_style {
         source_state.land_style = land_style;
-    }
-    let effect_items_as_sprites = settings.world_rendering.effect_items_as_sprites;
-    if source_state.effect_items_as_sprites != effect_items_as_sprites {
-        source_state.effect_items_as_sprites = effect_items_as_sprites;
     }
 
     let requested_source = settings.graphics.art_texture_source;
@@ -914,6 +949,12 @@ pub fn sys_sync_static_art_source(
         tex_land_ec_res.as_ref(),
         tilemeta_res.as_ref(),
     );
+
+    let effect_items = played_effects(source_state.effect_items.as_ref(), effective_source,
+        settings.world_rendering.effect_items_as_sprites, || effects.items());
+    if source_state.effect_items.is_some() != effect_items.is_some() {
+        source_state.effect_items = effect_items;
+    }
 
     if effective_source != Some(requested_source)
         && source_state.warned_unavailable_source != Some(requested_source)

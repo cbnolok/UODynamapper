@@ -14,6 +14,7 @@ use crate::console_logger::{self, LogAbout, LogSev};
 use crate::content::{TexArtCcPackageRes, TexArtEcPackageRes, TexAuxEcPackageRes, TexLandEcPackageRes, TileMetaPackageRes};
 use crate::render::assets::art::ArtPageGeometry;
 use crate::render::assets::tile_atlas::{LandSnapshot, TileAtlas};
+use crate::render::effects::items::EffectItems;
 use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::render::terrain::coverage::{EcTerrainBases, EcTerrainParams};
 use crate::world::caves::{CaveMap, CavesRes, PlayerCave};
@@ -40,6 +41,8 @@ pub(super) struct StaticBuildShared {
     pub(super) tex_aux_ec: Option<TexAuxEcPackageRes>,
     /// The Kingdom Reborn packages, when the land is Kingdom Reborn's.
     pub(super) kingdom_reborn: Option<KrStaticShared>,
+    /// The effects the statics play (`StaticArtSourceState::effect_items`); none in dot mode.
+    pub(super) effect_items: Option<Arc<EffectItems>>,
     /// The lights the statics' local lights read: none while those are off.
     pub(super) static_lights: Arc<RenderStaticLightInstances>,
     /// The land's EC terrain parameters (`EcTerrainBases::params`).

@@ -134,7 +134,7 @@ Builds, releases and platforms:
 
 - Animated statics play their frames (`render/statics/item_frames.rs`). Left in Enhanced art:
   - The items their client shows by an effect alone, such as most waterfalls, lava falls and fires, are drawn as sprites
-    (`world_rendering.effect_items_as_sprites`) until the particle effects are ("Effects, Sound"): the waterfalls,
+    while `world_rendering.effect_items_as_sprites` is on, the default ("Effects, Sound"): the waterfalls,
     lava falls, swamp ripples and bubbles from painted pictures of the EC art, repaired as `tex_art_ec.uddp` is
     packed, the others from their Classic art. The later frames of these others placed as statics of their own, such as
     26 of the fire 0x19AC, have neither a picture nor an effect in the Enhanced Client, and show nothing.
@@ -440,7 +440,7 @@ style, so the GPU items below now pay there.
 
 ### EC Effects: Manual Checks
 
-The packer, the reader, the simulator and the inspector's preview are done; Dynamapper itself draws no particle effects
+The packer, the reader, the simulator and the inspector's preview are done; Dynamapper draws the effects made of sprites
 (see "Later"). These need a person at the GUI or in a running client:
 
 - Open an `effects_ec.uddp` in `uddp-inspector-gui` (Effects view) and check the overview, tables, texture
@@ -512,14 +512,23 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 
 ### Effects, Sound
 
-- Draw the Enhanced Client's particle effects in the world: the pass that draws them is there
-  (`dynamapper/src/render/effects`), but nothing gives it the effects of the map yet, so items whose tileart names an
-  effect show no smoke, sparks or flames; the items that are nothing but their effect are drawn from Classic art or
-  painted stand-ins meanwhile (`world_rendering.effect_items_as_sprites`, on by default). The format they are stored in
+- Draw the rest of the Enhanced Client's particle effects (`dynamapper/src/render/effects`). With
+  `world_rendering.effect_items_as_sprites` off (on by default), the map statics and placed items whose effect is made
+  of sprites play it: fires, braziers, coals, smoke, sparkles, bees, swamp and lava bubbles. Still missing: the effects
+  with meshes (waterfalls, lava falls, moongates, whirlpools) and those of hued items, which keep their pictures; the
+  effects of mobiles, their equipment and a server's effect packets; the still liquid under an effect, and the wall
+  pieces added to complete a stand-in picture, which stay as with the pictures. The format they are stored in
   (`effects_ec.uddp`) stays (the user, 2026-12-23: keep it if it is the easiest for Bevy to read and draw). glTF holds
   none of the 139 placed variants completely, and the best particle plugin at most 59.
   [The study](agent_notes/proposals/2026-12-23-effects-storage-format.md) has the comparison and the phases of the
   drawing. Still open, for its phase 5: what to show for the 7 variants that end.
+- Particle textures lose their full transparency when they are packed: BC7 turns an alpha of 0 into one of a few levels
+  in blocks that also hold brighter texels, and the swamp ripple (item 12819, `03004111_bubble_splash_swamp.tga`), seen
+  close, shows the faint edges of its square. Keep a texture as plain pixels in `lib/udd-conv/src/effects_ec.rs` where
+  BC7 changes which texels are transparent, and pack `effects_ec.uddp` again.
+- The sparkles 0x374A and 0x374B (`00014154_sparkle.nif`, map 1 at 1597,2490 and 1590,2487) show black squares behind
+  their stars. The client's rules give these too: a material with a detail and a glow texture and no base one. Whether
+  we leave the squares out is for the user to say.
 - Sound and music: the clients' formats and playback rules are documented
   ([ec_audio_formats.md](agent_notes/ec_audio_formats.md)); the app has no audio at all.
 

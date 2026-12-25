@@ -202,9 +202,9 @@ the style.
   `a_frame_lies_where_a_static_of_its_item_would`, `canonical_enhanced_items_play_in_their_place`. The harness holds
   them still.
 - **Items the Enhanced Client shows by a particle effect alone are drawn as sprites**, in the styles with EC art and
-  until we draw the effects: most waterfalls, lava falls, fires, fields of fire and swamp bubbles. Such an item is
-  drawn, lit, picked and animated as one that EC art lacks: by its Classic art, tile data and `animdata.mul` frames;
-  the waterfalls, lava falls, swamp ripples and bubbles by painted pictures of the EC art instead (the next paragraph
+  while `world_rendering.effect_items_as_sprites` is on, the default: most waterfalls, lava falls, fires, fields of
+  fire and swamp bubbles. Such an item is drawn, lit, picked and animated as one that EC art lacks: by its Classic
+  art, tile data and `animdata.mul` frames; the waterfalls, lava falls, swamp ripples and bubbles by painted pictures of the EC art instead (the next paragraph
   but one). The rule has three parts, all of the EC data:
   - its art is blank: its own picture, or most of its animation's frames (`shown_by_effect_alone`);
   - its tileart record holds an effect. 651 of the 783 items with a blank picture have none, and stay empty as in the
@@ -215,10 +215,11 @@ the style.
   They are 143 items (2026-12-23), 78 of them on the six maps with 9,767 statics. Under KR land the lava 0x343B takes
   its KR texture instead; no other item with an effect is drawn from KR art that is blank. CC art changes nowhere. An
   item with an effect beside a picture (torches, braziers, fireplaces) keeps its EC picture.
-  `world_rendering.effect_items_as_sprites` (Preferences: "Sprites Instead of Particle Effects") turns it off: they show
-  nothing, but for 12, mostly magic fields, whose EC art has a still picture and mostly blank frames. With
-  `animate_static_items` off, those 12 show their Classic first picture too, not the EC one: a field of fire its flames,
-  the paralysis fields 0x3967 and 0x3979 a row of dots, from which their Classic frames grow.
+  With the setting off (Preferences: "Sprites Instead of Particle Effects") those whose effect we draw give their
+  sprites up (the next rule), and the others keep them. For 12 of the 143, mostly magic fields, the EC art has a still
+  picture and mostly blank frames. With `animate_static_items` off, those 12 show their Classic first picture too, not
+  the EC one: a field of fire its flames, the paralysis fields 0x3967 and 0x3979 a row of dots, from which their
+  Classic frames grow.
 
   Painted stand-ins: for 38 of the 143 the EC and KR art has a painted picture of each frame, which the item's record
   does not name (it names the blank one). `tex_art_ec.uddp` holds them as stand-ins for the effect
@@ -320,6 +321,20 @@ the style.
   `canonical_still_liquid_is_that_of_the_land_and_lies_under_the_foot`; in `udd-conv`
   `a_real_client_paints_its_lava_waterfalls_and_swamps`, `neighbouring_tiles_of_a_fall_join` and the other tests of
   `stand_in_repair.rs`.
+- **With `world_rendering.effect_items_as_sprites` off, the map's statics and placed items play the Enhanced Client's
+  effects**, in the styles with EC art; Classic art never does. An item plays those of its tileart record that loop, by
+  the simulator `lib/ec-effects/particle-sim`: 117 items on 2026-12-25. It has its own picture beside them, as in the
+  client, and no sprite in place of the effect. An item keeps its sprite, and plays nothing, when one of its effects
+  cannot be drawn yet (it has meshes, as the waterfalls do, or the item has a hue) or when none of them ever shows
+  anything (the flames of the wall torches, which draw nothing in the client either: their frames are in the item's
+  picture). An effect stands at its item's base, is ordered as an upright picture there, and is hidden by what stands
+  in front of it. The night darkens it and the fog covers it. It casts no shadow. With `animate_static_items` off, all
+  stand still at one moment of their play. From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn.
+  Source: the EC client ([study](../../client_research/README.md)), user decision (2026-12-23). Code: `EffectItems`
+  (`effects/items.rs`), `sys_update_effects` (`effects/world.rs`), `wants_stand_in` (`art/static_source.rs`),
+  `emit_effect_anchor` (`art/statics_collect.rs`). Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`,
+  `an_anchor_goes_with_its_static`, `classic_art_draws_no_effects`, `the_effects_in_view_are_drawn_from_the_farthest_on`;
+  fixtures `effects-*`.
 
 ## 2. Geometry
 
@@ -516,7 +531,7 @@ tables (`TileMetaPackageRes::for_world_analyses`) whatever the art source. No vi
 |---|---|---|---|---|
 | KR and EC lights shown off their item: the tileart's default offsets ((−5, −4) on 378 items) throw the glow 4.78 tiles or more away. | user, 2026-11-14 | centre on items, on by default | `client_light_sprite_centred` | Fixture `britain-candelabra-light-centring` |
 | Lights through floors and roofs: the clients draw light sprites with no depth test, and their bands keep a light under a floor just above it in its band. | user, 2026-11-14 | `uod` light cover by default; `clients` also applies `floor_covers_light` | `lighting/light_scene.rs`, `floor_covers_light` | Fixtures `britain-windows-light-cover`, `keep-z50-zview-lights` |
-| Particles through floors (KR). | user, 2026-11-14 | no rule yet: the world view draws no particle effects | none | none: nothing is drawn to guard |
+| Particles through floors (KR). | user, 2026-11-14 | an effect is hidden by what stands or lies in front of it, as its item is | `effects/pass.rs`, `sh/effects/particle_effects.wesl` | Test `a_nearer_depth_hides_the_effects` |
 | CC client's coloured lights read their colour table before its start at a negative light.mul value, brightening the pixels the white lights darken. | 2026-11-16 (857e4c1f) | negative values darken, whatever the colour | `lighting/static_lights.rs` | Test `a_light_texture_signs_its_darkening_pixels_whatever_the_hue` |
 | KR counts each object's height layer from its own cell's land, dropping whole walls of a building on uneven land. | user (44e4212a) | layers counted from the player's cell; roofs keep KR's own count | `kr_layer_cut_z` | Test `kr_layers_count_from_the_players_cell`; fixture `britain-house-z30-zview-kr-rule` |
 | EC tileart data: copied legacy windows that cut 215 statuettes; Surface dropped from lava and swamp pieces; the ankh's light missing. | user, 2026-11-17 (70e54459, 8e214282) | KR's windows adopted; `TilemetaOverrides.kdl` | `adopt_kr_world_windows`, overrides | Section 2 and 7 guards |

@@ -272,22 +272,22 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
 }
 
 /// A camera of the depth test, as the shader's `view` has it.
-struct TestCamera {
-    name: String,
-    world_from_view: Mat4,
-    clip_from_view: Mat4,
+pub(super) struct TestCamera {
+    pub name: String,
+    pub world_from_view: Mat4,
+    pub clip_from_view: Mat4,
     perspective_depth: Vec2,
 }
 
-const TEST_WINDOW: Vec2 = Vec2::new(1900.0, 1000.0);
+pub(super) const TEST_WINDOW: Vec2 = Vec2::new(1900.0, 1000.0);
 /// Far into the map, where the world coordinates keep the fewest fraction bits.
-const TEST_FOCUS: Vec3 = Vec3::new(1496.0, 0.9, 1628.0);
-const TEST_ZOOMS: [f32; 5] = [MIN_ZOOM, 1.0, 5.0, 10.0, 20.0];
+pub(super) const TEST_FOCUS: Vec3 = Vec3::new(1496.0, 0.9, 1628.0);
+pub(super) const TEST_ZOOMS: [f32; 5] = [MIN_ZOOM, 1.0, 5.0, 10.0, 20.0];
 /// The lens of camera/perspective.rs.
 const TEST_FOV: f32 = 0.25;
 const TEST_NEAR: f32 = 0.1;
 
-fn test_cameras() -> Vec<TestCamera> {
+pub(super) fn test_cameras() -> Vec<TestCamera> {
     let placed = |distance: f32| {
         let offset = PlayerCamera::BASE_OFFSET_FROM_PLAYER.normalize() * distance;
         Transform::from_translation(TEST_FOCUS + offset).looking_at(TEST_FOCUS, Vec3::Y)

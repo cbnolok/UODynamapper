@@ -60,12 +60,9 @@ fn hovered_static_of(
     let source = candidate.tile;
     let tile = PackedStaticTile::new(source.graphic, (source.world_x as u32 & 7) as u8, (source.world_z as u32 & 7) as u8,
         source.z, source.hue);
-    let graphic = tile.graphic;
-    let world_x = source.world_x;
-    let world_z = source.world_z;
     // None for a NoDraw static, by the tile data it is drawn by (Kingdom Reborn's for the statics that continue the
     // Kingdom Reborn land).
-    let geometry = picking.resolve(graphic, world_x, world_z, tile.z())?;
+    let geometry = picking.resolve(source)?;
     let kind = if geometry.flat_quad == 0 { HoveredStaticKind::Sprite } else { HoveredStaticKind::Ground };
     let corners = geometry.corners(camera, camera_tf);
 
@@ -76,8 +73,8 @@ fn hovered_static_of(
         tile,
         kind,
         corners,
-        global_x: world_x as u16,
-        global_y: world_z as u16,
+        global_x: source.world_x as u16,
+        global_y: source.world_z as u16,
         route: geometry.route,
         owner: candidate.owner,
     })

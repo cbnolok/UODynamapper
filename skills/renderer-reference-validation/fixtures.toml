@@ -1640,6 +1640,81 @@ camera = "perspective"
 times = ["afternoon", "night"]
 
 # ---------------------------------------------------------------------------------------------------------------
+# Particle effects: `effect_items_as_sprites` off. The harness turns `animate_static_items` off, which holds every
+# effect at the one moment it was run warm to.
+# ---------------------------------------------------------------------------------------------------------------
+
+[[fixture]]
+name = "effects-braziers-on-posts"
+guards = """The flames of the braziers on stone posts in a wall and in front of a house (map 1), by day and at night: \
+each over its bowl, of the client's size, over its own item and under what stands in front of it, darkened by the \
+night as the client draws them, no stand-in picture beside them."""
+tier = "quick"
+tags = ["effects", "night"]
+map = 1
+x = 1519
+y = 1492
+z = 0
+styles = ["enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-braziers-kr-room"
+guards = """Three braziers with their bowls, flames, smoke and sparks in a room (map 1), close up, as in the Kingdom \
+Reborn client's picture: the particles in units of their node's scale, the smoke not cut at the wall."""
+tier = "full"
+tags = ["effects", "night"]
+map = 1
+x = 5313
+y = 108
+z = 15
+zoom = 0.4
+styles = ["enhanced", "kr", "painterly"]
+times = ["night"]
+settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = true } }
+
+[[fixture]]
+name = "effects-dense-fires"
+guards = """Many effects on neighbouring cells (map 5, 28 fires, 3 braziers and fields of fire): drawn from the \
+farthest row on, none cut at a cell or chunk border."""
+tier = "quick"
+tags = ["effects"]
+map = 5
+x = 600
+y = 1850
+z = 79
+styles = ["enhanced", "kr", "painterly"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-far-zoom"
+guards = """A wide view with 177 effects, most of them fires on the pillars of a dungeon (Ilshenar)."""
+tier = "full"
+tags = ["effects"]
+map = 2
+x = 2167
+y = 93
+z = -12
+zoom = 5.0
+styles = ["enhanced", "kr", "painterly"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-perspective"
+guards = """The effects of a dense place in the perspective camera (map 5): each on its item, hidden by what stands in \
+front of it."""
+tier = "full"
+tags = ["effects", "perspective"]
+map = 5
+x = 600
+y = 1850
+z = 79
+camera = "perspective"
+styles = ["enhanced"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+# ---------------------------------------------------------------------------------------------------------------
 # Mobiles: standing test mobiles spawned through the control socket, each held at frame 0 of its standing clip.
 # The art source picks the frames: art "cc" draws the Classic bodies, "ec" the Enhanced ones.
 # Their tolerance is 5 pixels (0.0005 % of 1280x800) past 4 levels: a sliver of land over a hoof or a static's

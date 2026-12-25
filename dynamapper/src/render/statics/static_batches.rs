@@ -68,7 +68,7 @@ pub(crate) struct StaticPickTile {
 pub(super) const STATIC_HUE_FLAG_APPLY: u32 = 1;
 pub(crate) const STATIC_HUE_FLAG_EC_SPRITE: u32 = 2;
 /// The bits of a static's hue that number it, as the client takes them; bit 15 is a flag (no placed static has it set).
-const STATIC_HUE_ID_MASK: u16 = 0x7FFF;
+pub(crate) const STATIC_HUE_ID_MASK: u16 = 0x7FFF;
 pub(super) fn static_hue_payload(hue: u16) -> (u32, u32) {
     let hue_id = hue & STATIC_HUE_ID_MASK;
     if hue_id == 0 {

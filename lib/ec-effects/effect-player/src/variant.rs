@@ -104,6 +104,16 @@ impl PreparedVariant {
         self.depth_cut
     }
 
+    /// Whether it draws meshes, beside its sprites or without any.
+    pub fn has_meshes(&self) -> bool {
+        match &self.system {
+            PreparedSystem::Chaos { system, .. } => {
+                system.desc().sequences.iter().any(|sequence| sequence.particle_type == ChaosParticleType::Mesh)
+            }
+            PreparedSystem::Nif(effect) => !effect.desc().meshes.is_empty(),
+        }
+    }
+
     /// How many simulations its copies share: one when all would be alike. The falls run in step that way, as pieces of
     /// one water.
     pub fn seed_count(&self) -> u32 {

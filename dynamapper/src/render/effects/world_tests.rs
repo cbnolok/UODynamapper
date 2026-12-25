@@ -1,0 +1,120 @@
+//! The effects of the statics in view, from their anchors to the draws.
+
+use bevy::prelude::*;
+use effect_player::test_package::{TestPackage, ids, open};
+use effect_player::textures::TextureLayers;
+use effect_player::variant::seed_of_cell;
+
+use super::frame::EffectFrame;
+use super::items::load_items;
+use super::load::EffectAssets;
+use super::tests::{TEST_FOCUS, TEST_WINDOW, TEST_ZOOMS, TestCamera, test_cameras};
+use super::world::{EffectAnchor, EffectCounts, EffectView, fill_frame};
+use crate::render::statics::static_placement::{STATIC_BILLBOARD_RIGHT_XZ, apply_static_world_anchor_translation};
+use crate::render::view::camera::PlayerCamera;
+
+const SPARKS: u16 = ids::TILE as u16;
+const STEP_MS: u32 = 16;
+
+/// An item with sparks on the cell `x`, `y`.
+fn sparks_at(x: u16, y: u16, priority_z: f32) -> EffectAnchor {
+    let depth_anchor = [f32::from(x), f32::from(y)];
+    EffectAnchor { graphic: SPARKS, hue: 0, cell: [x, y], base_world_y: TEST_FOCUS.y, depth_anchor, priority_z,
+        cave_flags: 0 }
+}
+
+fn view_of(camera: &TestCamera) -> EffectView {
+    EffectView {
+        clip_from_world: camera.clip_from_view * camera.world_from_view.inverse(),
+        backward: camera.world_from_view.z_axis.truncate().normalize().as_dvec3(),
+        viewport: Rect::from_corners(Vec2::ZERO, TEST_WINDOW),
+    }
+}
+
+fn test_assets() -> EffectAssets {
+    let (package, _) = open(TestPackage::standard());
+    let (items, variants) = load_items(&package);
+    EffectAssets { textures: TextureLayers::load(&package).unwrap().0, items: items.into(), variants }
+}
+
+fn drawn(anchors: &[EffectAnchor], assets: &mut EffectAssets, view: &EffectView) -> (EffectFrame, EffectCounts) {
+    let (mut frame, mut counts) = default();
+    fill_frame(&mut frame, &mut counts, anchors, assets, view, &[STEP_MS], 0.0);
+    (frame, counts)
+}
+
+/// The farther row comes first whatever stands on it, then the lower of a row, in both cameras; and an effect out of
+/// the view is not drawn.
+#[test]
+fn the_effects_in_view_are_drawn_from_the_farthest_on() {
+    const TOP_Z: f32 = 127.0;
+    let mut assets = test_assets();
+    let [x, y] = [TEST_FOCUS.x as u16, TEST_FOCUS.z as u16];
+    let order = [sparks_at(x, y - 1, TOP_Z), sparks_at(x, y, -TOP_Z), sparks_at(x - 1, y + 1, 0.0),
+        sparks_at(x + 1, y, -TOP_Z)];
+    let out_of_view = sparks_at(x, y + (TEST_WINDOW.y * TEST_ZOOMS[TEST_ZOOMS.len() - 1]) as u16, 0.0);
+    for camera in test_cameras() {
+        let view = view_of(&camera);
+        let shuffled = [out_of_view, order[2], order[0], order[3], order[1]];
+        let (frame, counts) = drawn(&shuffled, &mut assets, &view);
+        let places: Vec<_> = frame.copies.iter().map(|copy| [copy.place[0], copy.place[1], copy.place[2]]).collect();
+        let expected = order.map(|anchor| [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z]);
+        assert_eq!(places, expected, "{}", camera.name);
+        assert_eq!((counts.variants, counts.copies), (1, order.len()), "{}", camera.name);
+        let area = frame.area.expect("something is drawn").as_rect();
+        for copy in &frame.copies {
+            let at = view.clip_from_world.project_point3(copy.anchor.into()).xy();
+            let pixel = (at * Vec2::new(0.5, -0.5) + 0.5) * TEST_WINDOW;
+            assert!(area.contains(pixel), "{}: {area:?} without {pixel}", camera.name);
+        }
+    }
+}
+
+/// The corner of its cell and an effect's anchor are one pixel to the camera that follows the player, and the anchor
+/// lies in the plane of the upright art there, so that no camera shows the effect beside its item.
+#[test]
+fn an_effect_stands_in_the_plane_of_its_items_art() {
+    let mut assets = test_assets();
+    let [x, y] = [TEST_FOCUS.x as u16, TEST_FOCUS.z as u16];
+    let (frame, _) = drawn(&[sparks_at(x, y, 0.0)], &mut assets, &view_of(&test_cameras()[1]));
+    let anchor = Vec3::from(frame.copies[0].anchor);
+    let from_corner = anchor - Vec3::new(x.into(), TEST_FOCUS.y, y.into());
+    assert_eq!(from_corner.cross(PlayerCamera::BASE_OFFSET_FROM_PLAYER), Vec3::ZERO);
+    let (art_x, art_z) = apply_static_world_anchor_translation(x.into(), y.into());
+    let from_art = anchor.xz() - Vec2::new(art_x, art_z);
+    assert_eq!(from_art.perp_dot(STATIC_BILLBOARD_RIGHT_XZ), 0.0);
+}
+
+/// Copies of one simulation share its triangles, and one draw where nothing else comes between them.
+#[test]
+fn copies_of_one_simulation_share_its_triangles() {
+    let mut assets = test_assets();
+    let seeds = assets.variants[0].seed_count();
+    let camera = &test_cameras()[1];
+    let [x, y] = [TEST_FOCUS.x as u16, TEST_FOCUS.z as u16];
+    // The cells of a row, by the simulation that plays there.
+    let row = |seed: u32| (0..).map(move |step| (x - step, y + step))
+        .filter(move |&(x, y)| seed_of_cell(x, y, seeds) == seed).map(|(x, y)| sparks_at(x, y, 0.0));
+    let alike: Vec<_> = row(0).take(2).collect();
+    let (frame, counts) = drawn(&alike, &mut assets, &view_of(camera));
+    assert_eq!((counts.simulations, counts.copies, counts.draws), (1, 2, 1));
+    assert_eq!((frame.draws[0].copies.clone(), frame.flat.runs.len()), (0..2, 1));
+    // One of another simulation, of a priority z between theirs.
+    let between = sparks_at(row(1).next().unwrap().cell[0], row(1).next().unwrap().cell[1], 1.0);
+    let above = EffectAnchor { priority_z: 2.0, ..alike[1] };
+    let (_, counts) = drawn(&[alike[0], between, above], &mut assets, &view_of(camera));
+    assert_eq!((counts.simulations, counts.copies, counts.draws), (2, 3, 3));
+}
+
+/// No static plays anything: the frame stays empty, and the simulations rest.
+#[test]
+fn without_an_anchor_in_view_nothing_is_done() {
+    let mut assets = test_assets();
+    let camera = &test_cameras()[1];
+    let far_off = sparks_at(0, 0, 0.0);
+    for anchors in [&[][..], &[far_off]] {
+        let (frame, counts) = drawn(anchors, &mut assets, &view_of(camera));
+        assert!(frame.copies.is_empty() && frame.draws.is_empty() && frame.area.is_none());
+        assert_eq!(counts, EffectCounts::default());
+    }
+}

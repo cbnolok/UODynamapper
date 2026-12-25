@@ -110,7 +110,6 @@ impl Plugin for EffectsPassPlugin {
 pub(crate) struct EffectsDrawReady(Arc<AtomicBool>);
 
 impl EffectsDrawReady {
-    #[allow(dead_code)] // Only the tests ask: nothing plays effects yet.
     pub(crate) fn get(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }

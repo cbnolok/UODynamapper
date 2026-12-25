@@ -570,8 +570,9 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
                         "Fires, waterfalls, lava falls and the other items the Enhanced Client draws only as a \
                          particle effect show a picture, which moves with \"Animate Them\": one made from unused art \
                          of that client for waterfalls, lava falls, swamp ripples and bubbles, for the others their \
-                         Classic art. Off, most show nothing until particle effects are supported. Classic art always \
-                         shows them.",
+                         Classic art. Off, the particle effects of fires, braziers, smoke and sparkles play; an item \
+                         whose effect cannot be drawn yet, such as a waterfall, keeps its picture. Classic art always \
+                         shows pictures.",
                     );
             });
             ui.checkbox(&mut draft.world_rendering.enable_static_lights, "Render Static Light Decals");
