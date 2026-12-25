@@ -2871,6 +2871,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "color-eyre",
+ "effect-player",
  "indexmap 2.14.2",
  "knuffel",
  "log",

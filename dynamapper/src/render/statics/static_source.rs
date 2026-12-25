@@ -15,7 +15,7 @@ use super::item_frames::{enhanced_art_is_blank, shown_by_effect_alone, static_an
 use super::static_batches::STATIC_FLAG_LAND_GRADE;
 use uocf::enhanced::tileart::TaeFlag;
 
-pub(super) const CLASSIC_STATIC_ART_ID_OFFSET: u32 = 0x4000;
+pub(crate) const CLASSIC_STATIC_ART_ID_OFFSET: u32 = 0x4000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum StaticVisualKind {

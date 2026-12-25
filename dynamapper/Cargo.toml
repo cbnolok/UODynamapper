@@ -80,6 +80,9 @@ wgpu.workspace = true
 wgpu-profiler = { workspace = true, optional = true }
 workspace-hack.workspace = true
 
+[dev-dependencies]
+effect-player = { path = "../lib/ec-effects/effect-player", features = ["test-package"] }
+
 [dependencies.bevy]
 version = "0.20"
 default-features = false

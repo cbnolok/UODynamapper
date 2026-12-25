@@ -5,6 +5,11 @@
 pub mod block_change_log;
 pub mod caves;
 pub mod coords;
+// Nothing plays effects or spells yet: these two allowances go with the first that does.
+#[allow(dead_code)]
+pub mod effect_request;
+#[allow(dead_code)]
+pub mod spells;
 pub mod maps;
 pub mod multis;
 pub mod placed;

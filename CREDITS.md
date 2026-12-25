@@ -9,6 +9,7 @@
 - Lots of EC file formats from [Kons' wiki](https://code.google.com/archive/p/kprojects/wikis).
 - Stefanomerotta's proof of concept [UO Client](https://github.com/stefanomerotta/UOClient/) for initial guidance on animated land textures shaders.
 - UOFiddler: audio, fonts.
+- The spells' effects (`dynamapper/assets/runtime_specs/effects/Spells.kdl`), written by hand: the items from the scripts of the Sphere server, [Scripts-X](https://github.com/Sphereserver/Scripts-X) (Apache-2.0, commit 64395b12), the speed of the flights from the server, [Source-X](https://github.com/Sphereserver/Source-X) (Apache-2.0, commit 5e83b838), the ids, names and targets from the Enhanced Client's `abilities.csv`, the effects from the names in its effect definitions.
 
 ### Shipped with the Windows releases
 
