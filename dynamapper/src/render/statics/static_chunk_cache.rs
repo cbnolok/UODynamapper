@@ -15,8 +15,9 @@ use super::item_frames::{AnimatedItem, AnimatedItemsInView};
 use super::static_source::StaticLandStyle;
 use super::static_batch_bounds::StaticBandBounds;
 use super::static_batches::{
-    GroundTileInstance, RenderStaticChunkBatches, SpriteInstance, StaticChunkBatchKey, StaticPickTile,
+    GroundTileInstance, RenderStaticChunkBatches, SpriteInstance, StaticChunkBatchKey, StaticPickTile, StaticRenderTile,
 };
+use super::statics_collect::CHUNK_CELLS_DIM;
 
 pub(super) const STATIC_CHUNK_CACHE_HYSTERESIS_TICKS: u64 = 30;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +229,17 @@ impl StaticChunkRenderCache {
             targets
         })
     }
+
+    /// Whether the chunk in view of its cell draws the map static `tile`: a chunk leaves some out, such as a whole tile
+    /// of swamp on the swamp's land (`statics_collect::lies_on_drawn_liquid`).
+    pub(crate) fn draws_map_static(&self, tile: StaticRenderTile) -> bool {
+        let spans = |first: u32, scale, cell: f32| (first..first + scale).contains(&(cell as u32 / CHUNK_CELLS_DIM));
+        self.last_visible_chunk_keys.iter()
+            .filter(|key| spans(key.gx, key.scale, tile.world_x) && spans(key.gy, key.scale, tile.world_z))
+            .filter_map(|key| self.chunks.get(key))
+            .any(|chunk| chunk.pick_tiles.iter().any(|pick| pick.owner.is_none() && pick.tile == tile))
+    }
+
     pub(super) fn begin_frame(&mut self) -> u64 {
         self.current_tick = self.current_tick.saturating_add(1);
         self.current_tick

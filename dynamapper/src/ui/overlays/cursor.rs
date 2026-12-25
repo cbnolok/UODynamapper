@@ -3,6 +3,7 @@
 use crate::input::cursor_controls::{CursorBehavior, CursorMode};
 use crate::input::input_actions::ActionToggleCursorInspectPanel;
 use crate::input::{InjectedPointer, effective_cursor_position};
+use crate::render::statics::static_batches::StaticRenderTile;
 use crate::render::statics::static_source::{shown_item, static_tile_is_surface_like, static_tile_renders_wet};
 use crate::render::picking::cursor_map_id;
 use crate::render::picking::hovered_static::{HoveredStaticKind, hovered_static};
@@ -636,7 +637,11 @@ fn describe_static_tiles(
         .iter()
         .take(CURSOR_INSPECT_MAX_STATICS)
         .map(|(tile, owner)| {
-            let route = picking.resolve(tile.graphic, f32::from(x), f32::from(y), tile.z()).map(|geometry| geometry.route);
+            let cell_tile = StaticRenderTile { graphic: tile.graphic, world_x: f32::from(x), world_z: f32::from(y),
+                z: tile.z(), hue: tile.hue };
+            let is_drawn = owner.is_some() || picking.draws_map_static(cell_tile);
+            let route = picking.resolve(tile.graphic, cell_tile.world_x, cell_tile.world_z, cell_tile.z)
+                .filter(|_| is_drawn).map(|geometry| geometry.route);
             let own_hue = placed_object_hue(placed, *owner);
             let owner = owner.map_or_else(String::new, |owner| placed_object_label(placed, owner));
             let line = describe_static_tile_line(tilemeta_res, *tile, own_hue, route, picking.art_source());
@@ -654,8 +659,9 @@ fn describe_static_tiles(
 }
 
 /// One line per tile: what it is and the art its graphic is drawn from. `tile` has the hue it is drawn in; `own_hue` is
-/// its placed object's own, when it has one. A static its cell leaves out, such as a Classic swamp tile on Enhanced swamp
-/// (`statics_collect::lies_on_drawn_liquid`), is described all the same.
+/// its placed object's own, when it has one. `route` is None for a tile that is not drawn, such as a map static its
+/// cell leaves out: a whole tile of swamp on the swamp's land, of Classic art or with an Enhanced picture of its own
+/// (`statics_collect::lies_on_drawn_liquid`).
 fn describe_static_tile_line(
     tilemeta_res: Option<&TileMetaPackageRes>,
     tile: uocf::classic::statics::PackedStaticTile,

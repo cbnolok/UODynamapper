@@ -965,7 +965,7 @@ pub(super) fn build_static_chunk(
 }
 
 /// The cells along each side of a chunk of scale 1.
-const CHUNK_CELLS_DIM: u32 = CHUNK_STORAGE_BLOCKS_DIM * MAP_STORAGE_BLOCK_TILE_DIM;
+pub(super) const CHUNK_CELLS_DIM: u32 = CHUNK_STORAGE_BLOCKS_DIM * MAP_STORAGE_BLOCK_TILE_DIM;
 
 /// The cells whose placed tiles the chunk `key` reads (`PlacedObjects::tiles_in`): its own with the strip one block
 /// wide west of them, and the strip north of its own, whose Surface and Bridge tops the statics on its edges stand on
@@ -4842,6 +4842,25 @@ pub(crate) mod tests {
         assert_eq!(static_sprite_opacity(Some(&tile(TaeFlag::Wet.bits())), true), 1.0);
         assert_eq!(static_sprite_opacity(Some(&tile(TaeFlag::Transparent.bits())), true), 1.0);
         assert_eq!(static_sprite_opacity(None, true), 1.0);
+    }
+
+    /// The cursor's inspector lists every static of a cell and says which of the map's are not drawn.
+    #[test]
+    fn a_map_static_is_drawn_if_the_chunk_in_view_of_its_cell_has_it() {
+        const SWAMP: u16 = 0x3241;
+        let key = StaticChunkBatchKey { map_id: 0, gx: 1, gy: 2, scale: 1 };
+        let tile = StaticRenderTile { graphic: SWAMP, world_x: CHUNK_CELLS_DIM as f32,
+            world_z: (2 * CHUNK_CELLS_DIM) as f32, z: 0, hue: 0 };
+        let mut cache = StaticChunkRenderCache::default();
+        cache.chunks.insert(key, CachedStaticChunk {
+            pick_tiles: vec![StaticPickTile { tile, is_wet: false, owner: None }], ..Default::default() });
+        assert!(!cache.draws_map_static(tile), "out of view");
+        cache.last_visible_chunk_keys = vec![key];
+        assert!(cache.draws_map_static(tile));
+        assert!(!cache.draws_map_static(StaticRenderTile { z: 1, ..tile }), "left out");
+        assert!(!cache.draws_map_static(StaticRenderTile { world_x: 0.0, ..tile }), "in another chunk");
+        cache.chunks.get_mut(&key).unwrap().pick_tiles[0].owner = Some(owner_of(0));
+        assert!(!cache.draws_map_static(tile), "a placed item alike");
     }
 
     #[test]

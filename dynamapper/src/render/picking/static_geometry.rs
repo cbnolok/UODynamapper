@@ -6,7 +6,9 @@ use crate::render::statics::static_source::{
 };
 use crate::render::statics::item_frames::{ItemFrameTable, static_animation};
 use crate::render::statics::static_chunk_cache::StaticChunkRenderCache;
-use crate::render::statics::static_batches::{StaticPickTile, RenderStaticInstances, RenderStaticLandInstances};
+use crate::render::statics::static_batches::{
+    StaticPickTile, StaticRenderTile, RenderStaticInstances, RenderStaticLandInstances,
+};
 use crate::render::assets::ec_item_surface::KR_ITEM_RECORD_BASE;
 use crate::settings::ClientTextureSource;
 use crate::render::view::camera::RenderZoom;
@@ -104,6 +106,11 @@ impl<'w> StaticPickingResources<'w> {
     /// The art mode statics are drawn with, if any.
     pub(crate) fn art_source(&self) -> Option<ClientTextureSource> {
         self.source.active_source
+    }
+
+    /// `StaticChunkRenderCache::draws_map_static` of the map in view.
+    pub(crate) fn draws_map_static(&self, tile: StaticRenderTile) -> bool {
+        self.chunks.draws_map_static(tile)
     }
 
     pub(crate) fn resolve(&mut self, graphic: u16, x: f32, y: f32, z: i16) -> Option<StaticArtGeometry> {
