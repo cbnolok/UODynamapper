@@ -55,10 +55,13 @@ fn effect_stage_role(flags: u32, stage: u32) -> u32 {
 
 // The colour of a pixel from the texel of each stage and the vertex colour `color`: the base map times the dark and the
 // detail map, under the decals in their order, times the vertex colour; then the environment map, scaled by the gloss
-// map, and the glow map are added. Only the base map's alpha counts. The colour may exceed 1.
+// map, and the glow map are added. The alpha is that of the base map, without one that of the detail map. The colour may
+// exceed 1.
 fn combine_effect(flags: u32, texels: array<vec4<f32>, EFFECT_STAGE_COUNT>, color: vec4<f32>) -> vec4<f32> {
     var stage_texels = texels;
     var base = vec4<f32>(1.0);
+    var has_base = false;
+    var detail_alpha = 1.0;
     var scale = vec3<f32>(1.0);
     // The decals over each other, and how much of what lies under them shows.
     var decals = vec3<f32>(0.0);
@@ -69,9 +72,15 @@ fn combine_effect(flags: u32, texels: array<vec4<f32>, EFFECT_STAGE_COUNT>, colo
     for (var stage = 0u; stage < EFFECT_STAGE_COUNT; stage++) {
         let texel = stage_texels[stage];
         switch (effect_stage_role(flags, stage)) {
-            case EFFECT_ROLE_BASE: { base = texel; }
+            case EFFECT_ROLE_BASE: {
+                base = texel;
+                has_base = true;
+            }
             case EFFECT_ROLE_DARK: { scale *= texel.rgb; }
-            case EFFECT_ROLE_DETAIL: { scale *= EFFECT_DETAIL_SCALE * texel.rgb; }
+            case EFFECT_ROLE_DETAIL: {
+                scale *= EFFECT_DETAIL_SCALE * texel.rgb;
+                detail_alpha = texel.a;
+            }
             case EFFECT_ROLE_DECAL: {
                 decals = mix(decals, texel.rgb, texel.a);
                 under_decals *= 1.0 - texel.a;
@@ -83,7 +92,8 @@ fn combine_effect(flags: u32, texels: array<vec4<f32>, EFFECT_STAGE_COUNT>, colo
         }
     }
     let textures = base.rgb * scale * under_decals + decals;
-    return vec4<f32>(color.rgb * textures + environment * gloss + glow, clamp(color.a * base.a, 0.0, 1.0));
+    let alpha = color.a * select(detail_alpha, base.a, has_base);
+    return vec4<f32>(color.rgb * textures + environment * gloss + glow, clamp(alpha, 0.0, 1.0));
 }
 
 // Whether a pixel of alpha `alpha` is drawn at all.

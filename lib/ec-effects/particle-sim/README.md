@@ -229,6 +229,20 @@ to match the client, and the research docs mark it **confirmed**. Each item give
   `NiTextureEffect`) is a cube map.
 - **Verify:** Not needed.
 
+**28. The alpha of a drawable without a base map.**
+
+- **We:** `combine_textures` takes the alpha of the detail map, which is the drawable's picture then.
+- **Client:** Only a base map gives alpha. A drawable without one covers its whole quad by its vertex alpha: a
+  black square around each star, spark or glow. A fault of the effects' files, so it is left out.
+- **Evidence:** `HandleDetailMap` 0x006bf990 (`NiStandardMaterial.cpp:4296`); `uosa_effects.md`,
+  "NiStandardMaterial texture combine".
+- **Impact:** One layer each of eleven NIFs, all drawn SRCALPHA / INVSRCALPHA: `00001004_fireworks04`,
+  `00001005_fireworks05`, `00002317_fountainbubble`, `00002318_fountainbubble_red`, `00005010_cunning`,
+  `00007193_oilflask`, `00009904_curseweapon`, `00012845_bubble_acid`, `00014013_explosion2`,
+  `00014154_sparkle` and `10000164_energyvortex`. Every other drawable without a base map is drawn ONE / ONE or
+  opaque, which reads no alpha; smoke, soot and shadows have a base map.
+- **Verify:** Known from the code and the files.
+
 ### Lighting
 
 **16. Specular light, the dimmer threshold and the light cap.**
