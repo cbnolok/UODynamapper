@@ -13,13 +13,10 @@ use udd_assets::effects_ec::{
     system_entry_path, texture_entry_path,
 };
 use udd_container::{UddpReader, xxh64_virtual_path};
-use uocf::enhanced::effect_definition::MAX_EFFECT_NESTING_DEPTH;
+use uocf::enhanced::effect_definition::{MAX_EFFECT_NESTING_DEPTH, PROPERTY_FLAG_OBJECT_HUE};
 
 use super::texture::format_name;
 
-/// `PropertyFlag` property that keys the cases by the object hue (`UOObject::GetHue`; `uosa_effects.md`,
-/// "12 PropertyFlag").
-pub const PROPERTY_FLAG_OBJECT_HUE: u32 = 7;
 /// Particle names listed in a root row summary before "+N more".
 const SUMMARY_MAX_NAMES: usize = 4;
 

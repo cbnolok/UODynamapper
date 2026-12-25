@@ -6,6 +6,7 @@ members = [
     "lib/ec-effects/gamebryo-nif",
     "lib/ec-effects/particle-sim",
     "lib/ec-effects/effect-gltf",
+    "lib/ec-effects/effect-player",
     "lib/udd-conv",
     "lib/support/uot-texture-codecs",
     "lib/udd-container",
@@ -287,6 +288,12 @@ debug-assertions = true
 #strip = "debuginfo"
 
 [profile.dev.package.particle-sim]
+opt-level = 2
+debug = "line-tables-only"
+debug-assertions = true
+#strip = "debuginfo"
+
+[profile.dev.package.effect-player]
 opt-level = 2
 debug = "line-tables-only"
 debug-assertions = true

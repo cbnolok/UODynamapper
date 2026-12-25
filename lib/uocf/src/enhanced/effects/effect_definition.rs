@@ -137,6 +137,10 @@ pub const USER_PREFERENCE_FOOTSTEPS: u32 = 0x1;
 /// thrown models, 0 on arrows, 1 elsewhere; the client treats 0 and 1 alike.
 pub const PARTICLE_ATTACH_PROJECTILE_ONLY: u8 = 2;
 
+/// `PropertyFlagEffect::property` value that keys the cases by the object hue (`UOObject::GetHue`, vtable +0x58;
+/// `uosa_effects.md`, "12 PropertyFlag").
+pub const PROPERTY_FLAG_OBJECT_HUE: u32 = 7;
+
 /// Directory of the particle files: the `.nif` or `.ems` file of a particle is the
 /// `EffectTexture.uop` entry `PARTICLE_RESOURCE_DIR` + lowercase name.
 pub const PARTICLE_RESOURCE_DIR: &str = "data/effects/";

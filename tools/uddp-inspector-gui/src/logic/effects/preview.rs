@@ -1,7 +1,7 @@
-//! Effect preview from `effects_ec.uddp` alone: which particles of a root list play (resolving random, LOD,
-//! round-robin, wait, property flag and user preference nodes the way one client play does), every system and
-//! texture taken from the package, a fixed-step simulation that can be scrubbed (re-simulated from 0 with the same
-//! seed), and software rendering with particle-sim's rasterizer. No egui here.
+//! Effect preview from `effects_ec.uddp` alone: which particles of a root list play and which choices led to them
+//! ([`effect_player::resolve::walk`], one play of the client), every system and texture taken from the package, a
+//! fixed-step simulation that can be scrubbed (re-simulated from 0 with the same seed), and software rendering with
+//! particle-sim's rasterizer. No egui here.
 //!
 //! The scene is the one the uocf editor builds from client files (`effect_preview.rs` there), with the package
 //! as its only input: Chaos parts get their MESH `.nif`s from the package systems, NIF parts their textures by
@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use effect_player::resolve::{NodeChoice, NodeOutcome, NodeVisit, ResolveContext, walk};
 use particle_sim::chaos::{ChaosParticleType, MeshSource};
 use particle_sim::hued::{
     HUED_EFFECT_TIME_SCALE, HUED_QUAD_HALF_SIZE, HueMode, HuedRenderSettings, NO_HUE, draw_hued_quad, hue_mode,
@@ -28,14 +29,13 @@ use particle_sim::{
 };
 use udd_assets::EffectsEcPackage;
 use udd_assets::effects_ec::{
-    EffectNode, ParticleNode, SYSTEM_FLAG_COMPILE_FAILED, SYSTEM_FLAG_MISSING, SYSTEM_KIND_CHAOS, normalize_resource_name,
+    ParticleNode, SYSTEM_FLAG_COMPILE_FAILED, SYSTEM_FLAG_MISSING, SYSTEM_KIND_CHAOS, normalize_resource_name,
 };
 use uocf::enhanced::effect_definition::{
     MAX_EFFECT_NESTING_DEPTH, PARTICLE_ATTACH_PROJECTILE_ONLY, PARTICLE_LOD_DEFAULT, PARTICLE_LOD_MAX,
-    RANDOM_WEIGHT_TOTAL,
 };
 
-use super::model::{PROPERTY_FLAG_OBJECT_HUE, RootKey, node_type_name};
+use super::model::{RootKey, node_type_name};
 use super::texture::raster_texture;
 
 /// Simulation step: the preview always advances in whole steps of this many milliseconds.
@@ -333,7 +333,6 @@ impl PreviewScene {
             package,
             cache,
             settings,
-            draw: Mt19937::new(settings.seed),
             tileart: matches!(target, PreviewTarget::Root(RootKey::Tile(_))),
             standalone: matches!(target, PreviewTarget::System(_)),
             scene: PreviewScene {
@@ -351,7 +350,13 @@ impl PreviewScene {
                 if roots.is_empty() {
                     builder.scene.notes.push(format!("{} has no root list", key.label()));
                 }
-                builder.list(roots, "", 0);
+                let context = ResolveContext {
+                    hue: settings.hue,
+                    detail_level: settings.lod_level,
+                    projectile: !builder.tileart || settings.play_projectile_only,
+                };
+                let mut draw = Mt19937::new(settings.seed);
+                walk(package, roots, &context, &mut || draw.rand01(), &mut |visit| builder.visit(visit));
             }
             PreviewTarget::System(system) => {
                 if (system as usize) < package.systems().len() {
@@ -397,8 +402,6 @@ struct SceneBuilder<'s> {
     package: &'s EffectsEcPackage,
     cache: &'s mut ResourceCache,
     settings: &'s SimulationSettings,
-    /// Draws of random nodes, seeded by the preview seed.
-    draw: Mt19937,
     /// Tileart effects played on the world object.
     tileart: bool,
     /// One system previewed on its own.
@@ -407,108 +410,56 @@ struct SceneBuilder<'s> {
 }
 
 impl SceneBuilder<'_> {
-    fn list(&mut self, list: &[u32], parent: &str, depth: usize) {
-        if depth >= MAX_EFFECT_NESTING_DEPTH {
-            if !list.is_empty() {
-                self.scene.notes.push(format!("{parent}: nested deeper than {MAX_EFFECT_NESTING_DEPTH} (cyclic?), not played"));
-            }
-            return;
-        }
-        for (index, &node) in list.iter().enumerate() {
-            let path = if parent.is_empty() { index.to_string() } else { format!("{parent}/{index}") };
-            self.node(node, path, depth);
-        }
-    }
-
-    fn node(&mut self, index: u32, path: String, depth: usize) {
-        let node = self.package.node(index);
-        match node {
-            EffectNode::Particle(particle) if self.tileart && particle.attach_mode == PARTICLE_ATTACH_PROJECTILE_ONLY => {
-                if self.settings.play_projectile_only {
+    /// Turns a node that the play reaches into a part or a note.
+    fn visit(&mut self, visit: NodeVisit<'_>) {
+        let NodeVisit { node, path, outcome } = visit;
+        let hue = self.settings.hue;
+        let note = match outcome {
+            NodeOutcome::Plays(particle) => {
+                if self.tileart && particle.attach_mode == PARTICLE_ATTACH_PROJECTILE_ONLY {
                     self.scene.notes.push(format!("{path} particle: attach mode 2, played although the client does not"));
-                    let part = self.particle(&particle, path, Some(index));
-                    self.scene.parts.push(part);
-                } else {
-                    let name = particle.system.map_or_else(String::new, |system| self.package.system_name(system).to_owned());
-                    self.push_unplayed(path, index, particle.system, PartStatus::ProjectileOnly { name });
                 }
-            }
-            EffectNode::Particle(particle) => {
-                let part = self.particle(&particle, path, Some(index));
+                let part = self.particle(&particle, path.to_owned(), Some(node));
                 self.scene.parts.push(part);
+                return;
             }
-            EffectNode::Sound { .. } | EffectNode::Earthquake { .. } | EffectNode::PositionOffset { .. } => {
-                self.push_unplayed(path, index, None, PartStatus::NotVisual { kind: node_type_name(&node) });
+            NodeOutcome::ProjectileOnly(particle) => {
+                let name = particle.system.map_or("", |system| self.package.system_name(system)).to_owned();
+                self.push_unplayed(path.to_owned(), node, particle.system, PartStatus::ProjectileOnly { name });
+                return;
             }
-            EffectNode::RoundRobin { children } => {
-                if !children.is_empty() {
-                    self.scene.notes.push(format!("{path} round robin: child 0 (the first play)"));
-                    self.list(&children[..1], &path, depth + 1);
+            NodeOutcome::NotDrawn => {
+                let kind = node_type_name(&self.package.node(node));
+                self.push_unplayed(path.to_owned(), node, None, PartStatus::NotVisual { kind });
+                return;
+            }
+            NodeOutcome::TooDeep => {
+                let note = format!("{path}: nested deeper than {MAX_EFFECT_NESTING_DEPTH} (cyclic?), not played");
+                self.scene.notes.push(note);
+                return;
+            }
+            NodeOutcome::Chose { choice, children } => match choice {
+                NodeChoice::FirstOfRoundRobin if children.is_empty() => return,
+                NodeChoice::FirstOfRoundRobin => "round robin: child 0 (the first play)".to_owned(),
+                NodeChoice::FirstPlayOfWait => "wait: the first play passes (later plays are throttled)".to_owned(),
+                NodeChoice::UserPreference => "user preference: played (no user settings here)".to_owned(),
+                NodeChoice::Level(Some(level)) => format!("LOD: level {level} for setting {}", self.settings.lod_level),
+                NodeChoice::Level(None) => format!("LOD: no level <= {}, plays nothing", self.settings.lod_level),
+                NodeChoice::FlagMask => "property flag (flag mask): no object flags, plays nothing".to_owned(),
+                NodeChoice::OtherProperty(property) => {
+                    format!("property flag (property {property}): not modelled, default children")
                 }
-            }
-            EffectNode::Wait { children, .. } => {
-                self.scene.notes.push(format!("{path} wait: the first play passes (later plays are throttled)"));
-                self.list(children, &path, depth + 1);
-            }
-            EffectNode::UserPreference { children, .. } => {
-                self.scene.notes.push(format!("{path} user preference: played (no user settings here)"));
-                self.list(children, &path, depth + 1);
-            }
-            EffectNode::Lod { levels } => {
-                let setting = self.settings.lod_level;
-                // Levels ascend by key: the last one not above the setting.
-                match levels.iter().rev().find(|level| level.key <= setting) {
-                    Some(level) => {
-                        self.scene.notes.push(format!("{path} LOD: level {} for setting {setting}", level.key));
-                        let children = self.package.list(level.list_first, level.list_count);
-                        self.list(children, &format!("{path}/level {}", level.key), depth + 1);
-                    }
-                    None => self.scene.notes.push(format!("{path} LOD: no level <= {setting}, plays nothing")),
+                NodeChoice::HueCase => format!("property flag (hue): case {hue} for object hue {hue}"),
+                NodeChoice::HueDefault => {
+                    format!("property flag (hue): no case for object hue {hue}, {} default child(ren)", children.len())
                 }
-            }
-            EffectNode::PropertyFlag { property_mode, property, default_children, cases, .. } => {
-                if !property_mode {
-                    self.scene.notes.push(format!("{path} property flag (flag mask): no object flags, plays nothing"));
-                } else if property != PROPERTY_FLAG_OBJECT_HUE {
-                    self.scene.notes.push(format!("{path} property flag (property {property}): not modelled, default children"));
-                    self.list(default_children, &format!("{path}/default"), depth + 1);
-                } else {
-                    let hue = self.settings.hue;
-                    match cases.iter().find(|case| case.key == hue) {
-                        Some(case) => {
-                            self.scene.notes.push(format!("{path} property flag (hue): case {hue} for object hue {hue}"));
-                            let children = self.package.list(case.list_first, case.list_count);
-                            self.list(children, &format!("{path}/case {hue}"), depth + 1);
-                        }
-                        None => {
-                            self.scene.notes.push(format!(
-                                "{path} property flag (hue): no case for object hue {hue}, {} default child(ren)",
-                                default_children.len()
-                            ));
-                            self.list(default_children, &format!("{path}/default"), depth + 1);
-                        }
-                    }
+                NodeChoice::RandomEntry { rolled, entry: Some(entry) } => {
+                    format!("random: drew {rolled:.1}, entry {entry}")
                 }
-            }
-            EffectNode::Random { entries } => {
-                let mut draw = self.draw.rand01() * RANDOM_WEIGHT_TOTAL;
-                let rolled = draw;
-                let chosen = entries.iter().position(|entry| {
-                    let hit = draw < entry.weight();
-                    draw -= entry.weight();
-                    hit
-                });
-                match chosen {
-                    Some(entry_index) => {
-                        self.scene.notes.push(format!("{path} random: drew {rolled:.1}, entry {entry_index}"));
-                        let entry = entries[entry_index];
-                        let children = self.package.list(entry.list_first, entry.list_count);
-                        self.list(children, &format!("{path}/entry {entry_index}"), depth + 1);
-                    }
-                    None => self.scene.notes.push(format!("{path} random: drew {rolled:.1}, no entry")),
-                }
-            }
-        }
+                NodeChoice::RandomEntry { rolled, entry: None } => format!("random: drew {rolled:.1}, no entry"),
+            },
+        };
+        self.scene.notes.push(format!("{path} {note}"));
     }
 
     fn push_unplayed(&mut self, path: String, node: u32, system: Option<u32>, status: PartStatus) {

@@ -13,7 +13,7 @@ use udd_assets::effects_ec::*;
 use udd_container::{AddOwnedFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder, UddpReader};
 use uocf::enhanced::effect_definition::{
     EFFECT_TYPE_LOD, EFFECT_TYPE_PARTICLE, EFFECT_TYPE_PROPERTY_FLAG, EFFECT_TYPE_RANDOM, EFFECT_TYPE_ROUND_ROBIN,
-    EFFECT_TYPE_SOUND, PARTICLE_ATTACH_PROJECTILE_ONLY, RANDOM_WEIGHT_TOTAL,
+    EFFECT_TYPE_SOUND, PARTICLE_ATTACH_PROJECTILE_ONLY, PROPERTY_FLAG_OBJECT_HUE, RANDOM_WEIGHT_TOTAL,
 };
 
 /// The PropertyFlag case of the hued NIF.
@@ -103,12 +103,13 @@ impl TestPackage {
         let texture_specs: [(u16, u8, u8, u8, Vec<u8>); 4] = [
             (0, 0, TEXTURE_FLAG_MISSING, TEXTURE_SOURCE_NONE, vec![]),
             (2, 1, TEXTURE_FLAG_EMBEDDED, TEXTURE_SOURCE_NIF_PIXEL_DATA, pixel(200).repeat(4)),
-            (4, 2, TEXTURE_FLAG_OPAQUE, TEXTURE_SOURCE_TGA, [pixel(u8::MAX).repeat(16), pixel(u8::MAX).repeat(4)].concat()),
+            (4, 2, TEXTURE_FLAG_OPAQUE, TEXTURE_SOURCE_TGA, pixel(u8::MAX).repeat(16 + 4)),
             (1, 1, TEXTURE_FLAG_OPAQUE, TEXTURE_SOURCE_TGA, pixel(u8::MAX).to_vec()),
         ];
         let mut texture_records = Vec::new();
         let mut texture_payloads = Vec::new();
-        for (index, (name, (side, mip_count, flags, source, data))) in texture_names.iter().zip(texture_specs).enumerate() {
+        for (index, (name, spec)) in texture_names.iter().zip(texture_specs).enumerate() {
+            let (side, mip_count, flags, source, data) = spec;
             let format = if data.is_empty() { TEXTURE_FORMAT_NONE } else { TEXTURE_FORMAT_RGBA8 };
             let name = tables.string(name);
             texture_records.push(TextureRecord { name, width: side, height: side, format, mip_count, flags, source });
@@ -139,7 +140,7 @@ impl TestPackage {
         let sound = tables.node(EFFECT_TYPE_SOUND, 0, &[SOUND_ID, 1.0f32.to_bits()], (0, 0));
         let default = tables.list(&[sound]);
         let cases = tables.branches(&[(0, vec![spark]), (CASE_HUE, vec![smoke])]);
-        let flag_params = property_flag_params(0, crate::logic::effects::model::PROPERTY_FLAG_OBJECT_HUE, default.0, default.1);
+        let flag_params = property_flag_params(0, PROPERTY_FLAG_OBJECT_HUE, default.0, default.1);
         let switch = tables.node(EFFECT_TYPE_PROPERTY_FLAG, NODE_FLAG_PROPERTY_MODE, &flag_params, cases);
         let unnamed = particle(&mut tables, None, true, false, 0);
         let meshy = particle(&mut tables, Some(systems::MESH), true, false, PARTICLE_ATTACH_PROJECTILE_ONLY);
@@ -178,7 +179,9 @@ impl TestPackage {
             list_count,
         }];
 
-        let chaos = |source: &str| encode_chaos_desc(&compile_chaos_source(source.as_bytes()).desc.expect("test script compiles"));
+        let chaos = |source: &str| {
+            encode_chaos_desc(&compile_chaos_source(source.as_bytes()).desc.expect("test script compiles"))
+        };
         let spark_blob = if self.corrupt_spark { b"PSCH not a blob".to_vec() } else { chaos(SPARK_SCRIPT) };
         let blobs = [
             (system_entry_path(systems::MESH as usize, SYSTEM_KIND_CHAOS), chaos(MESH_SCRIPT)),

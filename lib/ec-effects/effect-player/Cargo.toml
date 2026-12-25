@@ -1,0 +1,40 @@
+[package]
+name = "effect-player"
+version = "0.1.0"
+edition = "2024"
+description = "What the entries of effects_ec.uddp play, prepared for a renderer: which particle systems, and the textures as array layers"
+#resolver = "3"
+
+[lints.clippy]
+collapsible_if = "allow"
+empty_line_after_doc_comments = "allow"
+manual_div_ceil = "allow"
+manual_is_multiple_of = "allow"
+needless_lifetimes = "allow"
+needless_range_loop = "allow"
+nonminimal_bool = "allow"
+too_many_arguments = "allow"
+
+[features]
+default = []
+# The small synthetic package of `test_package`, for the tests of the crates that use this one.
+test-package = ["dep:udd-container", "particle-sim/uocf"]
+
+[dependencies]
+particle-sim = { path = "../particle-sim", default-features = false }
+udd-assets = { path = "../../udd-assets" }
+udd-container = { path = "../../udd-container", optional = true }
+uocf = { path = "../../uocf" }
+bytemuck.workspace = true
+color-eyre.workspace = true
+workspace-hack.workspace = true
+
+[dev-dependencies]
+# `test_package` packs a container and compiles Chaos scripts.
+udd-container = { path = "../../udd-container" }
+particle-sim = { path = "../particle-sim", default-features = false, features = ["uocf"] }
+# Decodes the layers' blocks to compare them with their textures.
+dds.workspace = true
+
+#[lib]
+#crate-type = ["dylib", "rlib"]

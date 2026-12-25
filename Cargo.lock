@@ -2926,6 +2926,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "effect-player"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "color-eyre",
+ "dds",
+ "particle-sim",
+ "udd-assets",
+ "udd-container",
+ "uocf",
+ "workspace-hack",
+]
+
+[[package]]
 name = "eframe"
 version = "0.36.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7273,6 +7287,7 @@ dependencies = [
  "byteorder",
  "color-eyre",
  "dds",
+ "effect-player",
  "eframe",
  "egui",
  "egui_extras",

@@ -95,6 +95,10 @@ CPU simulation and preview rendering of the Enhanced Client particle effects: th
 
 glTF 2.0 binary (`.glb`) export of the Enhanced Client effects: Gamebryo NIF scenes and whole particle effects.
 
+### `lib/ec-effects/effect-player/`
+
+What the entries of `effects_ec.uddp` play, prepared for a renderer: which particle systems an entry reaches through its choices (hue, detail level, random, turns), and the package's textures as the layers of a few texture arrays. The effect inspector uses its rules. It contains no engine or GPU code.
+
 ## Tools
 
 Executable names sometimes differ from Cargo crate names. Command details are available through `--help`.
