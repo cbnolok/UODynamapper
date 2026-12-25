@@ -2,7 +2,8 @@ use bevy::{asset::{uuid::Uuid, AssetId}, prelude::*,
     shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource}};
 use wgpu::util::DeviceExt;
 
-use super::static_placement::{logical_draw_distance, resolve_priority_z_units, CC_WORLD_Y_PER_PIXEL};
+use super::static_placement::{apply_static_world_anchor_translation, logical_draw_distance, resolve_priority_z_units,
+    CC_WORLD_Y_PER_PIXEL};
 use super::static_batches::STATIC_FLAG_CAVE_OUTSIDE;
 use super::static_source::{TILE_FLAG_BACKGROUND, TILE_FLAG_MULTI_MOVABLE};
 use crate::render::lighting::light_scene::STATIC_LIGHT_HEIGHT_MASK;
@@ -289,6 +290,75 @@ fn a_cap_moved_back_a_row_lies_farther_than_its_card() {
             for level in 0..levels {
                 let gap = logical_draw_distance(ROW, priority_z, level) - cap;
                 assert!(gap > lean_rows, "flags {flags:#x}, height {height}, level {level}: {gap} rows farther");
+            }
+        }
+    }
+}
+
+/// The free camera turned any way (art/depth.wesl `upright_depth_anchor`), run on the GPU: the land of an upright
+/// sprite's own cell never covers it, and no sprite lies farther than at its own anchor. The Enhanced art's anchor
+/// stays in the isometric view, however its axis is rounded, and turned toward the y axis; the Classic art's in every
+/// view.
+#[test]
+#[ignore = "requires a Vulkan adapter; run explicitly for draw order changes"]
+fn gpu_the_land_of_its_own_cell_never_covers_an_upright_sprite_in_a_turned_view() {
+    // Turns about the vertical from the x axis (45 is the isometric view's, 90 the y axis), and pitches over the
+    // horizon, in degrees.
+    const TURN_STEP: usize = 5;
+    const PITCHES: [f32; 5] = [5.0, 20.0, 35.0, 50.0, 80.0];
+    // The Enhanced and the Classic art.
+    const RESULTS_PER_AXIS: usize = 2;
+    // Two sums of one view z may round apart; a tie level is 4e-4.
+    const VIEW_Z_ROUNDING: f32 = 1e-6;
+    let cell = TEST_FOCUS.xz().floor();
+    let (enhanced_x, enhanced_y) = apply_static_world_anchor_translation(cell.x, cell.y);
+    let enhanced = Vec2::new(enhanced_x, enhanced_y);
+    let classic = cell + Vec2::ONE;
+
+    let isometric = Vec3::ONE.normalize();
+    let rounded_isometric = Vec3::new(isometric.x.next_up(), isometric.y, isometric.z);
+    let mut axes = vec![isometric.extend(0.0).to_array(), rounded_isometric.extend(0.0).to_array()];
+    let isometric_views = axes.len();
+    for turn in (0..360).step_by(TURN_STEP) {
+        for pitch in PITCHES {
+            let (turn_sin, turn_cos) = (turn as f32).to_radians().sin_cos();
+            let (pitch_sin, pitch_cos) = pitch.to_radians().sin_cos();
+            axes.push([turn_cos * pitch_cos, pitch_sin, turn_sin * pitch_cos, 0.0]);
+        }
+    }
+    let source = format!(r#"
+import package::shaders::world::art::depth::{{upright_depth_anchor, logical_view_z_from, priority_height_steps,
+    CELL_DEPTH_ANCHOR, LAND_PRIORITY_Z_OFFSET}};
+@group(0) @binding(0) var<storage, read> axes: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>>;
+// The anchor of the sprite at `tile_xy`, and how much nearer than its cell's land and than its own anchor it lies.
+fn ordered(tile_xy: vec2<f32>, axis: vec3<f32>) -> vec4<f32> {{
+    let camera = vec3<f32>({x:?}, 0.0, {y:?});
+    let anchor = upright_depth_anchor(tile_xy, axis);
+    let base = priority_height_steps(0.0, 0.0);
+    let view_z = logical_view_z_from(anchor, base, camera, axis);
+    let land = logical_view_z_from(vec2<f32>({x:?}, {y:?}) + CELL_DEPTH_ANCHOR,
+        priority_height_steps(LAND_PRIORITY_Z_OFFSET, 0.0), camera, axis);
+    return vec4<f32>(anchor, view_z - land, view_z - logical_view_z_from(tile_xy, base, camera, axis));
+}}
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
+    let axis = axes[index.x].xyz;
+    let at = index.x * {RESULTS_PER_AXIS}u;
+    result[at] = ordered(vec2<f32>({enhanced_x:?}, {enhanced_y:?}), axis);
+    result[at + 1u] = ordered(vec2<f32>({classic_x:?}, {classic_y:?}), axis);
+}}
+"#, x = cell.x, y = cell.y, classic_x = classic.x, classic_y = classic.y);
+    let actual = run_depth_compute(source, &axes, axes.len() * RESULTS_PER_AXIS);
+    for (index, axis) in axes.into_iter().enumerate() {
+        let toward_y = axis[0] <= axis[2];
+        for (tile, own) in [enhanced, classic].into_iter().enumerate() {
+            let [x, y, over_land, over_own_anchor] = actual[index * RESULTS_PER_AXIS + tile];
+            assert!(over_land > 0.0, "view {axis:?}: the sprite at {own} lies {over_land} before its cell's land");
+            assert!(over_own_anchor >= -VIEW_Z_ROUNDING,
+                "view {axis:?}: the sprite at {own} moved back by {over_own_anchor}");
+            if index < isometric_views || toward_y || own == classic {
+                assert_eq!(Vec2::new(x, y), own, "view {axis:?}: the anchor stays");
             }
         }
     }

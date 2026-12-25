@@ -8,10 +8,10 @@ import bevy_pbr::render::mesh_view_bindings::view;
 //   L = row + (priority z + tie level / PRIORITY_TIE_LEVELS_PER_Z) / PRIORITY_Z_STEPS_PER_ROW
 //
 // row is the diagonal x + y of the point: a sprite's anchor (its cell + 2: CC art anchors at (1, 1), EC art at
-// (0.5, 1.5)); for the land, a flat quad or a ground art, its cell's anchor (CELL_DEPTH_ANCHOR), the same for every
-// fragment of the cell, as ClassicUO draws a cell's land and statics as whole objects in its row. The priority z is
-// ClassicUO's (statics_collect.rs resolve_priority_z_units; the land's average z - 2). The client files' whole priority
-// z range fits in one row, so the nearer row always wins, whatever the heights; within a row the priority z decides,
+// (0.5, 1.5), but see upright_depth_anchor for a turned view); for the land, a flat quad or a ground art, its cell's
+// anchor (CELL_DEPTH_ANCHOR), the same for every fragment of the cell, as ClassicUO draws a cell's land and statics as
+// whole objects in its row. The priority z is ClassicUO's (statics_collect.rs resolve_priority_z_units; the land's
+// average z - 2). The client files' whole priority z range fits in one row, so the nearer row always wins, whatever the heights; within a row the priority z decides,
 // then the tie level. The world's 10-bit z spans about four rows: a z crossing a row orders two objects whose art lies
 // too far apart on screen to overlap (docs/agent_notes/wide_z_range_cost.md, Option A). The point is the cell at a logical
 // height of the priority term in world units: the isometric view runs along (1, 1, 1), so its view z is L / sqrt 3
@@ -81,7 +81,23 @@ const ISOMETRIC_VIEW_MIN_ALIGNMENT: f32 = 0.999999;
 
 // Whether the active camera looks along the isometric view's axis, as it does unless a free camera is turned.
 fn isometric_view() -> bool {
-    return dot(view.world_from_view[2].xyz, vec3<f32>(ISOMETRIC_VIEW_BACKWARD_COMPONENT)) >= ISOMETRIC_VIEW_MIN_ALIGNMENT;
+    return isometric_axis(view.world_from_view[2].xyz);
+}
+
+// Whether a camera whose backward axis is `view_z_axis` looks along the isometric view's axis.
+fn isometric_axis(view_z_axis: vec3<f32>) -> bool {
+    return dot(view_z_axis, vec3<f32>(ISOMETRIC_VIEW_BACKWARD_COMPONENT)) >= ISOMETRIC_VIEW_MIN_ALIGNMENT;
+}
+
+// The anchor an upright sprite standing at `tile_xy` is ordered at by a camera whose backward axis is `view_z_axis`:
+// its own, or its cell's (CELL_DEPTH_ANCHOR) where a turned camera has that one nearer. The Enhanced art's own anchor,
+// (0.5, 1.5) from its cell's corner, shares the cell's row in the isometric view alone. Turned toward the x axis it
+// lies up to half a cell farther, and the land of its own cell covered the art: the crests and feet of falls, steps,
+// rocks and cobblestones were gone (2026-12-25). Turned toward the y axis it lies nearer, and stays. Classic art and
+// mobiles stand at their cell's anchor, whole numbers, which this keeps.
+fn upright_depth_anchor(tile_xy: vec2<f32>, view_z_axis: vec3<f32>) -> vec2<f32> {
+    let cell_is_nearer = view_z_axis.x > view_z_axis.z && !isometric_axis(view_z_axis);
+    return select(tile_xy, vec2<f32>(ceil(tile_xy.x), floor(tile_xy.y)), cell_is_nearer);
 }
 
 // The origin of the perspective camera's logical view z: the camera at `camera_position`, moved along its view axis

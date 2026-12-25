@@ -73,7 +73,7 @@ import package::shaders::world::ec_item_liquid::SHORELINE_FILTER_TAPS_PER_AXIS;
 import package::shaders::world::art::depth::{sprite_priority_view_z, cell_priority_view_z, view_z_depth,
     cave_lifted_view_z, cave_outside_rgb, wall_cap_may_move, wall_cap_may_come_nearer, wall_cap_row_shift,
     wall_cap_priority_z, WALL_CAP_TIE_LEVEL, mobile_fragment_view_z, clip_with_depth_bound, NEAREST_DEPTH,
-    perspective_view, isometric_view};
+    perspective_view, isometric_view, upright_depth_anchor};
 import package::shaders::world::art::mobile_ground::mobile_ground_hit;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
@@ -124,16 +124,21 @@ const EC_SURFACE_EDGE_FADE_PIXELS: f32 = 1.5;
 // texels span about a screen pixel each.
 const ART_LEVELS_START_ZOOM: f32 = 4.0;
 
+// The anchor the active camera orders `inst` at (art/depth.wesl).
+fn sprite_depth_anchor(inst: SpriteInstance) -> vec2<f32> {
+    return upright_depth_anchor(vec2<f32>(inst.tile_x, inst.tile_y), view.world_from_view[2].xyz);
+}
+
 // The view z of an upright sprite's logical point: its anchor at its priority z and tie level (art/depth.wesl).
 fn sprite_logical_view_z(inst: SpriteInstance) -> f32 {
-    return sprite_priority_view_z(vec2<f32>(inst.tile_x, inst.tile_y), inst.priority_z_units,
+    return sprite_priority_view_z(sprite_depth_anchor(inst), inst.priority_z_units,
         f32(sprite_sort_bias_ordinal(inst)));
 }
 
 // The client shadow's: its caster's anchor, moved with a wall's shift, one tie level behind the caster
 // (client_shadow.wesl).
 fn client_shadow_logical_view_z(inst: SpriteInstance) -> f32 {
-    let anchor = vec2<f32>(inst.tile_x, inst.tile_y) + client_shadow_logical_offset(inst).xz;
+    let anchor = sprite_depth_anchor(inst) + client_shadow_logical_offset(inst).xz;
     return sprite_priority_view_z(anchor, inst.priority_z_units,
         f32(sprite_sort_bias_ordinal(inst)) - CLIENT_SHADOW_TIE_LEVEL_OFFSET);
 }
@@ -672,7 +677,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         if (row_shift != 0.0) {
             let top_z = round(inst.base_world_y / HEIGHT_SCALE) + f32(cap_height_z);
             out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(
-                vec2<f32>(inst.tile_x + row_shift, inst.tile_y),
+                sprite_depth_anchor(inst) + vec2<f32>(row_shift, 0.0),
                 wall_cap_priority_z(inst.priority_z_units, top_z), WALL_CAP_TIE_LEVEL), inst.is_wet_flags,
                 scene.cave_lift_z), scene_frame.perspective_depth);
         }

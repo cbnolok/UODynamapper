@@ -330,6 +330,21 @@ z = 10
 zoom = 0.5
 
 [[fixture]]
+name = "britain-steps-free-camera-turned-to-x"
+guards = """The wooden steps at the house's wall at 1495,1628, Enhanced art, seen by the free camera turned to look \
+along the map's x axis: the land of its own cell must not cover upright Enhanced art. Its anchor, (0.5, 1.5) from the \
+cell's corner, lies behind the cell's (1, 1) in such a view, and only the tips of the steps were left (art/depth.wesl \
+upright_depth_anchor, 2026-12-25)."""
+tier = "full"
+tags = ["draw-order", "free-camera", "britain"]
+map = 1
+x = 1495
+y = 1628
+z = 10
+styles = ["enhanced"]
+pose = { position = [1514.784, 25.254, 1628.5], look_at = [1495.5, 2.273, 1628.5] }
+
+[[fixture]]
 name = "britain-walkway-tops-ec-surface-fade-zoom-4"
 guards = """Britain's flat walkway and roof tops around 1493,1639 at zoom 4, Enhanced art: the floors laid on the walls' \
 tops cover them whole. An Enhanced surface fades its coverage at its camera quad's boundary, which reaches past its \
