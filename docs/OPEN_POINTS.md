@@ -27,6 +27,22 @@ corner is the cell 2099,793. The user, 2026-12-25: not now, kept open.
   - extend the stubs of the three pieces by 3 to 4 source pixels in the KR delta package, so that they reach the cell
     edge as the other walls do. Only art data changes, no code.
 
+## Wings under an eave or a porch's front row, with the roof clip on
+
+Raised 2026-12-25: wings still passed through roofs. A creature under a roof's edge, an eave or a porch's front row, is
+taller than that roof, and its flat picture cannot be cut by the roof without a cut edge showing somewhere. The choices,
+with flips in uodynamapper-scratch/round-1224/wings/clips (branch `worktree-wf_f4988d9f-76f-2`, 62675b7c, not merged):
+
+- **Outline rule (the branch):** a part above the roof's height goes unless its line of sight passes over that roof.
+  Most of the wings beside the roof go, but in Enhanced, KR-like and UOD-Painterly some pieces stay with straight cuts
+  in mid-air: past a house's corner, along a gable, beside a porch.
+- **Full clip, as inside houses:** everything above the roof's height goes, wings included, and so does the top of a
+  body in front of the wall below the eave, cut flat at the eave's height.
+- **No clip under a roof's edge (dev):** the roof covers what lies behind it, and wings show past its edge, as the
+  Classic clients draw them.
+- **A wall rule, not tried:** a part above the roof's height stays only where a wall stands behind it. The pieces over
+  open ground would go, and the cut would move to the wall's corner line.
+
 ## Recorded in TODO.md
 
 - **VeryFast mobile encoding on DirectX 12:** whether Preferences hides VeryFast on DirectX 12 until a real DirectX 12
