@@ -299,7 +299,8 @@ mod tests {
     }
 
     /// Under the Kingdom Reborn land, a static that continues it is picked as it is drawn: by Kingdom Reborn's tile
-    /// data and from the Kingdom Reborn art.
+    /// data and from the Kingdom Reborn art. Over that land and the Enhanced one the swamp tile 0x3236 is picked as
+    /// 0x3241, whose picture it shows (`static_source::shown_item`).
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
     fn canonical_kingdom_reborn_statics_are_picked_as_drawn() {
@@ -307,6 +308,8 @@ mod tests {
         const KR_ONLY_ROTATED_SURFACE: u16 = 0x3237;
         /// A sprite in Kingdom Reborn, whose art has its own size and draw offset; a land liquid in the Enhanced Client.
         const KR_SPRITE_WATER: u16 = 0x34D2;
+        const SWAMP: u16 = 0x3241;
+        const TEAL_SWAMP: u16 = 0x3236;
         let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
             .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
         let ec = udd_assets::tex_art_ec::TexArtEcPackage::load(root.join("tex_art_ec.uddp")).unwrap();
@@ -338,6 +341,11 @@ mod tests {
         assert_eq!((water.flat_quad, water.local_min, water.local_max), (0,
             Vec2::new(bounds.local_min_x, bounds.local_min_y), Vec2::new(bounds.local_max_x, bounds.local_max_y)));
         assert!(matches!(resolve(packages, StaticLandStyle::Enhanced, KR_SPRITE_WATER).route, StaticArtRoute::EcLand(_)));
+        // The whole geometry: the route, the quad and its bounds.
+        let [swamp, teal_swamp] = [SWAMP, TEAL_SWAMP].map(|graphic| [
+            resolve(packages, StaticLandStyle::Enhanced, graphic), kingdom_reborn(graphic),
+        ].map(|geometry| format!("{geometry:?}")));
+        assert_eq!(teal_swamp, swamp);
     }
 
     /// The hover outlines an item the Enhanced Client shows by an effect alone as what is drawn for it: its Classic
