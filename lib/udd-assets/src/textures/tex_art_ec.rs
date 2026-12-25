@@ -38,6 +38,10 @@ pub const TEX_ART_EC_ITEM_SLOTS: u32 = 0x10000;
 /// only an effect.
 pub const BLANK_WORLD_ART_TEXTURE: u32 = 5703;
 
+/// The Enhanced Client's pictures that only back an effect, without an opaque texel: the haze in a moongate, and the
+/// grey fields that face either way behind the fields of fire, poison, paralysis and energy.
+pub const EFFECT_BACKING_WORLD_ART_TEXTURES: [u32; 3] = [3948, 14662, 14678];
+
 /// The original window builder's legacy pixel unit, against which the descriptor scales are given.
 pub const LEGACY_PIXEL_UNIT: f32 = 1.5;
 

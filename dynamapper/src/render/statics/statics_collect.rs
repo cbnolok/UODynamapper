@@ -3196,23 +3196,26 @@ pub(crate) mod tests {
     /// Items the Enhanced Client shows by an effect alone are drawn as the painted pictures that stand in for the
     /// effect, for all their frames or for none, and play them though that client keeps the items still; without the
     /// pictures as their Classic art; without the setting as their own art. So is a frame the map places by itself,
-    /// which that client draws from its own picture.
+    /// which that client draws from its own picture. An own picture that only backs the effect counts as none.
     #[test]
     fn an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art() {
-        use udd_assets::tex_art_ec::{BLANK_WORLD_ART_TEXTURE, TEX_ART_EC_ITEM_SLOTS};
+        use udd_assets::tex_art_ec::{BLANK_WORLD_ART_TEXTURE, EFFECT_BACKING_WORLD_ART_TEXTURES,
+            TEX_ART_EC_ITEM_SLOTS};
+        const MOONGATE: u16 = 0x0F6C;
         const LAVA_FALL: u16 = 0x1A47;
         const FIRE: u16 = 0x19AB;
         const WATERFALL: u16 = 0x34F3;
         const TORCH: u16 = 0x0A12;
-        const EFFECT_ITEMS: [u16; 3] = [FIRE, LAVA_FALL, WATERFALL];
+        const EFFECT_ITEMS: [u16; 4] = [MOONGATE, FIRE, LAVA_FALL, WATERFALL];
         const BLANK_SIZE: [u16; 2] = [8, 8];
         const CLASSIC_SIZE: [u16; 2] = [44, 60];
         let frames = |item: u16| [item, item + 1];
-        let pictured: Vec<u16> = [TORCH, FIRE, LAVA_FALL, WATERFALL].into_iter().flat_map(frames).collect();
+        let pictured: Vec<u16> = [TORCH, MOONGATE, FIRE, LAVA_FALL, WATERFALL].into_iter().flat_map(frames).collect();
         let classic_art = classic_art_package(&pictured.iter().map(|&item| (item, CLASSIC_SIZE)).collect::<Vec<_>>());
         const PLACED_FRAME: u16 = WATERFALL + 1;
         let sprites: Vec<(u16, u32, [u16; 2])> = pictured.iter().map(|&item| match item {
             _ if item == PLACED_FRAME || frames(TORCH).contains(&item) => (item, item.into(), CLASSIC_SIZE),
+            _ if frames(MOONGATE).contains(&item) => (item, EFFECT_BACKING_WORLD_ART_TEXTURES[0], CLASSIC_SIZE),
             _ => (item, BLANK_WORLD_ART_TEXTURE, BLANK_SIZE),
         }).collect();
         // The frames of the lava fall have one size, but records two texels apart.
@@ -3225,7 +3228,7 @@ pub(crate) mod tests {
         for item in EFFECT_ITEMS {
             items[usize::from(item)].flags = TILE_FLAG_ANIMATION;
         }
-        let played = [TORCH, FIRE, LAVA_FALL, WATERFALL].map(|item| (item, frames(item)));
+        let played = [TORCH, MOONGATE, FIRE, LAVA_FALL, WATERFALL].map(|item| (item, frames(item)));
         let played = played.each_ref().map(|(item, frames)| (*item, frames.as_slice()));
         let animations = item_animations(&played, &played, &[]);
         let tilemeta = TileMetaPackageRes::new(Arc::new(
@@ -3236,7 +3239,9 @@ pub(crate) mod tests {
         let enhanced = |on, art, graphic| kind(ClientTextureSource::Ec, StaticLandStyle::Enhanced, on, art, graphic);
         let classic = |graphic: u16| classic_static_visual_kind(graphic, tilemeta.0.item_tile(graphic.into()));
         assert_eq!(enhanced(true, &art, LAVA_FALL), StaticVisualKind::EffectStandIn { slot: TEX_ART_EC_ITEM_SLOTS });
-        assert_eq!(enhanced(true, &art, FIRE), classic(FIRE), "no picture");
+        for item in [FIRE, MOONGATE] {
+            assert_eq!(enhanced(true, &art, item), classic(item), "{item:#x} has no picture");
+        }
         for (item, place) in [(WATERFALL, 2), (PLACED_FRAME, 3)] {
             assert_eq!(enhanced(true, &art, item), StaticVisualKind::EffectStandIn {
                 slot: TEX_ART_EC_ITEM_SLOTS + place }, "{item:#x}");
@@ -3286,10 +3291,12 @@ pub(crate) mod tests {
                 "no frame hops");
         }
         assert_eq!(fall.frames.len(), frames(LAVA_FALL).len());
-        let [ref fire] = chunk(FIRE, true).animated_items[..] else { panic!("it plays its frames") };
-        assert!(fire.frames.iter().all(|frame| matches!(frame.page, ArtPageKey::Classic(_))));
+        for item in [FIRE, MOONGATE] {
+            let [ref played] = chunk(item, true).animated_items[..] else { panic!("{item:#x} plays its frames") };
+            assert!(played.frames.iter().all(|frame| matches!(frame.page, ArtPageKey::Classic(_))), "{item:#x}");
+        }
         for item in EFFECT_ITEMS {
-            assert!(chunk(item, false).animated_items.is_empty(), "{item:#x} stays blank");
+            assert!(chunk(item, false).animated_items.is_empty(), "{item:#x} stays still");
         }
 
         // Far out, where the other statics are radar dots, a liquid keeps its picture.
@@ -3448,6 +3455,46 @@ pub(crate) mod tests {
         assert_eq!(picture(&kr, TEAL), picture(&enhanced, SWAMP));
     }
 
+    /// With `effect_items_as_sprites`, no item with an effect is left with an Enhanced picture that shows nothing by
+    /// itself, blank or too faint: `enhanced_art_is_blank` knows all of those. An item the client hides may be blank.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_effect_items_show_a_picture_without_their_effect() {
+        const RGBA_BYTES: usize = 4;
+        const ALPHA: usize = 3;
+        const OPAQUE_ALPHA: u8 = 128;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let classic_art = udd_assets::tex_art_cc::TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap();
+        let art = udd_assets::tex_art_ec::TexArtEcPackage::load(root.join("tex_art_ec.uddp")).unwrap();
+        let land_art = udd_assets::tex_land_ec::TexLandEcPackage::load(root.join("tex_land_ec.uddp")).unwrap();
+        let tilemeta = udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
+        let has_effect = |graphic: u16| tilemeta.tileart_records().parse(graphic.into())
+            .is_some_and(|record| record.is_ok_and(|record| !record.effects.is_empty()));
+        let hidden = |graphic: u16| tilemeta.item_tile(graphic.into())
+            .is_some_and(|tile| tile.flags & uocf::enhanced::tileart::TaeFlag::HoverOver.bits() != 0);
+        let mut pages = HashMap::new();
+        let mut has_opaque_texel = |slot: u32| {
+            let slot = art.present_slot(slot).expect("a picture");
+            let page_width = art.pages()[slot.page_index as usize].used_width as usize;
+            let page = pages.entry(slot.page_index).or_insert_with(|| art.read_page_rgba(slot.page_index).unwrap());
+            page.chunks_exact(page_width * RGBA_BYTES).skip(slot.y.into()).take(slot.height.into())
+                .flat_map(|row| row.chunks_exact(RGBA_BYTES).skip(slot.x.into()).take(slot.width.into()))
+                .any(|texel| texel[ALPHA] >= OPAQUE_ALPHA)
+        };
+        let mut cache = StaticSurfaceLikeResolutionCache::default();
+        let nothing_shown: Vec<u16> = (0..=u16::MAX).filter(|&graphic| has_effect(graphic) && !hidden(graphic))
+            .filter(|&graphic| {
+                match static_visual_kind(ClientTextureSource::Ec, StaticLandStyle::Enhanced, true, graphic,
+                    Some(&tilemeta), Some(&classic_art), Some(&art), Some(&land_art), None, &mut cache) {
+                    StaticVisualKind::EcRegular { art_id: slot } | StaticVisualKind::EcSurface { art_id: slot }
+                        | StaticVisualKind::EffectStandIn { slot } => !has_opaque_texel(slot),
+                    _ => false,
+                }
+            }).collect();
+        assert!(nothing_shown.is_empty(), "{nothing_shown:x?}");
+    }
+
     /// With `effect_items_as_sprites`, the items the Enhanced Client shows by an effect alone are drawn as the painted
     /// pictures that stand in for it, where the package has them, or from their Classic art, as in Classic art mode,
     /// and play their frames; every other item is drawn as without it.
@@ -3458,6 +3505,8 @@ pub(crate) mod tests {
         const LAVA_FALL: u16 = 0x1A47;
         const FIRE: u16 = 0x19AB;
         const FIELD_OF_FIRE: u16 = 0x398C;
+        /// Its own picture only backs its effect.
+        const MOONGATE: u16 = 0x0F6C;
         const SWAMP: u16 = 0x3213;
         /// Its blank art is an item surface.
         const LAVA_BUBBLE: u16 = 0x3459;
@@ -3476,7 +3525,7 @@ pub(crate) mod tests {
         /// Its effect burns on a picture.
         const WALL_TORCH: u16 = 0x0A07;
         /// With their frames, which have pictures of their own that the map also places.
-        const EFFECT_ITEMS: usize = 287;
+        const EFFECT_ITEMS: usize = 309;
         /// A tile of swamp with an Enhanced picture of its own (`is_pictured_liquid_tile`), in the pool below.
         const PICTURED_SWAMP: u16 = 0x3236;
         /// The chunk at 2112,96 of Ilshenar, with a part of the dungeon pool of 0x3220 and 0x3226 on dry land.
@@ -3528,7 +3577,7 @@ pub(crate) mod tests {
         };
         let items = changed(ClientTextureSource::Ec, StaticLandStyle::Enhanced);
         assert_eq!(items.len(), EFFECT_ITEMS, "or does the package have no stand-ins?");
-        for item in [WATERFALL, LAVA_FALL, FIRE, FIELD_OF_FIRE, SWAMP, LAVA_BUBBLE, LAVA] {
+        for item in [WATERFALL, LAVA_FALL, FIRE, FIELD_OF_FIRE, MOONGATE, SWAMP, LAVA_BUBBLE, LAVA] {
             assert!(items.contains(&item), "{item:#x}");
         }
         for item in NOTHING_TO_SHOW.into_iter().chain([HOVER_OVER_SPARKLE, WALL_TORCH]) {
@@ -3576,7 +3625,7 @@ pub(crate) mod tests {
                 assert!(refs.iter().all(|r| r.item_index != DYE_MASK_STAGE), "{frame:#x}");
             }
         }
-        for item in [FIRE, FIELD_OF_FIRE] {
+        for item in [FIRE, FIELD_OF_FIRE, MOONGATE] {
             let shown = chunk(item, ClientTextureSource::Ec, true);
             let classic = chunk(item, ClientTextureSource::Cc, false);
             // But for the shadow: an effect casts none.
