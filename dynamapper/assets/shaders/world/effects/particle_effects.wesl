@@ -55,6 +55,10 @@ const EFFECT_TIE_LEVEL: f32 = 8.5;
 // (art/depth.wesl). Keep in sync with EFFECT_COPY_HAS_CEILING in render/effects/frame.rs.
 const EFFECT_COPY_HAS_CEILING: u32 = 1u;
 
+// How many layers of an effect's light lie over each other, about, where it is bright (`cave_outside_cover`): the
+// orange sprites of a flame add up to its yellow core.
+const CAVE_OUTSIDE_LIGHT_LAYERS: f32 = 2.5;
+
 // Keep in sync with EffectVertex in lib/ec-effects/effect-player/src/flatten.rs.
 struct EffectVertex {
     // Right along the plane of upright art and up in world units, from the anchor.
@@ -163,14 +167,28 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if (!effect_covers(state.flags, color.a)) {
         discard;
     }
-    var out = effect_output(state.flags, color);
+    let out = effect_output(state.flags, color);
     // What EffectBlend::Multiply puts out is no colour but a factor of the frame, which has the tone already.
     @if(!EFFECT_MULTIPLY) {
         if ((in.flags & STATIC_FLAG_CAVE_OUTSIDE) != 0u) {
-            out = vec4<f32>(encode_srgb(cave_outside_tone(decode_srgb(out.rgb))), out.a);
+            return cave_outside_cover(out);
         }
     }
     return out;
+}
+
+// What a pixel outside the player's cave puts out in place of `out`, for EffectBlend::Over. The cave tone is one of the
+// finished picture, and the ground under the effect has it already. What covers the ground takes the tone too. Light,
+// which only adds to the ground, would pile up past the tone's white, layer over layer: here it covers the ground by
+// as much as it is bright, in the colour that CAVE_OUTSIDE_LIGHT_LAYERS of it add up to.
+fn cave_outside_cover(out: vec4<f32>) -> vec4<f32> {
+    let cover = max(out.a, max(out.r, max(out.g, out.b)));
+    if (cover == 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let layers = mix(CAVE_OUTSIDE_LIGHT_LAYERS, 1.0, out.a / cover);
+    let color = min(out.rgb / cover * layers, vec3<f32>(1.0));
+    return vec4<f32>(encode_srgb(cave_outside_tone(decode_srgb(color))) * cover, cover);
 }
 
 // The texel of a stage at `uv`, whose derivatives across the screen are `dx` and `dy`.

@@ -73,11 +73,13 @@ pub struct TestPackage {
     pub versions: PackageRecord,
     /// Replace the spark blob with bytes that do not decode.
     pub corrupt_spark: bool,
+    /// The spark's particles are screened, not added.
+    pub screened_spark: bool,
 }
 
 impl TestPackage {
     pub fn standard() -> Self {
-        Self { versions: PackageRecord::CURRENT, corrupt_spark: false }
+        Self { versions: PackageRecord::CURRENT, corrupt_spark: false, screened_spark: false }
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
@@ -182,7 +184,12 @@ impl TestPackage {
         let chaos = |source: &str| {
             encode_chaos_desc(&compile_chaos_source(source.as_bytes()).desc.expect("test script compiles"))
         };
-        let spark_blob = if self.corrupt_spark { b"PSCH not a blob".to_vec() } else { chaos(SPARK_SCRIPT) };
+        let spark_script = if self.screened_spark {
+            SPARK_SCRIPT.replace("ALPHA_SRCALPHA", "ALPHA_INVDESTCOLOR")
+        } else {
+            SPARK_SCRIPT.to_owned()
+        };
+        let spark_blob = if self.corrupt_spark { b"PSCH not a blob".to_vec() } else { chaos(&spark_script) };
         let blobs = [
             (system_entry_path(systems::MESH as usize, SYSTEM_KIND_CHAOS), chaos(MESH_SCRIPT)),
             (system_entry_path(systems::SMOKE as usize, SYSTEM_KIND_NIF), encode_nif_desc(&smoke_desc())),

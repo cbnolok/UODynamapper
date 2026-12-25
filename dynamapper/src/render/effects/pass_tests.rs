@@ -33,20 +33,22 @@ use udd_assets::map_metadata::MapZBounds;
 
 use super::frame::{EffectCopy, EffectDraw, EffectFrame};
 use super::pass::{EffectsDrawReady, EffectsPassPlugin};
+use super::tests::TEST_FOCUS;
 use super::textures::EffectTextures;
 use crate::render::early_depth_test::tests::{assets_folder, windowless_plugins};
+use crate::render::statics::static_batches::STATIC_FLAG_CAVE_OUTSIDE;
 use crate::render::terrain::mesh_material::{SCENE_FRAME_BUFFER, SceneFrame};
 use crate::render::view::camera::{
     ORTHO_SIZE_FACTOR, ORTHO_WIDTH_SCALE_FACTOR, PlayerCamera, orthographic_depth_range,
 };
 use crate::render::world_draw_hold::ExtractedWorldDrawHold;
+use crate::util_lib::wesl_source::wesl_f32_const;
 
 const TEST_PACKAGE_DIR: &str = "/home/claudio/test/uddp";
 /// A frame shows many pictures at once: its side in pictures, and in pixels.
 const FRAME_SIDE_PICTURES: usize = 16;
 const FRAME_SIDE_PX: usize = FRAME_SIDE_PICTURES * PICTURE_SIDE_PX;
 const PICTURES_PER_FRAME: usize = FRAME_SIDE_PICTURES * FRAME_SIDE_PICTURES;
-const TEST_FOCUS: Vec3 = Vec3::new(1496.0, 0.9, 1628.0);
 /// The frame's alpha before the effects, which none may change.
 const FRAME_ALPHA: f32 = 0.5;
 /// The parts of a pixel that the vertex shader rounds positions to (projection.wesl `SCREEN_SNAP_SUBPIXELS`).
@@ -65,6 +67,8 @@ struct Headless {
     textures: TextureLayers,
     /// What the simulator's rasterizer samples.
     layers: HashMap<String, RasterTexture>,
+    /// `EffectCopy::flags` of everything drawn.
+    copy_flags: u32,
 }
 
 impl Headless {
@@ -119,7 +123,7 @@ impl Headless {
                 .looking_at(TEST_FOCUS, Vec3::Y),
             msaa,
         ));
-        Self { app, target, package, textures, layers }
+        Self { app, target, package, textures, layers, copy_flags: 0 }
     }
 
     /// The frame that shows `flats`, one in each picture of the frame, as rows of 8-bit values. Only the pixels of
@@ -139,7 +143,7 @@ impl Headless {
             on_read.lock().unwrap().get_or_insert_with(|| event.data.clone());
         }).id();
         loop {
-            fill(&mut self.app.world_mut().resource_mut::<EffectFrame>(), flats, area);
+            fill(&mut self.app.world_mut().resource_mut::<EffectFrame>(), flats, self.copy_flags, area);
             self.app.update();
             if let Some(bytes) = read.lock().unwrap().take() {
                 self.app.world_mut().despawn(readback);
@@ -182,8 +186,8 @@ fn picture_corner(index: usize) -> UVec2 {
     UVec2::new((index % FRAME_SIDE_PICTURES) as u32, (index / FRAME_SIDE_PICTURES) as u32) * PICTURE_SIDE_PX as u32
 }
 
-/// Puts each of `flats` in the middle of its picture.
-fn fill(frame: &mut EffectFrame, flats: &[FlatFrame], area: URect) {
+/// Puts each of `flats` in the middle of its picture, a copy with the flags `copy_flags`.
+fn fill(frame: &mut EffectFrame, flats: &[FlatFrame], copy_flags: u32, area: URect) {
     let right = PlayerCamera::BASE_OFFSET_FROM_PLAYER.cross(Vec3::NEG_Y).normalize();
     frame.clear();
     frame.area = Some(area);
@@ -194,22 +198,23 @@ fn fill(frame: &mut EffectFrame, flats: &[FlatFrame], area: URect) {
         frame.flat.vertices.extend(vertices);
         frame.flat.indices.extend(flat.indices.iter().map(|index| index + vertex_base));
         frame.flat.states.extend_from_slice(&flat.states);
-        let copy = index as u32;
-        frame.draws.extend(flat.runs.iter().map(|EffectRun { blend, indices }| EffectDraw {
-            blend: *blend,
-            indices: indices.start + index_base..indices.end + index_base,
-            copies: copy..copy + 1,
-        }));
         let middle = picture_corner(index).as_vec2() + (PICTURE_SIDE_PX as f32 - FRAME_SIDE_PX as f32) / 2.0;
         let anchor = TEST_FOCUS + right * (middle.x / ORTHO_SIZE_FACTOR)
             - Vec3::Y * (middle.y / ORTHO_SIZE_FACTOR * EFFECT_UNIT_WORLD_Y);
-        frame.copies.push(EffectCopy {
+        let copy = EffectCopy {
             anchor: anchor.to_array(),
-            flags: 0,
+            flags: copy_flags,
             place: [anchor.x, anchor.z, 0.0, anchor.y],
             ceiling: [0.0; 2],
             cave_lift_z: 0.0,
-        });
+        };
+        frame.copies.push(copy);
+        let index = index as u32;
+        frame.draws.extend(flat.runs.iter().map(|EffectRun { blend, indices }| EffectDraw {
+            blend: copy.blend(*blend),
+            indices: indices.start + index_base..indices.end + index_base,
+            copies: index..index + 1,
+        }));
     }
 }
 
@@ -358,4 +363,74 @@ fn only_the_area_of_the_effects_changes() {
         changed = Some(changed.map_or(pixel, |changed| changed.union(pixel)));
     }
     assert_eq!(changed, Some(area));
+}
+
+/// Outside the player's cave what covers the ground takes the tone of the statics there, and light, which only adds to
+/// the ground, never shows brighter than white does in that tone, however many layers of it lie on a pixel.
+#[test]
+#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+fn no_effect_outside_the_cave_is_brighter_than_its_tone() {
+    const DEPTH_WESL: &str = include_str!("../../../assets/shaders/world/art/depth.wesl");
+    const GREY: f32 = 0.6;
+    const ALPHA: f32 = 0.7;
+    const FLAME: [f32; 4] = [1.0, 0.5, 0.1, ALPHA];
+    const LAYERS: [u32; 3] = [1, 4, 16];
+    /// Each layer is rounded to 8 bits, and the bright ones round alike.
+    const TOLERANCE: f32 = 2.5 / 255.0;
+
+    let shade = wesl_f32_const(DEPTH_WESL, "CAVE_OUTSIDE_SHADE");
+    // The tone takes nothing but brightness from a grey.
+    let toned_grey = |value: f32| {
+        let linear = Color::srgb(value, value, value).to_linear().red * shade;
+        Color::linear_rgb(linear, linear, linear).to_srgba().red
+    };
+    let layers = |blend: EffectBlend, output: EffectOutput, color: [f32; 4], count: u32| {
+        let mut flat = textured_square(TextureWord::WHITE, Rect::new(0.0, 0.0, 1.0, 1.0));
+        flat.vertices.iter_mut().for_each(|vertex| vertex.color = color);
+        flat.states[0] = EffectState::new(output, false, [(StageRole::Base, TextureWord::WHITE)].into_iter());
+        flat.indices = flat.indices.repeat(count as usize);
+        flat.runs[0] = EffectRun { blend, indices: 0..flat.indices.len() as u32 };
+        flat
+    };
+    let mut inside = Headless::new(Msaa::Off, FAR_DEPTH);
+    let mut outside = Headless::new(Msaa::Off, FAR_DEPTH);
+    outside.copy_flags = STATIC_FLAG_CAVE_OUTSIDE;
+    // The pixel in the middle of the picture.
+    let shown = |headless: &mut Headless, flat: FlatFrame| {
+        headless.pictures(&[flat])[0][PICTURE_SIDE_PX * PICTURE_SIDE_PX / 2 + PICTURE_SIDE_PX / 2]
+    };
+    let grey = [GREY, GREY, GREY, ALPHA];
+
+    let [ground, ..] = PICTURE_BACKGROUND;
+    let covered = [
+        (EffectOutput::Opaque, toned_grey(GREY)),
+        (EffectOutput::ColorByAlphaOver, toned_grey(GREY) * ALPHA + ground * (1.0 - ALPHA)),
+    ];
+    for (output, expected) in covered {
+        let [red, ..] = shown(&mut outside, layers(EffectBlend::Over, output, grey, 1));
+        assert!((red - expected).abs() < TOLERANCE, "{output:?}: {red} instead of {expected}");
+    }
+
+    let light = [
+        (EffectBlend::Over, EffectOutput::Color),
+        (EffectBlend::Over, EffectOutput::ColorByAlpha),
+        (EffectBlend::Over, EffectOutput::ColorSquared),
+        (EffectBlend::Over, EffectOutput::ColorSquaredOver),
+        (EffectBlend::Screen, EffectOutput::Factor),
+    ];
+    for (blend, output) in light {
+        for count in LAYERS {
+            let case = format!("{count} layers of {blend:?}, {output:?}");
+            let [red, green, blue, _] = shown(&mut outside, layers(blend, output, FLAME, count));
+            assert!(red.max(green).max(blue) < toned_grey(1.0) + TOLERANCE, "{case}: {red} {green} {blue}");
+            assert!(blue < red.min(green), "{case} has lost its colour: {red} {green} {blue}");
+        }
+        // And it is seen: enough of it is as bright as anything gets there.
+        let [red, ..] = shown(&mut outside, layers(blend, output, [1.0; 4], LAYERS[2]));
+        assert!((red - toned_grey(1.0)).abs() < TOLERANCE, "white {blend:?}, {output:?}: {red}");
+    }
+
+    // A factor of the ground, which has the tone already.
+    let factor = || layers(EffectBlend::Multiply, EffectOutput::Factor, grey, 1);
+    assert_eq!(shown(&mut inside, factor()), shown(&mut outside, factor()));
 }

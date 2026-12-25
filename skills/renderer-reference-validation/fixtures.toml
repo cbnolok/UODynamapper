@@ -31,6 +31,8 @@
 #               { x, y, z, body, facing = <0 north..7 north-west>, mount = <body, 0 none>, clip_secs = <seconds> }
 #               (mount and clip_secs optional, 0 by default): held that far into the standing clip, spawned
 #               afresh for every capture; the art source picks their frames ("cc" Classic, "ec" Enhanced)
+#   items       optional; up to 16 items placed on the view's map after the teleport, each
+#               { graphic, x, y, z, hue = <0 none> } (hue optional), for a case that no place of the maps shows
 #   pose        optional; { position = [x, height, y], turn = [yaw, pitch, roll] } takes the view with the free camera
 #               standing there, look_at = [x, height, y] in place of turn aims it at a point. A world unit is a tile,
 #               or 11 steps of the map's z; a turn is in degrees from the isometric view, about the camera's own
@@ -1713,6 +1715,31 @@ z = 79
 camera = "perspective"
 styles = ["enhanced"]
 settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-outside-player-cave"
+guards = """Fire, a campfire and sparkles outside the player's cave (map 1, the pentagram room north of Britain), \
+beside a fire in it: darkened and greyed as the statics there, not a white ball with a pink rim brighter than the \
+fire in the cave (2074891f)."""
+tier = "quick"
+tags = ["effects", "caves", "player-cave"]
+map = 1
+x = 1362
+y = 884
+z = 0
+zoom = 0.6
+styles = ["enhanced", "kr", "painterly"]
+items = [
+    { graphic = 0x19AB, x = 1361, y = 885, z = 0 },
+    { graphic = 0x19AB, x = 1362, y = 889, z = 0 },
+    { graphic = 0x0DE3, x = 1361, y = 889, z = 0 },
+    { graphic = 0x376A, x = 1360, y = 890, z = 0 },
+]
+
+[fixture.settings.world_rendering]
+effect_items_as_sprites = false
+show_only_player_floor = true
+cave_surroundings = "dimmed"
 
 # ---------------------------------------------------------------------------------------------------------------
 # Mobiles: standing test mobiles spawned through the control socket, each held at frame 0 of its standing clip.

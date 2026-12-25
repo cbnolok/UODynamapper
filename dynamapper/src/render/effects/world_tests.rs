@@ -1,6 +1,7 @@
 //! The effects of the statics in view, from their anchors to the draws.
 
 use bevy::prelude::*;
+use effect_player::flatten::EffectBlend;
 use effect_player::test_package::{TestPackage, ids, open};
 use effect_player::textures::TextureLayers;
 use effect_player::variant::seed_of_cell;
@@ -10,6 +11,7 @@ use super::items::load_items;
 use super::load::EffectAssets;
 use super::tests::{TEST_FOCUS, TEST_WINDOW, TEST_ZOOMS, TestCamera, test_cameras};
 use super::world::{EffectAnchor, EffectCounts, EffectView, fill_frame};
+use crate::render::statics::static_batches::STATIC_FLAG_CAVE_OUTSIDE;
 use crate::render::statics::static_placement::{STATIC_BILLBOARD_RIGHT_XZ, apply_static_world_anchor_translation};
 use crate::render::view::camera::PlayerCamera;
 
@@ -32,7 +34,11 @@ fn view_of(camera: &TestCamera) -> EffectView {
 }
 
 fn test_assets() -> EffectAssets {
-    let (package, _) = open(TestPackage::standard());
+    assets_of(TestPackage::standard())
+}
+
+fn assets_of(package: TestPackage) -> EffectAssets {
+    let (package, _) = open(package);
     let (items, variants) = load_items(&package);
     EffectAssets { textures: TextureLayers::load(&package).unwrap().0, items: items.into(), variants }
 }
@@ -104,6 +110,21 @@ fn copies_of_one_simulation_share_its_triangles() {
     let above = EffectAnchor { priority_z: 2.0, ..alike[1] };
     let (_, counts) = drawn(&[alike[0], between, above], &mut assets, &view_of(camera));
     assert_eq!((counts.simulations, counts.copies, counts.draws), (2, 3, 3));
+}
+
+/// Light that is screened covers the ground outside the player's cave, so a copy there does not join the draw of one in
+/// the cave.
+#[test]
+fn screened_light_covers_the_ground_outside_the_cave() {
+    let mut assets = assets_of(TestPackage { screened_spark: true, ..TestPackage::standard() });
+    let camera = &test_cameras()[1];
+    let [x, y] = [TEST_FOCUS.x as u16, TEST_FOCUS.z as u16];
+    let sparks = |priority_z, cave_flags| EffectAnchor { cave_flags, ..sparks_at(x, y, priority_z) };
+    let (inside, outside) = (0, STATIC_FLAG_CAVE_OUTSIDE);
+    let anchors = [sparks(0.0, inside), sparks(1.0, inside), sparks(2.0, outside), sparks(3.0, outside)];
+    let (frame, _) = drawn(&anchors, &mut assets, &view_of(camera));
+    let draws: Vec<_> = frame.draws.iter().map(|draw| (draw.blend, draw.copies.clone())).collect();
+    assert_eq!(draws, [(EffectBlend::Screen, 0..2), (EffectBlend::Over, 2..4)]);
 }
 
 /// No static plays anything: the frame stays empty, and the simulations rest.

@@ -7,6 +7,8 @@ use bevy::render::MainWorld;
 use bytemuck::{Pod, Zeroable};
 use effect_player::flatten::{EffectBlend, FlatFrame};
 
+use crate::render::statics::static_batches::STATIC_FLAG_CAVE_OUTSIDE;
+
 /// `EffectCopy::flags` bit: `EffectCopy::ceiling` counts. Keep in sync with particle_effects.wesl.
 #[allow(dead_code)] // Only the tests set it: nothing plays effects on a mobile yet.
 pub(crate) const EFFECT_COPY_HAS_CEILING: u32 = 1;
@@ -29,9 +31,19 @@ pub(crate) struct EffectCopy {
     pub cave_lift_z: f32,
 }
 
+impl EffectCopy {
+    /// How the copy draws triangles whose blending is `blend`. Outside the player's cave light covers the ground
+    /// instead of adding to it (particle_effects.wesl `cave_outside_cover`), light that is screened too.
+    pub fn blend(&self, blend: EffectBlend) -> EffectBlend {
+        let outside_cave = self.flags & STATIC_FLAG_CAVE_OUTSIDE != 0;
+        if outside_cave && blend == EffectBlend::Screen { EffectBlend::Over } else { blend }
+    }
+}
+
 /// Triangles of `EffectFrame::flat`, drawn once for each of some of its copies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EffectDraw {
+    /// What `EffectCopy::blend` gives, the same for all of them.
     pub blend: EffectBlend,
     /// In `FlatFrame::indices`.
     pub indices: Range<u32>,

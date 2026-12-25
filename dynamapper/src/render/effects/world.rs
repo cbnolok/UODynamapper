@@ -217,23 +217,26 @@ pub(super) fn fill_frame(
         area = area.union(pixels);
         let index = frame.copies.len() as u32;
         let anchor = &copy.anchor;
-        frame.copies.push(EffectCopy {
+        let drawn_copy = EffectCopy {
             anchor: copy.position.to_array(),
             flags: anchor.cave_flags,
             place: [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z, anchor.base_world_y],
             ceiling: [0.0; 2],
             cave_lift_z,
-        });
+        };
+        frame.copies.push(drawn_copy);
         let runs = &frame.flat.runs[span.runs.clone()];
-        // Neighbours in the order with the same triangles are one draw. Those of several runs would mix: every copy's
-        // first run would come before the second run of any.
-        if runs.len() == 1 && last == Some(&span.runs)
+        // Neighbours in the order with the same triangles and blending are one draw. Those of several runs would mix:
+        // every copy's first run would come before the second run of any.
+        if let [run] = runs
+            && last == Some(&span.runs)
             && let Some(draw) = frame.draws.last_mut()
+            && draw.blend == drawn_copy.blend(run.blend)
         {
             draw.copies.end = index + 1;
         } else {
             frame.draws.extend(runs.iter().map(|run| EffectDraw {
-                blend: run.blend,
+                blend: drawn_copy.blend(run.blend),
                 indices: run.indices.clone(),
                 copies: index..index + 1,
             }));
