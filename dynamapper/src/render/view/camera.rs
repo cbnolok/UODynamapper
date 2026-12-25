@@ -551,7 +551,7 @@ fn sys_camera_follow_player(
         None => return,
     };
 
-    // The setting, as for the offset: sys_update_camera_projection_to_view can switch the projection after this system.
+    // The setting, not the projection, which sys_update_camera_projection_to_view may switch after this system.
     let perspective = settings.app.window.perspective_camera;
     let offset = if perspective {
         // The window is gone for the last frames of an exit.
@@ -820,7 +820,8 @@ mod tests {
     /// A live switch of the camera takes the other camera's follow pose on the next frame, either way.
     #[test]
     fn the_follow_takes_the_switched_cameras_pose_on_the_next_frame() {
-        const PLAYER: Vec3 = Vec3::new(1496.37, 0.83, 1702.61);
+        // A player where the two poses differ in either camera, so that the check tells them apart.
+        const PLAYER: Vec3 = Vec3::new(2046.37, 0.83, 4093.61);
         let mut app = App::new();
         app.insert_resource(crate::settings::bundled_settings())
             .insert_resource(RenderZoom::default())
@@ -840,6 +841,8 @@ mod tests {
             } else {
                 PlayerCamera::BASE_OFFSET_FROM_PLAYER
             };
+            assert_ne!(follow_pose(PLAYER, offset, perspective), follow_pose(PLAYER, offset, !perspective),
+                "the poses differ, perspective {perspective}");
             assert_eq!(app.world().get::<Transform>(camera), Some(&follow_pose(PLAYER, offset, perspective)),
                 "perspective {perspective}");
         }
