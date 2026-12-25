@@ -40,3 +40,4 @@ Working material: rules, notes and research kept for the work on the code. You d
 - [client_research/](client_research/README.md): what the original clients do, with the scripts that show it.
 - [protocol/](protocol/): designs for the network protocol.
 - [TODO.md](TODO.md): the remaining work.
+- [OPEN_POINTS.md](OPEN_POINTS.md): the questions waiting for the user's decision.

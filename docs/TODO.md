@@ -3,7 +3,8 @@
 The single list of what is left to do: open defects, planned work, and the user's decisions that bind it. Landed work is
 not here: what was done and why stands in the notes ([index](agent_notes/README.md)) and in git. An item says in a few
 lines what, why and where to look; its history goes into the note of its subject. Paths are under `dynamapper/src/`
-unless they start at the repository's root.
+unless they start at the repository's root. Questions waiting for the user's decision are gathered in
+[OPEN_POINTS.md](OPEN_POINTS.md).
 
 - `Now`: active or near-term work, which sets the order.
 - `Next`: follow-up that needs `Now` stable first.
