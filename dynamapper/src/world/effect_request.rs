@@ -39,13 +39,15 @@ pub const EXPLOSION_ITEM: u16 = 0x36CB;
 /// item, which has no animation of its own, for as many ticks as the frames of this one take.
 pub const EXPLOSION_ITEM_ON_CELL: u16 = 0x36B0;
 
-/// How far above its feet a mobile is hit, and shoots from.
+/// How far above its feet a mobile is hit, and shoots from, in the Enhanced Client. The Classic one takes the middle of
+/// the mobile's picture, which is lower; its flights are given the same height here.
 pub const MOBILE_AIM_Z: i16 = 15;
-/// The effects a caster's hands play: the trails of the elements, and the casts of Mysticism and Spellweaving.
+/// The effects made for the hands of a caster, the trails of the elements. They draw around and below their origin.
 const CAST_HANDS_TRAILS: RangeInclusive<u16> = 9001..=9070;
-const EFFECT_MYSTICISM_CAST: u16 = 5067;
-const EFFECT_SPELLWEAVING_CAST: u16 = 5068;
-/// How far above the feet they play. The client plays them on both hands, whose places are not known here.
+/// Sparks and a cloud numbered among them that draw above their origin already.
+const NOT_CAST_HANDS_TRAILS: [u16; 2] = [9043, 9053];
+/// How far above the feet the trails play, to be around the hands. The Enhanced Client plays them where the object
+/// stands, whichever hand the packet names.
 pub const CAST_HANDS_Z: i16 = 10;
 
 /// How near its target, in screen pixels, a flight of the Classic client ends.
@@ -92,7 +94,8 @@ impl EffectEnd {
     }
 }
 
-/// What a packet 0x70, 0xC0 or 0xC7 asks for, field by field. Its layer is left out: the client does not read it.
+/// What a packet 0x70, 0xC0 or 0xC7 asks for, field by field. Left out are the sound of the explosion, and the second
+/// serial and the layer, which the client copies and never uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EffectRequest {
     pub kind: EffectKind,
@@ -156,9 +159,8 @@ impl EffectRequest {
 
     /// How far above the feet of its object, or above its cell, a fixed effect plays.
     pub fn stand_z(&self) -> i16 {
-        let on_hands = CAST_HANDS_TRAILS.contains(&self.effect)
-            || matches!(self.effect, EFFECT_MYSTICISM_CAST | EFFECT_SPELLWEAVING_CAST);
-        if on_hands { CAST_HANDS_Z } else { 0 }
+        let is_trail = CAST_HANDS_TRAILS.contains(&self.effect) && !NOT_CAST_HANDS_TRAILS.contains(&self.effect);
+        if is_trail { CAST_HANDS_Z } else { 0 }
     }
 
     /// When its frames and its looping particles stop, counted from its start; particles that do not loop end by
@@ -186,8 +188,10 @@ impl EffectRequest {
         }
         let on_cell = self.target.object.is_none();
         let item = if on_cell && !style.enhanced_art { EXPLOSION_ITEM_ON_CELL } else { EXPLOSION_ITEM };
+        // As the effect of an explosion, the number that means the item alone elsewhere is an entry without a file.
+        let effect = if self.explode_effect == EFFECT_ITEM_ALONE { EFFECT_NONE } else { self.explode_effect };
         let explosion = Self::fixed(self.map_id, item, self.target);
-        Some(Self { effect: self.explode_effect, hue: self.hue, render_mode: self.render_mode, ..explosion })
+        Some(Self { effect, hue: self.hue, render_mode: self.render_mode, ..explosion })
     }
 }
 
@@ -381,14 +385,14 @@ fn screen_px(delta: Vec3) -> Vec2 {
 }
 
 /// The Classic client moves an effect by twice its speed and 6 more pixels each tick.
-pub fn classic_flight_px_per_second(speed: u8) -> f32 {
+fn classic_flight_px_per_second(speed: u8) -> f32 {
     const PX_PER_TICK_PER_SPEED: f32 = 2.0;
     const SPEED_OFFSET: f32 = 3.0;
     (f32::from(speed) + SPEED_OFFSET) * PX_PER_TICK_PER_SPEED / EFFECT_TICK.as_secs_f32()
 }
 
 /// How long the Enhanced Client takes for `cells` cells of ground, at least 1.
-pub fn enhanced_flight_seconds(cells: f32, speed: u8) -> f32 {
+fn enhanced_flight_seconds(cells: f32, speed: u8) -> f32 {
     const CELLS_PER_SECOND_PER_SPEED: f32 = 2.0;
     const CELLS_PER_SECOND_ADDED: f32 = 6.0;
     cells.max(1.0) / (CELLS_PER_SECOND_PER_SPEED * f32::from(speed.max(1)) + CELLS_PER_SECOND_ADDED)
@@ -485,10 +489,11 @@ mod tests {
     #[test]
     fn the_casting_trails_play_above_the_feet() {
         let stand_z = |effect| EffectRequest { effect, ..EffectRequest::fixed(MAP, 0, PLAYER) }.stand_z();
-        for effect in [9001, 9042, 9070, EFFECT_MYSTICISM_CAST, EFFECT_SPELLWEAVING_CAST] {
+        for effect in [9001, 9042, 9070] {
             assert_eq!(stand_z(effect), CAST_HANDS_Z, "{effect}");
         }
-        for effect in [0, 5052, 9071] {
+        // 5067 is the cast of Mysticism, which draws at the height of the hands by itself.
+        for effect in [0, 5067, 9043, 9053, 9071] {
             assert_eq!(stand_z(effect), 0, "{effect}");
         }
     }
@@ -605,6 +610,19 @@ mod tests {
             assert_eq!(explosion.after_flight(style), None);
         }
         assert_eq!(EffectRequest { explodes: false, ..to_cell }.after_flight(PARTICLES), None);
+    }
+
+    /// 9502 asks for the item alone as the effect of a fixed request, but not as that of an explosion.
+    #[test]
+    fn an_explosion_without_a_file_shows_nothing_as_particles() {
+        let (package, _) = test_package::open(TestPackage::standard());
+        for explode_effect in [EFFECT_NONE, EFFECT_ITEM_ALONE] {
+            let flight = EffectRequest::moving(MAP, 0, 5, CELL, CELL);
+            let flight = EffectRequest { explodes: true, explode_effect, ..flight };
+            let show = |style| resolve_request(&flight.after_flight(style).unwrap(), style, Some(&package));
+            assert_eq!(show(PARTICLES), EffectShow::Nothing);
+            assert_eq!(show(CLASSIC), shown(EXPLOSION_ITEM_ON_CELL, FRAMES));
+        }
     }
 
     fn frame_clock(frame_count: u8, frame_interval: u8, play_once: bool) -> FrameClock {

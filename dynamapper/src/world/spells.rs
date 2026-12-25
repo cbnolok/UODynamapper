@@ -49,7 +49,7 @@ pub const SPELLS_SCHEMA: &[NodeSchema] = &[NodeSchema {
     ],
 }];
 
-/// The time from the casting hands to the rest of a spell: the length of the short trails of the hands.
+/// The time from the casting hands to the rest of a spell. Ours: the hands are seen by then, and may go on after it.
 pub const SPELL_CAST_DELAY: Duration = Duration::from_secs(1);
 
 /// What a spell is cast on, where its steps play.
@@ -238,7 +238,10 @@ mod tests {
     use super::*;
     use crate::world::effect_request::{EffectKind, EffectObject, EffectShow, EffectStyle, EntryRef, resolve_request};
     use crate::render::statics::static_source::CLASSIC_STATIC_ART_ID_OFFSET;
-    use effect_player::resolve::{ResolveContext, resolve};
+    use effect_player::flatten::{EffectBox, FlatFrame};
+    use effect_player::resolve::{EffectPart, ResolveContext, resolve};
+    use effect_player::textures::TextureLayers;
+    use effect_player::variant::{OneShot, PreparedVariant};
     use udd_assets::EffectsEcPackage;
     use udd_assets::tex_art_cc::TexArtCcPackage;
     use udd_assets::tilemeta::TileMetaPackage;
@@ -313,7 +316,6 @@ mod tests {
         let feet = EffectEnd { object: None, ..CASTER };
         let at = EffectRequest { render_mode: 3, ..EffectRequest::fixed(MAP, 5, feet) };
         assert_eq!(steps.iter().map(|(_, request)| *request).collect::<Vec<_>>(), [on, at]);
-        assert_eq!((on.kind, at.kind), (EffectKind::OnObject, EffectKind::AtCell));
     }
 
     #[test]
@@ -328,11 +330,35 @@ mod tests {
         }
     }
 
-    /// Against the packages: every effect a row names is in the package, can be drawn and ends, and every item has a
+    /// The size `parts` get in their first seconds, the larger of width and height in effect units. Those of a request
+    /// that flies move, as some particles draw nothing at rest.
+    fn drawn_size(effects: &EffectsEcPackage, parts: &[EffectPart], flies: bool) -> f32 {
+        const STEP_MS: u32 = 25;
+        const STEPS: u32 = 80;
+        let way_per_step = if flies { 0.25 } else { 0.0 };
+        let (no_textures, mut flat) = (TextureLayers::default(), FlatFrame::default());
+        let mut size = 0.0_f32;
+        for part in parts {
+            let mut effect = OneShot::start(&PreparedVariant::load(effects, part.variant).unwrap(), 0, None);
+            for step in 1..=STEPS {
+                effect.step(STEP_MS, [way_per_step * step as f32, 0.0]);
+                flat.clear();
+                if let Some(span) = effect.flatten(&no_textures, &mut flat) {
+                    let EffectBox { min, max } = span.bounds;
+                    size = size.max(max[0] - min[0]).max(max[1] - min[1]);
+                }
+            }
+        }
+        size
+    }
+
+    /// Against the packages: every effect a row names is in the package, can be seen and ends, and every item has a
     /// Classic picture or particles.
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
     fn every_spell_is_in_the_packages() {
+        /// About 8 screen pixels.
+        const MIN_SEEN_SIZE: f32 = 0.25;
         let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
             .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
         let effects = EffectsEcPackage::load(root.join("effects_ec.uddp")).unwrap();
@@ -365,7 +391,9 @@ mod tests {
                     let is_collection = matches!(particles, Some(EntryRef::Collection(_)));
                     let names_effect = request.effect != 0 || request.kind == EffectKind::Lightning;
                     check(is_collection == names_effect, "its effect is missing");
-                    check(particles.is_none() || !parts.is_empty(), "nothing of its effect can be drawn");
+                    let flies = request.kind == EffectKind::Moving;
+                    check(particles.is_none() || drawn_size(&effects, &parts, flies) >= MIN_SEEN_SIZE,
+                        "its effect cannot be seen");
                     check(!is_collection || request.duration != 0 || !parts.iter().any(|part| part.variant.looping),
                         "its effect never ends");
                     let item = u32::from(request.item);
