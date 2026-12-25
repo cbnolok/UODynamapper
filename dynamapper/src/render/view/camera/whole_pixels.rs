@@ -77,7 +77,7 @@ pub(crate) fn whole_pixel_snap(transform: &Transform, projection: &OrthographicP
     if viewport_px.min_element() == 0 {
         return None;
     }
-    let follow_rotation = follow_pose(Vec3::ZERO, PlayerCamera::BASE_OFFSET_FROM_PLAYER).rotation;
+    let follow_rotation = follow_pose(Vec3::ZERO, PlayerCamera::BASE_OFFSET_FROM_PLAYER, false).rotation;
     let rotation =
         if transform.rotation == follow_rotation { exact_follow_rotation() } else { transform.rotation.as_dquat() };
     let world_from_view = DAffine3::from_scale_rotation_translation(transform.scale.as_dvec3(), rotation,
@@ -102,8 +102,8 @@ pub(crate) fn whole_pixel_snap(transform: &Transform, projection: &OrthographicP
     })
 }
 
-/// The follow camera's rotation (`super::follow_pose`) without the f32 rounding of its quaternion: looking along
-/// -`PlayerCamera::BASE_OFFSET_FROM_PLAYER` with world y up, built as `Transform::looking_to` builds it.
+/// The orthographic follow camera's rotation (`super::follow_pose`) without the f32 rounding of its quaternion: looking
+/// along -`PlayerCamera::BASE_OFFSET_FROM_PLAYER` with world y up, built as `Transform::looking_to` builds it.
 fn exact_follow_rotation() -> DQuat {
     let back = PlayerCamera::BASE_OFFSET_FROM_PLAYER.as_dvec3().normalize();
     let right = DVec3::Y.cross(back).normalize();
@@ -168,7 +168,7 @@ mod tests {
         let Projection::Orthographic(projection) =
             follow_orthographic_projection(TEST_VIEWPORT, zoom, MapZBounds::CLIENT_FILES) else { unreachable!() };
         let physical = (TEST_VIEWPORT * scale_factor).round().as_uvec2();
-        (follow_pose(player, PlayerCamera::BASE_OFFSET_FROM_PLAYER), projection, physical)
+        (follow_pose(player, PlayerCamera::BASE_OFFSET_FROM_PLAYER, false), projection, physical)
     }
 
     /// The pixel of `world`, from the viewport's bottom left corner, in the view of a camera at `transform` with
@@ -202,9 +202,10 @@ mod tests {
     /// The follow camera turns alike wherever the player is, which the snap's anchor needs.
     #[test]
     fn the_follow_pose_keeps_its_rotation_as_the_player_moves() {
-        let rotation = follow_pose(TEST_PLAYER, PlayerCamera::BASE_OFFSET_FROM_PLAYER).rotation;
+        let rotation = follow_pose(TEST_PLAYER, PlayerCamera::BASE_OFFSET_FROM_PLAYER, false).rotation;
         for player in [TEST_PLAYER + TEST_STEP, Vec3::new(7000.13, 9.7, 4000.77), Vec3::new(0.5, -3.1, 0.25)] {
-            assert_eq!(follow_pose(player, PlayerCamera::BASE_OFFSET_FROM_PLAYER).rotation, rotation, "{player}");
+            assert_eq!(follow_pose(player, PlayerCamera::BASE_OFFSET_FROM_PLAYER, false).rotation, rotation,
+                "{player}");
         }
     }
 
@@ -265,7 +266,8 @@ mod tests {
         // The f32 values' relative rounding, a few units of f32 epsilon.
         const F32_ROUNDING: f64 = 1.0e-6;
         const CELL_STEP_TOLERANCE_PX: f64 = 1.0e-9;
-        let follow_rotation = follow_pose(TEST_PLAYER, PlayerCamera::BASE_OFFSET_FROM_PLAYER).rotation.as_dquat();
+        let follow_rotation =
+            follow_pose(TEST_PLAYER, PlayerCamera::BASE_OFFSET_FROM_PLAYER, false).rotation.as_dquat();
         for axis in [DVec3::X, DVec3::Y, DVec3::Z] {
             let turned = [exact_follow_rotation(), follow_rotation].map(|rotation| rotation * axis);
             assert!(turned[0].distance(turned[1]) < F32_ROUNDING, "{axis}: {turned:?}");
