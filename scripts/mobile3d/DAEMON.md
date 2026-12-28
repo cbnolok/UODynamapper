@@ -349,3 +349,98 @@ and arm lengths preserved within floating-point precision. Decoded
 shadow previews retain all 10 walk or eight run frames, returning to the
 first pose after 1,111 or 889 ms respectively. The shadow images show a
 fixed-light projection with no independent reference shadow.
+
+## Seated roots and flexible wing membranes
+
+This follow-up uses the eight poses of action 24 and adds a direction-3
+fold to the direction-4 development fold. The calibrated hull and palm
+rig are controls in each fold. A body-and-palms variant removes both
+existing wing shells. The first replacement moves each wing root
+inside the narrow retained-view torso, with a bounded search around
+its seated position. The second keeps those roots, thumb and tip
+positions fixed and allows the two trailing-edge controls to move
+along the local chord and membrane normal, up to 12 model units along
+either axis. A blend carries some motion into the sleeve. The solver
+penalizes departure from the template and motion relative to the
+preceding pose, and rejects local face flips and collapse. It uses
+the four retained alpha masks at half resolution. The walk-derived
+dimensions and the hand fit remain fixed.
+
+The [source-only circles](daemon-run-wing-torso-regions.json) score
+visible proximal wing struts, distal membranes and the torso in slots
+0, 2, 4 and 6. The regions contain any foreground in each circle,
+including overlap of adjacent parts. Three proximal attachments are
+ambiguous or hidden in direction 4 and were omitted.
+
+| Fold and IoU measure | Samples | Hull | Body and palms | Previous wing rig | Seated roots | Seated roots and flex |
+|---|---:|---:|---:|---:|---:|---:|
+| Direction 3 whole | 8 | 43.08% | 44.96% | 46.55% | 46.56% | 50.25% |
+| Direction 3 wing root | 8 | 49.86% | 51.10% | 51.18% | 51.15% | 51.16% |
+| Direction 3 membrane | 8 | 57.79% | 0.00% | 55.17% | 55.17% | 59.14% |
+| Direction 3 torso | 4 | 82.44% | 85.34% | 85.34% | 85.34% | 85.34% |
+| Direction 4 whole | 8 | 73.24% | 51.93% | 60.98% | 60.76% | 63.30% |
+| Direction 4 wing root | 5 | 62.42% | 63.15% | 64.80% | 63.97% | 70.07% |
+| Direction 4 membrane | 8 | 79.78% | 7.82% | 41.34% | 41.10% | 58.65% |
+| Direction 4 torso | 4 | 82.71% | 82.71% | 82.71% | 82.71% | 82.71% |
+
+The direction-3 membrane improvement comes from reducing excess
+coverage by 35.1 px per region with 2.1 additional missing pixels.
+Direction 4 gains coverage, with 48.6 fewer missing pixels and 18.0
+fewer excess pixels on average. Direction 4 still favors the hull
+for whole silhouette and membrane coverage. The flexible wing also
+reduces direction-4 aperture fill from 94.82% to 79.37%, with nearby
+foreground recall decreasing from 96.07% to 92.91%. Both aperture
+measures have the same values across the direction-3 wing variants.
+
+All 16 archived palm poses replayed exactly before fitting. Only three
+of the 32 previous root centers were inside their retained-view torso
+fields. All 32 seated roots are inside. Thumb and tip positions,
+the shared body and arm meshes, and 48 ground-crossing triangle sets
+match their controls. All 64 fitted wing shells passed the closed-edge
+and nondegenerate-face checks. Perturbing every withheld direction-3
+wing mark reproduced the fit record and all 24 variant mesh archives.
+Both fixed-light previews decode to eight phases in 889 ms.
+
+The additional freedom improved native silhouette agreement in both
+folds of one action. It introduces pose-specific motion and gives no
+measured shape reference at off-axis camera angles. The off-axis
+renders still show a faceted membrane and a coarse join to the body.
+The wing meshes overlap the torso and have separate indices.
+
+### Reproduce the wing comparison
+
+Use the action-24 export and frozen walk fit from the hand study.
+Prepare direction 3 with the same transfer commands, substituting
+direction 3 throughout and taking pitch and vertical scale from its
+fold-3 camera. Use bounds `-144 -144 -48 144 144 144`, resolution 149
+and a 0.65-pixel margin for both folds. Run the hand transfer in each
+fold and preserve its `compare/palm` as a control.
+
+For each `direction` set `inputs` to the corresponding transfer fold
+with `retained.json`, `camera.json`, `hulls` and `compare`. Set `run` to
+a fresh comparison root and `run_source` to the complete action-24
+manifest. Use absolute paths for `inputs` when linking the controls.
+
+```sh
+export OPENBLAS_NUM_THREADS=1
+fold="$run/fold-$direction"
+mkdir -p "$fold"
+ln -s "$inputs/hulls" "$fold/hulls"
+ln -s "$inputs/compare/palm" "$fold/palm"
+python3 -B scripts/mobile3d/wing_articulation.py --holdout "$direction" \
+    --manifest "$inputs/retained.json" --camera "$inputs/camera.json" \
+    --hulls "$inputs/hulls" --hands "$inputs/compare" \
+    --wing-marks scripts/mobile3d/daemon-run-wing-landmarks.json --out "$fold/articulated"
+```
+
+```sh
+python3 -B scripts/mobile3d/compare_native_folds.py --source "$run_source" --run "$run" \
+    --regions scripts/mobile3d/daemon-run-wing-torso-regions.json --directions 3 4 \
+    --model hulls 'Calibrated hull' --model articulated/body 'Body and palms' \
+    --model palm 'Previous wing rig' --model articulated/root 'Seated wing roots' \
+    --model articulated/membrane 'Seated roots and membrane' --out "$run/evaluation"
+```
+
+The measured run is `target/mobile3d-wings.oHJMfE4K`. See its index
+for the native overlays, coverage metrics, aperture checks, decoded
+shadow loops, structural validation and qualitative off-axis comparison.

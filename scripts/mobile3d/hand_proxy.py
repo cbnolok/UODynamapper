@@ -16,8 +16,8 @@ from preview import Canvas, rasterize
 from reconstruct import NATIVE_DIRECTIONS, surface_nets, write_mesh
 from torso_proxy import torso_field, trunk_samples
 from wing_proxy import (
-    FALSE_POSITIVE_WEIGHT, HELD_OUT, SIDES, THICKNESS, WALK_ACTION, core_field, fit,
-    merge, prepare_views, read_fold, seeds, wing,
+    FALSE_POSITIVE_WEIGHT, HELD_OUT, SIDES, THICKNESS, WALK_ACTION, core_field,
+    merge, read_fold, transfer_poses, wing,
 )
 
 
@@ -175,13 +175,9 @@ def baseline(args, slots, fields, axes, origin, step, poses, manifest_views, cam
                 arm_fit["marks_used"], arm_fit["marks_omitted"])
 
     shape = parent["dimensions"]["wing_shape"]
-    wing_marks = [{**mark, "pixels": {d: uv for d, uv in mark["pixels"].items() if int(d) in retained}}
-                  for mark in read_json(args.wing_marks)]
-    points, _, _ = seeds(slots, manifest_views, camera, [mark for mark in wing_marks if mark["pixels"]],
-                         args.hulls, retained, not args.open_clip)
     trunks = [surface_nets(field, origin, step) for field in fields]
-    view_data = [prepare_views(poses[slot], trunk) for slot, trunk in zip(slots, trunks, strict=True)]
-    adjusted, _ = fit(points, view_data, fixed_shape=shape, cyclic=not args.open_clip)
+    adjusted = transfer_poses(poses, trunks, manifest_views, camera, read_json(args.wing_marks),
+                              args.hulls, retained, shape, not args.open_clip)
     bodies = [merge((trunk, *(wing(side, shape, THICKNESS) for side in joints)))
               for trunk, joints in zip(trunks, adjusted, strict=True)]
     tracks, used, omitted = arm_tracks(slots, manifest_views, camera, marks, retained, not args.open_clip)

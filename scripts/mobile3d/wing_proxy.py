@@ -120,7 +120,7 @@ def seeds(slots, manifest_views, camera, marks, hull_dir, retained, cyclic=True)
     return np.stack(result, axis=1), accepted, rejected
 
 
-def wing(points, shape, thickness):
+def wing_panel(points, shape):
     root, thumb, tip = points
     span = tip - thumb
     scale = np.linalg.norm(span) / REFERENCE_SPAN
@@ -137,7 +137,10 @@ def wing(points, shape, thickness):
         thumb + 0.22 * span + drop,
         root + 0.24 * sleeve + 0.34 * drop,
     ])
-    normal = np.cross(span, drop)
+    return panel, np.cross(span, drop)
+
+
+def membrane_shell(panel, normal, thickness):
     normal_length = np.linalg.norm(normal)
     if normal_length <= MIN_NORMAL_LENGTH:
         raise ValueError("degenerate span or trailing edge")
@@ -149,6 +152,11 @@ def wing(points, shape, thickness):
     skirt = np.vstack((np.c_[EDGE[:, 1], EDGE[:, 0], EDGE[:, 0] + len(panel)],
                        np.c_[EDGE[:, 1], EDGE[:, 0] + len(panel), EDGE[:, 1] + len(panel)]))
     return np.vstack((panel + lift, panel - lift)), np.vstack((PANEL, PANEL[:, ::-1] + len(panel), skirt))
+
+
+def wing(points, shape, thickness):
+    panel, normal = wing_panel(points, shape)
+    return membrane_shell(panel, normal, thickness)
 
 
 def merge(meshes):
@@ -235,6 +243,17 @@ def fit(points, data, fixed_shape=None, cyclic=True):
     adjusted = points.copy()
     adjusted[:, :, 1:] += delta
     return adjusted, shape
+
+
+def transfer_poses(poses, trunks, manifest_views, calibration, marks, hulls, retained, shape, cyclic):
+    filtered = [{**mark, "pixels": {d: uv for d, uv in mark["pixels"].items() if int(d) in retained}}
+                for mark in marks]
+    slots = sorted(poses)
+    points, _, _ = seeds(slots, manifest_views, calibration, [mark for mark in filtered if mark["pixels"]],
+                         hulls, retained, cyclic)
+    view_data = [prepare_views(poses[slot], trunk) for slot, trunk in zip(slots, trunks, strict=True)]
+    adjusted, _ = fit(points, view_data, fixed_shape=shape, cyclic=cyclic)
+    return adjusted
 
 
 def read_fold(args, action=WALK_ACTION):
