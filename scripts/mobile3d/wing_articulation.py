@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare seated wing roots and bounded trailing-edge motion on the daemon run."""
+"""Compare seated wing roots and bounded trailing-edge motion on a daemon transfer clip."""
 
 import argparse
 from pathlib import Path
@@ -18,7 +18,6 @@ from wing_proxy import (
 )
 
 
-RUN_ACTION = 24
 ROOT_LIMIT = 8.0
 ROOT_STEPS = (4.0, 2.0, 1.0)
 ROOT_SEATING_STEPS = 0.5
@@ -121,10 +120,11 @@ def ground_sections(mesh):
 
 def run(args):
     manifest = read_json(args.manifest)
-    views, calibration, camera, poses, retained, axes, origin, step, margin = read_fold(args, RUN_ACTION)
+    action = manifest["action"]
+    views, calibration, camera, poses, retained, axes, origin, step, margin = read_fold(args, action)
     hands = read_json(args.hands / "hand-fit.json")
     slots = sorted(poses)
-    if (hands["action"] != RUN_ACTION or hands["holdout"] != args.holdout
+    if (hands["action"] != action or hands["holdout"] != args.holdout
             or hands["fit_directions"] != list(retained) or hands["package_hash64"] != manifest["package_hash64"]
             or Path(hands["camera"]).resolve() != args.camera.resolve()
             or [row["slot"] for row in hands["poses"]] != slots):
@@ -182,7 +182,7 @@ def run(args):
     write_json(args.out / "articulation.json", {
         "source": str(args.manifest.resolve()), "camera": str(args.camera.resolve()), "fit_directions": retained,
         "package_hash64": manifest["package_hash64"], "withheld_direction": args.holdout,
-        "action": RUN_ACTION, "dimensions": dimensions, "poses": details,
+        "action": action, "dimensions": dimensions, "poses": details,
     })
 
 
