@@ -35,7 +35,7 @@ STAND_ACTION = 25
 VARIANTS = ("rigged", "refit", "palm")
 
 
-def shoulder_cells(field, shoulders, origin, step):
+def seated_cells(field, joints, origin, step):
     """Trilinear interpolation stays negative inside any selected cell."""
     inside = field < 0
     cells = np.logical_and.reduce([
@@ -44,16 +44,16 @@ def shoulder_cells(field, shoulders, origin, step):
     ])
     centers = origin + (np.argwhere(cells) + 0.5) * step
     if not len(centers):
-        raise ValueError("the retained trunk contains no complete shoulder cell")
-    nearer = centers[np.argmin(np.sum((centers[:, None] - shoulders) ** 2, axis=2), axis=0)]
+        raise ValueError("the retained body contains no complete attachment cell")
+    nearer = centers[np.argmin(np.sum((centers[:, None] - joints) ** 2, axis=2), axis=0)]
     return nearer - step / 2, nearer + step / 2
 
 
 def joint_positions(parameters, lengths):
-    yaw, pitch = parameters[:, 3:].reshape(-1, 2, 2).transpose(2, 0, 1)
+    yaw, pitch = parameters[:, 3:].reshape(len(parameters), len(lengths), 2).transpose(2, 0, 1)
     directions = np.stack((np.cos(yaw) * np.cos(pitch), np.sin(yaw) * np.cos(pitch), np.sin(pitch)), axis=-1)
-    shoulders = parameters[:, None, :3]
-    return np.concatenate((shoulders, shoulders + np.cumsum(directions * lengths[:, None], axis=1)), axis=1)
+    roots = parameters[:, None, :3]
+    return np.concatenate((roots, roots + np.cumsum(directions * lengths[:, None], axis=1)), axis=1)
 
 
 def refit_side(initial, lengths, lower, upper, observations, cyclic):
@@ -64,7 +64,7 @@ def refit_side(initial, lengths, lower, upper, observations, cyclic):
     bounds = (np.column_stack((lower, np.full_like(state[:, 3:], -np.inf))).ravel(),
               np.column_stack((upper, np.full_like(state[:, 3:], np.inf))).ravel())
     if not observations:
-        raise ValueError("no retained observations for the arm refit")
+        raise ValueError("no retained observations for the joint refit")
     slots, joints, projection, target, weights = map(np.asarray, zip(*observations, strict=True))
 
     def residual(parameters):
@@ -212,7 +212,7 @@ def run(args):
     bodies, current, used, omitted = baseline(args, slots, fields, axes, origin, step, poses,
                                               manifest_views, calibration, retained, marks, parent)
     observations, wrists = observations_for(marks, poses, used, omitted)
-    lower, upper = np.moveaxis(np.array([shoulder_cells(field, joints[:, 0], origin, step)
+    lower, upper = np.moveaxis(np.array([seated_cells(field, joints[:, 0], origin, step)
                                          for field, joints in zip(fields, current, strict=True)]), 1, 0)
     lengths = np.asarray(dimensions["segment_lengths"])
     solutions = [refit_side(current[:, side], lengths[side], lower[:, side], upper[:, side], rows, not args.open_clip)

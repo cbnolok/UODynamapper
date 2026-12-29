@@ -101,6 +101,12 @@ def keep_observed_foreground(original, trimmed, band, world, posed, old_torso, n
     trimmed[band] = after - np.maximum(0.0, after - original[band]) * weight
 
 
+def protected_field(original, core, centre, canonical, axes, step, origin, mounts, posed, old_torso, suffix):
+    field, band, world = retarget(original, core, centre, canonical, axes, step, mounts)
+    keep_observed_foreground(original, field, band, world, posed, old_torso, surface_nets(field, origin, step), suffix)
+    return field
+
+
 def read_suffix(archive_path, torso):
     with np.load(archive_path) as data:
         vertices, faces = data["vertices"], data["faces"]
@@ -149,10 +155,9 @@ def run(args):
     canonical = fuse(fields, centres, origin, step)
     validated = []
     for i, slot in enumerate(slots):
-        field, band, world = retarget(fields[i], cores[i], centres[i], canonical, axes, step, mounts[i])
         old_torso = surface_nets(fields[i], origin, step)
-        keep_observed_foreground(fields[i], field, band, world, poses[slot], old_torso,
-                                 surface_nets(field, origin, step), suffixes[i])
+        field = protected_field(fields[i], cores[i], centres[i], canonical, axes, step, origin, mounts[i],
+                                poses[slot], old_torso, suffixes[i])
         mount_before = field_values(fields[i], mounts[i], origin, step)
         mount_after = field_values(field, mounts[i], origin, step)
         if not np.array_equal(mount_before, mount_after):
