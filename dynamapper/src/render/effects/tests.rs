@@ -5,9 +5,7 @@ use std::mem::offset_of;
 
 use bevy::prelude::*;
 use bevy::render::render_resource::VertexFormat;
-use effect_player::flatten::{
-    EffectBlend, EffectOutput, EffectState, EffectVertex, MAX_EFFECT_STAGES, StageRole,
-};
+use effect_player::flatten::{EffectOutput, EffectState, EffectVertex, MAX_EFFECT_STAGES, StageRole};
 use effect_player::textures::{LayerPlace, TEXTURE_CLASSES, TextureWord};
 use particle_sim::nif::desc::{TextureApplyMode, TextureSlot};
 use particle_sim::raster::blend_factor;
@@ -17,7 +15,7 @@ use udd_assets::map_metadata::MapZBounds;
 use wgpu::naga;
 
 use super::frame::{EFFECT_COPY_HAS_CEILING, EffectCopy};
-use super::pass::{EFFECTS_SHADER, vertex_buffer_layouts};
+use super::pass::{EFFECTS_SHADER, tests::blended, vertex_buffer_layouts};
 use crate::render::early_depth_test::tests::{EntryShaders, vertex_attributes};
 use crate::render::statics::static_batches::STATIC_FLAG_CAVE;
 use crate::render::terrain::mesh_material::CAVE_LIFT_CLIENT_FILES_Z;
@@ -146,6 +144,11 @@ fn the_words_of_the_records_are_read_as_they_are_written() {
     let sizes = TEXTURE_CLASSES.map(|class| format!("{}u", class.size)).join(", ");
     assert!(EFFECTS_WESL.contains(&format!("array<u32, EFFECT_CLASS_COUNT>({sizes});")), "{sizes}");
     assert!(TextureWord::WHITE.0 & effects("TEXTURE_CLASS_MASK") >= effects("EFFECT_CLASS_COUNT"));
+    const PICTURE_START: u32 = 0x0123_4567;
+    let picture = TextureWord::picture(PICTURE_START).0;
+    assert_eq!(picture & effects("TEXTURE_CLASS_MASK"), effects("TEXTURE_CLASS_PICTURE"));
+    assert_eq!(picture >> effects("TEXTURE_PICTURE_START_SHIFT"), PICTURE_START);
+    assert!(effects("TEXTURE_CLASS_PICTURE") >= effects("EFFECT_CLASS_COUNT") && TextureWord::WHITE.0 != picture);
     assert_eq!(effects("EFFECT_COPY_HAS_CEILING"), EFFECT_COPY_HAS_CEILING);
 }
 
@@ -259,11 +262,7 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
             let ground_factor = blend_factor(client.dst, source, destination);
             for channel in 0..3 {
                 let expected = source[channel] * source_factor[channel] + ground * ground_factor[channel];
-                let actual = match blend {
-                    EffectBlend::Over => out[channel] + ground * (1.0 - out[3]),
-                    EffectBlend::Multiply => ground * out[channel],
-                    EffectBlend::Screen => out[channel] + ground * (1.0 - out[channel]),
-                };
+                let actual = blended(*blend, out, ground)[channel];
                 let distance = (actual.min(1.0) - expected.min(1.0)).abs();
                 assert!(distance <= TOLERANCE, "{client:?} of {source:?} over {ground}: {actual}, not {expected}");
             }

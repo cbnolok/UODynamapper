@@ -6,6 +6,7 @@ use crate::prelude::*;
 use bevy::prelude::*;
 use parking_lot::Mutex;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -139,6 +140,14 @@ pub enum ClassicGumpSource {
 }
 
 impl ClassicGumpSource {
+    /// Opens that of the package folder `udd_path`.
+    pub(crate) fn open(udd_path: &Path) -> color_eyre::eyre::Result<Self> {
+        Ok(match super::resolve_optional_uddp_path(udd_path, GUMPS_CC_FILE_NAME) {
+            Some(path) => Self::Package(udd_assets::GumpsPackage::load(path)?),
+            None => Self::ClientFiles(uocf::classic::gump::GumpMap::load(udd_path)?),
+        })
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::Package(_) => GUMPS_CC_FILE_NAME,
@@ -153,7 +162,7 @@ impl ClassicGumpSource {
         }
     }
 
-    fn decode(
+    pub(crate) fn decode(
         &self,
         gump_id: u32,
         scratch: &mut Vec<u8>,

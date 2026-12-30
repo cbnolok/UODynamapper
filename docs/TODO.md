@@ -516,8 +516,8 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
   `world_rendering.effect_items_as_sprites` off (on by default), the map statics and placed items whose effect is made
   of sprites play it: fires, braziers, coals, smoke, sparkles, bees, swamp and lava bubbles. Still missing: the effects
   with meshes (waterfalls, lava falls, moongates, whirlpools) and those of hued items, which keep their pictures; the
-  effects of mobiles and their equipment; the Classic frames and lightning of the effects a server asks for, whose
-  particles play by the control channel (`play_effect`, `cast_spell`); the still liquid under an effect, and the wall
+  effects of mobiles and their equipment; a window and scene file rows for the effects a server asks for, which only
+  the control channel plays (`play_effect`, `cast_spell`); the still liquid under an effect, and the wall
   pieces added to complete a stand-in picture, which stay as with the pictures. The format they are stored in
   (`effects_ec.uddp`) stays (the user, 2026-12-23: keep it if it is the easiest for Bevy to read and draw). glTF holds
   none of the 139 placed variants completely, and the best particle plugin at most 59.

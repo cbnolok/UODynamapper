@@ -7,6 +7,7 @@
 // ============================================================================
 import bevy_pbr::render::mesh_view_bindings::view;
 import package::shaders::world::common_bindings::SceneFrame;
+import package::shaders::world::pixel_art_filters::pixel_art_atlas_texel;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::{decode_srgb, encode_srgb};
 import package::shaders::world::art::art_bindings::BILLBOARD_RIGHT_XZ;
@@ -30,6 +31,8 @@ import package::shaders::world::effects::particle_combine::{EFFECT_ROLE_NONE, EF
 @group(1) @binding(7) var effect_bc3_256: texture_2d_array<f32>;
 @group(1) @binding(8) var effect_bc1_128: texture_2d_array<f32>;
 @group(1) @binding(9) var effect_rgba8_128: texture_2d_array<f32>;
+// The Classic client's pictures: EffectFrame::pictures in render/effects/frame.rs.
+@group(1) @binding(10) var<storage, read> effect_pictures: array<u32>;
 
 const EFFECT_CLASS_COUNT: u32 = 6u;
 // The side of a layer of each array.
@@ -48,6 +51,13 @@ const TEXTURE_REPEATS_T_SHIFT: u32 = 16u;
 const TEXTURE_REPEATS_MASK: u32 = 7u;
 const TEXTURE_LAST_LEVEL_SHIFT: u32 = 19u;
 const TEXTURE_LAST_LEVEL_MASK: u32 = 15u;
+// The class of a word that names no array but a Classic picture, by the index in `effect_pictures` that it starts at.
+const TEXTURE_CLASS_PICTURE: u32 = 6u;
+const TEXTURE_PICTURE_START_SHIFT: u32 = 3u;
+
+// The first word of a picture: its width in the lower half, its height in the upper one.
+const PICTURE_WIDTH_MASK: u32 = 0xffffu;
+const PICTURE_HEIGHT_SHIFT: u32 = 16u;
 
 // The tie level of an effect: over the statics of its priority z in its cell (levels 1 to 8), under the next z.
 const EFFECT_TIE_LEVEL: f32 = 8.5;
@@ -202,6 +212,9 @@ fn effect_stage_texel(state: EffectState, stage: u32, uv: vec2<f32>, dx: vec2<f3
 // The texture `word` at `uv`, filtered across texels and mip levels.
 fn effect_texel(word: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     let class_index = word & TEXTURE_CLASS_MASK;
+    if (class_index == TEXTURE_CLASS_PICTURE) {
+        return effect_picture_texel(word >> TEXTURE_PICTURE_START_SHIFT, uv);
+    }
     if (class_index >= EFFECT_CLASS_COUNT) {
         return vec4<f32>(1.0);
     }
@@ -227,6 +240,16 @@ fn effect_texel(word: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<
         effect_layer_texel(class_index, layer, clamped_to_edge(uv, clamped, texels, finer) / repeats, finer),
         effect_layer_texel(class_index, layer, clamped_to_edge(uv, clamped, texels, coarser) / repeats, coarser),
         fract(level));
+}
+
+// The texel that `uv` lies in of the Classic picture that starts at `start`: it is drawn as the Classic art is, each
+// texel a sharp square.
+fn effect_picture_texel(start: u32, uv: vec2<f32>) -> vec4<f32> {
+    let size_word = effect_pictures[start];
+    let size = vec2<u32>(size_word & PICTURE_WIDTH_MASK, size_word >> PICTURE_HEIGHT_SHIFT);
+    let position = pixel_art_atlas_texel(uv, vec2<f32>(size));
+    let texel = vec2<u32>(clamp(position, vec2<f32>(0.0), vec2<f32>(size - vec2<u32>(1u))));
+    return unpack4x8unorm(effect_pictures[start + 1u + texel.y * size.x + texel.x]);
 }
 
 // `uv` clamped, along the axes that `clamped` names, to the middle of the edge texels of the mip level `level` of a

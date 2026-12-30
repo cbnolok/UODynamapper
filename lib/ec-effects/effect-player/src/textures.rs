@@ -93,8 +93,11 @@ pub struct LayerPlace {
 }
 
 const CLASS_MASK: u32 = 0b111;
-/// The class of [`TextureWord::WHITE`]. The one before it is left for an array whose pictures are not of the package.
+/// The class of [`TextureWord::WHITE`].
 const WHITE_CLASS: u32 = CLASS_MASK;
+/// The class of [`TextureWord::picture`], whose other bits are the word it starts at.
+const PICTURE_CLASS: u32 = WHITE_CLASS - 1;
+const PICTURE_START_SHIFT: u32 = CLASS_MASK.count_ones();
 const LAYER_SHIFT: u32 = 3;
 const LAYER_MASK: u32 = MAX_ARRAY_LAYERS - 1;
 const CLAMP_S_BIT: u32 = 1 << 11;
@@ -114,6 +117,11 @@ pub struct TextureWord(pub u32);
 impl TextureWord {
     /// White everywhere: what the client draws for a texture it does not find.
     pub const WHITE: Self = Self(WHITE_CLASS);
+
+    /// A picture that is not of the package: the renderer keeps it in a buffer of its own, from the word `start` on.
+    pub fn picture(start: u32) -> Self {
+        Self(PICTURE_CLASS | start << PICTURE_START_SHIFT)
+    }
 
     /// The texture at `place`, wrapping along both axes.
     pub fn new(place: LayerPlace) -> Self {

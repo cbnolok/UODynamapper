@@ -58,8 +58,13 @@ pub(crate) struct EffectFrame {
     pub copies: Vec<EffectCopy>,
     /// In the order to draw them, the farthest first.
     pub draws: Vec<EffectDraw>,
+    /// The Classic pictures that `flat` draws (`TextureWord::picture`), one after the other: a word of the width and,
+    /// from bit 16 on, the height, then the texels as RGBA8, red in the lowest byte.
+    pub pictures: Vec<u32>,
     /// The pixels of the frame that the draws may touch; without them nothing is drawn, nor copied.
     pub area: Option<URect>,
+    /// Effects are to be drawn soon: the pass gets ready, also without the textures of the package.
+    pub wanted: bool,
 }
 
 impl EffectFrame {
@@ -68,7 +73,9 @@ impl EffectFrame {
         self.flat.clear();
         self.copies.clear();
         self.draws.clear();
+        self.pictures.clear();
         self.area = None;
+        self.wanted = false;
     }
 }
 

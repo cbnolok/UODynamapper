@@ -171,7 +171,8 @@ fn hold(secs: Option<f32>) -> Result<Option<Duration>, String> {
         Some(secs) if !(0.0..=MAX_HOLD_SECS).contains(&secs) => {
             Err(format!("hold_secs {secs} is outside 0..={MAX_HOLD_SECS}"))
         }
-        secs => Ok(secs.map(Duration::from_secs_f32)),
+        // An `f32` of 0.35 is a little less, which would show what comes before the age asked for.
+        secs => Ok(secs.map(|secs| Duration::from_millis((f64::from(secs) * 1000.0).round() as u64))),
     }
 }
 
@@ -233,12 +234,10 @@ impl ControlEffects<'_> {
         };
         match resolve_request(request, style, package) {
             EffectShow::Nothing => Some("it shows nothing in this style"),
-            EffectShow::LightningGumps => Some("the Classic lightning is not drawn yet"),
-            EffectShow::Shown { frames: Some(_), particles: None } => Some("the frames of items are not drawn yet"),
             EffectShow::Shown { frames: Some(_), particles: Some(_) } => {
-                Some("its particles play alone: the frames of items are not drawn yet")
+                Some("its particles play alone, without the frames of the item")
             }
-            EffectShow::Shown { frames: None, .. } => None,
+            EffectShow::Shown { .. } | EffectShow::LightningGumps => None,
         }
     }
 }
@@ -248,7 +247,7 @@ mod tests {
     use super::super::placed::{control_object, tests::store};
     use super::*;
     use crate::input::dev_control::ControlCommand;
-    use crate::world::effect_request::EffectKind;
+    use crate::world::effect_request::{EFFECT_TICK, EffectKind};
     use crate::world::maps::MapPlaneMetadata;
     use crate::world::placed::{ClipSecs, PlacedId};
 
@@ -307,6 +306,15 @@ mod tests {
         assert_eq!(flight, Ok(EffectRequest { explodes: true, returns: true, explode_effect: 4019, ..expected }));
         let lightning = request(json!({"kind": "lightning", "target": {"id": mobile.get()}}), &placed);
         assert_eq!(lightning, Ok(EffectRequest::lightning(MAP, to)));
+    }
+
+    #[test]
+    fn an_age_in_decimals_is_that_age() {
+        for tick in 0..=100 {
+            let secs: f32 = format!("{:.2}", f64::from(tick) * 0.05).parse().unwrap();
+            assert_eq!(hold(Some(secs)), Ok(Some(EFFECT_TICK * tick)), "{secs}");
+        }
+        assert_eq!(hold(None), Ok(None));
     }
 
     #[test]

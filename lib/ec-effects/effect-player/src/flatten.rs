@@ -112,8 +112,8 @@ impl StageRole {
     }
 }
 
-/// The blending of the GPU, which only multiplies and adds: `out` is what the fragment shader puts out, `d` the
-/// picture.
+/// The blending of the GPU: `out` is what the fragment shader puts out, `d` the picture. The effects of the package
+/// need the first three, the Classic client's frames all but `Screen`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EffectBlend {
     /// `out.rgb + d (1 - out.a)`
@@ -122,6 +122,10 @@ pub enum EffectBlend {
     Multiply,
     /// `out + d (1 - out)`
     Screen,
+    /// `out - d`
+    Subtract,
+    /// `d - out`
+    ReverseSubtract,
 }
 
 /// What the fragment shader puts out for the colour `s`, clamped to 0..1, and the alpha `a` that the textures and the
@@ -779,6 +783,7 @@ mod tests {
                     EffectBlend::Over => out + d * (1.0 - out_alpha),
                     EffectBlend::Multiply => d * out,
                     EffectBlend::Screen => out + d * (1.0 - out),
+                    EffectBlend::Subtract | EffectBlend::ReverseSubtract => panic!("no effect subtracts"),
                 };
                 assert!((drawn.min(1.0) - expected).abs() < 1e-6, "{client:?} of {s} {a} on {d}: {drawn}, {expected}");
             }

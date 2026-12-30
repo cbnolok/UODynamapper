@@ -1839,6 +1839,121 @@ effects = [
 ]
 settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = false } }
 
+[[fixture]]
+name = "effects-classic-frames"
+guards = """The Classic form of requested effects in an open field (map 1), each held at an age, by day and at night: a \
+flame strike and sparkles on mobiles, their feet on the ground; a flame hued white, once added to the ground; \
+lightning on a mobile and on a cell, its foot at the far corner of the cell; eight fireballs around the player, each \
+with its head to where it flies; a fireball of fixed direction and a magic arrow. Each texel sharp, as Classic art."""
+tier = "quick"
+tags = ["effects", "requested-effects", "night"]
+map = 1
+x = 2111
+y = 790
+z = 0
+styles = ["classic"]
+times = ["afternoon", "night"]
+mobiles = [
+    { x = 2098, y = 795, z = 0, body = 400, facing = 3 },
+    { x = 2103, y = 791, z = 0, body = 400, facing = 3 },
+    { x = 2112, y = 782, z = 0, body = 400, facing = 3 },
+]
+effects = [
+    { kind = "on", target = { mobile = 0 }, item = 0x3709, duration = 30, hold_secs = 0.7 },
+    { kind = "on", target = { mobile = 1 }, item = 0x376A, duration = 32, hold_secs = 0.5 },
+    { kind = "lightning", target = { mobile = 2 }, hold_secs = 0.1 },
+    { kind = "lightning", target = { x = 2121, y = 782, z = 0 }, hold_secs = 0.25 },
+    { kind = "at", target = { x = 2105, y = 802, z = 0 }, item = 0x3709, duration = 30, hue = 1152, hold_secs = 0.9 },
+    { kind = "at", target = { x = 2107, y = 800, z = 0 }, item = 0x3709, duration = 30, hue = 1152, render_mode = 2, hold_secs = 0.9 },
+    { kind = "moving", source = "player", target = { x = 2111, y = 784, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 784, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 790, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 796, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2111, y = 796, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 796, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 790, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 784, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = { x = 2122, y = 789, z = 0 }, target = { x = 2125, y = 786, z = 0 }, item = 0x36D4, speed = 1, fixed_direction = true, hold_secs = 0.4 },
+    { kind = "moving", source = { x = 2124, y = 791, z = 0 }, target = { x = 2127, y = 788, z = 0 }, item = 0x36E4, speed = 1, hold_secs = 0.4 },
+]
+
+[[fixture]]
+name = "effects-classic-render-modes"
+guards = """The render modes 0 to 7 of requested effects, from left to right, over dark tiles and over snow (map 1): \
+as it is, multiplied with the ground, added twice (mode 3 is like mode 2 but for a term left out), half and a quarter \
+of the sum, taken from the ground, the ground taken from it."""
+tier = "full"
+tags = ["effects", "requested-effects"]
+map = 1
+x = 2111
+y = 790
+z = 0
+styles = ["classic"]
+items = [
+    { graphic = 0x30F4, x = 2104, y = 797, z = 0 },
+    { graphic = 0x30F4, x = 2106, y = 795, z = 0 },
+    { graphic = 0x30F4, x = 2108, y = 793, z = 0 },
+    { graphic = 0x30F4, x = 2110, y = 791, z = 0 },
+    { graphic = 0x30F4, x = 2112, y = 789, z = 0 },
+    { graphic = 0x30F4, x = 2114, y = 787, z = 0 },
+    { graphic = 0x30F4, x = 2116, y = 785, z = 0 },
+    { graphic = 0x30F4, x = 2118, y = 783, z = 0 },
+    { graphic = 0x17BD, x = 2106, y = 799, z = 0 },
+    { graphic = 0x17BD, x = 2108, y = 797, z = 0 },
+    { graphic = 0x17BD, x = 2110, y = 795, z = 0 },
+    { graphic = 0x17BD, x = 2112, y = 793, z = 0 },
+    { graphic = 0x17BD, x = 2114, y = 791, z = 0 },
+    { graphic = 0x17BD, x = 2116, y = 789, z = 0 },
+    { graphic = 0x17BD, x = 2118, y = 787, z = 0 },
+    { graphic = 0x17BD, x = 2120, y = 785, z = 0 },
+]
+effects = [
+    { kind = "at", target = { x = 2104, y = 797, z = 0 }, item = 0x36D4, duration = 32, render_mode = 0, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2106, y = 795, z = 0 }, item = 0x36D4, duration = 32, render_mode = 1, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2108, y = 793, z = 0 }, item = 0x36D4, duration = 32, render_mode = 2, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2110, y = 791, z = 0 }, item = 0x36D4, duration = 32, render_mode = 3, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2112, y = 789, z = 0 }, item = 0x36D4, duration = 32, render_mode = 4, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2114, y = 787, z = 0 }, item = 0x36D4, duration = 32, render_mode = 5, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2116, y = 785, z = 0 }, item = 0x36D4, duration = 32, render_mode = 6, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2118, y = 783, z = 0 }, item = 0x36D4, duration = 32, render_mode = 7, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2106, y = 799, z = 0 }, item = 0x36D4, duration = 32, render_mode = 0, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2108, y = 797, z = 0 }, item = 0x36D4, duration = 32, render_mode = 1, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2110, y = 795, z = 0 }, item = 0x36D4, duration = 32, render_mode = 2, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2112, y = 793, z = 0 }, item = 0x36D4, duration = 32, render_mode = 3, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2114, y = 791, z = 0 }, item = 0x36D4, duration = 32, render_mode = 4, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2116, y = 789, z = 0 }, item = 0x36D4, duration = 32, render_mode = 5, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2118, y = 787, z = 0 }, item = 0x36D4, duration = 32, render_mode = 6, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2120, y = 785, z = 0 }, item = 0x36D4, duration = 32, render_mode = 7, hold_secs = 0.4 },
+]
+
+[[fixture]]
+name = "effects-classic-under-a-roof"
+guards = """The Classic frames of effects on mobiles in a house of Britain (map 1), behind it and at its door, with the \
+roof drawn: the roof hides what plays in the house as it hides the mobiles, the ones outside stand in front of it or \
+behind it."""
+tier = "full"
+tags = ["effects", "requested-effects", "roofs"]
+map = 1
+x = 1475
+y = 1612
+z = 20
+styles = ["classic"]
+mobiles = [
+    { x = 1475, y = 1614, z = 20, body = 400, facing = 4 },
+    { x = 1477, y = 1609, z = 20, body = 400, facing = 4 },
+    { x = 1473, y = 1618, z = 20, body = 400, facing = 4 },
+    { x = 1481, y = 1612, z = 20, body = 400, facing = 4 },
+    { x = 1476, y = 1605, z = 20, body = 400, facing = 4 },
+]
+effects = [
+    { kind = "on", target = { mobile = 0 }, item = 0x3709, duration = 32, hold_secs = 0.7 },
+    { kind = "on", target = { mobile = 1 }, item = 0x376A, duration = 32, hold_secs = 0.5 },
+    { kind = "on", target = { mobile = 2 }, item = 0x3709, duration = 32, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 3 }, item = 0x376A, duration = 32, hold_secs = 0.5 },
+    { kind = "on", target = { mobile = 4 }, item = 0x3709, duration = 32, hold_secs = 0.7 },
+]
+settings = { world_rendering = { show_only_player_floor = false } }
+
 # ---------------------------------------------------------------------------------------------------------------
 # Mobiles: standing test mobiles spawned through the control socket, each held at frame 0 of its standing clip.
 # The art source picks the frames: art "cc" draws the Classic bodies, "ec" the Enhanced ones.

@@ -5,6 +5,7 @@
 //! are blended there, and the part is copied back. The frame's alpha stays as it is: the KR-like style keeps its
 //! shadows there.
 
+use std::array;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -30,7 +31,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::GpuShaderBuffer;
-use bevy::render::texture::TextureCache;
+use bevy::render::texture::{FallbackImage, TextureCache};
 use bevy::render::view::{ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bytemuck::NoUninit;
@@ -71,9 +72,15 @@ const COPY_FORMATS: [VertexFormat; 5] = [
 ];
 
 /// Every blending of the effects, in the order of the enum.
-const EFFECT_BLENDS: [EffectBlend; 3] = [EffectBlend::Over, EffectBlend::Multiply, EffectBlend::Screen];
+const EFFECT_BLENDS: [EffectBlend; 5] = [
+    EffectBlend::Over,
+    EffectBlend::Multiply,
+    EffectBlend::Screen,
+    EffectBlend::Subtract,
+    EffectBlend::ReverseSubtract,
+];
 
-/// Draws the `EffectFrame` of the main world once `EffectTextures` is there.
+/// Draws the `EffectFrame` of the main world.
 pub(super) struct EffectsPassPlugin {
     pub registered_by: &'static str,
 }
@@ -104,8 +111,8 @@ impl Plugin for EffectsPassPlugin {
     }
 }
 
-/// Whether the pass draws the effects it is given: their textures are on the GPU and its pipelines are compiled. The
-/// render world sets it for the main world.
+/// Whether the pass draws the effects it is given: its pipelines are compiled. The textures of particles are on the GPU
+/// once `load::EffectAssetsState` is ready. The render world sets it for the main world.
 #[derive(Resource, Clone, Default)]
 pub(crate) struct EffectsDrawReady(Arc<AtomicBool>);
 
@@ -162,6 +169,8 @@ impl EffectLayouts {
                         array(),
                         array(),
                         array(),
+                        // `EffectFrame::pictures`.
+                        storage_buffer_read_only_sized(false, None),
                     ),
                 ),
             )
@@ -215,12 +224,15 @@ impl Specializer<RenderPipeline> for EffectLayouts {
 
 /// The formulas of `EffectBlend`.
 fn blend_state(blend: EffectBlend) -> BlendState {
-    let (src_factor, dst_factor) = match blend {
-        EffectBlend::Over => (BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
-        EffectBlend::Multiply => (BlendFactor::Zero, BlendFactor::Src),
-        EffectBlend::Screen => (BlendFactor::One, BlendFactor::OneMinusSrc),
+    use BlendFactor::*;
+    let (src_factor, dst_factor, operation) = match blend {
+        EffectBlend::Over => (One, OneMinusSrcAlpha, BlendOperation::Add),
+        EffectBlend::Multiply => (Zero, Src, BlendOperation::Add),
+        EffectBlend::Screen => (One, OneMinusSrc, BlendOperation::Add),
+        EffectBlend::Subtract => (One, One, BlendOperation::Subtract),
+        EffectBlend::ReverseSubtract => (One, One, BlendOperation::ReverseSubtract),
     };
-    let component = BlendComponent { src_factor, dst_factor, operation: BlendOperation::Add };
+    let component = BlendComponent { src_factor, dst_factor, operation };
     BlendState { color: component, alpha: component }
 }
 
@@ -261,16 +273,19 @@ fn init_effect_pipelines(mut commands: Commands, asset_server: Res<AssetServer>,
     commands.insert_resource(EffectPipelines { layouts, sampler, variants, of_view: None });
 }
 
-/// Compiles the pipelines once the textures are there, behind those the window waits for (`world_draw_hold`).
+/// Compiles the pipelines once the textures are there or a request plays, behind those the window waits for
+/// (`world_draw_hold`).
 fn prepare_effect_pipelines(
     mut pipelines: ResMut<EffectPipelines>,
     ready: Res<EffectsDrawReady>,
     pipeline_cache: Res<PipelineCache>,
     textures: Option<Res<EffectTextures>>,
+    frame: Res<EffectFrame>,
     hold: Res<ExtractedWorldDrawHold>,
     world_views: Query<&Msaa, (With<Camera3d>, Without<LightBufferCamera>)>,
 ) -> Result<(), BevyError> {
-    let wanted = textures.is_some() && !hold.held();
+    // Once compiled they are kept up with the camera.
+    let wanted = (textures.is_some() || frame.wanted || pipelines.of_view.is_some()) && !hold.held();
     let Some(msaa) = world_views.iter().next().filter(|_| wanted) else {
         return Ok(());
     };
@@ -294,6 +309,7 @@ struct EffectBuffers {
     indices: RawBufferVec<u32>,
     states: RawBufferVec<EffectState>,
     copies: RawBufferVec<EffectCopy>,
+    pictures: RawBufferVec<u32>,
 }
 
 impl Default for EffectBuffers {
@@ -303,6 +319,7 @@ impl Default for EffectBuffers {
             indices: RawBufferVec::new(BufferUsages::INDEX),
             states: RawBufferVec::new(BufferUsages::STORAGE),
             copies: RawBufferVec::new(BufferUsages::VERTEX),
+            pictures: RawBufferVec::new(BufferUsages::STORAGE),
         }
     }
 }
@@ -321,6 +338,8 @@ fn prepare_effect_buffers(
     upload(&mut buffers.indices, &mut frame.flat.indices, &device, &queue);
     upload(&mut buffers.states, &mut frame.flat.states, &device, &queue);
     upload(&mut buffers.copies, &mut frame.copies, &device, &queue);
+    // The pass binds this one also when it is empty.
+    upload(&mut buffers.pictures, &mut frame.pictures, &device, &queue);
 }
 
 /// Swaps `values` with those of the buffer, without a copy, and writes them. The buffer grows by powers of two: effects
@@ -340,6 +359,7 @@ fn draw_effects(
     buffers: Res<EffectBuffers>,
     pipelines: Res<EffectPipelines>,
     textures: Option<Res<EffectTextures>>,
+    fallback_image: Res<FallbackImage>,
     view_uniforms: Res<ViewUniforms>,
     storage_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     pipeline_cache: Res<PipelineCache>,
@@ -353,22 +373,31 @@ fn draw_effects(
     let Some(area) = frame.area.map(|area| area.intersect(whole_frame)).filter(|area| !area.is_empty()) else {
         return;
     };
-    let (Some(textures), Some(of_view)) = (textures, pipelines.of_view) else {
+    let Some(of_view) = pipelines.of_view else {
         return;
     };
     let multisampled_depth = depth.texture().sample_count() > 1;
     if of_view.multisampled_depth != multisampled_depth {
         return;
     }
-    let [Some(over), Some(multiply), Some(screen)] = of_view.ids.map(|id| pipeline_cache.get_render_pipeline(id))
-    else {
+    let blend_pipelines = of_view.ids.map(|id| pipeline_cache.get_render_pipeline(id));
+    let [Some(over), Some(multiply), Some(screen), Some(subtract), Some(reverse_subtract)] = blend_pipelines else {
         return;
     };
-    let (Some(vertices), Some(indices), Some(states), Some(copies), Some(view_binding), Some(scene_frame)) = (
+    let (
+        Some(vertices),
+        Some(indices),
+        Some(states),
+        Some(copies),
+        Some(pictures),
+        Some(view_binding),
+        Some(scene_frame),
+    ) = (
         buffers.vertices.buffer(),
         buffers.indices.buffer(),
         buffers.states.binding(),
         buffers.copies.buffer(),
+        buffers.pictures.binding(),
         view_uniforms.uniforms.binding(),
         storage_buffers.get(&SCENE_FRAME_BUFFER),
     ) else {
@@ -385,7 +414,10 @@ fn draw_effects(
         &pipeline_cache.get_bind_group_layout(&pipelines.layouts.view),
         &BindGroupEntries::single(view_binding),
     );
-    let [bc7_128, bc7_256, bc7_512, bc3_256, bc1_128, rgba8_128] = &textures.0;
+    // Without the package only Classic pictures are drawn, which read no array.
+    let no_arrays = array::from_fn(|_| fallback_image.d2_array.texture_view.clone());
+    let [bc7_128, bc7_256, bc7_512, bc3_256, bc1_128, rgba8_128] =
+        textures.as_ref().map_or(&no_arrays, |textures| &textures.0);
     let effect_group = render_device.create_bind_group(
         "effect_bind_group",
         &pipeline_cache.get_bind_group_layout(pipelines.layouts.effects(multisampled_depth)),
@@ -400,6 +432,7 @@ fn draw_effects(
             bc3_256,
             bc1_128,
             rgba8_128,
+            pictures,
         )),
     );
     let layer = texture_cache.get(
@@ -455,6 +488,8 @@ fn draw_effects(
                     EffectBlend::Over => over,
                     EffectBlend::Multiply => multiply,
                     EffectBlend::Screen => screen,
+                    EffectBlend::Subtract => subtract,
+                    EffectBlend::ReverseSubtract => reverse_subtract,
                 });
             }
             pass.draw_indexed(draw.indices.clone(), 0, draw.copies.clone());
@@ -462,4 +497,31 @@ fn draw_effects(
         pass_span.end(&mut pass);
     }
     encoder.copy_texture_to_texture(in_area(&layer.texture), in_area(main_texture), area_size);
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    /// What the pipeline of `blend` makes of a grey `ground` where the fragment shader puts out `out`, not clamped.
+    pub fn blended(blend: EffectBlend, out: [f32; 4], ground: f32) -> [f32; 3] {
+        let BlendComponent { src_factor, dst_factor, operation } = blend_state(blend).color;
+        array::from_fn(|channel| {
+            let scaled = |value: f32, factor: BlendFactor| value * match factor {
+                BlendFactor::Zero => 0.0,
+                BlendFactor::One => 1.0,
+                BlendFactor::Src => out[channel],
+                BlendFactor::OneMinusSrc => 1.0 - out[channel],
+                BlendFactor::OneMinusSrcAlpha => 1.0 - out[3],
+                other => panic!("{other:?} is not known here"),
+            };
+            let (source, destination) = (scaled(out[channel], src_factor), scaled(ground, dst_factor));
+            match operation {
+                BlendOperation::Add => source + destination,
+                BlendOperation::Subtract => source - destination,
+                BlendOperation::ReverseSubtract => destination - source,
+                other => panic!("{other:?} is not known here"),
+            }
+        })
+    }
 }

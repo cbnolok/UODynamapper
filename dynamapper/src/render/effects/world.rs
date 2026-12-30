@@ -180,13 +180,17 @@ pub(super) fn sys_update_effects(
     };
     // The clock goes on while there is nothing to play, so that the first step after is as long as its frame.
     let steps: Vec<u32> = if playing { clock.tick(time.delta()).collect() } else { Vec::new() };
-    let EffectAssetsState::Ready(assets) = &mut *assets else { return };
     let Some(view) = cameras.single().ok().and_then(|(camera, transform)| EffectView::new(camera, transform)) else {
         return;
     };
     let cave_lift_z = cave_lift_z(map_z_band(map_planes.as_deref(), scene.map_id));
     let requested = std::mem::take(&mut requested.drawn);
-    fill_frame(&mut frame, &mut counts, &statics.effect_anchors, requested, assets, &view, &steps, cave_lift_z);
+    match &mut *assets {
+        EffectAssetsState::Ready(assets) => fill_frame(
+            &mut frame, &mut counts, &statics.effect_anchors, requested, assets, &view, &steps, cave_lift_z),
+        // The Classic form of a request needs no package.
+        _ => lay_out(&mut frame, &mut counts, requested.into_iter(), &view),
+    }
 }
 
 /// Fills `frame`, which holds the triangles of the `requested` effects and nothing else, with these and the effects of
@@ -242,8 +246,17 @@ pub(super) fn fill_frame(
         span: spans[&(*variant, *seed)].clone()?,
         effect: EffectId::Placed(anchor.cell),
     }));
-    let mut drawn: Vec<(f64, DrawnPart)> =
-        placed.chain(requested).map(|part| (view.nearness(&part.copy), part)).collect();
+    lay_out(frame, counts, placed.chain(requested), view);
+}
+
+/// Orders the `parts`, whose triangles `frame` holds, and fills the rest of it with those in the `view`.
+fn lay_out(
+    frame: &mut EffectFrame,
+    counts: &mut EffectCounts,
+    parts: impl Iterator<Item = DrawnPart>,
+    view: &EffectView,
+) {
+    let mut drawn: Vec<(f64, DrawnPart)> = parts.map(|part| (view.nearness(&part.copy), part)).collect();
     // The farthest first. The effects of a row have no order of their own: by `EffectId` it is always the same one. The
     // parts of one effect go by their depth, as the client sorts them.
     drawn.sort_by(|(a_nearness, a), (b_nearness, b)| a_nearness.total_cmp(b_nearness)

@@ -175,12 +175,17 @@ impl EffectRequest {
         style.enhanced_art && !(style.sprites && has_sprites)
     }
 
+    /// The hue of its frames, as the hues are numbered elsewhere.
+    pub fn frames_hue(&self) -> Option<u16> {
+        self.hue.checked_add(1).filter(|_| self.hue != 0)
+    }
+
     /// The hue that the particles of `entry` are chosen by, 0 for none: those of an item have the hue of its frames,
     /// those of a collection effect none.
     pub fn particle_hue(&self, entry: EntryRef) -> u32 {
         match entry {
-            EntryRef::Item(_) if self.hue != 0 => u32::from(self.hue) + 1,
-            _ => 0,
+            EntryRef::Item(_) => self.frames_hue().unwrap_or(0).into(),
+            EntryRef::Collection(_) => 0,
         }
     }
 
@@ -315,6 +320,9 @@ pub struct FrameClock {
 }
 
 impl FrameClock {
+    /// The Classic lightning's: a picture each tick.
+    pub const LIGHTNING: Self = Self { frame_count: LIGHTNING_TICKS, frame_time: EFFECT_TICK, play_once: true };
+
     /// `record` is `None` for an item that does not animate: one frame of one tick.
     pub fn new(record: Option<&TileMetaClassicItemAnimation>, play_once: bool) -> Self {
         let (frame_count, ticks) = record.map_or((1, 1), |record| (record.frame_count, record.frame_interval.max(1)));
