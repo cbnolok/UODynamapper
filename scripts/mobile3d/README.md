@@ -188,6 +188,9 @@ and measures gated neural motion cues and coverage-protected torso fusion.
 The [lower-body experiment](LEGS.md) compares articulated feet, measured
 widths and motion-registered contours using the same upper-body controls.
 
+The [attachment repair](TAIL_REPAIR.md) reconnects a locally severed tail
+where retained evidence supports a route and tests it on native and known geometry.
+
 The [Stygian flight baseline](DRAGON.md) compares the renderer and fitted
 cameras across five native holdouts, including wing- and tail-tip regions.
 The [Classic humanoid baselines](HUMANOIDS.md) measure a zombie walk and a
