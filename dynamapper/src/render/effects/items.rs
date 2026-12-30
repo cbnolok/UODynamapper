@@ -85,14 +85,18 @@ fn item_parts<'a>(parts: impl Iterator<Item = (&'a EffectPart, TriedVariant)>) -
     for (part, tried) in parts {
         match tried {
             TriedVariant::Plays(variant) => {
-                let offset = Vec2::from(part.view_offset()) * Vec2::new(1.0, EFFECT_UNIT_WORLD_Y);
-                playing.push(ItemPart { variant, offset });
+                playing.push(ItemPart { variant, offset: part_offset(part) });
             }
             TriedVariant::DrawsNothing => {}
             TriedVariant::CannotPlay => return None,
         }
     }
     (!playing.is_empty()).then_some(playing)
+}
+
+/// Where `part` stands from the effect's anchor, right along the plane of upright art and up, in world units.
+pub(super) fn part_offset(part: &EffectPart) -> Vec2 {
+    Vec2::from(part.view_offset()) * Vec2::new(1.0, EFFECT_UNIT_WORLD_Y)
 }
 
 /// Runs the variant `key` warm, and adds it to the `variants` if it draws something.

@@ -357,8 +357,8 @@ mod tests {
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
     fn every_spell_is_in_the_packages() {
-        /// About 8 screen pixels.
-        const MIN_SEEN_SIZE: f32 = 0.25;
+        /// About 5 screen pixels. The smallest, the hit of Energy Bolt, is a glow of 6.
+        const MIN_SEEN_SIZE: f32 = 0.15;
         let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
             .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
         let effects = EffectsEcPackage::load(root.join("effects_ec.uddp")).unwrap();

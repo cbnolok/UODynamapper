@@ -33,6 +33,10 @@
 #               afresh for every capture; the art source picks their frames ("cc" Classic, "ec" Enhanced)
 #   items       optional; up to 16 items placed on the view's map after the teleport, each
 #               { graphic, x, y, z, hue = <0 none> } (hue optional), for a case that no place of the maps shows
+#   effects     optional; up to 16 requested particle effects held at an age, each a play_effect or a cast_spell of the
+#               control channel without "command": { kind, target, hold_secs, source, item, effect, ... } or
+#               { spell, hold_secs, source, target }. An end is "player", a cell { x, y, z } or { mobile = N }, one of
+#               the view's mobiles counted from 0. Played afresh for every capture
 #   pose        optional; { position = [x, height, y], turn = [yaw, pitch, roll] } takes the view with the free camera
 #               standing there, look_at = [x, height, y] in place of turn aims it at a point. A world unit is a tile,
 #               or 11 steps of the map's z; a turn is in degrees from the isometric view, about the camera's own
@@ -1740,6 +1744,100 @@ items = [
 effect_items_as_sprites = false
 show_only_player_floor = true
 cave_surroundings = "dimmed"
+
+[[fixture]]
+name = "effects-requested-on-mobiles"
+guards = """Effects requested on seven mobiles in an open field (map 1), each held at an age, by day and at night: \
+Greater Heal (5030), Flame Strike (5052), Bless (5018), Explosion (5044), a fireball's explosion (4019), Resurrection \
+(5060) and lightning. Each at the height of the body and of its simulator's size, whole and not cut at the client's \
+camera planes, over its mobile."""
+tier = "quick"
+tags = ["effects", "requested-effects", "night"]
+map = 1
+x = 2111
+y = 790
+z = 0
+styles = ["enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+mobiles = [
+    { x = 2102, y = 799, z = 0, body = 400, facing = 3 },
+    { x = 2105, y = 796, z = 0, body = 400, facing = 3 },
+    { x = 2108, y = 793, z = 0, body = 400, facing = 3 },
+    { x = 2111, y = 790, z = 0, body = 400, facing = 3 },
+    { x = 2114, y = 787, z = 0, body = 400, facing = 3 },
+    { x = 2117, y = 784, z = 0, body = 400, facing = 3 },
+    { x = 2120, y = 781, z = 0, body = 400, facing = 3 },
+]
+effects = [
+    { kind = "on", target = { mobile = 0 }, effect = 5030, hold_secs = 0.8 },
+    { kind = "on", target = { mobile = 1 }, effect = 5052, hold_secs = 0.4 },
+    { kind = "on", target = { mobile = 2 }, effect = 5018, hold_secs = 0.4 },
+    { kind = "on", target = { mobile = 3 }, effect = 5044, hold_secs = 0.4 },
+    { kind = "on", target = { mobile = 4 }, effect = 4019, hold_secs = 0.3 },
+    { kind = "on", target = { mobile = 5 }, effect = 5060, hold_secs = 0.4 },
+    { kind = "lightning", target = { mobile = 6 }, hold_secs = 0.2 },
+]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-requested-flights"
+guards = """Eight fireballs from one place to mobiles around it on steep land (map 1), all of the same age: each on \
+the line to the middle of its mobile's body, its trail behind it, over the land between and behind the trees."""
+tier = "quick"
+tags = ["effects", "requested-effects"]
+map = 1
+x = 790
+y = 1607
+z = 21
+styles = ["enhanced"]
+mobiles = [
+    { x = 790, y = 1602, z = 11, body = 400, facing = 4 },
+    { x = 795, y = 1602, z = 0, body = 400, facing = 4 },
+    { x = 795, y = 1607, z = 0, body = 400, facing = 4 },
+    { x = 795, y = 1612, z = 0, body = 400, facing = 4 },
+    { x = 790, y = 1612, z = 1, body = 400, facing = 4 },
+    { x = 785, y = 1612, z = 1, body = 400, facing = 4 },
+    { x = 785, y = 1607, z = 39, body = 400, facing = 4 },
+    { x = 785, y = 1602, z = 44, body = 400, facing = 4 },
+]
+effects = [
+    { kind = "moving", source = "player", target = { mobile = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 1 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 2 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 3 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 4 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 5 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 6 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 7 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
+]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-requested-under-a-roof"
+guards = """Effects on mobiles in a house of Britain (map 1), behind it and at its door, with the roof drawn: the roof \
+hides what plays in the house as it hides the mobiles, the ones outside stand in front of it or behind it."""
+tier = "full"
+tags = ["effects", "requested-effects", "roofs"]
+map = 1
+x = 1475
+y = 1612
+z = 20
+styles = ["enhanced"]
+mobiles = [
+    { x = 1475, y = 1614, z = 20, body = 400, facing = 4 },
+    { x = 1477, y = 1609, z = 20, body = 400, facing = 4 },
+    { x = 1473, y = 1618, z = 20, body = 400, facing = 4 },
+    { x = 1481, y = 1612, z = 20, body = 400, facing = 4 },
+    { x = 1476, y = 1605, z = 20, body = 400, facing = 4 },
+]
+effects = [
+    { kind = "on", target = { mobile = 0 }, effect = 5052, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 1 }, effect = 5030, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 2 }, effect = 5052, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 3 }, effect = 5030, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 4 }, effect = 5052, hold_secs = 0.9 },
+]
+settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = false } }
 
 # ---------------------------------------------------------------------------------------------------------------
 # Mobiles: standing test mobiles spawned through the control socket, each held at frame 0 of its standing clip.

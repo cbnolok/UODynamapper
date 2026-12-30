@@ -37,15 +37,14 @@ pub const CLIENT_DEPTH_CUT: [f32; 2] = [-1.87, 2.13];
 const PREPARE_SEED: u32 = 1;
 /// What a variant draws, and how far it reaches, is measured at every one of so many updates.
 const UPDATES_PER_MEASUREMENT: usize = 8;
-/// A variant is cut at [`CLIENT_DEPTH_CUT`] when at least this share of its triangles lies between the planes. Of the
-/// others some simulations would show nothing and the rest a stray sprite.
+/// A placed variant is cut at [`CLIENT_DEPTH_CUT`] when at least this share of its triangles lies between the planes.
+/// Of the others some simulations would show nothing and the rest a stray sprite.
 const MIN_SHARE_WITHIN_CUT: f32 = 0.1;
 
 /// A variant's compiled system, from which its simulations are made.
 pub struct PreparedVariant {
     key: VariantKey,
     system: PreparedSystem,
-    depth_cut: Option<[f32; 2]>,
 }
 
 enum PreparedSystem {
@@ -61,13 +60,7 @@ impl PreparedVariant {
         } else {
             PreparedSystem::Nif(load_nif(package, key.system)?)
         };
-        Ok(Self::new(key, system))
-    }
-
-    fn new(key: VariantKey, system: PreparedSystem) -> Self {
-        let whole = Self { key, system, depth_cut: None };
-        let is_cut = whole.share_within(CLIENT_DEPTH_CUT) >= MIN_SHARE_WITHIN_CUT;
-        Self { depth_cut: is_cut.then_some(CLIENT_DEPTH_CUT), ..whole }
+        Ok(Self { key, system })
     }
 
     /// The share of its triangles that lies between two depths, over all its simulations up to the age of
@@ -97,11 +90,11 @@ impl PreparedVariant {
         within as f32 / all.max(1) as f32
     }
 
-    /// The nearest and the farthest depth drawn: [`CLIENT_DEPTH_CUT`], or `None` for a variant that is drawn whole, as
-    /// the cut would leave next to nothing of it. The sparkles of the crystals are one: the client shows them near the
-    /// top of the screen, if at all.
+    /// The nearest and the farthest depth drawn of a placed effect: [`CLIENT_DEPTH_CUT`], or `None` for a variant that
+    /// is drawn whole, as the cut would leave next to nothing of it. The sparkles of the crystals are one: the client
+    /// shows them near the top of the screen, if at all. Measured here, over all its simulations.
     pub fn depth_cut(&self) -> Option<[f32; 2]> {
-        self.depth_cut
+        (self.share_within(CLIENT_DEPTH_CUT) >= MIN_SHARE_WITHIN_CUT).then_some(CLIENT_DEPTH_CUT)
     }
 
     /// Whether it draws meshes, beside its sprites or without any.
@@ -223,7 +216,7 @@ impl LoopingVariant {
     pub fn warm_up(prepared: &PreparedVariant) -> Self {
         let (seed_count, cycle_ms) = (prepared.seed_count(), prepared.cycle_ms());
         let seeds = (0..seed_count).map(|seed| prepared.instance(seed)).collect();
-        let mut variant = Self { seeds, depth_cut: prepared.depth_cut, reach: None };
+        let mut variant = Self { seeds, depth_cut: prepared.depth_cut(), reach: None };
         let placement = moved_by([0.0; 2]);
         let (mut flat, no_textures) = (FlatFrame::default(), TextureLayers::default());
         for seed in 0..seed_count {
@@ -272,21 +265,22 @@ pub fn seed_of_cell(x: u16, y: u16, seeds: u32) -> u32 {
     (hash ^ (hash >> 16)) % seeds
 }
 
-/// An effect with a simulation of its own, from its start.
+/// An effect with a simulation of its own, from its start. It is drawn whole, whatever [`CLIENT_DEPTH_CUT`] leaves of
+/// it: the cut takes all of the client's own Greater Heal and Stone Wall, the smoke of its Flame Strike and most of the
+/// ring of its Heal, which nobody can have meant.
 pub struct OneShot {
     effect: EffectInstance,
     /// Right and up from its start, in effect units; `None` before the first step, which places the effect.
     position: Option<[f32; 2]>,
     /// The time after which a looping one is stopped.
     left_ms: Option<u32>,
-    depth_cut: Option<[f32; 2]>,
 }
 
 impl OneShot {
     /// `lifetime` is for a looping effect, which plays until it is stopped without one; the others end by themselves.
     pub fn start(prepared: &PreparedVariant, seed: u32, lifetime: Option<Duration>) -> Self {
         let left_ms = lifetime.filter(|_| prepared.key.looping).map(|lifetime| lifetime.as_millis() as u32);
-        Self { effect: prepared.instance(seed), position: None, left_ms, depth_cut: prepared.depth_cut }
+        Self { effect: prepared.instance(seed), position: None, left_ms }
     }
 
     /// `position` is where the effect has moved from its start, right and up in effect units. Particles that are free
@@ -311,7 +305,7 @@ impl OneShot {
     /// [`Self::step`] and when it is over. The simulation of a NIF would draw its last picture then.
     pub fn flatten(&self, textures: &TextureLayers, out: &mut FlatFrame) -> Option<FlatSpan> {
         let origin = self.position.filter(|_| !self.is_over())?;
-        let options = FlattenOptions { depth_cut: self.depth_cut, origin };
+        let options = FlattenOptions { origin, ..FlattenOptions::default() };
         out.append_effect(&self.effect, &options, textures)
     }
 
@@ -352,7 +346,8 @@ mod tests {
         let report = compile_chaos_source(script.as_bytes());
         let desc = report.desc.unwrap_or_else(|| panic!("{:?}", report.issues));
         let system = Arc::new(ChaosSystem::prepare(desc, &mut Mt19937::new(PREPARE_SEED)));
-        PreparedVariant::new(spark().key, PreparedSystem::Chaos { system, meshes: MeshSource::new(|_| None) })
+        let system = PreparedSystem::Chaos { system, meshes: MeshSource::new(|_| None) };
+        PreparedVariant { key: spark().key, system }
     }
 
     /// A variant of a NIF that shows one triangle, up to a unit to the right and up.
@@ -378,7 +373,7 @@ mod tests {
         let render_state = NifRenderState::default();
         let mesh = NifMesh { node: 0, geometry, bound_center: [0.0; 3], morph: None, render_state };
         let desc = NifEffectDesc { nodes: vec![node], root: Some(0), meshes: vec![mesh], ..NifEffectDesc::default() };
-        PreparedVariant::new(key, PreparedSystem::Nif(Arc::new(NifEffect::prepare(desc))))
+        PreparedVariant { key, system: PreparedSystem::Nif(Arc::new(NifEffect::prepare(desc))) }
     }
 
     fn play(shot: &mut OneShot, time_ms: u32, position: [f32; 2]) {
@@ -446,21 +441,34 @@ mod tests {
         assert!(reach.min[0] < -1.0 && reach.max[0] > 1.0 && reach.min[0] > -1.6 && reach.max[0] < 1.6, "{reach:?}");
     }
 
+    /// Sparks that stay where they are born, at `depth`.
+    fn sparks_at_depth(depth: &str) -> PreparedVariant {
+        scripted(&format!(
+            "particlesystem \"far\" 1\n{{\neventsequence \"a\"\n{{\ntype = point\ntexture = \"spark.tga\"\n\
+             lifetime = 1\nemitRate = 40\nnumParticles = 64\nchaosLocation = XYZ(0, {depth}, 0)\n\
+             initial scale = 1\n}}\n}}\n"
+        ))
+    }
+
     #[test]
     fn a_variant_mostly_outside_the_planes_is_drawn_whole() {
-        let script = |depth: &str| {
-            format!(
-                "particlesystem \"far\" 1\n{{\neventsequence \"a\"\n{{\ntype = point\ntexture = \"spark.tga\"\n\
-                 lifetime = 1\nemitRate = 40\nnumParticles = 64\nchaosLocation = XYZ(0, {depth}, 0)\n\
-                 initial scale = 1\n}}\n}}\n"
-            )
-        };
         // At one depth, and evenly over a stretch: half of it between the planes, and a thirtieth.
         for (depth, is_cut) in [("0", true), ("-5", false), ("random(-3.74, 0)", true), ("random(-56, 0)", false)] {
-            let variant = scripted(&script(depth));
+            let variant = sparks_at_depth(depth);
             assert_eq!(variant.depth_cut(), is_cut.then_some(CLIENT_DEPTH_CUT), "sparks at the depth {depth}");
             assert!(LoopingVariant::warm_up(&variant).reach().is_some());
         }
+    }
+
+    #[test]
+    fn a_one_shot_is_not_cut_at_the_planes() {
+        let variant = sparks_at_depth("random(-3.74, 0)");
+        assert!(variant.depth_cut().is_some(), "half of the sparks lie before the near plane");
+        let mut shot = OneShot::start(&variant, 0, None);
+        play(&mut shot, 500, [0.0; 2]);
+        let mut whole = FlatFrame::default();
+        whole.append_effect(&shot.effect, &FlattenOptions::default(), &TextureLayers::default());
+        assert_eq!(flat(&shot).0.indices, whole.indices);
     }
 
     #[test]

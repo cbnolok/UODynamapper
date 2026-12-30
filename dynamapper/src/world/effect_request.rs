@@ -39,9 +39,10 @@ pub const EXPLOSION_ITEM: u16 = 0x36CB;
 /// item, which has no animation of its own, for as many ticks as the frames of this one take.
 pub const EXPLOSION_ITEM_ON_CELL: u16 = 0x36B0;
 
-/// How far above its feet a mobile is hit, and shoots from, in the Enhanced Client. The Classic one takes the middle of
-/// the mobile's picture, which is lower; its flights are given the same height here.
-pub const MOBILE_AIM_Z: i16 = 15;
+/// How far above its cell's corner a mobile is hit, and shoots from: the chest of a human on foot, the middle of a
+/// rider's picture. The Classic client takes the middle of the picture too. The Enhanced one takes 15, where flights
+/// pass over the heads of all humans and hit nothing.
+pub const MOBILE_AIM_Z: i16 = 4;
 /// The effects made for the hands of a caster, the trails of the elements. They draw around and below their origin.
 const CAST_HANDS_TRAILS: RangeInclusive<u16> = 9001..=9070;
 /// Sparks and a cloud numbered among them that draw above their origin already.
@@ -86,11 +87,15 @@ pub struct EffectEnd {
 }
 
 impl EffectEnd {
-    /// Where a flight starts or ends, in world space. `feet` is where the end's object is drawn, if it is.
-    pub fn flight_point(&self, feet: Option<Vec3>) -> Vec3 {
-        let feet = feet.unwrap_or_else(|| UOVec3::new(self.x, self.y, self.z).to_vec3());
+    /// Its cell, in world space.
+    pub fn cell_corner(&self) -> Vec3 {
+        UOVec3::new(self.x, self.y, self.z).to_vec3()
+    }
+
+    /// How far above its object or its cell a flight starts or ends, in world units.
+    pub fn aim_height(&self) -> f32 {
         let aim_z = if self.object.is_some() { MOBILE_AIM_Z } else { 0 };
-        feet + Vec3::Y * scale_uo_z_to_bevy_units(f32::from(aim_z))
+        scale_uo_z_to_bevy_units(aim_z.into())
     }
 }
 
@@ -157,10 +162,26 @@ impl EffectRequest {
         Self { kind: EffectKind::Lightning, ..Self::fixed(map_id, 0, end) }
     }
 
-    /// How far above the feet of its object, or above its cell, a fixed effect plays.
-    pub fn stand_z(&self) -> i16 {
+    /// How far above the feet of its object, or above its cell, a fixed effect plays, in world units.
+    pub fn stand_height(&self) -> f32 {
         let is_trail = CAST_HANDS_TRAILS.contains(&self.effect) && !NOT_CAST_HANDS_TRAILS.contains(&self.effect);
-        if is_trail { CAST_HANDS_Z } else { 0 }
+        scale_uo_z_to_bevy_units(if is_trail { CAST_HANDS_Z } else { 0 }.into())
+    }
+
+    /// Whether it shows particles in `style` when the effects package has them; what it shows does not depend on the
+    /// package otherwise. Without an item there are no sprites to show in their place.
+    pub fn may_show_particles(&self, style: EffectStyle) -> bool {
+        let has_sprites = self.item != 0 || self.kind == EffectKind::Lightning;
+        style.enhanced_art && !(style.sprites && has_sprites)
+    }
+
+    /// The hue that the particles of `entry` are chosen by, 0 for none: those of an item have the hue of its frames,
+    /// those of a collection effect none.
+    pub fn particle_hue(&self, entry: EntryRef) -> u32 {
+        match entry {
+            EntryRef::Item(_) if self.hue != 0 => u32::from(self.hue) + 1,
+            _ => 0,
+        }
     }
 
     /// When its frames and its looping particles stop, counted from its start; particles that do not loop end by
@@ -179,6 +200,9 @@ impl EffectRequest {
     /// The request to play where the flight of this one ends, if any: the flight back, which is the last, or the
     /// explosion.
     pub fn after_flight(&self, style: EffectStyle) -> Option<Self> {
+        if self.kind != EffectKind::Moving {
+            return None;
+        }
         if self.returns {
             let (source, target) = (self.target, self.source);
             return Some(Self { source, target, returns: false, explodes: false, ..*self });
@@ -235,9 +259,7 @@ pub fn resolve_request(
     package: Option<&EffectsEcPackage>,
 ) -> EffectShow {
     let item_frames = Some(request.item).filter(|&item| item != 0);
-    // Without an item there are no sprites to show instead of the particles.
-    let sprites = style.sprites && (item_frames.is_some() || request.kind == EffectKind::Lightning);
-    let package = package.filter(|_| style.enhanced_art && !sprites);
+    let package = package.filter(|_| request.may_show_particles(style));
     let collection_entry = |effect: u16| {
         let id = effect_collection_id(effect)?;
         package?.collection_roots(id).map(|_| EntryRef::Collection(id))
@@ -315,7 +337,6 @@ impl FrameClock {
 /// Where a moving effect is, in world space. Its target may move under it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flight {
-    start: Vec3,
     position: Vec3,
     /// Right and down on screen, of length 1; 0 while it has not had a way to go.
     heading: Vec2,
@@ -331,15 +352,15 @@ enum FlightPace {
 }
 
 impl Flight {
-    /// A flight of a request's `speed` between two of [`EffectEnd::flight_point`], at the pace of the client whose art
-    /// is drawn.
+    /// A flight of a request's `speed` at the pace of the client whose art is drawn. Its ends lie
+    /// [`EffectEnd::aim_height`] above their object or cell.
     pub fn new(speed: u8, style: EffectStyle, from: Vec3, to: Vec3) -> Self {
         let pace = if style.enhanced_art {
             FlightPace::Time(Duration::from_secs_f32(enhanced_flight_seconds(from.xz().distance(to.xz()), speed)))
         } else {
             FlightPace::Pixels(classic_flight_px_per_second(speed))
         };
-        Self { start: from, position: from, heading: screen_px(to - from).normalize_or_zero(), pace }
+        Self { position: from, heading: screen_px(to - from).normalize_or_zero(), pace }
     }
 
     /// Moves on towards `target`; whether it has arrived.
@@ -370,12 +391,13 @@ impl Flight {
     pub fn screen_direction(&self) -> [f32; 2] {
         self.heading.to_array()
     }
+}
 
-    /// How far it has come on screen, right and up in effect units, as `effect_player`'s `OneShot::step` takes it.
-    pub fn moved(&self) -> [f32; 2] {
-        let moved = screen_px(self.position - self.start) / PX_PER_EFFECT_UNIT;
-        [moved.x, -moved.y]
-    }
+/// How far apart two places are on screen that are `delta` apart in the world: right and up in effect units, as
+/// `effect_player`'s `OneShot::step` takes the way an effect has come.
+pub fn screen_effect_units(delta: Vec3) -> [f32; 2] {
+    let moved = screen_px(delta) / PX_PER_EFFECT_UNIT;
+    [moved.x, -moved.y]
 }
 
 /// How far apart two places are on screen that are `delta` apart in the world: right and down, in pixels at zoom 1.
@@ -488,13 +510,13 @@ mod tests {
 
     #[test]
     fn the_casting_trails_play_above_the_feet() {
-        let stand_z = |effect| EffectRequest { effect, ..EffectRequest::fixed(MAP, 0, PLAYER) }.stand_z();
+        let height = |effect| EffectRequest { effect, ..EffectRequest::fixed(MAP, 0, PLAYER) }.stand_height();
         for effect in [9001, 9042, 9070] {
-            assert_eq!(stand_z(effect), CAST_HANDS_Z, "{effect}");
+            assert_eq!(height(effect), scale_uo_z_to_bevy_units(CAST_HANDS_Z.into()), "{effect}");
         }
         // 5067 is the cast of Mysticism, which draws at the height of the hands by itself.
         for effect in [0, 5067, 9043, 9053, 9071] {
-            assert_eq!(stand_z(effect), 0, "{effect}");
+            assert_eq!(height(effect), 0.0, "{effect}");
         }
     }
 
@@ -554,23 +576,25 @@ mod tests {
 
     /// A cell east is as far right as down, and a step of z the 0.12856 up that the client's offsets take for it.
     #[test]
-    fn a_flight_moves_its_particles_in_effect_units() {
-        let from = Vec3::ZERO;
-        let to = UOVec3::new(3, 0, 10).to_vec3();
-        let mut flight = Flight::new(1, PARTICLES, from, to);
-        assert_eq!(flight.moved(), [0.0, -0.0]);
-        assert!(flight.step(Duration::from_secs(1), to));
-        let [right, up] = flight.moved();
+    fn particles_move_in_effect_units() {
+        let [right, up] = screen_effect_units(UOVec3::new(3, 0, 10).to_vec3());
         assert!((right - 3.0 / SQRT_2).abs() < 1e-4, "{right}");
         assert!((up - (1.2856 - 3.0 / SQRT_2)).abs() < 1e-4, "{up}");
     }
 
     #[test]
-    fn a_mobile_is_aimed_at_above_its_feet() {
-        let aim = scale_uo_z_to_bevy_units(f32::from(MOBILE_AIM_Z));
-        assert_eq!(CELL.flight_point(None), UOVec3::new(1420, 1690, 5).to_vec3());
-        assert_eq!(PLAYER.flight_point(None), Vec3::new(1410.0, aim, 1690.0));
-        assert_eq!(PLAYER.flight_point(Some(Vec3::ZERO)), Vec3::Y * aim);
+    fn a_mobile_is_aimed_at_above_its_cell() {
+        assert_eq!(CELL.cell_corner(), UOVec3::new(1420, 1690, 5).to_vec3());
+        assert_eq!(CELL.aim_height(), 0.0);
+        assert_eq!(PLAYER.aim_height(), scale_uo_z_to_bevy_units(f32::from(MOBILE_AIM_Z)));
+    }
+
+    #[test]
+    fn only_the_particles_of_an_item_take_the_hue() {
+        let request = |hue| EffectRequest { hue, ..EffectRequest::fixed(MAP, EFFECT_ITEM, CELL) };
+        assert_eq!(request(0).particle_hue(EntryRef::Item(EFFECT_ITEM)), 0);
+        assert_eq!(request(32).particle_hue(EntryRef::Item(EFFECT_ITEM)), 33);
+        assert_eq!(request(32).particle_hue(EntryRef::Collection(ids::PLAIN)), 0);
     }
 
     #[test]

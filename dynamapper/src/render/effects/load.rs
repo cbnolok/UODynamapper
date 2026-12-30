@@ -1,5 +1,6 @@
 //! Loading `effects_ec.uddp` once its effects are wanted: while the world shows Enhanced art and the items that an
-//! effect alone shows are not to be drawn as painted sprites. A start that wants none reads nothing.
+//! effect alone shows are not to be drawn as painted sprites, or for a requested effect. A start that wants none reads
+//! nothing.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -16,15 +17,19 @@ use udd_assets::EffectsEcPackage;
 
 use super::items::{EffectItems, load_items};
 use super::pass::EffectsDrawReady;
+use super::requests::ActiveEffects;
 use super::textures::EffectTextures;
 use crate::app::background::{Priority, Task, TaskPoll, background_pool};
 use crate::content::EffectsEcPathRes;
 use crate::prelude::*;
 use crate::render::statics::static_source::StaticArtSourceState;
 use crate::settings::ClientTextureSource;
+use crate::world::effect_request::EffectStyle;
 
 /// The effects of the package, ready to play.
 pub(crate) struct EffectAssets {
+    /// The requested effects read theirs from it when they are played.
+    pub package: Arc<EffectsEcPackage>,
     /// Where the texture arrays hold each texture.
     pub textures: TextureLayers,
     /// What the items play.
@@ -41,6 +46,12 @@ pub(crate) enum EffectAssetsState {
     Ready(EffectAssets),
     /// There is no package, or it does not load.
     Missing,
+}
+
+/// What the look of requested effects depends on; `None` until the art source is known.
+pub(crate) fn effect_style(settings: &Settings, source_state: &StaticArtSourceState) -> Option<EffectStyle> {
+    let enhanced_art = source_state.active_source? == ClientTextureSource::Ec;
+    Some(EffectStyle { enhanced_art, sprites: settings.world_rendering.effect_items_as_sprites })
 }
 
 /// Whether the effects are to be drawn: over Enhanced art, unless their items are drawn as sprites.
@@ -71,15 +82,16 @@ pub(super) fn sys_load_effects(
     mut state: ResMut<EffectAssetsState>,
     settings: Res<Settings>,
     source_state: Res<StaticArtSourceState>,
+    requested: Res<ActiveEffects>,
     package_path: Option<Res<EffectsEcPathRes>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
 ) {
     match &mut *state {
         EffectAssetsState::NotAsked => {
-            let Some(package_path) = package_path.filter(|_| effects_wanted(&settings, &source_state)) else {
-                return;
-            };
+            let wanted = effects_wanted(&settings, &source_state)
+                || effect_style(&settings, &source_state).is_some_and(|style| requested.want_package(style));
+            let Some(package_path) = package_path.filter(|_| wanted) else { return };
             *state = match package_path.0.clone() {
                 Some(path) => {
                     let (device, queue) = (device.clone(), queue.clone());
@@ -118,7 +130,7 @@ fn load_effects(
         "the graphics device cannot read their block-compressed textures"
     );
     let start = Instant::now();
-    let package = EffectsEcPackage::load(path)?;
+    let package = Arc::new(EffectsEcPackage::load(path)?);
     let (layers, uploads) = TextureLayers::load(&package)?;
     let textures = EffectTextures::upload(device, queue, &layers, &uploads);
     let bytes: usize = uploads.iter().flat_map(|upload| &upload.mips).map(|mip| mip.bytes.len()).sum();
@@ -128,5 +140,5 @@ fn load_effects(
         "Particle effects loaded: {} textures, {:.1} MB, {textures_ms} ms; {} effects of {} items, {} ms",
         uploads.len(), bytes as f64 / 1e6, variants.len(), items.len(), start.elapsed().as_millis() - textures_ms,
     ));
-    Ok((EffectAssets { textures: layers, items: Arc::new(items), variants }, textures))
+    Ok((EffectAssets { package, textures: layers, items: Arc::new(items), variants }, textures))
 }

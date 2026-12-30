@@ -10,7 +10,6 @@ use effect_player::flatten::{EffectBlend, FlatFrame};
 use crate::render::statics::static_batches::STATIC_FLAG_CAVE_OUTSIDE;
 
 /// `EffectCopy::flags` bit: `EffectCopy::ceiling` counts. Keep in sync with particle_effects.wesl.
-#[allow(dead_code)] // Only the tests set it: nothing plays effects on a mobile yet.
 pub(crate) const EFFECT_COPY_HAS_CEILING: u32 = 1;
 
 /// Where a copy of an effect stands, an element of an instance buffer. Keep in sync with EffectCopy in
@@ -25,7 +24,8 @@ pub(crate) struct EffectCopy {
     /// The x and z that upright art there is ordered at, its priority z, and the world height of its base: the pixels
     /// below it lie on the ground.
     pub place: [f32; 4],
-    /// The world height and the z of the ceiling over the mobile the effect plays on.
+    /// The world height and the z of the ceiling over the effect: the pixels above that height go under it. The height
+    /// is that of the plane the effect is drawn in, `world::CELL_TO_UPRIGHT_PLANE` above the ceiling's own.
     pub ceiling: [f32; 2],
     /// The z span of the map (`terrain::mesh_material::cave_lift_z`).
     pub cave_lift_z: f32,

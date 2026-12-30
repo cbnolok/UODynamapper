@@ -1,6 +1,6 @@
 //! The effects of the statics in view: the chunks are built with where they play (`EffectAnchor`), and here their
-//! simulations are stepped, flattened and laid out as the frame to draw (`EffectFrame`). All copies of an effect that
-//! show the same simulation share its triangles.
+//! simulations are stepped, flattened and laid out, with the requested effects (`requests`), as the frame to draw
+//! (`EffectFrame`). All copies of an effect that show the same simulation share its triangles.
 
 use std::collections::HashMap;
 
@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use super::frame::{EffectCopy, EffectDraw, EffectFrame};
 use super::load::{EffectAssets, EffectAssetsState, effects_wanted};
+use super::requests::ActiveEffects;
 use crate::content::MapPlanesRes;
 use crate::prelude::*;
 use crate::render::scene::SceneStateData;
@@ -28,7 +29,7 @@ const EFFECT_CULL_MARGIN_PX: f32 = 4.0;
 /// From the corner of a cell, where the client places its effects, along the line of sight of the camera that follows
 /// the player, to the plane in which upright art stands there. That camera shows the effect at the same pixels in it,
 /// and a turned or a perspective one shows it on its item.
-const CELL_TO_UPRIGHT_PLANE: Vec3 = Vec3::ONE;
+pub(super) const CELL_TO_UPRIGHT_PLANE: Vec3 = Vec3::ONE;
 
 /// A static that plays an effect (`EffectItems::draws`), where it stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +54,9 @@ pub(crate) struct EffectCounts {
     pub loading: bool,
     /// Whether time passes for them (`world_rendering.animate_static_items`).
     pub playing: bool,
+    /// The requested effects, and how many of these are not loaded yet.
+    pub requests: usize,
+    pub requests_waiting: usize,
     /// The statics that play one, in the chunks in view.
     pub anchors: usize,
     /// The variants and the simulations of these that were in the view.
@@ -72,8 +76,24 @@ struct CopyInView {
     /// The world position of the part's anchor.
     position: Vec3,
     anchor: EffectAnchor,
-    /// How near the draw order has it; the larger, the nearer.
-    nearness: f64,
+}
+
+/// A part of an effect that draws something in this frame.
+#[derive(Clone, Debug)]
+pub(super) struct DrawnPart {
+    pub copy: EffectCopy,
+    /// Its triangles, in `EffectFrame::flat`.
+    pub span: FlatSpan,
+    pub effect: EffectId,
+}
+
+/// Which effect a part belongs to. Those of a row are drawn in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum EffectId {
+    /// That of the item on a cell.
+    Placed([u16; 2]),
+    /// `requests::EffectHandle`.
+    Requested(u64),
 }
 
 /// The camera, as far as the effects need it on the CPU.
@@ -118,16 +138,15 @@ impl EffectView {
         Some(covered.intersect(self.viewport)).filter(|seen| !seen.is_empty())
     }
 
-    /// How near the draw order has art ordered at `depth_anchor` with `priority_z` (art/depth.wesl
-    /// `logical_view_z`).
-    fn nearness(&self, depth_anchor: [f32; 2], priority_z: f32) -> f64 {
-        let [x, z] = depth_anchor.map(f64::from);
-        self.backward.dot(DVec3::new(x, f64::from(priority_z) / PRIORITY_Z_STEPS_PER_ROW, z))
+    /// How near the draw order has `copy` (art/depth.wesl `logical_view_z`); the larger, the nearer.
+    fn nearness(&self, copy: &EffectCopy) -> f64 {
+        let [x, z, priority_z, _] = copy.place.map(f64::from);
+        self.backward.dot(DVec3::new(x, priority_z / PRIORITY_Z_STEPS_PER_ROW, z))
     }
 }
 
 /// `offset`, right along the plane of upright art and up, in the world.
-fn upright_offset(offset: Vec2) -> Vec3 {
+pub(super) fn upright_offset(offset: Vec2) -> Vec3 {
     let right = STATIC_BILLBOARD_RIGHT_XZ * offset.x;
     Vec3::new(right.x, offset.y, right.y)
 }
@@ -141,6 +160,7 @@ pub(super) fn sys_update_effects(
     scene: Res<SceneStateData>,
     map_planes: Option<Res<MapPlanesRes>>,
     cameras: Query<(&Camera, &Transform), With<PlayerCamera>>,
+    mut requested: ResMut<ActiveEffects>,
     mut assets: ResMut<EffectAssetsState>,
     mut frame: ResMut<EffectFrame>,
     mut counts: ResMut<EffectCounts>,
@@ -150,7 +170,14 @@ pub(super) fn sys_update_effects(
     let loading = effects_wanted(&settings, &source_state)
         && source_state.effect_items_as_sprites()
         && !matches!(*assets, EffectAssetsState::Missing);
-    *counts = EffectCounts { loading, playing, anchors: statics.effect_anchors.len(), ..default() };
+    *counts = EffectCounts {
+        loading,
+        playing,
+        requests: requested.len(),
+        requests_waiting: requested.waiting(),
+        anchors: statics.effect_anchors.len(),
+        ..default()
+    };
     // The clock goes on while there is nothing to play, so that the first step after is as long as its frame.
     let steps: Vec<u32> = if playing { clock.tick(time.delta()).collect() } else { Vec::new() };
     let EffectAssetsState::Ready(assets) = &mut *assets else { return };
@@ -158,20 +185,24 @@ pub(super) fn sys_update_effects(
         return;
     };
     let cave_lift_z = cave_lift_z(map_z_band(map_planes.as_deref(), scene.map_id));
-    fill_frame(&mut frame, &mut counts, &statics.effect_anchors, assets, &view, &steps, cave_lift_z);
+    let requested = std::mem::take(&mut requested.drawn);
+    fill_frame(&mut frame, &mut counts, &statics.effect_anchors, requested, assets, &view, &steps, cave_lift_z);
 }
 
-/// Fills the empty `frame` with the effects of the `anchors` that are in the `view`, `steps` later.
+/// Fills `frame`, which holds the triangles of the `requested` effects and nothing else, with these and the effects of
+/// the `anchors` that are in the `view`, `steps` later.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fill_frame(
     frame: &mut EffectFrame,
     counts: &mut EffectCounts,
     anchors: &[EffectAnchor],
+    requested: Vec<DrawnPart>,
     assets: &mut EffectAssets,
     view: &EffectView,
     steps: &[u32],
     cave_lift_z: f32,
 ) {
-    let EffectAssets { textures, items, variants } = assets;
+    let EffectAssets { textures, items, variants, .. } = assets;
     let mut copies = Vec::new();
     for anchor in anchors {
         let [x, z] = anchor.cell;
@@ -183,8 +214,7 @@ pub(super) fn fill_frame(
                 continue;
             }
             let seed = seed_of_cell(x, z, variant.seed_count());
-            let nearness = view.nearness(anchor.depth_anchor, anchor.priority_z);
-            copies.push(CopyInView { variant: part.variant, seed, position, anchor: *anchor, nearness });
+            copies.push(CopyInView { variant: part.variant, seed, position, anchor: *anchor });
         }
     }
 
@@ -201,47 +231,49 @@ pub(super) fn fill_frame(
     }
     counts.simulations = spans.len();
 
-    let mut drawn: Vec<(&CopyInView, &FlatSpan)> = copies.iter()
-        .filter_map(|copy| Some((copy, spans[&(copy.variant, copy.seed)].as_ref()?)))
-        .collect();
-    // The farthest first. The effects of a row have no order of their own: by the cell it is always the same one. The
-    // parts of one effect go by their depth, as the client sorts them.
-    drawn.sort_by(|(a, a_span), (b, b_span)| a.nearness.total_cmp(&b.nearness)
-        .then_with(|| a.anchor.cell.cmp(&b.anchor.cell))
-        .then_with(|| b_span.depth.total_cmp(&a_span.depth)));
-
-    let mut area = Rect::EMPTY;
-    let mut last = None;
-    for (copy, span) in drawn {
-        let Some(pixels) = view.pixels(copy.position, span.bounds) else { continue };
-        area = area.union(pixels);
-        let index = frame.copies.len() as u32;
-        let anchor = &copy.anchor;
-        let drawn_copy = EffectCopy {
-            anchor: copy.position.to_array(),
+    let placed = copies.iter().filter_map(|CopyInView { variant, seed, position, anchor }| Some(DrawnPart {
+        copy: EffectCopy {
+            anchor: position.to_array(),
             flags: anchor.cave_flags,
             place: [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z, anchor.base_world_y],
             ceiling: [0.0; 2],
             cave_lift_z,
-        };
-        frame.copies.push(drawn_copy);
+        },
+        span: spans[&(*variant, *seed)].clone()?,
+        effect: EffectId::Placed(anchor.cell),
+    }));
+    let mut drawn: Vec<(f64, DrawnPart)> =
+        placed.chain(requested).map(|part| (view.nearness(&part.copy), part)).collect();
+    // The farthest first. The effects of a row have no order of their own: by `EffectId` it is always the same one. The
+    // parts of one effect go by their depth, as the client sorts them.
+    drawn.sort_by(|(a_nearness, a), (b_nearness, b)| a_nearness.total_cmp(b_nearness)
+        .then_with(|| a.effect.cmp(&b.effect))
+        .then_with(|| b.span.depth.total_cmp(&a.span.depth)));
+
+    let mut area = Rect::EMPTY;
+    let mut last = None;
+    for (_, DrawnPart { copy, span, .. }) in drawn {
+        let Some(pixels) = view.pixels(copy.anchor.into(), span.bounds) else { continue };
+        area = area.union(pixels);
+        let index = frame.copies.len() as u32;
+        frame.copies.push(copy);
         let runs = &frame.flat.runs[span.runs.clone()];
         // Neighbours in the order with the same triangles and blending are one draw. Those of several runs would mix:
         // every copy's first run would come before the second run of any.
         if let [run] = runs
-            && last == Some(&span.runs)
+            && last.as_ref() == Some(&span.runs)
             && let Some(draw) = frame.draws.last_mut()
-            && draw.blend == drawn_copy.blend(run.blend)
+            && draw.blend == copy.blend(run.blend)
         {
             draw.copies.end = index + 1;
         } else {
             frame.draws.extend(runs.iter().map(|run| EffectDraw {
-                blend: drawn_copy.blend(run.blend),
+                blend: copy.blend(run.blend),
                 indices: run.indices.clone(),
                 copies: index..index + 1,
             }));
         }
-        last = Some(&span.runs);
+        last = Some(span.runs);
     }
     frame.area = (!frame.copies.is_empty())
         .then(|| Rect::from_corners(area.min.floor(), area.max.ceil()).as_urect());

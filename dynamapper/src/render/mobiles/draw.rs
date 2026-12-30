@@ -117,7 +117,7 @@ impl MobileCrowding {
     }
 }
 /// A mobile's priority over its cell's z: ClassicUO's mobile `PriorityZ` is its z plus one.
-const MOBILE_PRIORITY_Z_OFFSET: f32 = 1.0;
+pub(crate) const MOBILE_PRIORITY_Z_OFFSET: f32 = 1.0;
 /// The tie levels of a mount and of its rider, over the statics of the same cell and priority (1..8 there; the
 /// Classic client adds a mobile after the items of its cell): the rider over its mount.
 const MOUNT_TIE_LEVEL: u32 = 7;
@@ -557,7 +557,7 @@ pub fn sys_draw_mobiles(
 /// The cave bits of the instances of a mobile at `translation` (`cave_instance_flags`), from the cell it is ordered
 /// from: on a cave's floor it is lifted with the floor, which would otherwise be drawn in front of it and cover it
 /// whole; outside the player's cave it is darkened with what is around it.
-fn mobile_cave_flags(caves: &CavesRes, translation: Vec3) -> u32 {
+pub(crate) fn mobile_cave_flags(caves: &CavesRes, translation: Vec3) -> u32 {
     let (x, y) = mobile_depth_cell(translation.x, translation.z);
     let z = uocf::world_z::clamp_world_z(crate::world::coords::scale_bevy_units_to_uo_z(translation.y).round() as i32);
     cave_instance_flags(caves.mobile_view(x as i32, y as i32, z), caves.player().is_some())
@@ -625,7 +625,7 @@ fn mobile_instance(
 /// takes the next cell east and south of its step's origin, the origin north and west). Ordered from the cell it
 /// slides out of, or from its fractional position, the land of the cells in front would cover its lower half
 /// until the step ends.
-pub(super) fn mobile_depth_cell(x: f32, z: f32) -> (f32, f32) {
+pub(crate) fn mobile_depth_cell(x: f32, z: f32) -> (f32, f32) {
     ((x - DEPTH_CELL_SLIDE_EPSILON).ceil(), (z - DEPTH_CELL_SLIDE_EPSILON).ceil())
 }
 

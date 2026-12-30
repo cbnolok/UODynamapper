@@ -40,12 +40,12 @@ fn test_assets() -> EffectAssets {
 fn assets_of(package: TestPackage) -> EffectAssets {
     let (package, _) = open(package);
     let (items, variants) = load_items(&package);
-    EffectAssets { textures: TextureLayers::load(&package).unwrap().0, items: items.into(), variants }
+    EffectAssets { textures: TextureLayers::load(&package).unwrap().0, items: items.into(), variants, package }
 }
 
 fn drawn(anchors: &[EffectAnchor], assets: &mut EffectAssets, view: &EffectView) -> (EffectFrame, EffectCounts) {
     let (mut frame, mut counts) = default();
-    fill_frame(&mut frame, &mut counts, anchors, assets, view, &[STEP_MS], 0.0);
+    fill_frame(&mut frame, &mut counts, anchors, Vec::new(), assets, view, &[STEP_MS], 0.0);
     (frame, counts)
 }
 

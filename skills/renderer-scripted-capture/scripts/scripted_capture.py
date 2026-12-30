@@ -29,11 +29,16 @@ A plan (read strictly: an unknown key is an error):
   { mobiles = [ { x = 1409, y = 1596, z = 30, body = 12, facing = 3 } ] }   test mobiles, instead of those before:
                                      within the land chunks in view and a chunk past them (MOBILE_MIRROR_MARGIN_CHUNKS),
                                      as only those are drawn and counted
+  { effects = [ { kind = "on", target = "player", effect = 5030 }, { spell = 29, target = { mobile = 0 } } ] }
+                                     particle effects, instead of those before: the fields of play_effect or
+                                     cast_spell; an end is "player", { x, y, z } or { mobile = N } of the last mobiles.
+                                     hold_secs = 0.5 shows one still, 0.5 s old, until the next effects step
   { hold = { keys = ["KeyD"], seconds = 3 } }                       walk, then wait for the new place
   { tap = "F2" }                     { click = [250, 350] }         { wait = 1.5 }
   { capture = "name" }                                              a stable picture: name.png (with player, one picture)
   { sweep = { name = "n", frames = 60, zoom = [4, 0.6] } }          n/000.png ...; or position = [[..], [..]]
-  { record = { name = "n", seconds = 6, keys = ["KeyD"], lead = 1 } }   n.mkv at 30 fps, with --virtual only
+  { record = { name = "n", seconds = 6, keys = ["KeyD"], lead = 1 } }   n.mkv at 30 fps, with --virtual only;
+                                     effects = [ ... ] plays these once the lead is over
   { status = "name" }                                               the control status: name.json
   { pick = { name = "n", points = [[640, 400]] } }                  what is under those window pixels: n.json
 
@@ -187,7 +192,9 @@ def check_sweep(value, where):
 
 
 def check_record(value, where):
-    table(value, where, ('name', 'seconds'), ('keys', 'lead'))
+    table(value, where, ('name', 'seconds'), ('keys', 'lead', 'effects'))
+    if 'effects' in value:
+        check_effects(value['effects'], where)
     seconds(value['seconds'], where)
     key_names(value.get('keys', []), where)
     need(is_number(value.get('lead', 0)) and 0 <= value.get('lead', 0) <= MAX_SECONDS, where, 'lead is in seconds')
@@ -214,6 +221,21 @@ def check_mobiles(value, where):
     mobile_list(value, where)
 
 
+def effect_list(value, where, mobiles):
+    """The requested effects as the fixtures file reads them, held or not; an empty list ends those before."""
+    if value == []:
+        return ()
+    try:
+        return vh.FixtureFile('plan', '').effect_list(value, where, 0, mobiles, held=False)
+    except vh.HarnessError as error:
+        raise PlanError(str(error).removeprefix('plan:0: ')) from error
+
+
+def check_effects(value, where):
+    # The runner checks again with the number of mobiles there are at its step.
+    effect_list(value, where, vh.MAX_FIXTURE_MOBILES)
+
+
 def check_set(value, where):
     need(isinstance(value, dict) and value, where, 'must be a table of settings, such as { caves = false }')
 
@@ -223,7 +245,7 @@ STEPS = {
     'style': lambda value, where: choice(value, vh.STYLES, where),
     'time': lambda value, where: choice(value, vh.TIMES, where),
     'sources': lambda value, where: check_sources(value, where),
-    'set': check_set, 'pose': pose, 'mobiles': check_mobiles, 'hold': check_hold,
+    'set': check_set, 'pose': pose, 'mobiles': check_mobiles, 'effects': check_effects, 'hold': check_hold,
     'tap': lambda value, where: key_names([value], where),
     'click': point, 'wait': seconds, 'capture': check_name, 'sweep': check_sweep, 'record': check_record,
     'status': check_name, 'pick': check_pick,
@@ -356,7 +378,7 @@ def open_launch(out, label, window, binary, tree, packages, capture, virtual):
         raise vh.HarnessError(f'--out is too long for Unix socket paths: {ctx.sockets}')
     vh.tempfile.tempdir = str(ctx.sockets)
     launch = (VirtualLaunch if virtual else vh.Launch)(ctx, 'run', [capture], live=True)
-    launch.spawned = False
+    launch.spawned = launch.played = False
     return launch
 
 
@@ -481,6 +503,13 @@ class Runner:
         self.launch.place_mobiles(self.view.capture())
         self.settle()
 
+    def effects(self, value):
+        self.play(value)
+        self.settle()
+
+    def play(self, effects):
+        self.launch.play_effects(effect_list(effects, 'effects', len(self.view.mobiles)))
+
     def hold(self, value):
         self.press(value['keys'], value['seconds'])
         self.follow_player()
@@ -561,11 +590,14 @@ class Runner:
         window = kwin.window()
         path = self.out / f'{value["name"]}.mkv'
         keys, lead = value.get('keys', []), value.get('lead', DEFAULT_LEAD_SECONDS if value.get('keys') else 0.0)
+        effects = value.get('effects')
         total = lead + value['seconds']
         began = time.monotonic()
         recording = kwin.record(path, total, window)
         try:
             time.sleep(lead)
+            if effects is not None:
+                self.play(effects)
             pressed = time.monotonic() - began
             self.press(keys, value['seconds'])
         finally:

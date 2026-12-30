@@ -106,7 +106,7 @@ pub(super) fn remove(placed: &mut PlacedObjects, id: u64) -> Result<Value, Strin
 }
 
 /// The id numbered `id`; 0, which no object has, is refused as any unknown id is.
-fn placed_id(id: u64) -> Result<PlacedId, String> {
+pub(super) fn placed_id(id: u64) -> Result<PlacedId, String> {
     PlacedId::new(id).ok_or_else(|| PlacedError::UnknownId(id).to_string())
 }
 
@@ -123,7 +123,7 @@ pub(super) fn clear_mobiles(placed: &mut PlacedObjects) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::world::multis::MultiPart;
     use crate::world::placed::tests::{definitions, HOUSE};
@@ -139,7 +139,7 @@ mod tests {
 
     /// A store whose map 0 is open, of the client files' band; the house's definitions, a part on its anchor and one
     /// 1 west.
-    fn store() -> PlacedObjects {
+    pub(in crate::input::dev_control) fn store() -> PlacedObjects {
         let mut placed = PlacedObjects::default();
         let open = PlacedMapSlot::Open(PlacedMapBounds { size: MapSizeCells { width: MAP_WIDTH, height: MAP_HEIGHT },
             z_band: MapZBounds::CLIENT_FILES });

@@ -41,10 +41,11 @@ class Plans(unittest.TestCase):
               { teleport = [10, 10, 0, 0] }, { zoom = 2.0 }, { style = "kr" }, { time = "night" },
               { sources = ["cc", "kr"] }, { set = { caves = true } }, { pose = { position = [1, 2, 3] } },
               { mobiles = [ { x = 1, y = 2, z = 3, body = 12, facing = 0 } ] }, { hold = { keys = ["KeyD"], seconds = 1 } },
+              { effects = [ { kind = "on", target = { mobile = 0 }, effect = 5030 }, { spell = 29, hold_secs = 1 } ] },
               { tap = "F2" }, { click = [1, 2] }, { wait = 1 }, { capture = "a" },
               { sweep = { name = "b", frames = 2, zoom = [1, 2] } },
               { sweep = { name = "c", frames = 2, position = [[1, 2, 3], [4, 5, 6]] } },
-              { record = { name = "d", seconds = 2 } }, { status = "e" },
+              { record = { name = "d", seconds = 2, effects = [ { spell = 29 } ] } }, { status = "e" },
               { pick = { name = "f", points = [[1, 2]] } } ]""")
         self.assertEqual({kind for step in plan['steps'] for kind in step}, set(sc.STEPS))
         self.assertEqual((plan['style'], plan['time'], plan['zoom'], plan['inspect']),
@@ -59,6 +60,9 @@ class Plans(unittest.TestCase):
         self.refused(START + 'steps = [ { capture = "a" }, { status = "a" } ]', 'step 2', 'taken')
         self.refused(START + 'steps = [ { hold = { keys = [], seconds = 1 } } ]', 'needs a key')
         self.refused(START + 'steps = [ { capture = "../a" } ]', 'lower-case')
+        self.refused(START + 'steps = [ { effects = [ { kind = "on" } ] } ]', 'step 1 (effects)', '"target"')
+        self.refused(START + 'steps = [ { record = { name = "a", seconds = 1, effects = [ { spell = -1 } ] } } ]',
+                     'step 1 (record)', '"spell" -1')
         self.refused(START + 'steps = [ { mobiles = [ { x = 1, y = 1, z = 0, body = 12 } ] } ]', 'step 1 (mobiles)',
                      'facing')
 

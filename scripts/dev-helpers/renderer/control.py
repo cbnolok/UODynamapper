@@ -82,9 +82,9 @@ def mobiles_settled(status):
 
 
 def effects_waits(status):
-    """What keeps the particle effects from showing: that they are wanted and still loading. None in a build without
-    status.effects."""
-    return [f'effects.{text}' for text in busy(status.get('effects') or {}, 'loading')]
+    """What keeps the particle effects from showing: that they are wanted and still loading, or requested ones that
+    are not prepared yet. None in a build without status.effects."""
+    return [f'effects.{text}' for text in busy(status.get('effects') or {}, 'loading', 'requests_waiting')]
 
 
 def scene_waits(status, position, statics=True, empty_view=False):

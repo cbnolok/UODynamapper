@@ -10,7 +10,8 @@ Commands include `teleport`, `status`, `frame_times`, `capture` and app-only
 keyboard/pointer input (`key`, `text`, `pointer`, `click`, `scroll`, `reset_input`),
 and the typed runtime switches `preset`, `sources` and `set`, the `reload_land`
 check, the placed objects `place_item`, `place_multi`, `spawn_mobile`, `place_light`,
-`move`, `remove`, `clear_mobiles` and `clear_placed` and the free camera's
+`move`, `remove`, `clear_mobiles` and `clear_placed`, the requested effects
+`play_effect`, `cast_spell` and `clear_effects` and the free camera's
 `free_camera_pose` (see below). There is no shell/code
 execution or generic settings setter. The owner-only socket refuses occupied
 paths; normal resource cleanup only removes the bound inode. Forced termination
@@ -252,7 +253,9 @@ It waits for the particle effects too: `status.effects` (`EffectCounts`,
 items' effects are prepared. Its other fields count the last frame: `anchors` the
 statics of the chunks in view that play one, `variants` and `simulations` those
 of them in the view, `copies`, `draws` and `triangles` what is drawn. `playing`
-follows `animate_static_items`.
+follows `animate_static_items`. `requests` counts the requested effects (see
+below) and `requests_waiting` those of them that are not loaded yet, which
+`wait-ready` waits for as well.
 
 ## Test mobiles
 
@@ -365,6 +368,37 @@ place, move or removal marks no block in the map's change log, so no static chun
 only the store's revision moves. A light's change marks its block there, as an item's does: the light scans read the
 block again from the next frame, and the static chunks reading it are built again, so wait for `control.py wait-ready`
 as after an item's.
+
+## Requested effects
+
+Effects played once, as a server asks for them with the packets 0x70, 0xC0 and 0xC7 (`world::effect_request`,
+`render::effects::requests`, 2026-12-30). They play on the player's map:
+
+- `{"command":"play_effect","kind":"on","effect":5052,"target":"player"}`: plays one effect. `kind` is `on` (on an
+  object, which it follows), `at` (at a cell, or at the present cell of an object), `moving` (from `source` to
+  `target`; the other kinds take no `source`) or `lightning`. An end is `"player"`, `{"id":N}`, a placed mobile, or
+  `{"x","y","z"}`. The other fields are the packet's, all 0 when left out: `item`, `speed`, `duration` (ticks of
+  50 ms), `explode` (1 explodes, 2 flies back), `hue`, `render_mode`, `effect` and `explode_effect`, and
+  `fixed_direction` (false). The numbers are a packet's too: `effect` is one more than the entry of
+  `effects_ec.uddp`. The reply is `{"ok":true,"id":N}`, with a `note` when nothing of it, or only a part, is drawn: the
+  Classic frames of items and the Classic lightning are not drawn yet, so a request shows in the styles with Enhanced
+  art alone, and while `effect_items_as_sprites` is on only an `effect` without an `item` does.
+- `{"command":"cast_spell","spell":18,"target":{"id":N}}`: plays a spell of `runtime_specs/effects/Spells.kdl`, the
+  hands of the caster first. Optional `source`, the caster (the player when left out), and `target` (the caster). The
+  reply is `{"ok":true,"name":"Fireball","ids":[N,N]}`, one id for each effect.
+- `{"command":"clear_effects","id":N}`: takes the effect `id` away at once, or every requested one without an `id`. The
+  reply is `{"ok":true,"removed":N}`.
+
+With `hold_secs` (0 to 60) `play_effect` and `cast_spell` show the effect as it is at that age, still, until it is
+cleared; equal requests give equal pictures. A flight, what follows it and a spell's delay count in the age: hold a
+fireball at several ages to see it on its way and exploding. An effect without it plays by its own clock, also while
+`animate_static_items` is off, and goes when its last particle is gone; one that loops goes after its `duration`, or
+stays until it is cleared or its object is removed. At most 64 play at once (`MAX_ACTIVE_EFFECTS`): the oldest goes for
+a new one. A teleport on the same map leaves them, one to another map takes them away. A change of style starts them
+over.
+
+The first effect that needs particles loads the package, which takes a moment; what it asks for starts when it is
+loaded. In Python the harness's fixtures and the scripted capture's plans take a list of `effects`.
 
 ## Free camera poses
 

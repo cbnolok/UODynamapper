@@ -2,9 +2,11 @@
 //! caller supplies DYNAMAPPER_CONTROL_SOCKET. The protocol never executes code.
 use crate::world::teleport::teleport_player;
 use super::InjectedPointer;
+mod effects;
 mod input;
 mod placed;
 mod settings;
+use effects::{CastSpell, ControlEffects, EffectPlaces, PlayEffect};
 use input::{ControlInput, InputState, PointerButton, inject_control_input, focus_control_context};
 use placed::ControlPlaced;
 use settings::{ControlSetting, ControlSettings};
@@ -16,7 +18,7 @@ use crate::app::{app_states::AppState, system_sets::MovementSystems};
 use crate::render::scene::RecomputeVisibleChunksEvent;
 use crate::render::view::camera::PlayerCamera;
 use crate::world::player::Player;
-use crate::world::placed::{ClipSecs, LightIntensity, LightSpriteScale, PlacedKind};
+use crate::world::placed::{ClipSecs, LightIntensity, LightSpriteScale, PlacedKind, PlacedObjects};
 use crate::world::maps::WorldGeoData;
 use crate::render::effects::world::EffectCounts;
 use crate::render::mobiles::{draw::MobileDrawProgress, mirror::MobileMirror};
@@ -97,6 +99,13 @@ enum ControlCommand {
     LoadScene { path: std::path::PathBuf },
     /// The scene folder unloaded: its objects removed, every base back to `world`.
     UnloadScene {},
+    /// An effect played on the player's map as a server asks for it (`world::effect_request`), or held still. The
+    /// reply gives its `id`, which `clear_effects` takes, and says in `note` what of it is not drawn yet.
+    PlayEffect(PlayEffect),
+    /// The effects of a spell, as one after the other they are played (`world::spells`).
+    CastSpell(CastSpell),
+    /// The effect `id` taken away, or every requested one without an `id`; the reply says how many.
+    ClearEffects { id: Option<u64> },
 }
 
 /// The map `map`, or when it is left out the one the player is on, for the command `command`.
@@ -107,6 +116,14 @@ fn map_or_players(map: Option<u8>, player_query: &Query<(&mut Player, &mut Trans
         None => Ok(player_query.single().map_err(|error| error.to_string())?.0.current_pos
             .ok_or_else(|| format!("{command} needs a map or the player placed on one"))?.m),
     }
+}
+
+/// Where the ends of an effect are looked up; an error while the player is on no map.
+fn effect_places<'a>(player_query: &Query<(&mut Player, &mut Transform)>, world: &'a WorldGeoData,
+    placed: &'a PlacedObjects) -> Result<EffectPlaces<'a>, String> {
+    let player = player_query.single().map_err(|error| error.to_string())?.0.current_pos
+        .ok_or("an effect needs the player placed on a map")?;
+    Ok(EffectPlaces { player, world, placed })
 }
 
 /// The free camera's pose at `position`: the isometric view turned by `turn`, the yaw, pitch and roll in degrees about
@@ -241,7 +258,7 @@ fn poll_control(
     pointer: Res<InjectedPointer>,
     locals: (Local<Option<(PathBuf, f64)>>, Local<ControlSwitch>, Local<StatusDigests>),
     time: Res<Time<Real>>,
-    (mut control_settings, mut control_placed): (ControlSettings, ControlPlaced),
+    (mut control_settings, mut control_placed, mut control_effects): (ControlSettings, ControlPlaced, ControlEffects),
     render_state: (
         Option<Res<crate::render::lighting::static_lights::RenderStaticLightInstances>>,
         Option<Res<crate::render::statics::statics_collect::StaticArtCollectDebugState>>,
@@ -505,6 +522,15 @@ fn poll_control(
                 ControlCommand::ClearPlaced {} => Ok(placed::clear_placed(control_placed.objects())),
                 ControlCommand::LoadScene { path } => control_placed.load_scene(&path),
                 ControlCommand::UnloadScene {} => Ok(control_placed.unload_scene()),
+                ControlCommand::PlayEffect(effect) => {
+                    let places = effect_places(&player_query, &world, control_placed.objects())?;
+                    control_effects.play(&effect, &places, control_settings.settings())
+                }
+                ControlCommand::CastSpell(cast) => {
+                    let places = effect_places(&player_query, &world, control_placed.objects())?;
+                    control_effects.cast(&cast, &places)
+                }
+                ControlCommand::ClearEffects { id } => Ok(control_effects.clear(id)),
                 command => {
                     let (entity, window) = windows.single().map_err(|error| error.to_string())?;
                     input.enqueue(command, entity, Vec2::new(window.width(), window.height()))?;
