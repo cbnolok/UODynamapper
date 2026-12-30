@@ -13,6 +13,11 @@ use udd_assets::EffectsEcPackage;
 use crate::prelude::*;
 use crate::render::statics::static_batches::STATIC_HUE_ID_MASK;
 
+/// Two pieces of the lava falls whose records name files that no client has, each with the piece whose effect it plays:
+/// the wall below it, which looks the same, and the other end of the foot, as with the falls that face the other way.
+/// The client has holes there, and the stand-in pictures would shine out of the duller effects around them.
+const LAVA_WITHOUT_EFFECT: [(u16, u16); 2] = [(0x1A1E, 0x1A23), (0x1A6D, 0x1A65)];
+
 /// A part of the effect of an item.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ItemPart {
@@ -56,7 +61,7 @@ enum TriedVariant {
     Plays(usize),
     /// It never draws anything, in the client neither.
     DrawsNothing,
-    /// It has meshes, which are not drawn yet, or it does not load: its items keep their pictures.
+    /// It does not load: its items keep their pictures.
     CannotPlay,
 }
 
@@ -74,6 +79,11 @@ pub(super) fn load_items(package: &EffectsEcPackage) -> (EffectItems, Vec<Loopin
         })));
         if let Some(parts) = item_parts(parts) {
             items.insert(graphic, parts);
+        }
+    }
+    for (graphic, like) in LAVA_WITHOUT_EFFECT {
+        if let Some(parts) = items.get(&like).cloned() {
+            items.entry(graphic).or_insert(parts);
         }
     }
     (EffectItems(items), variants)
@@ -105,9 +115,6 @@ fn try_variant(package: &EffectsEcPackage, key: VariantKey, variants: &mut Vec<L
             return TriedVariant::CannotPlay;
         }
     };
-    if prepared.has_meshes() {
-        return TriedVariant::CannotPlay;
-    }
     let variant = LoopingVariant::warm_up(&prepared);
     if variant.reach().is_none() {
         return TriedVariant::DrawsNothing;
@@ -161,6 +168,9 @@ mod tests {
     fn placed_items_that_draw() {
         const PACKAGE: &str = "/home/claudio/test/uddp/effects_ec.uddp";
         let (items, variants) = load_items(&EffectsEcPackage::load(Path::new(PACKAGE)).unwrap());
-        assert_eq!((items.len(), variants.len()), (117, 59));
+        assert_eq!((items.len(), variants.len()), (250, 132));
+        for (graphic, like) in LAVA_WITHOUT_EFFECT {
+            assert_eq!(items.parts(graphic, 0), items.parts(like, 0));
+        }
     }
 }

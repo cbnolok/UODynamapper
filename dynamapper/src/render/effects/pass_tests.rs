@@ -45,6 +45,8 @@ use crate::render::world_draw_hold::ExtractedWorldDrawHold;
 use crate::util_lib::wesl_source::wesl_f32_const;
 
 const TEST_PACKAGE_DIR: &str = "/home/claudio/test/uddp";
+/// The ground lies so far below the effects that none sinks into it.
+const GROUND_WORLD_Y: f32 = -1000.0;
 /// A frame shows many pictures at once: its side in pictures, and in pixels.
 const FRAME_SIDE_PICTURES: usize = 16;
 const FRAME_SIDE_PX: usize = FRAME_SIDE_PICTURES * PICTURE_SIDE_PX;
@@ -204,7 +206,7 @@ fn fill(frame: &mut EffectFrame, flats: &[FlatFrame], copy_flags: u32, area: URe
         let copy = EffectCopy {
             anchor: anchor.to_array(),
             flags: copy_flags,
-            place: [anchor.x, anchor.z, 0.0, anchor.y],
+            place: [anchor.x, anchor.z, 0.0, GROUND_WORLD_Y],
             ceiling: [0.0; 2],
             cave_lift_z: 0.0,
         };
@@ -284,6 +286,7 @@ fn textured_square(word: TextureWord, uv: Rect) -> FlatFrame {
     let corners = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
     flat.vertices.extend(corners.map(|corner| EffectVertex {
         position: ((corner * 2.0 - 1.0) * half_side).into(),
+        rows_nearer: 0.0,
         state: 0,
         uvs: [(uv.min + corner * uv.size()).into(); MAX_EFFECT_STAGES],
         color: [1.0; 4],

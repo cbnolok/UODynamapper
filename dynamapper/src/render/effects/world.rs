@@ -39,9 +39,11 @@ pub(crate) struct EffectAnchor {
     pub cell: [u16; 2],
     /// The world height of its base.
     pub base_world_y: f32,
-    /// The x and z that Enhanced upright art there is ordered at, and its priority z.
+    /// The x and z that Enhanced upright art there is ordered at.
     pub depth_anchor: [f32; 2],
+    /// Its priority z and the world height of the ground there (`effect_place` in render/statics/statics_collect.rs).
     pub priority_z: f32,
+    pub ground_world_y: f32,
     /// `static_batches::cave_instance_flags`.
     pub cave_flags: u32,
 }
@@ -205,9 +207,11 @@ pub(super) fn fill_frame(
         .filter_map(|copy| Some((copy, spans[&(copy.variant, copy.seed)].as_ref()?)))
         .collect();
     // The farthest first. The effects of a row have no order of their own: by the cell it is always the same one. The
-    // parts of one effect go by their depth, as the client sorts them.
+    // items of a cell whose slope they lie on go upwards, and the parts of one effect by their depth, as the client
+    // sorts them.
     drawn.sort_by(|(a, a_span), (b, b_span)| a.nearness.total_cmp(&b.nearness)
         .then_with(|| a.anchor.cell.cmp(&b.anchor.cell))
+        .then_with(|| a.anchor.base_world_y.total_cmp(&b.anchor.base_world_y))
         .then_with(|| b_span.depth.total_cmp(&a_span.depth)));
 
     let mut area = Rect::EMPTY;
@@ -220,7 +224,7 @@ pub(super) fn fill_frame(
         let drawn_copy = EffectCopy {
             anchor: copy.position.to_array(),
             flags: anchor.cave_flags,
-            place: [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z, anchor.base_world_y],
+            place: [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z, anchor.ground_world_y],
             ceiling: [0.0; 2],
             cave_lift_z,
         };

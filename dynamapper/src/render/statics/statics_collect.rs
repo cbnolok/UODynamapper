@@ -9,7 +9,7 @@ use crate::render::assets::tile_atlas::{
 };
 use crate::world::caves::{is_buried_floor, CaveMap, CaveStatic, CavesRes, PlayerCave};
 use crate::world::placed::{PlacedId, PlacedObjects, PlacedObjectsRes, PlacedTile};
-use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
+use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit, average_land_z};
 use crate::render::scene::SceneStateData;
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 use super::static_chunk_builder::{StaticBuildShared, StaticChunkBuilder, StaticChunkJob};
@@ -24,6 +24,7 @@ use crate::content::{
 use crate::prelude::*;
 use crate::render::effects::items::EffectItems;
 use crate::render::effects::world::EffectAnchor;
+use crate::render::mobiles::ground::{LAND_PRIORITY_Z_OFFSET, MOBILE_GROUND_REACH_Z};
 use super::client_grunge::{client_grunge_fades, STATIC_FLAG_CLIENT_GRUNGE, STATIC_FLAG_CLIENT_GRUNGE_FADES};
 use super::item_frames::{
     AnimatedItem, AnimatedItemFrame, ITEM_RECORD_MASK, ItemFrame, StaticAnimation, enhanced_frame_shift,
@@ -112,6 +113,8 @@ const FALL_WALL_RISE_Z: i32 = 10;
 /// How far over a wall's foot the piece at the same z in the cell diagonally behind it begins on the screen, in z: that
 /// cell lies 44 pixels higher there, and a z is 4 pixels.
 const CELL_BEHIND_RISE_Z: i16 = 11;
+/// From a cell to those on its left and right on the screen: they lie in its row, neither before it nor behind it.
+const CELLS_BESIDE: [IVec2; 2] = [IVec2::new(-1, 1), IVec2::new(1, -1)];
 /// A painted picture that stands in for an effect fades into the land by its own alpha and is graded as the land is. It
 /// is shaded evenly, as flat art: a foot and a top of its own would show at every step of a fall.
 const STAND_IN_FLAGS: u32 = BLEND_BY_OWN_ALPHA | STATIC_FLAG_LAND_GRADE | STATIC_FLAG_FLAT_ART;
@@ -1289,17 +1292,45 @@ fn is_sunk_foot(
             Some(StaticVisualKind::EffectStandIn { .. })) {
         return false;
     }
-    let Some(land_z) = liquid_land_z(tile, resources, build) else { return false };
-    let cell = UVec2::new(tile.world_x as u32, tile.world_z as u32);
+    if liquid_land_z(tile, resources, build).is_none() {
+        return false;
+    }
+    let Some(corners) = land_corners_z(cell_of(tile), resources, build) else { return false };
+    (DRAWN_LIQUID_REACH_Z + 1..=SUNK_FOOT_Z).contains(&(lowest_z(corners) - i32::from(tile.z)))
+        || lies_behind_slope(tile, corners)
+}
+
+/// Whether the land of its cell, whose corners are at `corners` (`land_corners_z`), rises so steeply from `tile` toward
+/// the viewer that it faces away.
+fn lies_behind_slope(tile: StaticRenderTile, corners: [i32; 4]) -> bool {
+    let [_, _, nearest, _] = corners;
+    let lowest = lowest_z(corners);
+    nearest - lowest >= CELL_BEHIND_RISE_Z.into() && is_at_height_of(tile, lowest)
+}
+
+fn lowest_z(corners: [i32; 4]) -> i32 {
+    let [own, others @ ..] = corners;
+    others.into_iter().fold(own, i32::min)
+}
+
+fn cell_of(tile: StaticRenderTile) -> UVec2 {
+    UVec2::new(tile.world_x as u32, tile.world_z as u32)
+}
+
+/// The z of the corners of the land of `cell`: its own, then those east, south-east and south, or its own for one that
+/// is not held.
+fn land_corners_z(
+    cell: UVec2,
+    resources: StaticCollectResources<'_>,
+    build: &mut StaticChunkBuildState,
+) -> Option<[i32; 4]> {
     build.read_land(AtlasCells::new(cell, cell + UVec2::ONE));
     let corner_z = |corner: UVec2| {
         let UVec2 { x, y } = cell + corner;
         resources.land.read_cell(x, y).map(|land| i32::from(land.land_z()))
     };
-    let lowest = [UVec2::X, UVec2::Y, UVec2::ONE].into_iter().filter_map(corner_z).fold(land_z, i32::min);
-    let faces_away = corner_z(UVec2::ONE).is_some_and(|nearest| nearest - lowest >= CELL_BEHIND_RISE_Z.into());
-    (DRAWN_LIQUID_REACH_Z + 1..=SUNK_FOOT_Z).contains(&(lowest - i32::from(tile.z)))
-        || faces_away && is_at_height_of(tile, lowest)
+    let own = corner_z(UVec2::ZERO)?;
+    Some([UVec2::ZERO, UVec2::X, UVec2::ONE, UVec2::Y].map(|corner| corner_z(corner).unwrap_or(own)))
 }
 
 /// Whether `drawn`, how `tile` is drawn, is the picture that stands in for the effect the Enhanced Client shows alone
@@ -1476,8 +1507,8 @@ fn resolve_static_view<'a>(
     Some(StaticView { tilemeta_package, tilemeta, cut, cave_flags: cave_instance_flags(cave, player_cave.is_some()) })
 }
 
-/// Adds the anchor of the effect that `tile` plays, if it plays one (`EffectItems::draws`). The Enhanced Client leaves
-/// the effect of a HoverOver item out with its picture.
+/// Adds the anchor of the effect that `tile` plays, if it plays one (`EffectItems::draws`) that is seen there
+/// (`effect_place`). The Enhanced Client leaves the effect of a HoverOver item out with its picture.
 fn emit_effect_anchor(
     tile: StaticRenderTile,
     frame: StaticCollectFrameConfig,
@@ -1494,16 +1525,60 @@ fn emit_effect_anchor(
     else {
         return;
     };
+    let Some((priority_z, ground_z)) = effect_place(tile, view.tilemeta, resources, build) else { return };
     let anchor = EffectAnchor {
         graphic: tile.graphic,
         hue: tile.hue,
         cell: [tile.world_x as u16, tile.world_z as u16],
         base_world_y: f32::from(tile.z) * frame.height_scale,
         depth_anchor: apply_static_world_anchor_translation(tile.world_x, tile.world_z).into(),
-        priority_z: resolve_priority_z_units(tile.z, view.tilemeta),
+        priority_z,
+        ground_world_y: ground_z as f32 * frame.height_scale,
         cave_flags: view.cave_flags,
     };
     build.effect_anchors.push((anchor, view.cut));
+}
+
+/// The priority z of the effect of `tile` and the z of the ground it spreads over: those of its picture, or of the land
+/// of its cell where the item stands in it. A cell's land has one priority z, that of its middle, and the piece of a
+/// fall lies before the cliff of its own cell, however far up that reaches, and before the cliffs beside it, which it
+/// reaches over. An item that lies under its land altogether is hidden with its effect, but for the foot of a fall just
+/// under its liquid, whose foam lies on that liquid in the client too. Land that rises a little toward the viewer, up
+/// to `MOBILE_GROUND_REACH_Z`, stays under the effect as it does under a mobile. `None` for a foot in liquid behind the
+/// slope of its own cell, where the client strews the foam across the open water.
+fn effect_place(
+    tile: StaticRenderTile,
+    tilemeta: Option<&udd_assets::tilemeta::TileMetaItemTile>,
+    resources: StaticCollectResources<'_>,
+    build: &mut StaticChunkBuildState,
+) -> Option<(f32, i32)> {
+    let (priority_z, z, cell) = (resolve_priority_z_units(tile.z, tilemeta), i32::from(tile.z), cell_of(tile));
+    let Some(corners) = land_corners_z(cell, resources, build) else {
+        return Some((priority_z, z));
+    };
+    let is_foot_in_liquid =
+        liquid_under_stand_in(tile.graphic).is_some() && liquid_land_z(tile, resources, build).is_some();
+    if is_foot_in_liquid && lies_behind_slope(tile, corners) {
+        return None;
+    }
+    let reach = if is_foot_in_liquid { SUNK_FOOT_Z } else { tilemeta.map_or(0, |tile| i32::from(tile.height)) };
+    let lowest = lowest_z(corners);
+    if lowest > z + reach {
+        return Some((priority_z, z));
+    }
+    let land_priority_z =
+        |[top, right, bottom, left]: [i32; 4]| average_land_z(top, right, bottom, left) + LAND_PRIORITY_Z_OFFSET;
+    let mut priority_z = priority_z.max(land_priority_z(corners) as f32);
+    if fall_of(tile.graphic).is_some() {
+        for beside in CELLS_BESIDE.iter().filter_map(|step| cell.checked_add_signed(*step)) {
+            let land = land_corners_z(beside, resources, build).filter(|land| lowest_z(*land) <= z + reach);
+            priority_z = land.map_or(priority_z, |land| priority_z.max(land_priority_z(land) as f32));
+        }
+    }
+    let [_, _, bottom, _] = corners;
+    let ground_z = z.max(lowest);
+    let ground_z = if bottom <= ground_z + MOBILE_GROUND_REACH_Z { ground_z.max(bottom) } else { ground_z };
+    Some((priority_z, ground_z))
 }
 
 /// Emits `render_tile`, of the placed object `owner` if any, standing over the ground at `ground_z`.
@@ -4186,6 +4261,72 @@ pub(crate) mod tests {
         shared.caves = Some(Arc::new(CaveMap::new(&floor, &NoLand)));
         let hidden = chunk(LAMP, &shared);
         assert_eq!((hidden.effect_anchors.len(), hidden.pick_tiles.len()), (0, 0), "over a cave");
+    }
+
+    /// The piece of a fall lies over the cliff of its own cell, and a foot just under its liquid on that liquid. An
+    /// item over its land and one wholly under it keep their own places, land that rises little toward the viewer
+    /// stays under the effect, and a foot behind the slope of its cell plays none.
+    #[test]
+    fn an_effect_lies_over_the_slope_of_its_cell() {
+        use crate::render::assets::tile_atlas::{LAND_SOURCE_EC_ATLAS, Rg16u};
+        const LAND_ID: u16 = 3;
+        const TORCH: u16 = 0x0A07;
+        /// The cell the item stands on.
+        const CELL: UVec2 = UVec2::ONE;
+        /// The z of that cell and of those east, south and south-east of it, that of all others, and whether they are
+        /// liquid.
+        #[derive(Debug)]
+        struct Land([[i16; 2]; 2], i16, bool);
+        impl LandCells for Land {
+            fn read_cell(&self, x: u32, y: u32) -> Option<Rg16u> {
+                let corner = UVec2::new(x, y).checked_sub(CELL).filter(|corner| corner.max_element() <= 1);
+                let z = corner.map_or(self.1, |corner| self.0[corner.y as usize][corner.x as usize]);
+                let liquid = if self.2 { TERRAIN_SHADER_FLAG_REVIEWED_LIQUID } else { 0 };
+                Some(Rg16u::pack(LAND_ID, z, LAND_SOURCE_EC_ATLAS as u16, false, liquid))
+            }
+        }
+        const CLIFF: Land = Land([[40, 40], [-5, -5]], -5, false);
+        const CLIFF_PRIORITY_Z: f32 = 15.0;
+        const LEVEL: Land = Land([[40, 40], [40, 40]], 40, false);
+        const LEVEL_PRIORITY_Z: f32 = 38.0;
+        const POOL: Land = Land([[40, 40], [40, 40]], 40, true);
+        const RISING_POOL: Land = Land([[40, 40], [40, 40 + CELL_BEHIND_RISE_Z]], 40, true);
+        const LOWEST_FOOT_Z: i16 = 40 - SUNK_FOOT_Z as i16;
+        const LOW_BANK: Land = Land([[40, 40], [40, 40 + MOBILE_GROUND_REACH_Z as i16]], 40, false);
+        const HIGH_BANK: Land = Land([[40, 40], [40, 41 + MOBILE_GROUND_REACH_Z as i16]], 40, false);
+        const BETWEEN_CLIFFS: Land = Land([[-5, -5], [-5, -5]], 40, false);
+        const BETWEEN_PLATEAUS: Land = Land([[-5, 40], [40, -5]], 40, false);
+        let shared = stand_in_packages();
+        let place = |graphic, z, land: &Land| {
+            let tile = StaticRenderTile { graphic, world_x: CELL.x as f32, world_z: CELL.y as f32, z, hue: 0 };
+            let mut build = StaticChunkBuildState::default();
+            (effect_place(tile, None, shared_resources(&shared, land), &mut build), build.land_cells)
+        };
+        for (graphic, land, z, expected) in [
+            (WALL, CLIFF, -5, Some((CLIFF_PRIORITY_Z, -5))),
+            (WALL, CLIFF, 14, Some((CLIFF_PRIORITY_Z, 14))),
+            (WALL, CLIFF, 30, Some((30.0, 30))),
+            (WALL, CLIFF, -6, Some((-6.0, -6))),
+            (WALL, LEVEL, 39, Some((39.0, 39))),
+            (WALL, LEVEL, 40, Some((40.0, 40))),
+            (WALL, LOW_BANK, 40, Some((40.0, 40 + MOBILE_GROUND_REACH_Z))),
+            (WALL, HIGH_BANK, 40, Some((40.0, 40))),
+            (FOOT, LEVEL, 39, Some((39.0, 39))),
+            (FOOT, POOL, 39, Some((39.0, 40))),
+            (FOOT, POOL, LOWEST_FOOT_Z, Some((LEVEL_PRIORITY_Z, 40))),
+            (FOOT, POOL, LOWEST_FOOT_Z - 1, Some((f32::from(LOWEST_FOOT_Z - 1), i32::from(LOWEST_FOOT_Z - 1)))),
+            (FOOT, RISING_POOL, 40, None),
+            (WALL, RISING_POOL, 40, Some((40.0, 40))),
+            (WALL, BETWEEN_CLIFFS, -5, Some((LEVEL_PRIORITY_Z, -5))),
+            (WALL, BETWEEN_PLATEAUS, -5, Some((-5.0, -5))),
+            (TORCH, BETWEEN_CLIFFS, -5, Some((-5.0, -5))),
+        ] {
+            assert_eq!(place(graphic, z, &land).0, expected, "{graphic:#x} at {z} on {land:?}");
+        }
+        let (_, read) = place(TORCH, -5, &BETWEEN_CLIFFS);
+        assert_eq!(read, Some(AtlasCells::new(CELL, CELL + UVec2::ONE)));
+        let (_, read) = place(WALL, -5, &BETWEEN_CLIFFS);
+        assert_eq!(read, Some(AtlasCells::new(UVec2::ZERO, CELL + UVec2::splat(2))));
     }
 
     /// The items play their effects in Enhanced art alone, and with `effect_items_as_sprites` off.

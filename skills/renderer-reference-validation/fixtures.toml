@@ -1717,10 +1717,77 @@ styles = ["enhanced"]
 settings = { world_rendering = { effect_items_as_sprites = false } }
 
 [[fixture]]
+name = "effects-waterfall"
+guards = """A waterfall into a pool (map 5): the pieces joined to one fall before the cliff, its drops faded out in \
+the pool and not cut at its edge, the foam whole over the line between its two rows, the rocks before it."""
+tier = "quick"
+tags = ["effects", "night"]
+map = 5
+x = 506
+y = 1775
+z = -13
+styles = ["enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-waterfall-foot-on-slope"
+guards = """Foam on cells whose land rises a little toward the viewer, up to the pool (map 5): no dark corners along \
+the cells' edges; and no line of foam across the open pool, where feet of falls are placed behind the slope of their \
+own cells."""
+tier = "full"
+tags = ["effects"]
+map = 5
+x = 903
+y = 535
+z = 0
+styles = ["enhanced"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-lava-falls"
+guards = """Two lava falls, one over the other (Ilshenar): crest, fall, foot and spray joined, the rocks before them."""
+tier = "full"
+tags = ["effects"]
+map = 2
+x = 971
+y = 492
+z = -56
+styles = ["enhanced", "kr", "painterly"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-moongate"
+guards = """A moongate on a stump of rock (map 1), by day and at night: whole on its cell, the rock before it."""
+tier = "full"
+tags = ["effects", "night"]
+map = 1
+x = 6518
+y = 365
+z = 56
+styles = ["enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-fountain"
+guards = """The jet, the drops and the ripples of a fountain (map 1): the jet leaves the spout, though the client's \
+camera cuts it off."""
+tier = "full"
+tags = ["effects"]
+map = 1
+x = 1369
+y = 1651
+z = 30
+zoom = 0.6
+styles = ["enhanced"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
 name = "effects-outside-player-cave"
-guards = """Fire, a campfire and sparkles outside the player's cave (map 1, the pentagram room north of Britain), \
-beside a fire in it: darkened and greyed as the statics there, not a white ball with a pink rim brighter than the \
-fire in the cave (2074891f)."""
+guards = """Fire, a campfire, sparkles and the bubbles of a fountain outside the player's cave (map 1, the pentagram \
+room north of Britain), beside a fire in it: darkened and greyed as the statics there, not a white ball with a pink \
+rim brighter than the fire in the cave (2074891f). The rings of the bubbles are blended as a screen."""
 tier = "quick"
 tags = ["effects", "caves", "player-cave"]
 map = 1
@@ -1734,6 +1801,7 @@ items = [
     { graphic = 0x19AB, x = 1362, y = 889, z = 0 },
     { graphic = 0x0DE3, x = 1361, y = 889, z = 0 },
     { graphic = 0x376A, x = 1360, y = 890, z = 0 },
+    { graphic = 0x090D, x = 1360, y = 888, z = 0 },
 ]
 
 [fixture.settings.world_rendering]

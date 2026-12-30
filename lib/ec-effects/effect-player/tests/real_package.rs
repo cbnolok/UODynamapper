@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use effect_player::clock::steps;
-use effect_player::flatten::{EffectOutput, EffectVertex, FlatFrame, FlattenOptions, MAX_EFFECT_STAGES};
+use effect_player::flatten::{EffectOutput, EffectVertex, FlatFrame, MAX_EFFECT_STAGES};
 use effect_player::resolve::{NodeOutcome, ResolveContext, VariantKey, resolve, walk};
 use effect_player::test_pictures::*;
 use effect_player::textures::{LayerMip, TEXTURE_CLASSES, TextureLayers};
@@ -131,7 +131,7 @@ fn all_variants_load_warm_up_and_flatten() {
     let placement = EffectPlacement::seen_by(Vec3::ZERO, &default_camera());
     let variants = variants(&package);
     let (mut looping, mut ending, mut alike) = (0, 0, 0);
-    let (mut never_drawn, mut drawn_whole) = (Vec::new(), Vec::new());
+    let mut never_drawn = Vec::new();
     let (mut left_reach, mut frames, mut roles, mut longest_life) = (0, 0, BTreeMap::new(), 0.0_f32);
     let (mut simulated, mut flat) = (RenderFrame::default(), FlatFrame::default());
     for (name, key) in &variants {
@@ -152,7 +152,7 @@ fn all_variants_load_warm_up_and_flatten() {
             effect.render(&mut simulated);
             check_frame(name, &simulated, &textures);
             flat.clear();
-            flat.append(&simulated, &FlattenOptions::default(), &textures);
+            flat.append(&simulated, [0.0; 2], &textures);
             check_flat(name, &flat);
             count_roles(&flat, &mut roles);
             is_drawn |= !flat.indices.is_empty();
@@ -160,8 +160,6 @@ fn all_variants_load_warm_up_and_flatten() {
         assert_eq!(effect.is_drained(), !key.looping, "{name}: the loop flag tells whether it ends");
         if !is_drawn {
             never_drawn.push(name.as_str());
-        } else if prepared.depth_cut().is_none() {
-            drawn_whole.push(name.as_str());
         }
         for seed in 0..prepared.seed_count() {
             assert_eq!(shows(&prepared, seed, &textures), is_drawn, "{name}, seed {seed}");
@@ -204,7 +202,6 @@ fn all_variants_load_warm_up_and_flatten() {
     }
     println!("{} variants: {looping} loop, {ending} end; {alike} loop without random numbers", variants.len());
     println!("{} never draw anything: {}", never_drawn.len(), never_drawn.join(", "));
-    println!("{} mostly outside the client's planes, drawn whole: {}", drawn_whole.len(), drawn_whole.join(", "));
     println!("{left_reach} of {frames} frames left the reach known before them; stages by their roles {roles:?}");
     println!("a particle of a looping one lives for {longest_life} s at most");
     assert_eq!([looping, ending, never_drawn.len()], [VARIANTS_THAT_LOOP, VARIANTS_THAT_END, VARIANTS_THAT_NEVER_DRAW]);
@@ -254,7 +251,7 @@ fn flat_frame_of(prepared: &PreparedVariant, seed: u32, textures: &TextureLayers
     let mut effect = prepared.instance(seed);
     steps(WARM_UP_MS).for_each(|step_ms| effect.update(step_ms, &placement));
     let mut flat = FlatFrame::default();
-    flat.append_effect(&effect, &FlattenOptions::default(), textures);
+    flat.append_effect(&effect, [0.0; 2], textures);
     (flat.vertices, flat.indices)
 }
 

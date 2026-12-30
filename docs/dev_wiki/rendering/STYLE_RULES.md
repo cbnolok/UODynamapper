@@ -323,18 +323,26 @@ the style.
   `stand_in_repair.rs`.
 - **With `world_rendering.effect_items_as_sprites` off, the map's statics and placed items play the Enhanced Client's
   effects**, in the styles with EC art; Classic art never does. An item plays those of its tileart record that loop, by
-  the simulator `lib/ec-effects/particle-sim`: 117 items on 2026-12-25. It has its own picture beside them, as in the
-  client, and no sprite in place of the effect. An item keeps its sprite, and plays nothing, when one of its effects
-  cannot be drawn yet (it has meshes, as the waterfalls do, or the item has a hue) or when none of them ever shows
-  anything (the flames of the wall torches, which draw nothing in the client either: their frames are in the item's
-  picture). An effect stands at its item's base, is ordered as an upright picture there, and is hidden by what stands
-  in front of it. The night darkens it, the fog covers it, and outside the player's cave it is darkened as what stands
-  there (section 4). It casts no shadow. With `animate_static_items` off, all stand still at one moment of their play.
-  From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn. Source: the EC client
+  the simulator `lib/ec-effects/particle-sim`: 250 items on 2026-12-30. It has its own picture beside them, as in the
+  client, and no sprite in place of the effect. An item keeps its sprite, and plays nothing, when it has a hue (those
+  effects are not drawn yet) or when none of its effects ever shows anything (the flames of the wall torches, which
+  draw nothing in the client either: their frames are in the item's picture). An effect stands at its item's base, is
+  ordered as an upright picture there, and is hidden by what stands in front of it. What reaches below the ground there
+  lies on the ground, as the feet of a mobile do, and fades out over three rows of cells (`effect_ground_cover`): the
+  drops of a fall are longer than its cliff, and the client's ground cuts them off with a hard edge. The piece of a
+  fall lies over the cliff of its own cell and those beside it, and a foot of a fall that is placed in liquid behind the
+  slope of its cell shows none, where the client strews foam across the open pool (`effect_place`). Two pieces of the
+  lava falls whose effect files are missing play those of their neighbours (`LAVA_WITHOUT_EFFECT`). The client's
+  camera cuts off what comes too near to it, as the jet of the fountains: a fault, and ours are whole. The night
+  darkens it, the fog covers it, and outside the player's cave it is darkened as what stands there (section 4). It casts
+  no shadow. With `animate_static_items` off, all stand still at one moment of their play. From zoom
+  `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn. Source: the EC client
   ([study](../../client_research/README.md)), user decision (2026-12-23). Code: `EffectItems`
   (`effects/items.rs`), `sys_update_effects` (`effects/world.rs`), `wants_stand_in` (`art/static_source.rs`),
-  `emit_effect_anchor` (`art/statics_collect.rs`). Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`,
-  `an_anchor_goes_with_its_static`, `classic_art_draws_no_effects`, `the_effects_in_view_are_drawn_from_the_farthest_on`;
+  `emit_effect_anchor`, `effect_place` (`art/statics_collect.rs`), `effect_view_z` (`sh/effects/particle_effects.wesl`).
+  Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`, `an_anchor_goes_with_its_static`,
+  `classic_art_draws_no_effects`, `an_effect_lies_over_the_slope_of_its_cell`, `an_effect_is_drawn_at_every_depth`,
+  `the_effects_in_view_are_drawn_from_the_farthest_on`, `an_effect_lies_over_its_item_and_under_the_row_in_front`;
   fixtures `effects-*`.
 
 ## 2. Geometry

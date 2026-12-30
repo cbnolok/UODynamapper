@@ -22,7 +22,7 @@ use udd_assets::effects_ec::{EffectNode, RGBA8_BYTES_PER_PIXEL, mip_extent};
 use crate::clock::steps;
 use crate::flatten::{
     EFFECT_UNIT_WORLD_Y, EffectBlend, EffectBox, EffectOutput, EffectRun, EffectState, EffectVertex, FlatFrame,
-    FlatSpan, FlattenOptions, MAX_EFFECT_STAGES, StageRole,
+    FlatSpan, MAX_EFFECT_STAGES, StageRole,
 };
 use crate::resolve::{ResolveContext, VariantKey, resolve};
 use crate::textures::{LayerData, LayerFormat, TEXTURE_CLASSES, TextureLayers, TextureWord};
@@ -97,7 +97,7 @@ pub fn for_each_picture(
             simulated.clear();
             effect.render(&mut simulated);
             flat.clear();
-            if let Some(span) = flat.append(&simulated, &FlattenOptions::default(), textures) {
+            if let Some(span) = flat.append(&simulated, [0.0; 2], textures) {
                 draw(format!("{name} at {age} ms"), &simulated, &flat, &span);
             }
         }

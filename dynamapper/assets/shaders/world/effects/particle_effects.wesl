@@ -10,8 +10,10 @@ import package::shaders::world::common_bindings::SceneFrame;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::{decode_srgb, encode_srgb};
 import package::shaders::world::art::art_bindings::BILLBOARD_RIGHT_XZ;
-import package::shaders::world::art::depth::{STATIC_FLAG_CAVE_OUTSIDE, cave_lifted_view_z, cave_outside_tone,
-    mobile_fragment_view_z, sight_plane_hit, sprite_priority_view_z, upright_depth_anchor, view_z_depth};
+import package::shaders::world::uo_coords::UO_Z_TO_WORLD_SCALE;
+import package::shaders::world::art::depth::{MOBILE_GROUND_TIE_Z, STATIC_FLAG_CAVE_OUTSIDE, cave_lifted_view_z,
+    cave_outside_tone, mobile_fragment_view_z, sight_plane_hit, sprite_priority_view_z, upright_depth_anchor,
+    view_z_depth};
 import package::shaders::world::effects::particle_combine::{EFFECT_ROLE_NONE, EFFECT_STAGE_COUNT, EffectState,
     combine_effect, effect_covers, effect_output, effect_stage_role};
 
@@ -51,6 +53,15 @@ const TEXTURE_LAST_LEVEL_MASK: u32 = 15u;
 
 // The tie level of an effect: over the statics of its priority z in its cell (levels 1 to 8), under the next z.
 const EFFECT_TIE_LEVEL: f32 = 8.5;
+// How far over the z of the ground an effect that lies on it has its priority z, as a mobile does: over the land, the
+// floors and the flat items there, under what stands there.
+const EFFECT_GROUND_PRIORITY_Z_OFFSET: f32 = 1.0;
+// How many rows of cells lie between the corner of a cell, where the client anchors its effect, and the plane in which
+// upright art stands there, and how many the client's line of sight crosses for each world unit that it falls.
+const EFFECT_PLANE_ROWS: f32 = 2.0;
+const EFFECT_ROWS_PER_WORLD_Y: f32 = 2.0;
+// Over how many rows an effect that sinks into the ground fades (`effect_ground_cover`).
+const EFFECT_SINK_ROWS: f32 = 3.0;
 // EffectCopy flag: a roof or an upper floor lies over the mobile the effect plays on. Its other flags are the statics'
 // (art/depth.wesl). Keep in sync with EFFECT_COPY_HAS_CEILING in render/effects/frame.rs.
 const EFFECT_COPY_HAS_CEILING: u32 = 1u;
@@ -61,8 +72,8 @@ const CAVE_OUTSIDE_LIGHT_LAYERS: f32 = 2.5;
 
 // Keep in sync with EffectVertex in lib/ec-effects/effect-player/src/flatten.rs.
 struct EffectVertex {
-    // Right along the plane of upright art and up in world units, from the anchor.
-    @location(0) position: vec2<f32>,
+    // Right along the plane of upright art and up in world units, from the anchor, and how many rows nearer than it.
+    @location(0) position: vec3<f32>,
     // Index in `effect_states`.
     @location(1) state: u32,
     // The texture coordinates of the stages 0 and 1, then 2 and 3.
@@ -75,7 +86,7 @@ struct EffectVertex {
 struct EffectCopy {
     @location(5) anchor: vec3<f32>,
     @location(6) flags: u32,
-    // The point upright art there is ordered at, its priority z, and the world height of its base.
+    // The point upright art there is ordered at, its priority z, and the world height of the ground there.
     @location(7) place: vec4<f32>,
     // The world height and the z of the ceiling over it.
     @location(8) ceiling: vec2<f32>,
@@ -87,8 +98,7 @@ struct EffectCopy {
 struct EffectOrder {
     // The view z of upright art at the copy's place.
     card_view_z: f32,
-    priority_z: f32,
-    base_world_y: f32,
+    ground_world_y: f32,
     cave_lift_z: f32,
     ceiling: vec2<f32>,
     flags: u32,
@@ -102,9 +112,10 @@ struct VertexOutput {
     @location(3) color: vec4<f32>,
     @location(4) @interpolate(flat) state: u32,
     @location(5) @interpolate(flat) flags: u32,
-    // card_view_z, priority_z, base_world_y and cave_lift_z of EffectOrder.
-    @location(6) @interpolate(flat) order: vec4<f32>,
+    // card_view_z, ground_world_y and cave_lift_z of EffectOrder.
+    @location(6) @interpolate(flat) order: vec3<f32>,
     @location(7) @interpolate(flat) ceiling: vec2<f32>,
+    @location(8) rows_nearer: f32,
 }
 
 // The view z of upright art whose `place` is an EffectCopy's, over the statics of its cell and priority z.
@@ -114,14 +125,30 @@ fn effect_card_view_z(place: vec4<f32>) -> f32 {
 }
 
 // The view z of an effect's pixel at `world_position`. An effect spreads over the ground around its item and rises past
-// ceilings as a mobile's body does, so the mobiles' rule orders it: below its base it lies on the ground that its line
-// of sight meets there, over a ceiling it lies under what covers that ceiling.
+// ceilings as a mobile's body does, so the mobiles' rule orders it: below the ground's height it lies on the ground
+// that its line of sight meets there, just above it as a mobile's feet do; over a ceiling it lies under what covers
+// that ceiling.
 fn effect_view_z(world_position: vec3<f32>, order: EffectOrder) -> f32 {
-    let ground = sight_plane_hit(world_position, order.base_world_y);
+    let ground = sight_plane_hit(world_position, order.ground_world_y + MOBILE_GROUND_TIE_Z * UO_Z_TO_WORLD_SCALE);
+    let priority_z = order.ground_world_y / UO_Z_TO_WORLD_SCALE + EFFECT_GROUND_PRIORITY_Z_OFFSET;
     let view_z = mobile_fragment_view_z(world_position, order.card_view_z,
-        vec4<f32>(ground.x, order.priority_z, ground.z, ground.w), (order.flags & EFFECT_COPY_HAS_CEILING) != 0u,
+        vec4<f32>(ground.x, priority_z, ground.z, ground.w), (order.flags & EFFECT_COPY_HAS_CEILING) != 0u,
         order.ceiling.x, order.ceiling.y);
     return cave_lifted_view_z(view_z, order.flags, order.cave_lift_z);
+}
+
+// How many rows a point at `world_y` in the plane of the effect, `rows_nearer` than its anchor, lies behind the ground
+// that covers it in the client's camera; none or fewer over the height of the ground. What the client has behind that
+// plane, as half of the drops around a fountain, counts as in it.
+fn effect_rows_sunk(world_y: f32, rows_nearer: f32, ground_world_y: f32) -> f32 {
+    return EFFECT_ROWS_PER_WORLD_Y * (ground_world_y - world_y) - max(rows_nearer - EFFECT_PLANE_ROWS, 0.0);
+}
+
+// How much of an effect's pixel is seen, `rows_sunk` behind the ground. The client's ground hides all of it: the drops
+// that run down a waterfall from its crest are longer than the cliff is high. As that cut is a hard edge across the
+// fall, they fade out instead.
+fn effect_ground_cover(rows_sunk: f32) -> f32 {
+    return 1.0 - saturate(rows_sunk / EFFECT_SINK_ROWS);
 }
 
 @vertex
@@ -136,8 +163,9 @@ fn vertex(vertex: EffectVertex, copy: EffectCopy) -> VertexOutput {
     out.color = vertex.color;
     out.state = vertex.state;
     out.flags = copy.flags;
-    out.order = vec4<f32>(effect_card_view_z(copy.place), copy.place.z, copy.place.w, copy.cave_lift_z);
+    out.order = vec3<f32>(effect_card_view_z(copy.place), copy.place.w, copy.cave_lift_z);
     out.ceiling = copy.ceiling;
+    out.rows_nearer = vertex.position.z;
     return out;
 }
 
@@ -149,10 +177,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let dx23 = dpdx(in.uv23);
     let dy23 = dpdy(in.uv23);
 
-    let order = EffectOrder(in.order.x, in.order.y, in.order.z, in.order.w, in.ceiling, in.flags);
+    let order = EffectOrder(in.order.x, in.order.y, in.order.z, in.ceiling, in.flags);
+    let rows_sunk = effect_rows_sunk(in.world_position.y, in.rows_nearer, order.ground_world_y);
+    let ground_cover = effect_ground_cover(rows_sunk);
     let depth = view_z_depth(effect_view_z(in.world_position, order), scene_frame.perspective_depth);
     // Reversed z: what lies nearer has the larger depth.
-    if (depth < textureLoad(effect_depth, vec2<i32>(in.clip_position.xy), 0)) {
+    if (ground_cover == 0.0 || depth < textureLoad(effect_depth, vec2<i32>(in.clip_position.xy), 0)) {
         discard;
     }
 
@@ -167,9 +197,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if (!effect_covers(state.flags, color.a)) {
         discard;
     }
-    let out = effect_output(state.flags, color);
+    var out = effect_output(state.flags, color);
     // What EffectBlend::Multiply puts out is no colour but a factor of the frame, which has the tone already.
+    @if(EFFECT_MULTIPLY) {
+        out = mix(vec4<f32>(1.0), out, ground_cover);
+    }
     @if(!EFFECT_MULTIPLY) {
+        out *= ground_cover;
         if ((in.flags & STATIC_FLAG_CAVE_OUTSIDE) != 0u) {
             return cave_outside_cover(out);
         }
