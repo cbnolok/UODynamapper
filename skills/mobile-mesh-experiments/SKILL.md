@@ -7,6 +7,10 @@ description: Run and document offline UODynamapper mobile-silhouette mesh compar
 
 Use the [mobile mesh tools](../../scripts/mobile3d/README.md) with local animation packages. Run from the repository root with NumPy, Pillow and SciPy. Put input exports and generated outputs in a fresh run directory. Follow [shared-machine runs](../shared-machine-runs/SKILL.md) when builds or substantial jobs share the machine.
 
+For a named clip with an established fitter, start with the
+[operator pass](references/operator-pass.md). It packages the job inputs,
+source validation, archive checks, and handoff for another model.
+
 ## Prepare a comparable fold
 
 1. Export native frames with [`udd-devtools-cli mobile-frames`](../../tools/udd-devtools-cli/README.md#mobile-reconstruction-source-frames). Record family, package hash, body, requested and resolved action, source slot, playback index, facing, and frame interval. Inspect the animation and source-span identities before comparing actions or flight settings. Preserve native crop and pivot. A mirrored direction supplies no independent shape observation.
