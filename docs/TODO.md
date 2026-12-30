@@ -129,14 +129,13 @@ What the user sees, or loses:
 
 In the packages:
 
-- **Seven worn Classic items have no frames, because `anim3.mul`'s bodies 400 to 451 are packed under other ids** (found
-  and checked against `anim3.idx`, 2026-12-24). The file's creature group (300 to 399, from index 33000) and its people
-  group (from 35000) overlap in the index formula, and the packer tries the creatures first
-  (`animation_layout_from_source_index`, `lib/udd-conv/src/animation/mobile_anim_cc.rs`; the same order in
-  `classic_animation_layout_groups`, `lib/uocf/src/classic/animation/anim.rs`). Bodies 400 and 401 become
-  318 and 319, and 432 to 441 and 444 become 369 to 384, 388 and 389. `Bodyconv.def` sends 1261, 1267, 1271, 1273, 1275, 1278 and 1284 there: a robe,
-  jester shoes, three kilts and two dresses. Try the people group first from index 35000, then repack
-  `mobile_anim_cc`.
+- **Classic bodies 432 (Ethereal Boura) and 433 (Halloween Mask) show a robe in the actions their UOP files lack**
+  (found comparing packages, 2026-12-30; read in the code, not seen in the renderer). For a body `mobtypes.txt` flags
+  for UOP frames, the reader falls back to any MUL clip with the same number, whatever its file
+  (`server_body_animation`, `lib/udd-assets/src/animation/mobile_anim_cc.rs`; the packer's `AnimationsByBody::of`,
+  `lib/udd-conv/src/animation/mobile_anim_cc/body_table.rs`), here `anim3.mul`'s robes of 1261 and 1262. The client's
+  `GetMobileFrame` has no such fallback. 84 bodies use it: compare them before and after removing it, then drop the
+  five `cc 432` and `cc 433` robe rows from `MobileStrides.tsv`.
 
 Costs that need not be (small, or not measured):
 

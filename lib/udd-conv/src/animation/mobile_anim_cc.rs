@@ -1749,9 +1749,11 @@ fn animation_layout_from_source_index(
             (0, 200, 0, 22),
             (200, u16::MAX, 22000, 13),
         ]),
+        // anim3.mul: the creatures' indices run into the people's, which start at 35000. The client's file holds
+        // creatures up to body 319, then people from 432, so an index past body 319's is a person's.
         2 => animation_layout_from_groups(source_index, &[
             (0, 300, 0, 13),
-            (300, 400, 33000, 22),
+            (300, 320, 33000, 22),
             (400, u16::MAX, 35000, 35),
         ]),
         _ => animation_layout_from_groups(source_index, &[
@@ -3463,6 +3465,10 @@ mod tests {
             (0, 200, 0, 0),
             (0, 400, 0, 0),
             (2, 300, 0, 0),
+            (2, 318, 3, 0),
+            (2, 319, 21, 4),
+            (2, 432, 0, 0),
+            (2, 444, 34, 4),
             (0, 0, 2, 3),
         ] {
             let source_index = animation_source_index(file_index, body_id, action_id, direction);

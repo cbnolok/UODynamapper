@@ -294,10 +294,14 @@ fn classic_animation_layout_groups(file_index: u8) -> &'static [(u16, u16, u32, 
             (0, 200, 0, 22),
             (200, u16::MAX, 22000, 13),
         ],
+        // anim3.mul: the creatures' indices run into the people's, which start at 35000. The client's file holds
+        // creatures up to body 319, then people from 432, so an index past body 319's is a person's. The last group
+        // only gives a creature from 320 its index.
         2 => &[
             (0, 300, 0, 13),
-            (300, 400, 33000, 22),
+            (300, 320, 33000, 22),
             (400, u16::MAX, 35000, 35),
+            (320, 400, 35200, 22),
         ],
         _ => &[
             (0, 200, 0, 22),
@@ -817,6 +821,7 @@ mod tests {
         assert_eq!(classic_animation_source_index_from_identity(0, 0, 1, 0), Some(5));
         assert_eq!(classic_animation_source_index_from_identity(0, 200, 0, 0), Some(22000));
         assert_eq!(classic_animation_source_index_from_identity(0, 400, 0, 0), Some(35000));
+        assert_eq!(classic_animation_source_index_from_identity(2, 320, 0, 0), Some(35200));
         assert_eq!(classic_animation_source_index_from_identity(0, 0, 22, 0), None);
         assert_eq!(classic_animation_source_index_from_identity(0, 0, 0, 5), None);
     }
@@ -829,6 +834,10 @@ mod tests {
             (0, 35000, 400, 0, 0),
             (1, 22000, 200, 0, 0),
             (2, 33000, 300, 0, 0),
+            (2, 34995, 318, 3, 0),
+            (2, 35199, 319, 21, 4),
+            (2, 40600, 432, 0, 0),
+            (2, 42874, 444, 34, 4),
         ] {
             let identity = classic_animation_identity_from_source_index(file_index, source_index);
             assert_eq!(identity.body_id, body_id);
