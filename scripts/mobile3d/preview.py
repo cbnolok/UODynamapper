@@ -14,10 +14,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 from scipy import ndimage
 
+from frame_manifest import MANIFEST_VERSION, frame_pivot, read_native, select_directions
 from reconstruct import camera
 
 
-MANIFEST_VERSION = 1
 TILE_SCREEN_WIDTH = 44
 CARD_NEAR_VERTEX = TILE_SCREEN_WIDTH / 2
 WORLD_UNITS_PER_HORIZONTAL_PIXEL = math.sqrt(2) / TILE_SCREEN_WIDTH
@@ -172,11 +172,10 @@ def contour_distances(a, b):
 
 def source_image(manifest_path, view, slot):
     with Image.open(manifest_path.parent / slot["png"]) as image:
+        if image.size != tuple(slot["size"]) or "A" not in image.getbands():
+            raise ValueError(f"{slot['png']} does not match its RGBA manifest entry")
         sprite = image.convert("RGBA")
-    if tuple(slot["size"]) != sprite.size:
-        raise ValueError(f"{slot['png']} has dimensions different from the manifest")
-    pivot = np.array(slot["anchor_px"]) - np.array(view["offset_px"])
-    return sprite, pivot
+    return sprite, np.asarray(frame_pivot(view, slot))
 
 
 def assess_silhouettes(poses, views, sprite_at, output):
@@ -439,20 +438,22 @@ def save_loop(path, frames, frame_seconds):
 
 
 def shadow_report(args, poses, views, sprite_at):
-    primary = views[args.direction[0]]
-    playback_slots = sorted(
-        (slot for slot in primary["slots"].values() if slot["status"] == "present"),
-        key=lambda slot: slot["playback_index"],
-    )
-    available_slots = [pose.slot for pose in poses if all(direction in pose.projection for direction in args.direction)]
-    unrepresented = [slot["slot"] for slot in playback_slots if slot["slot"] not in available_slots]
-    shadow_poses = [pose for pose in poses if pose.slot in available_slots]
-    expected_order = [slot["slot"] for slot in playback_slots if slot["slot"] in available_slots]
-    if available_slots != expected_order:
-        raise ValueError("meshed poses are not in the primary view's playback order")
+    playback_slots = {
+        direction: [slot["slot"] for slot in sorted(
+            (slot for slot in views[direction]["slots"].values() if slot["status"] == "present"),
+            key=lambda slot: slot["playback_index"],
+        )]
+        for direction in args.direction
+    }
+    primary_direction = args.direction[0]
+    primary = views[primary_direction]
+    by_slot = {pose.slot: pose for pose in poses if all(d in pose.projection for d in args.direction)}
+    available_slots = [slot for slot in playback_slots[primary_direction] if slot in by_slot]
+    unrepresented = [slot for slot in playback_slots[primary_direction] if slot not in by_slot]
+    shadow_poses = [by_slot[slot] for slot in available_slots]
     frame_seconds = primary["frame_seconds"]
     directions_complete = not unrepresented and all(
-        [slot["slot"] for slot in views[direction]["slots"].values() if slot["status"] == "present"] == available_slots
+        playback_slots[direction] == available_slots
         and math.isclose(views[direction]["frame_seconds"], frame_seconds)
         for direction in args.direction
     )
@@ -482,9 +483,7 @@ def shadow_report(args, poses, views, sprite_at):
 
 
 def run(args):
-    manifest = json.loads(args.manifest.read_text())
-    if manifest["schema_version"] != MANIFEST_VERSION:
-        raise ValueError(f"unsupported sprite manifest version {manifest['schema_version']}")
+    manifest = read_native(args.manifest, full_uo_set=False)
     views = {view["direction"]: view for view in manifest["views"]}
     sprites = {}
     for direction, view in views.items():
@@ -511,6 +510,12 @@ def run(args):
     }
     print(f"Scored {len(scores)} slot/view pairs from {len(poses)} meshes.")
     if not args.silhouettes_only:
+        if args.direction:
+            select_directions(manifest, args.direction)
+        elif manifest["schema_version"] == MANIFEST_VERSION:
+            args.direction = DEFAULT_VIEWS
+        else:
+            args.direction = tuple(sorted(poses[0].projection)[:len(DEFAULT_VIEWS)])
         worst_slot = worst["fit"]["slot"] if "fit" in worst else poses[0].slot
         save_mesh_angles(next(pose for pose in poses if pose.slot == worst_slot), args.out)
         report["shadow"] = shadow_report(args, poses, views, sprite_at)
@@ -523,18 +528,21 @@ def main():
     parser.add_argument("meshes", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--silhouettes-only", action="store_true", help="skip the shadow animation renders")
-    parser.add_argument("--direction", type=int, action="append", choices=range(3, 8),
-                        help="facing for the shadow comparison, repeat for more than one (default: 4 and 6)")
+    parser.add_argument("--direction", type=int, action="append",
+                        help="source facing for the shadow comparison (repeatable)")
     parser.add_argument("--azimuth", type=float, default=SIDE_LIGHT_AZIMUTH_DEG,
                         help="degrees from +X toward +Y in the reconstruction basis")
     parser.add_argument("--elevation", type=float, default=SIDE_LIGHT_ELEVATION_DEG)
     parser.add_argument("--shadow-length", type=float, default=AFTERNOON_SHADOW_LENGTH)
     args = parser.parse_args()
-    args.direction = tuple(dict.fromkeys(args.direction or DEFAULT_VIEWS))
+    args.direction = tuple(dict.fromkeys(args.direction or ()))
     if not (math.isfinite(args.azimuth) and 0 < args.elevation < 90
             and math.isfinite(args.shadow_length) and args.shadow_length > 0):
         parser.error("provide a finite azimuth, elevation in (0, 90), and positive shadow length")
-    run(args)
+    try:
+        run(args)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

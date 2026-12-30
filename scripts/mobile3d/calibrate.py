@@ -14,8 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
+from frame_manifest import frame_pivot, read_native, view_azimuth
 
-AZIMUTH_STEP = math.pi / 4
 RENDERER_AWAY_COEFFICIENT = 1.0
 RENDERER_UP_COEFFICIENT = math.sqrt(2.0)
 
@@ -31,8 +31,8 @@ def observations(landmark, views):
         width, height = slot["size"]
         if not (0 <= u < width and 0 <= v < height):
             raise ValueError(f"{landmark['name']}: {pixel} falls outside direction {direction}'s {width}×{height} crop")
-        pivot_x, pivot_y = np.subtract(slot["anchor_px"], view["offset_px"])
-        angle = AZIMUTH_STEP * view["azimuth_step"]
+        pivot_x, pivot_y = frame_pivot(view, slot)
+        angle = math.radians(view_azimuth(view))
         rows.append((int(direction), math.cos(angle), math.sin(angle), u - pivot_x, pivot_y - v))
     return np.array(rows, dtype=float).reshape(-1, 5)
 
@@ -111,7 +111,7 @@ def main():
     if not math.isfinite(args.up_coefficient) or args.up_coefficient <= 0:
         parser.error("--up-coefficient must be finite and positive")
     try:
-        report = calibrate(json.loads(args.manifest.read_text()), json.loads(args.landmarks.read_text()),
+        report = calibrate(read_native(args.manifest, full_uo_set=False), json.loads(args.landmarks.read_text()),
                            args.up_coefficient)
         output = json.dumps(report, indent=2, allow_nan=False) + "\n"
         if args.out:

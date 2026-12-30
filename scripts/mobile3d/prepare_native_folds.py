@@ -9,24 +9,16 @@ from types import SimpleNamespace
 import numpy as np
 
 from calibrate import RENDERER_UP_COEFFICIENT, calibrate, observations
+from frame_manifest import FRAME_IMAGE_FIELDS, read_native, select_directions, view_azimuth
 from reconstruct import (
-    DEFAULT_ALPHA, DEFAULT_MARGIN_PX, DEFAULT_RESOLUTION, MANIFEST_VERSION, MAX_RESOLUTION,
-    MIN_RESOLUTION, NATIVE_DIRECTIONS, RENDERER_PITCH_DEG, RENDERER_VERTICAL_SCALE,
+    DEFAULT_ALPHA, DEFAULT_MARGIN_PX, DEFAULT_RESOLUTION, MAX_RESOLUTION,
+    MIN_FIT_VIEWS, MIN_RESOLUTION, RENDERER_PITCH_DEG, RENDERER_VERTICAL_SCALE,
     clip_bounds, read_clip, reconstruct,
 )
 
 
 MODELS = ("renderer", "calibrated")
 IDENTITY_FIELDS = ("family", "body", "package_hash64", "flying_enabled")
-
-
-def read_native(path):
-    data = json.loads(path.read_text())
-    if (data["schema_version"] != MANIFEST_VERSION
-            or sorted(v["direction"] for v in data["views"]) != list(NATIVE_DIRECTIONS)
-            or any(v["mirrored"] for v in data["views"])):
-        raise ValueError(f"{path}: expected the five native views")
-    return data
 
 
 def write_json(path, value):
@@ -39,7 +31,7 @@ def retained_manifest(original, input_path, holdout):
         slots = []
         for slot in view["slots"]:
             if view["direction"] == holdout:
-                slots.append({**slot, "status": "missing", "png": None, "anchor_px": None, "size": None})
+                slots.append({**slot, "status": "missing", **dict.fromkeys(k for k in FRAME_IMAGE_FIELDS if k in slot)})
             elif slot["status"] == "present":
                 slots.append({**slot, "png": str(input_path.parent / slot["png"])})
             else:
@@ -62,7 +54,7 @@ def camera_marks(marks, calibration_manifest, holdout):
 
 
 def fit_fold(args, source, calibration_source, marks, holdout):
-    retained = tuple(d for d in NATIVE_DIRECTIONS if d != holdout)
+    retained = tuple(d for d in select_directions(source, None) if d != holdout)
     fitting_manifest = retained_manifest(source, args.source.resolve(), holdout)
     root = args.out / f"fold-{holdout}"
     root.mkdir(parents=True, exist_ok=False)
@@ -106,7 +98,7 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--landmarks", type=Path, help="required when fitting a calibrated camera")
     parser.add_argument("--calibration-source", type=Path)
-    parser.add_argument("--directions", nargs="+", type=int, choices=NATIVE_DIRECTIONS, default=NATIVE_DIRECTIONS)
+    parser.add_argument("--directions", nargs="+", type=int, help="held-out direction IDs (default: all native views)")
     parser.add_argument("--models", nargs="+", choices=MODELS, default=MODELS)
     parser.add_argument("--resolution", type=int, default=DEFAULT_RESOLUTION)
     parser.add_argument("--bounds", type=float, nargs=6)
@@ -118,14 +110,19 @@ def main():
         if args.bounds and (not np.isfinite(args.bounds).all() or np.any(np.subtract(args.bounds[3:], args.bounds[:3]) <= 0)):
             raise ValueError("bounds need finite increasing limits on each axis")
         source, calibration_source = read_native(args.source), read_native(args.calibration_source)
-        if any(source[key] != calibration_source[key] for key in IDENTITY_FIELDS):
+        if any(source.get(key) != calibration_source.get(key) for key in IDENTITY_FIELDS):
             raise ValueError("calibration and fit must use the same local body and package route")
+        azimuths = {v["direction"]: view_azimuth(v) for v in source["views"]}
+        if azimuths != {v["direction"]: view_azimuth(v) for v in calibration_source["views"]}:
+            raise ValueError("calibration and fit must use the same direction IDs and azimuths")
+        if len(azimuths) <= MIN_FIT_VIEWS:
+            raise ValueError(f"a holdout needs at least {MIN_FIT_VIEWS} other source directions")
         if "calibrated" in args.models and not args.landmarks:
             raise ValueError("--landmarks is required for the calibrated camera")
         marks = json.loads(args.landmarks.read_text()) if args.landmarks else []
-        for holdout in sorted(set(args.directions)):
+        for holdout in select_directions(source, args.directions):
             fit_fold(args, source, calibration_source, marks, holdout)
-    except (OSError, KeyError, ValueError) as error:
+    except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
 
 

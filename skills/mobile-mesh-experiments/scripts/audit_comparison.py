@@ -13,8 +13,8 @@ MOBILE_TOOLS = Path(__file__).resolve().parents[3] / "scripts/mobile3d"
 sys.path.insert(0, str(MOBILE_TOOLS))
 
 from compare_native_folds import mesh
+from frame_manifest import FRAME_IMAGE_FIELDS, frame_pivot, view_azimuth
 from prepare_native_folds import read_native
-from reconstruct import DEGREES_PER_DIRECTION
 
 
 IDENTITY = ("schema_version", "package_hash64", "family", "body", "action", "flying_enabled")
@@ -30,6 +30,8 @@ def validate_split(source, source_path, filtered_path, holdout):
     require(all(filtered.get(key) == source.get(key) for key in IDENTITY),
             f"{filtered_path}: mismatch with scoring clip identity")
     views = {v["direction"]: v for v in source["views"]}
+    require({v["direction"] for v in filtered["views"]} == views.keys(),
+            f"{filtered_path}: direction set differs from scoring clip")
     for candidate in filtered["views"]:
         direction = candidate["direction"]
         original = views[direction]
@@ -39,7 +41,7 @@ def validate_split(source, source_path, filtered_path, holdout):
         require(len(candidate["slots"]) == len(original["slots"]), f"{filtered_path}: slot count differs")
         for before, after in zip(original["slots"], candidate["slots"], strict=True):
             if direction == holdout:
-                require(after["status"] != "present" and all(after[key] is None for key in ("png", "anchor_px", "size")),
+                require(after["status"] != "present" and all(after.get(key) is None for key in FRAME_IMAGE_FIELDS),
                         f"{filtered_path}: direction {holdout} still contains a source frame or crop")
             else:
                 expected = before.copy()
@@ -86,12 +88,12 @@ def audit_fold(args, source, source_path, holdout, stats, model_labels, filtered
         require(all(str(holdout) not in mark["errors_px"] for mark in record["fit"]["landmarks"]),
                 f"{camera}: calibration contains withheld observations")
     frames = {d: {f["slot"]: f for f in v["slots"] if f["status"] == "present"} for d, v in views.items()}
-    azimuths = {d: DEGREES_PER_DIRECTION * v["azimuth_step"] for d, v in views.items()}
+    azimuths = {d: view_azimuth(v) for d, v in views.items()}
     slots = sorted(frames[holdout], key=lambda slot: frames[holdout][slot]["playback_index"])
     require(slots == [row["slot"] for row in stats["poses"]], f"direction {holdout}: score omits or reorders phases")
 
     for slot in slots:
-        pivots = {d: np.subtract(frames[d][slot]["anchor_px"], views[d]["offset_px"]) for d in directions}
+        pivots = {d: frame_pivot(views[d], frames[d][slot]) for d in directions}
         geometries = {}
         for model in model_labels:
             folder = Path(model)

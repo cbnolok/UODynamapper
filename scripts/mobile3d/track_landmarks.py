@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Track seeded UDDP sprite landmarks with the pinned offline CoTracker3 model.
+"""Track seeded sprite landmarks with the pinned offline CoTracker3 model.
 
 The annotations and output map original slots to native directions to named
 [u, v] points in PNG edge coordinates. The optional report scores later
@@ -16,6 +16,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from frame_manifest import frame_pivot, read_native, select_directions
+
 
 MODEL_REVISION = "82e02e8029753ad4ef13cf06be7f4fc5facdda4d"
 CHECKPOINT_SHA256 = "2670d4562ed69326dda775a26e54883925cd11b6fc9b24cb7aa9f8078bce7834"
@@ -27,7 +29,6 @@ PIXEL_CENTER = 0.5
 MIN_ALPHA = 128
 MIN_FRAMES = 2
 DEFAULT_THREADS = 4
-MANIFEST_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -57,9 +58,7 @@ def read_frames(path, view):
             if list(source.size) != entry["size"] or "A" not in source.getbands():
                 raise ValueError(f"{image_path} does not match its RGBA manifest entry")
             image = source.convert("RGBA")
-        pivot = tuple(anchor - offset for anchor, offset in
-                      zip(entry["anchor_px"], view["offset_px"], strict=True))
-        frames.append(Frame(entry["slot"], image, pivot))
+        frames.append(Frame(entry["slot"], image, frame_pivot(view, entry)))
     return frames
 
 
@@ -143,16 +142,10 @@ def load_model(checkpoint, threads):
 
 
 def run(args):
-    manifest = json.loads(args.manifest.read_text())
+    manifest = read_native(args.manifest, full_uo_set=False)
     annotations = json.loads(args.annotations.read_text())
-    if manifest["schema_version"] != MANIFEST_VERSION:
-        raise ValueError("unsupported UDDP frame manifest version")
     views = {view["direction"]: view for view in manifest["views"]}
-    if len(views) != len(manifest["views"]) or any(view["mirrored"] for view in views.values()):
-        raise ValueError("expected unique unmirrored native views")
-    directions = sorted(set(args.direction or views))
-    if not set(directions) <= views.keys():
-        raise ValueError("requested direction is absent from the source manifest")
+    directions = select_directions(manifest, args.direction or None)
 
     model, torch = load_model(args.checkpoint, args.threads)
     predictions, report = {}, {}

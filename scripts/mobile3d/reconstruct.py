@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Reconstruct an exported UDDP clip as a sequence of triangle meshes.
+"""Reconstruct a native sprite clip as a sequence of triangle meshes.
 
 Requires NumPy, Pillow and SciPy. One visual hull per original frame slot,
-in a common body-local space: X right, Y away for direction 3 at zero
-azimuth, Z up. All three axes use horizontal source pixels as units.
+in a common body-local space: X right and Y away at zero azimuth, Z up.
+All three axes use horizontal source pixels as units.
 
 Each pose-NNN.npz contains vertices [N,3], faces [M,3], and projections for
 present views in 'directions' order. 'fit_directions' excludes holdouts.
@@ -26,11 +26,12 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from frame_manifest import (
+    DEGREES_PER_DIRECTION, NATIVE_DIRECTIONS, frame_pivot, read_native, select_directions, view_azimuth,
+)
 
-MANIFEST_VERSION = 1
+
 REPORT_VERSION = 1
-NATIVE_DIRECTIONS = (3, 4, 5, 6, 7)
-DEGREES_PER_DIRECTION = 45
 RENDERER_PITCH_DEG = math.degrees(math.atan(1 / math.sqrt(2)))
 RENDERER_VERTICAL_SCALE = math.sqrt(3)
 DEFAULT_ALPHA = 128
@@ -68,21 +69,14 @@ def camera(azimuth_deg, pitch_deg, vertical_scale):
     return projection, away * np.cos(b) - up * np.sin(b)
 
 
-def read_clip(path, args):
-    manifest = json.loads(path.read_text())
-    if manifest["schema_version"] != MANIFEST_VERSION:
-        raise ValueError(f"{path}: unsupported frame manifest version")
-    views = manifest["views"]
-    directions = tuple(sorted(view["direction"] for view in views))
-    if directions != NATIVE_DIRECTIONS or any(view["mirrored"] for view in views):
-        raise ValueError(f"{path}: expected the five native directions {NATIVE_DIRECTIONS}")
-
+def read_clip(path, args, *, manifest=None):
+    if manifest is None:
+        manifest = read_native(path)
     poses, states = {}, {}
-    for view in views:
+    for view in manifest["views"]:
         direction = view["direction"]
-        angle = args.azimuth_offset + args.azimuth_sign * DEGREES_PER_DIRECTION * view["azimuth_step"]
+        angle = args.azimuth_offset + args.azimuth_sign * view_azimuth(view)
         projection, forward = camera(angle, args.pitch, args.vertical_scale)
-        offset = np.asarray(view["offset_px"], dtype=np.float64)
         for frame in view["slots"]:
             slot, status = frame["slot"], frame["status"]
             state = states.setdefault(slot, {})
@@ -99,7 +93,7 @@ def read_clip(path, args):
             if not mask.any():
                 state[direction] = "empty"
                 continue
-            pivot = np.asarray(frame["anchor_px"], dtype=np.float64) - offset
+            pivot = np.asarray(frame_pivot(view, frame), dtype=np.float64)
             poses.setdefault(slot, {})[direction] = Silhouette(mask, pivot, projection, forward)
     if not states:
         raise ValueError(f"{path}: no frame slots")
@@ -228,8 +222,13 @@ def write_mesh(stem, vertices, faces, pose, fit_directions, args):
 
 
 def reconstruct(args):
-    poses, states = read_clip(args.manifest, args)
-    fit_directions = [direction for direction in NATIVE_DIRECTIONS if direction not in args.exclude_direction]
+    manifest = read_native(args.manifest)
+    directions = select_directions(manifest, None)
+    excluded = select_directions(manifest, args.exclude_direction)
+    fit_directions = [direction for direction in directions if direction not in excluded]
+    if len(fit_directions) < MIN_FIT_VIEWS:
+        raise ValueError(f"at least {MIN_FIT_VIEWS} fit directions are required")
+    poses, states = read_clip(args.manifest, args, manifest=manifest)
     slots = sorted(set(args.slot) if args.slot else states)
     invalid_slots = set(slots) - states.keys()
     if invalid_slots:
@@ -258,7 +257,7 @@ def reconstruct(args):
         "poses": [],
     }
     for slot in slots:
-        statuses = {direction: states[slot].get(direction, "missing") for direction in NATIVE_DIRECTIONS}
+        statuses = {direction: states[slot].get(direction, "missing") for direction in directions}
         record = {"slot": slot, "views": statuses}
         report["poses"].append(record)
         if slot not in eligible:
@@ -304,18 +303,16 @@ def main():
     parser.add_argument("--pitch", type=float, default=RENDERER_PITCH_DEG, help="camera elevation in degrees")
     parser.add_argument("--vertical-scale", type=float, default=RENDERER_VERTICAL_SCALE)
     parser.add_argument("--azimuth-sign", type=int, choices=(-1, 1), default=1)
-    parser.add_argument("--azimuth-offset", type=float, default=0.0, help="direction 3 azimuth in degrees")
+    parser.add_argument("--azimuth-offset", type=float, default=0.0, help="rotation added to all view azimuths")
     parser.add_argument("--alpha", type=int, default=DEFAULT_ALPHA, help="alpha cutoff in [1,255]")
     parser.add_argument("--margin", type=float, default=DEFAULT_MARGIN_PX, help="silhouette tolerance in pixels")
-    parser.add_argument("--exclude-direction", type=int, choices=NATIVE_DIRECTIONS, action="append", default=[],
+    parser.add_argument("--exclude-direction", type=int, action="append", default=[],
                         help="exclude a native view from fitting (repeatable)")
     args = parser.parse_args()
     if (not MIN_RESOLUTION <= args.resolution <= MAX_RESOLUTION or not 1 <= args.alpha <= 255 or
             not 0 < args.pitch < 90 or not 0 < args.vertical_scale < math.inf or
             not 0 <= args.margin < math.inf or not math.isfinite(args.azimuth_offset)):
         parser.error("invalid resolution, alpha cutoff, pitch, scale, margin or azimuth offset")
-    if len(NATIVE_DIRECTIONS) - len(set(args.exclude_direction)) < MIN_FIT_VIEWS:
-        parser.error(f"at least {MIN_FIT_VIEWS} fit directions are required")
     if args.bounds and (not all(map(math.isfinite, args.bounds)) or
                         any(lo >= hi for lo, hi in zip(args.bounds[:3], args.bounds[3:]))):
         parser.error("bounds must be finite and increasing along each axis")

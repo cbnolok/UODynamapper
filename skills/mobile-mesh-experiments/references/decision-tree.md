@@ -45,7 +45,12 @@ materials and keep local client references in the run workspace.
    alias, duplicate span, missing slot, or differing cadence explains
    the symptom, resolve it before modifying the fitter. If an essential
    source is unavailable, report the exact missing file or record.
-   [Native export](../../../scripts/mobile3d/README.md#export-and-reconstruct-a-clip)
+   Use the native UO export for UDDP. For independently authored
+   facings, record each actual azimuth and each signed crop placement.
+   Confirm the same pose and anatomical side across views before
+   treating them as one multiview sample.
+   [Native export](../../../scripts/mobile3d/README.md#export-and-reconstruct-a-clip) ·
+   [Explicit facing manifest](../../../scripts/mobile3d/README.md#import-independent-facings-and-frame-positions)
 2. **How many independent observations describe the same pose?** Use
    native rasters that correspond to the same pose. A mirrored view can
    serve as a renderer check or an explicitly tested symmetry prior.
@@ -74,7 +79,7 @@ stronger geometry or neural prior will carry the source error forward.
 
 | Evidence | Decision and check |
 |---|---|
-| Stable offsets, a facing flip, vertical stretch, or disagreement across several well-marked parts | Check native pixel centers, anchor minus display offset, orientation, handedness, scale and slot correspondence. Compare renderer projection with a calibration fitted on retained observations, ideally from a separate calibration action. Recheck held-out reprojection and use one camera per matched fold. [Held-out calibration and fold preparation](../../../scripts/mobile3d/prepare_native_folds.py) |
+| Stable offsets, a facing flip, vertical stretch, or disagreement across several well-marked parts | Check native pixel centers, signed crop placement, orientation, handedness, scale and slot correspondence. Compare renderer projection with a calibration fitted on retained observations, ideally from a separate calibration action with the same facing IDs and azimuths. Recheck held-out reprojection and use one camera per matched fold. [Held-out calibration and fold preparation](../../../scripts/mobile3d/prepare_native_folds.py) |
 | The hull hits its bounds or the result changes with spacing | Derive sufficient bounds from the retained data, check boundary occupancy, and compare at matched physical resolution and alpha margin. Try a finer grid where thin features are comparable to the voxel size. Keep the earlier grid as a control if testing resolution is the question. |
 | A native hull is available and the intended change is local | Replay the archived proxy and the per-pose hull with matched calibration, pivots, grid and lights. Validate the reference arrays or declared invariant before extracting or replacing parts. |
 | There is no reliable baseline | Make a per-pose retained-view hull and inspect the exported mesh, silhouette, topology, and worst pose. A hull can establish a control for a visible feature and can leave depth, concavity and hidden structure underdetermined. [Hull reconstruction](../../../scripts/mobile3d/reconstruct.py) |

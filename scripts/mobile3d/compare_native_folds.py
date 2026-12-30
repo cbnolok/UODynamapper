@@ -20,7 +20,8 @@ from preview import (
     Canvas, above_ground, contour_distances, intersection_over_union, rasterize, rectangle, shadow_step,
     source_image,
 )
-from reconstruct import DEGREES_PER_DIRECTION, DEFAULT_ALPHA, MANIFEST_VERSION, NATIVE_DIRECTIONS, camera
+from frame_manifest import MANIFEST_VERSION, frame_pivot, read_native, select_directions, view_azimuth
+from reconstruct import DEFAULT_ALPHA, camera
 
 
 HELPER = Path(__file__).resolve().parents[2] / "skills/image-comparisons/scripts/compare_images.py"
@@ -159,10 +160,10 @@ def compose(out, stem, caption, labels, panels, slots, fps=None):
 
 def score_fold(args, document, regions, labels, holdout):
     view_by_direction = {view["direction"]: view for view in document["views"]}
-    directions = tuple(d for d in NATIVE_DIRECTIONS if d != holdout)
+    directions = tuple(d for d in sorted(view_by_direction) if d != holdout)
     frames = {d: {f["slot"]: f for f in view["slots"] if f["status"] == "present"}
               for d, view in view_by_direction.items()}
-    azimuths = {d: DEGREES_PER_DIRECTION * v["azimuth_step"] for d, v in view_by_direction.items()}
+    azimuths = {d: view_azimuth(v) for d, v in view_by_direction.items()}
     view = view_by_direction[holdout]
     slots = sorted(frames[holdout], key=lambda slot: frames[holdout][slot]["playback_index"])
     if not slots:
@@ -173,7 +174,7 @@ def score_fold(args, document, regions, labels, holdout):
     for slot in slots:
         sprite, pivot = source_image(args.source, view, frames[holdout][slot])
         alpha = np.asarray(sprite.getchannel("A")) >= DEFAULT_ALPHA
-        pivots = {d: np.subtract(frames[d][slot]["anchor_px"], view_by_direction[d]["offset_px"]) for d in directions}
+        pivots = {d: frame_pivot(view_by_direction[d], frames[d][slot]) for d in directions}
         geometries = {model: mesh(fold / model / f"pose-{slot:03}.npz", directions, azimuths, pivots, holdout)
                       for model in labels}
         matched = [r for r in regions if (r["direction"], r["slot"]) == (holdout, slot)]
@@ -187,9 +188,8 @@ def score_fold(args, document, regions, labels, holdout):
     out.mkdir()
     prefix = f"Body {document['body']} action {document['action']} | direction {holdout} held out"
     compose(out, "comparison", prefix + " | white match, blue missing, orange excess", labels, silhouettes, slots)
-    fps = view["fps"]
+    fps = view.get("fps") if document["schema_version"] == MANIFEST_VERSION else None
     if not fps:
-        # Classic manifests record playback in seconds and store zero in the fps field.
         fps = 1 / view["frame_seconds"] if view["frame_seconds"] else None
     compose(out, "shadows", prefix + " | fixed light, ground masks", labels, panels, slots, fps)
     return {"poses": stats, "summary": {name: summary(stats, name) for name in labels},
@@ -202,20 +202,20 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--regions", type=Path)
     parser.add_argument("--model", nargs=2, action="append", required=True, metavar=("FOLDER", "LABEL"))
-    parser.add_argument("--directions", nargs="+", type=int, choices=NATIVE_DIRECTIONS, default=NATIVE_DIRECTIONS)
+    parser.add_argument("--directions", nargs="+", type=int, help="held-out direction IDs (default: all native views)")
     args = parser.parse_args()
-    source = json.loads(args.source.read_text())
-    if (source["schema_version"] != MANIFEST_VERSION
-            or sorted(v["direction"] for v in source["views"]) != list(NATIVE_DIRECTIONS)
-            or any(v["mirrored"] for v in source["views"])):
-        raise ValueError("the scoring manifest must contain the five original views")
+    try:
+        source = read_native(args.source)
+        directions = select_directions(source, args.directions)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        parser.error(str(error))
     labels = dict(args.model)
     if len(labels) != len(args.model) or any(Path(name).is_absolute() or not Path(name).parts
                                             or ".." in Path(name).parts for name in labels):
         raise ValueError("models require distinct folders relative to the fold")
     regions = json.loads(args.regions.read_text()) if args.regions else []
     args.out.mkdir(parents=True, exist_ok=False)
-    folds = {d: score_fold(args, source, regions, labels, d) for d in sorted(set(args.directions))}
+    folds = {d: score_fold(args, source, regions, labels, d) for d in directions}
     poses = [pose for fold in folds.values() for pose in fold["poses"]]
     report = {"source": str(args.source.resolve()), "package_hash64": source["package_hash64"],
               "regions": str(args.regions.resolve()) if args.regions else None, "models": labels,

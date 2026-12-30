@@ -1,11 +1,11 @@
 ---
 name: mobile-mesh-experiments
-description: Run and document offline UODynamapper mobile-silhouette mesh comparisons with native UDDP views, held-out calibration and fitting, regional errors, and ground-shadow previews. Use for creature and equipment proxy studies before renderer integration.
+description: Run and document offline mobile-silhouette mesh comparisons with native UDDP or independently authored sprite views, held-out calibration, regional errors, and ground-shadow previews. Use for creature and equipment proxy studies before renderer integration.
 ---
 
 # Offline mobile mesh comparisons
 
-Use the [mobile mesh tools](../../scripts/mobile3d/README.md) with local animation packages. Run from the repository root with NumPy, Pillow and SciPy. Put input exports and generated outputs in a fresh run directory. Follow [shared-machine runs](../shared-machine-runs/SKILL.md) when builds or substantial jobs share the machine.
+Use the [mobile mesh tools](../../scripts/mobile3d/README.md) with local animation packages or decoded sprite clips. Run from the repository root with NumPy, Pillow and SciPy. Put input exports and generated outputs in a fresh run directory. Follow [shared-machine runs](../shared-machine-runs/SKILL.md) when builds or substantial jobs share the machine.
 
 For a named clip with an established fitter, start with the
 [operator pass](references/operator-pass.md). It packages the job inputs,
@@ -18,9 +18,9 @@ and optional renderer validation.
 
 ## Prepare a comparable fold
 
-1. Export native frames with [`udd-devtools-cli mobile-frames`](../../tools/udd-devtools-cli/README.md#mobile-reconstruction-source-frames). Record family, package hash, body, requested and resolved action, source slot, playback index, facing, and frame interval. Inspect the animation and source-span identities before comparing actions or flight settings. Preserve native crop and pivot. A mirrored direction supplies no independent shape observation.
-2. Reserve a native direction or whole action for evaluation. Exclude its images and marks from camera calibration, geometry fitting, correspondence selection, bounds estimation, and parameter tuning. Keep scoring input separate. [Native fold preparation](../../scripts/mobile3d/prepare_native_folds.py) preserves the five direction records and removes the withheld crop, pivot and marks. [The daemon runner](../../scripts/mobile3d/prepare_daemon_folds.py) also filters the wing landmarks for that experiment.
-3. Calibrate using corresponding visible landmarks on the same source pose. Use pixel centers in the original crop and the manifest anchor minus its offset. Mark a landmark as grounded only when the observation supports that. Record residuals, skipped observations and available views.
+1. Export UO frames with [`udd-devtools-cli mobile-frames`](../../tools/udd-devtools-cli/README.md#mobile-reconstruction-source-frames). For a Diablo-style clip, use the [explicit facing manifest](../../scripts/mobile3d/README.md#import-independent-facings-and-frame-positions) and preserve each independently authored azimuth and signed crop placement. Record source identity, pose slot, playback index, facing and frame interval. Inspect animation variants and source spans before comparing actions. A mirrored direction supplies no independent shape observation.
+2. Reserve a native direction or whole action for evaluation. Exclude its images and marks from camera calibration, geometry fitting, correspondence selection, bounds estimation and parameter tuning. Keep scoring input separate. [Native fold preparation](../../scripts/mobile3d/prepare_native_folds.py) retains the direction records and removes the withheld images, crop placement and marks. [The daemon runner](../../scripts/mobile3d/prepare_daemon_folds.py) also filters the wing landmarks for that experiment.
+3. Calibrate using corresponding visible landmarks on the same source pose. Use pixel centers in the original crop. The local pivot is the anchor minus the display offset for UO, or the negative of the crop position for explicit facings. Mark a landmark as grounded only when the observation supports that. Record residuals, skipped observations and available views.
 4. Keep a per-pose hull across the retained inputs as a control. Use matched grid spacing, bounds, pivots, mask threshold, and light. For a shape comparison, also use the same camera. Verify complete playback and inspect grid truncation and topology diagnostics. Label a direction used to design the method as development and report it apart from additional folds.
 
 ## Compare a local geometry change

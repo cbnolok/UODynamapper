@@ -1,9 +1,10 @@
 # Mobile mesh experiment
 
-This workflow exports native mobile animation frames from a local UDDP package,
-fits a mesh per source pose, and compares its projected shadow with the mobile
-sprite card on a flat receiver. Generated frames, meshes, and reports belong in
-a scratch directory. The offline Python tools use NumPy, Pillow, and SciPy.
+This workflow fits a mesh per source pose from native UDDP exports or from a
+decoded set of independently drawn sprite facings. It compares mesh projections
+against the source sprites and previews ground shadows. Generated frames, meshes,
+and reports belong in a scratch directory. The offline Python tools use NumPy,
+Pillow, and SciPy.
 
 ## Export and reconstruct a clip
 
@@ -46,6 +47,68 @@ extra pixels, and contour distances. Its fixed-light and light-sweep WebP loops
 show the sprite with the projected card and projected mesh at the same light
 angle and opacity. Check the worst reprojection and the feet and appendages
 through the full cycle.
+
+## Import independent facings and frame positions
+
+For Diablo-style sprites or any pack with independently authored facings,
+decode the original crops as RGBA PNGs and write a version 2 frame manifest.
+Each facing has an explicit orthographic azimuth. Use the actual angle for each
+view, even when the directions are unevenly spaced or numbered in a different
+order. Use the same camera elevation and vertical scale across the clip.
+At zero azimuth, world X points to screen right and Y points away from the
+camera. Positive azimuth rotates the camera's right axis from +X toward +Y.
+
+The example shows one view record. Add one for each independent direction.
+
+```json
+{
+  "schema_version": 2,
+  "family": "custom",
+  "body": 1,
+  "action": 0,
+  "package_hash64": "7ef88aecd7427324",
+  "views": [
+    {
+      "direction": 7,
+      "azimuth_deg": 180,
+      "mirrored": false,
+      "frame_seconds": 0.1,
+      "slots": [
+        {
+          "slot": 0,
+          "status": "present",
+          "playback_index": 0,
+          "png": "facing-7/pose-0.png",
+          "size": [40, 56],
+          "origin_px": [3, -48]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Record the local sprite pack identity in `package_hash64` and use consistent
+  `family`, `body` and `action` identifiers. Use distinct integer direction
+  IDs from 0 to 255. An azimuth can occur once per turn. Import both sides when
+  they are independently authored. Exclude mirrored copies.
+- Use the same `slot` across views for the same pose. Use zero-based
+  `playback_index` values for display order and `frame_seconds` for the
+  original frame interval. Mark absent images as `missing` or `skipped`.
+- Give `size` as width and height in original pixels. Resolve PNG paths relative
+  to the manifest. Set `origin_px` to the signed integer position of the PNG's
+  upper-left edge relative to the projected actor origin, with +X right and +Y
+  down. The example puts the actor origin at crop coordinate `[-3, 48]`.
+  Preserve this per-frame placement even when the actor origin lies outside the
+  crop. Use the original reference point consistently when a frame is trimmed.
+
+Pass the manifest to `reconstruct.py`, `preview.py`, or the fold tools in the
+same way as a UDDP export. Full fitting needs at least three complete, distinct
+views per pose. A leave-one-out fold needs at least four source views. Use
+`--directions` with the actual facing IDs in fold preparation and scoring.
+A separate calibration clip must use the same facing IDs and azimuths. For
+initial registration, compare asymmetric features across views before fitting
+or using the meshes at free-camera angles.
 
 ## Reproduce the calibrated comparison
 
