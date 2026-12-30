@@ -414,14 +414,16 @@ separates them: 8 still loses 7.5 % of the greys and takes 12.3 % of the others,
 
 ## Lossless or blocks, collection by collection
 
-Evaluated 2026-12-24, after the user kept the paperdolls lossless and asked whether other collections should follow. **The
-user decides; nothing here is built.** Sizes are whole packages at Zstd 19 (the mobiles at 17), lossy as packed
-by default, each pair from the same client files. VRAM is worked out from the code and the pages a view needs, not read from a card.
+Evaluated 2026-12-24, after the user kept the paperdolls lossless and asked whether other collections should follow, and
+again on 2026-12-30, when the user asked for blocks with a stored grey mask because of the upscaled sizes ([measured
+below](#blocks-with-a-grey-mask-at-1x-and-2x)). **The user decides; nothing here is built.** Sizes are whole packages at
+Zstd 19 (the mobiles at 17), lossy as packed by default, each pair from the same client files. VRAM is worked out from the
+code and the pages a view needs, not read from a card.
 
 | Collection | Disk, lossy → lossless | VRAM if lossless | What the blocks lose | Proposed |
 |---|---|---|---|---|
-| `gumps_cc`, single gumps (BC1) | 24.7 → 47.8 MB | none, decoded on the CPU | 28 % of the greys fail the client's 5-bit test; flat greys turn purple, small buttons and icons blur at 1x | lossless, lossy refused |
-| `mobile_anim_cc`, wearers and equipment (BC7) | 713.6 → about 738 MB | +32 MiB (a second atlas), +96 more under SPAN | 3.8 % of the wearers' greys and 24.8 % of the equipment's fail the 5-bit test: undyed blocks across a hued dress at 1x | lossless, lossy refused; before mobiles are hued |
+| `gumps_cc`, single gumps (BC1) | 24.7 → 47.8 MB | none, decoded on the CPU | 28 % of the greys fail the client's 5-bit test; flat greys turn purple, small buttons and icons blur at 1x | lossless at 1x and after `mmpx`; blocks and a mask after a blending filter |
+| `mobile_anim_cc`, wearers and equipment (BC7) | 713.6 → about 738 MB (old BC7 settings, see below) | +32 MiB (a second atlas), +96 more under SPAN | 3.8 % of the wearers' greys and 24.8 % of the equipment's fail the 5-bit test: undyed blocks across a hued dress at 1x | BC7 and a grey mask, at every scale; before mobiles are hued |
 | `mobile_anim_cc`, creatures (BC7) | about +194 MB | in the same atlas | 33 % of their few greys (3.7 % of the texels) fail; not visible unhued | BC7, plus a grey mask (about 13 MB) when mobiles are hued |
 | `tex_art_cc` (BC7 and a grey mask) | 44.1 → 48.8 MB | +52 to 96 MiB in Britain, +120 on a tour of 12 towns, +324 for all of Britannia's graphics | which texels are grey is exact; the level moves by more than one of 32 steps on 1.6 % | BC7 at the Fast profile, about 49 MB |
 | `gumps_ec`, sharing with `gumps_cc` (BC7) | 32.8 → 82.3 MB | none | 5.6 % of the greys fail; no loss seen at 1x | BC7 |
@@ -464,8 +466,46 @@ bounded; blocks where the GPU holds more pages the longer one plays, or where th
   the wearers fall to 58.8 and 90 % by the 5-bit test.
 - **The Enhanced sources' own blocks,** stored as they are, would be exact and smaller than BC7 (`tex_art_ec` about 21 to 23 MB,
   `tex_land_ec` about 6, estimated). That is a format change, and a quarter of the art crops do not start on the 4x4 grid.
-- **Not measured:** the renderer on both sets, VRAM on a card, packages at 2x, and whole lossless packs of the creatures and of
+- **Not measured:** the renderer on both sets, VRAM on a card, and whole lossless packs of the creatures and of
   `mobile_anim_ec` (scaled from a tenth of the bodies).
+- **The mobiles' BC7 sizes above are of a package at UltraFast with `minimal` conditioning.** Today's defaults (Fast, no
+  conditioning) make it 898.5 MB instead of 713.6, and lose fewer greys: 2.4 % of the wearers', 16.4 % of the equipment's.
+
+### Blocks with a grey mask, at 1x and 2x
+
+Measured 2026-12-30. The mask is one bit a texel: this texel is a grey the hue may dye. MB of 10^6 bytes; the gumps are the 3397
+single ones of the unpatched client (Zstd 19), the mobiles all 8 wearers and every tenth equipment body (64 bodies, 94,245
+frames, Zstd 17, BC7 Fast). The gumps' BC7 is without the field split, so perhaps 8 % high.
+
+| | 1x | `mmpx2x` | `xbr2x` | `lanczos3-2x` | SPAN 2x |
+|---|---:|---:|---:|---:|---:|
+| Gumps, lossless | 37.8 | 51.3 | 147.3 | 399.4 | |
+| Gumps, BC1 and mask | 20.0 | 44.7 | 59.2 | 65.1 | |
+| Gumps, BC7 and mask | 36.9 | 68.2 | 109.0 | 145.5 | |
+| Mobiles, lossless | 35.2 | 47.7 | 140.2 | 392.2 | 380.3 |
+| Mobiles, BC7 and mask | 36.4 | 62.4 | 108.7 | 155.9 | 141.6 |
+| Mobiles, palette indices | 29.1 | 41.8 | most clips over 255 colours | none fit | none fit |
+| Greys a **lossless** page loses: gumps | 0 | 0.4 % | 4.8 % | 14.7 % | |
+| the same: wearers / equipment | 0 | 0.03 / 0.2 % | 1.0 / 5.1 % | 2.3 / 14.6 % | 19.8 / 28.2 % |
+
+- **A filter that blends destroys greys by itself,** so its frames need the mask even when lossless. Hued SPAN frames of
+  wearers and equipment score a median SSIMULACRA2 of 33 and 68 lossless without a mask, 92 and 92 as BC7 with it. The same goes
+  for the 2x frames the renderer makes at run time.
+- **With the mask, hued BC7 is as good as unhued BC7.** Hued medians of wearers and equipment: 92.0 and 89.2 at 1x (16 % of the
+  equipment under 80), 90 to 96 at 2x with every filter (at most 1.8 % under 80). Hued BC1 gumps: 77.5 at 1x, 76.5 to 81.6 at 2x.
+- **The 1x mask serves every scale:** a texel takes the bit of the source texel it lies over. It costs 1.3 MB for the gumps and
+  3.3 for the mobile sample, a tenth of the latter's 1x BC7, and an eighth of a BC7 page in VRAM. After `mmpx`, which copies colours from
+  neighbours, about 1 % of the bits disagree with the texel's own colour.
+- **Storing the exact 5-bit shade too isn't worth it:** +0 to 0.5 points for the gumps, +0.4 to 3 for the mobiles, for 8.4 MB
+  more on the 1x mobile sample.
+- **Snapping an upscaled picture to its source colours doesn't replace the mask** (`palette-snap-strict` after `lanczos3-2x`):
+  lossless falls to 100.2 MB, but 1.7 % of the wearers' and 9.3 % of the equipment's greys are still lost.
+- **For the mobiles this favours BC7 with a mask at every scale:** about the disk size of lossless at 1x, two fifths of
+  it with `lanczos3-2x` or SPAN frames, no second atlas and no pixel format per page.
+- **Read the shade as the rounded mean of the three channels:** exact on 72 % of BC1's masked texels and 90 % of BC7's at 1x
+  (gumps). Cutting off the low bits gives 54 % on BC1.
+- **Not measured:** BC1 with a mask on the mobiles, creatures at 2x, RIFE in-betweens (their mask has to be warped with
+  them), quality at 4x, and the renderer, which hues neither mobiles nor single gumps today.
 
 ## Atmosphere maps and light textures
 
