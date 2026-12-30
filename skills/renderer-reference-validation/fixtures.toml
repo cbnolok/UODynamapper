@@ -1840,6 +1840,32 @@ effects = [
 settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = false } }
 
 [[fixture]]
+name = "effects-requested-frames-beside-particles"
+guards = """Items whose frames show together with their particles (0x376A, 0x3728, 0x3709), on mobiles and the last \
+one on a cell, in an open field (map 1), held at 0.6 s of one clock: the particles over the frames, both on their \
+mobile and of the size of its body."""
+tier = "quick"
+tags = ["effects", "requested-effects", "night"]
+map = 1
+x = 2111
+y = 790
+z = 0
+styles = ["enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+mobiles = [
+    { x = 2105, y = 796, z = 0, body = 400, facing = 3 },
+    { x = 2108, y = 793, z = 0, body = 400, facing = 3 },
+    { x = 2114, y = 787, z = 0, body = 400, facing = 3 },
+]
+effects = [
+    { kind = "on", target = { mobile = 0 }, item = 0x376A, duration = 32, hold_secs = 0.6 },
+    { kind = "on", target = { mobile = 1 }, item = 0x3728, duration = 13, hold_secs = 0.6 },
+    { kind = "on", target = { mobile = 2 }, item = 0x3709, duration = 30, hold_secs = 0.6 },
+    { kind = "at", target = { x = 2117, y = 784, z = 0 }, item = 0x3709, duration = 30, hold_secs = 0.6 },
+]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
 name = "effects-classic-frames"
 guards = """The Classic form of requested effects in an open field (map 1), each held at an age, by day and at night: a \
 flame strike and sparkles on mobiles, their feet on the ground; a flame hued white, once added to the ground; \

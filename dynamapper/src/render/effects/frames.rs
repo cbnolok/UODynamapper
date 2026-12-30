@@ -295,7 +295,7 @@ impl EffectFrames {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Instant;
 
     use super::super::pass::tests::blended;
@@ -317,6 +317,11 @@ mod tests {
     fn frames(pictures: Vec<Option<Picture>>, render_mode: u8) -> EffectFrames {
         let blending = PictureBlending::of_mode(render_mode);
         EffectFrames { pictures, clock: FrameClock::LIGHTNING, blending, fixed_direction: false }
+    }
+
+    /// The frames of an item that does not animate.
+    pub fn one_picture() -> EffectFrames {
+        EffectFrames { clock: FrameClock::new(None, false), ..frames(vec![Some(picture())], 0) }
     }
 
     /// Where the middle of the picture's edge between two corners lies, in pixels right and up.

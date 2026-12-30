@@ -380,10 +380,10 @@ Effects played once, as a server asks for them with the packets 0x70, 0xC0 and 0
   `{"x","y","z"}`. The other fields are the packet's, all 0 when left out: `item`, `speed`, `duration` (ticks of
   50 ms), `explode` (1 explodes, 2 flies back), `hue`, `render_mode`, `effect` and `explode_effect`, and
   `fixed_direction` (false). The numbers are a packet's too: `effect` is one more than the entry of
-  `effects_ec.uddp`. The reply is `{"ok":true,"id":N}`, with a `note` when nothing of it, or only a part, is drawn. With
-  Classic art, or while `effect_items_as_sprites` is on, the frames of its `item` show, turned to where a `moving` one
-  flies, or the lightning's; with Enhanced art and that setting off the particles, and an `effect` without an `item`
-  shows them with Enhanced art either way.
+  `effects_ec.uddp`. The reply is `{"ok":true,"id":N}`, with a `note` when it shows nothing. With Classic art, or
+  while `effect_items_as_sprites` is on, the frames of its `item` show, turned to where a `moving` one flies, or the
+  lightning's; with Enhanced art and that setting off the particles, for an `item` without an `effect` over its frames.
+  An `effect` without an `item` shows its particles with Enhanced art either way.
 - `{"command":"cast_spell","spell":18,"target":{"id":N}}`: plays a spell of `runtime_specs/effects/Spells.kdl`, the
   hands of the caster first. Optional `source`, the caster (the player when left out), and `target` (the caster). The
   reply is `{"ok":true,"name":"Fireball","ids":[N,N]}`, one id for each effect.

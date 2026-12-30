@@ -185,7 +185,7 @@ pub(super) struct ControlEffects<'w> {
 }
 
 impl ControlEffects<'_> {
-    /// The reply gives the effect's `id`, and a `note` when what it asks for is not drawn, or not all of it.
+    /// The reply gives the effect's `id`, and a `note` when it shows nothing.
     pub(super) fn play(
         &mut self,
         command: &PlayEffect,
@@ -223,7 +223,7 @@ impl ControlEffects<'_> {
         json!({"ok": true, "removed": removed})
     }
 
-    /// What is missing of `request` as the world is drawn now; nothing while the package that says so still loads.
+    /// That `request` shows nothing as the world is drawn now; not while the package that says so still loads.
     fn note(&self, request: &EffectRequest, settings: &Settings) -> Option<&'static str> {
         let style = effect_style(settings, &self.source_state)?;
         let package = match &*self.assets {
@@ -232,13 +232,7 @@ impl ControlEffects<'_> {
             _ if request.may_show_particles(style) => return None,
             _ => None,
         };
-        match resolve_request(request, style, package) {
-            EffectShow::Nothing => Some("it shows nothing in this style"),
-            EffectShow::Shown { frames: Some(_), particles: Some(_) } => {
-                Some("its particles play alone, without the frames of the item")
-            }
-            EffectShow::Shown { .. } | EffectShow::LightningGumps => None,
-        }
+        (resolve_request(request, style, package) == EffectShow::Nothing).then_some("it shows nothing in this style")
     }
 }
 

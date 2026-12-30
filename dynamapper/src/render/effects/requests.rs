@@ -500,7 +500,7 @@ fn load_script(
             _ => Vec::new(),
         };
         let frames = match show {
-            EffectShow::Shown { frames: Some(item), particles: None } => Some(sources.item_frames(item, &request)),
+            EffectShow::Shown { frames: Some(item), .. } => Some(sources.item_frames(item, &request)),
             EffectShow::LightningGumps => Some(sources.lightning(seed)),
             _ => None,
         };
@@ -613,6 +613,7 @@ mod tests {
     use effect_player::flatten::FlatFrame;
     use effect_player::test_package::{TestPackage, ids, open};
 
+    use super::super::frames::tests::one_picture;
     use super::*;
     use crate::world::effect_request::{EFFECT_TICK, LIGHTNING_TICKS};
 
@@ -877,6 +878,39 @@ mod tests {
         scene.player = None;
         scene.step(STEP_MS);
         assert_eq!(scene.active.len(), 0, "its object is gone");
+    }
+
+    /// Both from the start of the request on, the particles over the frames, until its duration is over; the last
+    /// particles outlive it.
+    #[test]
+    fn the_frames_and_the_particles_of_an_item_have_one_clock() {
+        const TICKS: u8 = 20;
+        let request = EffectRequest { duration: TICKS, ..EffectRequest::fixed(MAP, ITEM, CELL) };
+        // Whether a picture is drawn, and whether particles are.
+        let shown = |age: Duration| {
+            let mut scene = Scene::new();
+            scene.play(request, PlayOptions { hold: Some(age), ..default() });
+            let EffectState::Playing(_, run) = &mut scene.active.effects[0].state else { panic!("it is loaded") };
+            let [script] = &mut run.to_come[..] else { panic!("an effect on a cell has one stage") };
+            assert!(script.frames.is_some() && !script.parts.is_empty());
+            script.frames = Some(one_picture());
+            scene.step(STEP_MS);
+            let (_, parts) = scene.drawn(&ZViewCut::NONE);
+            // The farthest part, over which the particles are drawn.
+            let is_picture = |part: &DrawnPart| part.span.depth == f32::INFINITY;
+            let pictures = parts.iter().filter(|part| is_picture(part)).count();
+            (pictures == 1, parts.len() > pictures)
+        };
+        let limit = EFFECT_TICK * u32::from(TICKS);
+        let one_ms = Duration::from_millis(1);
+        assert_eq!(shown(Duration::ZERO), (true, false));
+        assert_eq!(shown(Duration::from_millis(FIRST_SPARK_MS)), (true, true));
+        assert_eq!(shown(limit - one_ms), (true, true));
+        assert_eq!(shown(limit), (false, true));
+
+        let mut scene = Scene::new();
+        scene.play(request, default());
+        assert!(scene.run_out() > limit);
     }
 
     #[test]
