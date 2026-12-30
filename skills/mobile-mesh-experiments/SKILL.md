@@ -21,7 +21,7 @@ and optional renderer validation.
 1. Export UO frames with [`udd-devtools-cli mobile-frames`](../../tools/udd-devtools-cli/README.md#mobile-reconstruction-source-frames). For a Diablo-style clip, use the [explicit facing manifest](../../scripts/mobile3d/README.md#import-independent-facings-and-frame-positions) and preserve each independently authored azimuth and signed crop placement. Record source identity, pose slot, playback index, facing and frame interval. Inspect animation variants and source spans before comparing actions. A mirrored direction supplies no independent shape observation.
 2. Reserve a native direction or whole action for evaluation. Exclude its images and marks from camera calibration, geometry fitting, correspondence selection, bounds estimation and parameter tuning. Keep scoring input separate. [Native fold preparation](../../scripts/mobile3d/prepare_native_folds.py) retains the direction records and removes the withheld images, crop placement and marks. [The daemon runner](../../scripts/mobile3d/prepare_daemon_folds.py) also filters the wing landmarks for that experiment.
 3. Calibrate using corresponding visible landmarks on the same source pose. Use pixel centers in the original crop. The local pivot is the anchor minus the display offset for UO, or the negative of the crop position for explicit facings. Mark a landmark as grounded only when the observation supports that. Record residuals, skipped observations and available views.
-4. Keep a per-pose hull across the retained inputs as a control. Use matched grid spacing, bounds, pivots, mask threshold, and light. For a shape comparison, also use the same camera. Verify complete playback and inspect grid truncation and topology diagnostics. Label a direction used to design the method as development and report it apart from additional folds.
+4. Keep a per-pose hull across the retained inputs as a control. Use matched grid spacing, bounds, pivots, mask threshold, and light. For a shape comparison, also use the same camera. Verify complete playback and inspect grid truncation and topology diagnostics. Keep explicitly skipped source slots in the manifest and expect a mesh only for playable slots. Label a direction used to design the method as development and report it apart from additional folds.
 
 ## Compare a local geometry change
 
@@ -31,6 +31,8 @@ and optional renderer validation.
 - For transfer, freeze fitted dimensions and the fold camera from the training action. Compare the source frame spans to verify that the new action has distinct data. Pose fitting may use retained views from the new action. Report which dimensions were frozen, what was fitted again and which direction was reserved for scoring.
 - Try strict transfer before adding a fallback. If the shape would fold or lose an attachment in some poses, record the affected sides and poses. Score any attenuated prior separately from exact transfer.
 - When using tracked features, leave manual evaluation observations in place. Test visibility and calibrated agreement across retained directions before adding tracks at unmarked poses. Measure their effect with a matched fit using the same manual inputs alone.
+
+For worn layers or held items, follow the [equipment branch](references/decision-tree.md#equipment-registration-and-visibility). Compare the same wearer, action, pose and camera. Include cuff or grip alignment and the visible equipment coverage in the result.
 
 ## Measure and publish
 

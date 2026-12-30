@@ -25,10 +25,11 @@ python3 scripts/mobile3d/preview.py "$work/horse-trot/manifest.json" "$work/hors
 For Enhanced daemon walk, use family `ec`, package `mobile_anim_ec.uddp`, body
 9, and action 22. Use fresh output directories for each experiment. The exporter
 keeps source slot ordinals and playback indices. A missing or skipped source
-frame is recorded separately from an image with coverage. Reconstruct fits the
-five native world directions 3–7 by default. It records incomplete poses and
-exports each accepted pose as OBJ and as a NumPy archive with the triangle mesh,
-view projections and pivots.
+frame is recorded separately from an image with coverage. Fold preparation
+keeps slots skipped in all retained views in the manifest and fits the playable
+slots. Reconstruct fits the five native world directions 3–7 by default. It
+records incomplete poses and exports each accepted pose as OBJ and as a NumPy
+archive with the triangle mesh, view projections and pivots.
 
 Each pose uses the same clip-wide grid in horizontal source pixels. The basis
 is X right, Y away, and Z up with direction 3 as the front view. The default

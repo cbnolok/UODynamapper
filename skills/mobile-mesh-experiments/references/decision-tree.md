@@ -45,6 +45,9 @@ materials and keep local client references in the run workspace.
    alias, duplicate span, missing slot, or differing cadence explains
    the symptom, resolve it before modifying the fitter. If an essential
    source is unavailable, report the exact missing file or record.
+   Preserve original slot indices when a clip skips a pose. Fit only
+   playable slots. A skip in some retained views and a present image in
+   others calls for a pose and visibility check before fitting.
    Use the native UO export for UDDP. For independently authored
    facings, record each actual azimuth and each signed crop placement.
    Confirm the same pose and anatomical side across views before
@@ -135,6 +138,32 @@ affected portion before changing the model.
 | A rigid prop is blurred into the character | Fit a shared rigid shape to consistent visible grip and endpoint cues. Compare transforms on the same shape, then compare shapes under the same transform if coverage remains weak. | A good transform can serve as an attachment estimate when replacing the whole prop still regresses. [Liche staff](../../../scripts/mobile3d/HUMANOIDS.md#rigid-liche-staff-experiment) |
 | Large regions drift with pose but local parts are plausible | Align retained shape fields in body or part coordinates and compare the pooled field with the per-pose control. Protect known attachments and observed coverage during fusion. | Keep the pooled shape only for the supported regions and motions. A broad extrapolation needs a different action and anatomy to test. [Torso fusion and transfer](../../../scripts/mobile3d/SCULPT.md#held-out-daemon-results) |
 | The surface matches native contours but free-camera views show implausible depth or missing anatomy | First separate observed surfaces from occluded or unconstrained areas. Try shared geometric shape, explicit component structure, or a known-shape test with similar occlusion. Add a learned prior only if that specific missing cue remains important. | A native silhouette score constrains the projection. Validate 3D surface and contact claims on known geometry or independent views. Export uncertain detail as a hypothesis. |
+
+### Equipment registration and visibility
+
+1. Resolve the item and wearer variant, including the actual action chosen for
+   each layer. Match the body and item by view and source pose. Check the
+   playback index, timing and original placement against a registered body
+   overlay before fitting. Use one camera for the matched layers. Reserve the
+   same views and poses for the body, equipment and attached landmarks.
+2. Compare the item-only hull with the item drawn on its wearer. Item alpha
+   can omit covered sections even in an exported equipment layer. If an
+   expected cuff or shaft is absent where the wearer covers it, treat that
+   region as unknown in the silhouette fit. Evidence for visibility can come
+   from another view, a distinct pose, or an occlusion model. The projected
+   wearer mask alone cannot establish which surface is in front.
+3. For gloves, keep the hands separate where the observations distinguish
+   them. Use wrist and cuff marks to fit in hand-local coordinates. Score
+   each visible hand's coverage and wrist position through motion. For tiny
+   crops, report foreground sample counts, missed and excess pixels, and
+   sensitivity to alpha cutoff and local grid spacing before accepting a
+   change. Check for detached cuffs and merging between the hands.
+4. For a halberd or another rigid item, test one shared shape with a pose
+   transform constrained by the observed grip, shaft and head. Check
+   fixed length and connected geometry, then measure the visible shaft and
+   head separately. Score grip alignment against the registered wearer and
+   validate on an independent action. Track edge-on or occluded details as
+   unknown until another observation supports them.
 
 ### Learned cues and more complex reconstruction
 

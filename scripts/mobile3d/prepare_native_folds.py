@@ -77,9 +77,14 @@ def fit_fold(args, source, calibration_source, marks, holdout):
     ranges = []
     for cfg in configs.values():
         poses, states = read_clip(train, cfg)
-        if set(poses) != set(states) or any(tuple(sorted(pose)) != retained for pose in poses.values()):
-            raise ValueError(f"fold {holdout}: missing retained silhouette")
-        ranges.append(clip_bounds(list(poses.values()), retained, cfg.margin))
+        cfg.slot = [slot for slot, status in states.items()
+                    if any(status.get(direction) != "skipped" for direction in retained)]
+        if not cfg.slot:
+            raise ValueError(f"fold {holdout}: no playable slots")
+        incomplete = [slot for slot in cfg.slot if tuple(sorted(poses.get(slot, ()))) != retained]
+        if incomplete:
+            raise ValueError(f"fold {holdout}: missing retained silhouette at slots {incomplete}")
+        ranges.append(clip_bounds([poses[slot] for slot in cfg.slot], retained, cfg.margin))
     bounds = (np.array(args.bounds).reshape(2, 3) if args.bounds else
               np.vstack((np.min([r[0] for r in ranges], axis=0), np.max([r[1] for r in ranges], axis=0))))
     write_json(root / "shared-bounds.json", bounds.tolist())

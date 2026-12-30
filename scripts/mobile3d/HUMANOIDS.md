@@ -1,4 +1,6 @@
-# Classic zombie and liche baselines
+# Humanoid and equipment baselines
+
+## Classic zombie and liche
 
 Classic bodies 3 and 24 supplied ten walk poses in each of the five
 native directions from package `bd362e6445a5dac4`. Both experiments use
@@ -70,3 +72,45 @@ and attachment estimate, while the calibrated hull remains the stronger
 whole-character proxy in this walk. The fit, validation, registered
 comparison and exact commands are in
 `target/mobile3d-joint-refit.RXfj5Cg7/staff/README.md`.
+
+## Human, orc and equipment holdouts
+
+Use the [native export](README.md#export-and-reconstruct-a-clip) for Enhanced
+human 400, platemail gloves 530 and halberd 624 on action 3, and Enhanced
+orc 17 on action 22. Use the Classic liche action 0 and stand calibration
+described above. The human and both equipment clips share the same nine
+playable slots. Their animation explicitly skips slot 0.
+
+The hulls each use four of the five native facings with 96 samples along
+the longest grid axis. Each playable slot is scored in turn in the fifth
+facing. The liche uses its retained-view stand calibration. The other
+results are for the renderer camera. Empty hulls count as zero overlap.
+
+| Clip | Hulls produced / scored poses | Mean held-out silhouette IoU |
+|---|---:|---:|
+| Human | 45 / 45 | 59.6% |
+| Liche | 50 / 50 | 69.2% |
+| Orc | 50 / 50 | 67.9% |
+| Gloves | 45 / 45 | 8.2% |
+| Halberd | 35 / 45 | 0.9% |
+
+Encoding the same inputs with explicit azimuth and crop position
+reproduced the exact mesh and registration arrays for all 45 successful
+fits with direction 5 withheld. The same two halberd poses yielded an
+empty hull in both formats. On that fold, increasing the longest grid
+axis from 96 to 192 samples raised glove IoU from 8.0% to 9.2%. Halberd
+IoU stayed below 1% and the same two poses remained empty.
+
+Across 36 glove views with two foreground components of at least five
+pixels, the hull never hit both components. The registered halberd layer
+also has gaps. In direction 5, slot 5, all 12 transparent samples along a
+line across a visible shaft break were covered by the registered human
+silhouette. The raw layer establishes the visible strokes and leaves
+shaft geometry behind the wearer unresolved.
+
+Use a wearer-registered local model for gloves, with coverage and wrist
+alignment measured per visible hand. For a held item compare a shared
+rigid shape and frame-specific grip transform. Check head and shaft
+coverage separately and account for body occlusion when evaluating the
+item. The [equipment workflow](../../skills/mobile-mesh-experiments/references/decision-tree.md#equipment-registration-and-visibility)
+describes the checks.
