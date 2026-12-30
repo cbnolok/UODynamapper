@@ -10,6 +10,11 @@ Use the [mobile mesh tools](../../scripts/mobile3d/README.md) with local animati
 For a named clip with an established fitter, start with the
 [operator pass](references/operator-pass.md). It packages the job inputs,
 source validation, archive checks, and handoff for another model.
+For a new clip, an unexplained residual, or a decision about advancing a
+candidate, start at the matching stage of the
+[sprite-to-mesh decision tree](references/decision-tree.md). It routes from
+source and calibration through geometry, motion, learned priors, transfer,
+and optional renderer validation.
 
 ## Prepare a comparable fold
 

@@ -3,7 +3,9 @@
 Use this pass for a named clip, existing fitter, and known controls.
 The operator can own the run through the report. Method selection,
 landmark identity, and whether a gain justifies a new default still need
-review when the evidence is ambiguous.
+review when the evidence is ambiguous. Use the
+[decision tree](decision-tree.md) to choose the next experiment when the
+replay exposes a new failure.
 
 ## Inputs to hand over
 
@@ -29,6 +31,11 @@ environment used by the fitter.
    absent and report it. Do not recover it from a candidate prediction.
 2. Use the existing fitter and its filtered inputs. Check that the
    expected archive exists for every eligible slot before scoring.
+   Record the exact command and the fitting manifest path and hash for
+   each candidate. Supply the manifest the fitter consumed to the audit.
+   If candidates consumed different manifests or cameras in a fold,
+   check each set of inputs. A clean replacement manifest verifies only
+   that file.
    For an action transfer, confirm identical frozen dimensions or the
    explicitly allowed adjustments in the fit record.
 3. Score via `compare_native_folds.py`. Include the archived proxy
