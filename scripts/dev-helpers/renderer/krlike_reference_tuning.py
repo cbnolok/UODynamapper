@@ -35,7 +35,7 @@ Subcommands:
                                grading saturation (mix toward Rec. 709 luma), then a chroma knee (relative chroma
                                (max - min) / max above K scaled down to K + (c - K) * M by the same mix)
 
-SCRATCH is /home/claudio/rust-target/uodynamapper-scratch/krlike-tuning unless KRLIKE_TUNING_SCRATCH is set. The
+SCRATCH is krlike-tuning in the shared scratch directory unless KRLIKE_TUNING_SCRATCH is set. The
 binary is a copy of a build of this repository placed in SCRATCH/rig/bin by hand.
 """
 import argparse
@@ -51,8 +51,10 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
 REPO = Path(os.environ.get('DYNAMAPPER_REPO', SCRIPT.parents[3]))
-SCRATCH = Path(os.environ.get('KRLIKE_TUNING_SCRATCH',
-                              '/home/claudio/rust-target/uodynamapper-scratch/krlike-tuning'))
+sys.path.insert(0, str(REPO / 'skills/shared-machine-runs/scripts'))
+import shared_machine as sm  # noqa: E402
+
+SCRATCH = Path(os.environ.get('KRLIKE_TUNING_SCRATCH', sm.SCRATCH / 'krlike-tuning'))
 os.environ['SHADER_AUDIT_SCRATCH'] = str(SCRATCH)
 _spec = importlib.util.spec_from_file_location('shader_settings_audit', SCRIPT.parent / 'shader_settings_audit.py')
 audit = importlib.util.module_from_spec(_spec)
@@ -238,6 +240,7 @@ def launch_spec(land, names, views):
 def run(land, names, views):
     groups = [names[i:i + SLOTS_PER_LAUNCH] for i in range(0, len(names), SLOTS_PER_LAUNCH)]
     (SCRATCH / 'runs').mkdir(parents=True, exist_ok=True)
+    audit.PREVIEW_LOCK.parent.mkdir(parents=True, exist_ok=True)
     for group in groups:
         log = SCRATCH / 'runs' / f'{launch_spec(land, group, views)[0]["id"]}.out'
         for attempt in range(audit.LAUNCH_ATTEMPTS):

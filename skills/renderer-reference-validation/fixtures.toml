@@ -26,7 +26,8 @@
 #                                                     skipped in a style that lacks the key
 #                 preset = { "table.key" = value }    land.toml [<style>.<time>.<table>] of the slot that renders
 #   reference   optional; { path = "...", note = "...", crop = [x, y, width, height] } an original-client
-#               screenshot shown beside the captures in the sheets (crop optional)
+#               screenshot shown beside the captures in the sheets (crop optional). Paths can be absolute,
+#               relative to the repository root, or start with ~/ for a file in your home directory.
 #   mobiles     optional; up to 8 standing test mobiles spawned on the view's map after the teleport, each
 #               { x, y, z, body, facing = <0 north..7 north-west>, mount = <body, 0 none>, clip_secs = <seconds> }
 #               (mount and clip_secs optional, 0 by default): held that far into the standing clip, spawned
@@ -201,7 +202,7 @@ styles = ["kr"]
 sources = ["ec/kr"]
 settings = { preset = { "client_lighting.light_level" = 22 } }
 [fixture.reference]
-path = "/home/claudio/Immagini/Schermate/uokr/Schermata_20261114_073120.png"
+path = "~/Immagini/Schermate/uokr/Schermata_20261114_073120.png"
 note = "KR client, night: grey marble, cobbles, a plaster house and a slate roof"
 
 [[fixture]]
@@ -798,7 +799,7 @@ times = ["afternoon", "night"]
 settings = { world_rendering = { show_only_player_floor = true, cave_surroundings = "dimmed" } }
 
 [fixture.reference]
-path = "/home/claudio/Immagini/Schermate/uokr/Schermata_20261114_072948.png"
+path = "~/Immagini/Schermate/uokr/Schermata_20261114_072948.png"
 note = "KR client in the Minoc mine by its mouth: the cave and its arch on black, the hill's boulders and trees too"
 
 [[fixture]]
@@ -815,7 +816,7 @@ times = ["afternoon", "night"]
 settings = { world_rendering = { show_only_player_floor = true, cave_surroundings = "black" } }
 
 [fixture.reference]
-path = "/home/claudio/Immagini/Schermate/uokr/Schermata_20261114_072948.png"
+path = "~/Immagini/Schermate/uokr/Schermata_20261114_072948.png"
 note = "KR client in the Minoc mine by its mouth: the cave and its arch on black, the hill's boulders and trees too"
 
 [[fixture]]
@@ -835,7 +836,7 @@ sources = ["ec/kr"]
 settings = { world_rendering = { show_only_player_floor = true, cave_surroundings = "dimmed" } }
 
 [fixture.reference]
-path = "/home/claudio/rust-target/uodynamapper-scratch/visual-baselines/references/minoc-mine-mouth-kr-land-night-2026-11-16.png"
+path = "~/rust-target/uodynamapper-scratch/visual-baselines/references/minoc-mine-mouth-kr-land-night-2026-11-16.png"
 note = "Dynamapper before the fix (the user's report, 2026-11-16): the stretched dirt beside the black opening"
 
 [[fixture]]
@@ -1047,7 +1048,7 @@ z = 15
 times = ["afternoon", "night"]
 settings = { world_rendering = { show_only_player_floor = true } }
 [fixture.reference]
-path = "/home/claudio/Immagini/Schermate/uokr/Schermata_20261114_072859.png"
+path = "~/Immagini/Schermate/uokr/Schermata_20261114_072859.png"
 note = "KR client, night, inside the Minoc log hall at the wing corner"
 
 [[fixture]]
@@ -1081,7 +1082,7 @@ z = 15
 zoom = 0.6
 settings = { world_rendering = { show_only_player_floor = true } }
 [fixture.reference]
-path = "/home/claudio/Immagini/Schermate/uokr/Schermata_20261114_072854.png"
+path = "~/Immagini/Schermate/uokr/Schermata_20261114_072854.png"
 note = "KR client, the Minoc yard: cobblestones up to the walls and the doorway's floor"
 
 [[fixture]]
@@ -1143,7 +1144,7 @@ styles = ["classic"]
 sources = ["cc/cc"]
 settings = { preset = { "client_lighting.light_level" = 16 }, style = { light_cover = "clients" } }
 [fixture.reference]
-path = "/home/claudio/Immagini/Schermate/Schermata_20261118_193728.png"
+path = "~/Immagini/Schermate/Schermata_20261118_193728.png"
 note = "Classic client in Deceit at about level 16, 1.5 times: the wall torches' yellow pools"
 
 # ---------------------------------------------------------------------------------------------------------------

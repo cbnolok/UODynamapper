@@ -1,8 +1,11 @@
 """RIFE in-betweens of small sprites with the final warp sampled bilinear (as now), nearest, and nearest with each
 pixel taken whole from one frame (mask > 0.5): the frames around them for reference, 4x nearest enlarged."""
+import os
 import sys
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/rife')
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/anim-interp/py')
+
+SCRATCH = os.path.expanduser(os.environ.get('UODYNAMAPPER_SCRATCH', '~/rust-target/uodynamapper-scratch'))
+sys.path.insert(0, f'{SCRATCH}/rife')
+sys.path.insert(0, f'{SCRATCH}/anim-interp/py')
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -11,9 +14,9 @@ from clips import read_clips
 from model.ifnet_v425 import IFNet
 
 PAD, ZOOM, BG = 64, 4, (96, 110, 80)
-D = '/home/claudio/rust-target/uodynamapper-scratch/ingame-anim'
+D = f'{SCRATCH}/ingame-anim'
 net = IFNet()
-st = torch.load('/home/claudio/rust-target/uodynamapper-scratch/rife/models/v4.25/train_log/flownet.pkl', map_location='cpu', weights_only=True)
+st = torch.load(f'{SCRATCH}/rife/models/v4.25/train_log/flownet.pkl', map_location='cpu', weights_only=True)
 net.load_state_dict({k.replace('module.', ''): v for k, v in st.items()}, False)
 net.eval(); torch.set_grad_enabled(False)
 
@@ -75,4 +78,4 @@ for name, cells in rows:
     for title, im in cells:
         d.text((x + 2, y + 2), f'{name}: {title}', fill=(255, 255, 220)); sheet.paste(im, (x, y + LABEL)); x += im.width + GAP
     y += cells[0][1].height + LABEL + GAP
-sheet.save('/home/claudio/rust-target/uodynamapper-scratch/stride/crisp.png'); print(sheet.size)
+sheet.save(f'{SCRATCH}/stride/crisp.png'); print(sheet.size)

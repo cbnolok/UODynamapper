@@ -19,7 +19,7 @@
 //!    ones requantized (with SSIMULACRA2 against the unquantized upscale), stored as RGBA or as BC7.
 //! 5. Motion between neighbouring frames: how often an 8x8 block is an exact integer shift of the previous frame.
 //!
-//! Nothing is written to disk. Run with `--release`:
+//! The default passes write nothing to disk. Run with `--release`:
 //! `UO_CC_CLIENT_DIR=<Classic client> UO_EC_CLIENT_DIR=<Enhanced client> cargo test --release -p udd-conv --test
 //! integration mobile_anim_codec:: -- --ignored --nocapture`; `MOBILE_ANIM_CODEC_STRIDE=n` measures every n-th body only,
 //! `MOBILE_ANIM_CODEC_PASSES=timing` (or `sizes`, `upscale`, `shrink`, comma-separated) runs only those passes. The timing pass

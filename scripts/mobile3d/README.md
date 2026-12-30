@@ -10,7 +10,7 @@ Pillow, and SciPy.
 
 ```sh
 work=/tmp/uodynamapper-mobile3d
-pack_dir=/home/claudio/test/uddp
+pack_dir="${UDD_PACKAGE_DIR:-$HOME/test/uddp}"
 
 cargo run -p udd-devtools-cli --features dev-tool-tests,mobile-frames \
     --bin udd-devtools-cli -- mobile-frames cc "$pack_dir/mobile_anim_cc.uddp" \

@@ -126,7 +126,7 @@ of `--height 1..` and `--other-inside` in the second command.
 one lists the lights with no static on the three cells in front of them (towards the viewer: greater x and y):
 
 ```sh
-S=$(mktemp -d /home/claudio/rust-target/uodynamapper-scratch/world-data-XXXXXX)
+S=$(mktemp -d "${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/world-data-XXXXXX")
 facet list-area --client-dir "$CC" --facet 1 --rect 1400,1600,1500,1700 --json > "$S/area.jsonl"
 python3 -I -B - "$S/area.jsonl" <<'EOF'
 import json, sys

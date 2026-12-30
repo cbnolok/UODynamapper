@@ -12,7 +12,6 @@ use uocf::animation_sequence::{AnimationSequence, MOVE_RUN, MOVE_STAND, MOVE_WAL
 use uocf::enhanced::mobile_body::MobileBodyMap;
 use uocf::uop_container::hash::hash_file_name_single;
 
-const OUTPUT_DIR: &str = "/home/claudio/rust-target/uodynamapper-scratch/anim-codec/halved";
 const SEQUENCE_FILE: &str = "AnimationSequence.uop";
 const TILEART_FILE: &str = "tileart.uop";
 const MAX_SEQUENCE_BODY: u32 = 65_535;
@@ -1037,7 +1036,7 @@ pub(super) fn slug(label: &str) -> String {
     label.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
 }
 
-fn write_kind_sheets(planes: &Planes, sequence: Option<&AnimationSequence>) {
+fn write_kind_sheets(output_dir: &Path, planes: &Planes, sequence: Option<&AnimationSequence>) {
     let kinds = sequence.map(kinds_of).unwrap_or_default();
     let actions = actions_of(planes);
     for kind in SHEET_KINDS {
@@ -1047,11 +1046,11 @@ fn write_kind_sheets(planes: &Planes, sequence: Option<&AnimationSequence>) {
         let frames = &action.directions[action.directions.len() / 2];
         let rows: Vec<SheetRow> =
             (0..frames.len()).filter(|&p| !mask[p]).take(SHEET_ROWS).map(|position| sheet_row(&sprites, frames, &mask, position)).collect();
-        write_sheet(&Path::new(OUTPUT_DIR).join(format!("{}_{kind}_action{}.png", slug(&planes.label), action.action)), &rows);
+        write_sheet(&output_dir.join(format!("{}_{kind}_action{}.png", slug(&planes.label), action.action)), &rows);
     }
 }
 
-fn write_worst_sheet(planes: &Planes, row: &ScoreRow, sequence: Option<&AnimationSequence>) {
+fn write_worst_sheet(output_dir: &Path, planes: &Planes, row: &ScoreRow, sequence: Option<&AnimationSequence>) {
     let actions = actions_of(planes);
     let Some(action) = actions.iter().find(|a| a.action == row.place.0) else { return };
     let sprites = sprites_of(planes, action);
@@ -1059,7 +1058,7 @@ fn write_worst_sheet(planes: &Planes, row: &ScoreRow, sequence: Option<&Animatio
     let mask = &masks_of(action, &sprites, &protected)[row.selection];
     let frames = &action.directions[row.place.1];
     let name = format!("worst_{}_{}_action{}_score{:.0}.png", slug(METHOD_NAMES[row.method]), slug(&planes.label), row.place.0, row.score);
-    write_sheet(&Path::new(OUTPUT_DIR).join(name), &[sheet_row(&sprites, frames, mask, row.place.2)]);
+    write_sheet(&output_dir.join(name), &[sheet_row(&sprites, frames, mask, row.place.2)]);
 }
 
 const SHEET_README: &str = "Contact sheets of the halved-frames measurement (LOSSY, a tier to judge, not a default).\n\
@@ -1075,8 +1074,8 @@ worst_<method>_<body>_action<N>_score<S>.png: the lowest SSIMULACRA2 of that met
 
 pub(super) fn run(sources: &Sources, bodies: &[BodySource], present: &[(Client, u64, usize)], cc_dir: &Path, stride: usize) {
     let ec_dir = PathBuf::from(std::env::var_os(EC_CLIENT_DIR_ENV).expect("the Enhanced client folder"));
-    std::fs::create_dir_all(OUTPUT_DIR).expect("the contact sheet folder");
-    std::fs::write(Path::new(OUTPUT_DIR).join("README.txt"), SHEET_README).expect("the contact sheet notes");
+    let output_dir = create_sheet_output_dir("halved");
+    std::fs::write(output_dir.join("README.txt"), SHEET_README).expect("the contact sheet notes");
     println!("\n### k8 (LOSSY): halved frames, every {stride}-th body; CPU {}; load average {}", cpu_state(), load_average());
     let ec_sequences = load_sequences(&ec_dir);
     let cc_sequences = load_sequences(cc_dir);
@@ -1112,7 +1111,7 @@ pub(super) fn run(sources: &Sources, bodies: &[BodySource], present: &[(Client, 
         let chosen: Vec<usize> = (0..SHEET_BODIES).map(|n| sample[n * (sample.len() - 1) / (SHEET_BODIES - 1).max(1)]).collect();
         chosen.par_iter().for_each(|&i| {
             let planes = Planes::from_body(&load_body(sources, &bodies[i]));
-            write_kind_sheets(&planes, sequence_for(&planes));
+            write_kind_sheets(&output_dir, &planes, sequence_for(&planes));
         });
         for method in 0..METHOD_NAMES.len() {
             let worst = results
@@ -1124,9 +1123,9 @@ pub(super) fn run(sources: &Sources, bodies: &[BodySource], present: &[(Client, 
             if let Some((n, row)) = worst {
                 let planes = Planes::from_body(&load_body(sources, &bodies[sample[n]]));
                 println!("  worst of {}: {} action {} direction {} frame {}, {:.1} ({})", METHOD_NAMES[method], planes.label, row.place.0, row.place.1, row.place.2, row.score, row.kind);
-                write_worst_sheet(&planes, row, sequence_for(&planes));
+                write_worst_sheet(&output_dir, &planes, row, sequence_for(&planes));
                 if method == METHOD_WARP_LOAD {
-                    write_kind_sheets(&planes, sequence_for(&planes));
+                    write_kind_sheets(&output_dir, &planes, sequence_for(&planes));
                 }
             }
         }

@@ -1,5 +1,6 @@
-//! Checks against the packed client effects (ignored: they need the packages in [`TEST_PACKAGE_DIR`]). Run with
-//! `cargo test -p uddp-inspector-gui real_package -- --ignored --nocapture`.
+//! Checks against the packed client effects. Set `UDD_PACKAGE_DIR` to the directory containing the packages and
+//! run `cargo test -p uddp-inspector-gui real_package -- --ignored --nocapture`.
+//! The reference render test prints the PNG paths under [`std::env::temp_dir()`].
 
 use std::path::{Path, PathBuf};
 
@@ -17,11 +18,9 @@ use super::preview::{
 };
 use crate::ui::effects::EffectsViewer;
 
-const TEST_PACKAGE_DIR: &str = "/home/claudio/test/uddp";
+const PACKAGE_DIR_ENV: &str = "UDD_PACKAGE_DIR";
 const PACKAGES: [&str; 2] = ["effects_ec.uddp", "effects_ec_bc7.uddp"];
 const HUES_PACKAGE: &str = "hues.uddp";
-/// Where the reference renders go.
-const RENDER_DIR: &str = "/home/claudio/rust-target/uodynamapper-scratch/uddp-effects-viewer";
 /// Steps simulated per root list in the sweep.
 const SWEEP_STEPS: u32 = 6;
 /// Canvas side of the sweep renders (they are only drawn to exercise the rasterizer).
@@ -36,12 +35,16 @@ const RGBA: usize = 4;
 /// Zoom of the hued tileart strip: the fit includes the hue quad, much larger than a thrown item's mesh.
 const HUED_STRIP_ZOOM: f32 = 6.0;
 
-fn package_path(name: &str) -> PathBuf {
-    Path::new(TEST_PACKAGE_DIR).join(name)
+fn package_dir() -> PathBuf {
+    let dir = std::env::var_os(PACKAGE_DIR_ENV)
+        .filter(|dir| !dir.is_empty())
+        .expect("set UDD_PACKAGE_DIR to the directory containing the packed client effects");
+    PathBuf::from(dir)
 }
 
-fn open(name: &str) -> (EffectsEcPackage, UddpReader) {
-    let reader = UddpReader::load(package_path(name)).expect("package container");
+fn open(path: &Path) -> (EffectsEcPackage, UddpReader) {
+    let reader = UddpReader::load(path)
+        .unwrap_or_else(|error| panic!("cannot open {}: {error}", path.display()));
     let package = EffectsEcPackage::from_reader(reader.clone()).expect("package opens");
     (package, reader)
 }
@@ -136,14 +139,14 @@ fn sweep_root(package: &EffectsEcPackage, cache: &mut ResourceCache, key: RootKe
 }
 
 #[test]
-#[ignore = "needs the packed client effects in /home/claudio/test/uddp"]
+#[ignore = "set UDD_PACKAGE_DIR to the directory containing the packed client effects"]
 fn real_package_every_entry_previews() {
+    let package_dir = package_dir();
     for name in PACKAGES {
-        let path = package_path(name);
-        let reader = UddpReader::load(&path).expect("package container");
+        let path = package_dir.join(name);
+        let (package, reader) = open(&path);
         let viewer = EffectsViewer::open(&path, &reader, None).expect("an effects package");
         assert!(viewer.open_error().is_none(), "{name}: {:?}", viewer.open_error());
-        let (package, reader) = open(name);
         let model = EffectsModel::build(&package, &reader);
         let mut cache = ResourceCache::default();
         let mut problems = Vec::new();
@@ -212,15 +215,15 @@ fn has_hued_nif(package: &EffectsEcPackage, key: RootKey) -> bool {
     hued
 }
 
-/// Renders `key` at [`STRIP_TIMES_MS`] side by side into `<RENDER_DIR>/<file>.png`.
+/// Renders `key` at [`STRIP_TIMES_MS`] side by side into a PNG.
 fn render_strip(
     package: &EffectsEcPackage,
     key: RootKey,
     settings: &SimulationSettings,
     atlas: Option<&HueAtlas>,
     zoom: f32,
-    file: &str,
-) -> PathBuf {
+    path: &Path,
+) {
     let scene = PreviewScene::build(package, &mut ResourceCache::default(), PreviewTarget::Root(key), settings);
     let view = ViewSettings { zoom, ..ViewSettings::default() };
     let ortho = preview_view(fit_bounds(&scene), view.zoom, view.resolution_px);
@@ -237,8 +240,7 @@ fn render_strip(
             }
         }
     }
-    let path = Path::new(RENDER_DIR).join(format!("{file}.png"));
-    strip.save(&path).expect("write png");
+    strip.save(path).expect("write png");
     let parts: Vec<String> = scene
         .parts
         .iter()
@@ -248,18 +250,21 @@ fn render_strip(
         })
         .collect();
     println!("{}: {} (hue {}): {}", path.display(), key.label(), settings.hue, parts.join(" | "));
-    path
 }
 
 #[test]
-#[ignore = "needs the packed client effects in /home/claudio/test/uddp; writes PNGs"]
+#[ignore = "set UDD_PACKAGE_DIR to the directory containing the packed client effects; writes PNGs"]
 fn real_package_reference_renders() {
-    std::fs::create_dir_all(RENDER_DIR).expect("render dir");
-    let atlas = load_hues_package(&package_path(HUES_PACKAGE)).ok();
+    let package_dir = package_dir();
+    let render_dir = std::env::temp_dir().join(format!("uddp-effects-viewer-{}", std::process::id()));
+    std::fs::create_dir_all(&render_dir)
+        .unwrap_or_else(|error| panic!("cannot create render directory {}: {error}", render_dir.display()));
+    let atlas = load_hues_package(&package_dir.join(HUES_PACKAGE)).ok();
     for name in PACKAGES {
-        let (package, reader) = open(name);
+        let (package, reader) = open(&package_dir.join(name));
         let model = EffectsModel::build(&package, &reader);
         let stem = name.trim_end_matches(".uddp");
+        let strip_path = |file: &str| render_dir.join(format!("{stem}_{file}.png"));
         // A Chaos system named `needle` with a MESH sequence (a `.nif` dependency).
         let named = |needle: &'static str| {
             let package = &package;
@@ -285,20 +290,20 @@ fn real_package_reference_renders() {
                 })
         });
         if let Some(row) = nif_only {
-            render_strip(&package, row.key, &settings, None, 1.0, &format!("{stem}_nif_only"));
+            render_strip(&package, row.key, &settings, None, 1.0, &strip_path("nif_only"));
         }
         for (needle, file) in [("firepit01", "firepit01"), ("lightning", "lightning")] {
             match find_row(&package, roots(), named(needle)) {
                 Some(key) => {
                     let settings = SimulationSettings { play_projectile_only: true, ..settings };
-                    render_strip(&package, key, &settings, None, 1.0, &format!("{stem}_{file}"));
+                    render_strip(&package, key, &settings, None, 1.0, &strip_path(file));
                 }
                 None => println!("{stem}: no root list plays {needle}"),
             }
         }
         match find_row(&package, roots(), |system| package.system_name(system).contains("magicreflection")) {
             Some(key) => {
-                render_strip(&package, key, &settings, None, 1.0, &format!("{stem}_magicreflection"));
+                render_strip(&package, key, &settings, None, 1.0, &strip_path("magicreflection"));
             }
             None => println!("{stem}: no root list plays magicreflection"),
         }
@@ -312,7 +317,7 @@ fn real_package_reference_renders() {
             Some(row) => {
                 let hue = row.hue_cases.iter().copied().find(|&case| case != 0).unwrap_or(DEMO_HUE);
                 let settings = SimulationSettings { hue, play_projectile_only: true, ..settings };
-                render_strip(&package, row.key, &settings, atlas.as_ref(), HUED_STRIP_ZOOM, &format!("{stem}_hued_tileart"));
+                render_strip(&package, row.key, &settings, atlas.as_ref(), HUED_STRIP_ZOOM, &strip_path("hued_tileart"));
             }
             None => println!("{stem}: no tileart effect with a hued NIF particle"),
         }
@@ -320,7 +325,7 @@ fn real_package_reference_renders() {
         if let Some(row) = model.tileart.iter().find(|row| row.hue_cases.iter().any(|&case| case != 0)) {
             let hue = row.hue_cases.iter().copied().find(|&case| case != 0).unwrap_or(DEMO_HUE);
             let settings = SimulationSettings { hue, ..settings };
-            render_strip(&package, row.key, &settings, atlas.as_ref(), 1.0, &format!("{stem}_hue_case_tileart"));
+            render_strip(&package, row.key, &settings, atlas.as_ref(), 1.0, &strip_path("hue_case_tileart"));
         }
     }
 }

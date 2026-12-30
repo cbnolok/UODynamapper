@@ -19,6 +19,8 @@
 //! `MOBILE_ANIM_CODEC_SHRINK_TIME=1` also times the candidates of `b` on one thread, after encoding them in parallel.
 //! `k1`..`k7` (`k`, all of them) and `r`: what knowledge of the data buys, see the `knowledge` module.
 //! `k8`: keep about half of the frames and rebuild the others (lossy), see the `halved` module.
+//! `s6`: measure AV1 candidates, see the `video` module. Both `k8` and `s6` save contact sheets
+//! under [`std::env::temp_dir()`] (set `TMPDIR` on Unix) and print their output paths.
 //! `t` (`t0` kinds and duplicates, `t1` sizes), `t9` (sparse frames, split boxes), `tt` (decode), `tc`, `tu` and `ts`
 //! (crowds), `tk` (coders by class of body): tiny and large streams, row spans and painted pixels, see `tiny`.
 //! `v` (what the GPU holds per layout, atlas waste, load units), `q`, `qc`, `qd` and `qm` (lossy block formats, their
@@ -3022,6 +3024,16 @@ fn part_g(sources: &Sources, bodies: &[BodySource], present: &[(Client, u64, usi
 
 // ---------------------------------------------------------------------------------------------------------------
 // The pass
+
+fn create_sheet_output_dir(part: &str) -> PathBuf {
+    let dir = std::env::temp_dir()
+        .join(format!("uddconv_mobile_anim_codec_{}", std::process::id()))
+        .join(part);
+    std::fs::create_dir_all(&dir)
+        .unwrap_or_else(|error| panic!("cannot create sheet directory {}: {error}", dir.display()));
+    println!("Contact sheets: {}", dir.display());
+    dir
+}
 
 pub(super) fn run(sources: &Sources, bodies: &[BodySource], present: &[(Client, u64, usize)], cc_dir: &Path) {
     let parts: Vec<String> = std::env::var(PARTS_ENV).unwrap_or_else(|_| DEFAULT_PARTS.to_string()).split(',').map(|p| p.trim().to_string()).collect();

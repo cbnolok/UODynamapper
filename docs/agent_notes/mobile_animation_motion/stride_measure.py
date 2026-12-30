@@ -3,23 +3,26 @@ the facing's screen direction at t = 0.5 (flow to frame 1 minus flow to frame 0)
 body's speed, so a low percentile of that motion is the body's travel. Summed over the cycle and divided by the
 screen pixels of one tile in that facing, it is the stride in tiles per cycle; the five stored facings should agree.
 usage: measure.py <src> <class 1 walk | 2 run> <body,...>"""
+import os
 import sys
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/rife')
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/anim-interp/py')
+
+SCRATCH = os.path.expanduser(os.environ.get('UODYNAMAPPER_SCRATCH', '~/rust-target/uodynamapper-scratch'))
+sys.path.insert(0, f'{SCRATCH}/rife')
+sys.path.insert(0, f'{SCRATCH}/anim-interp/py')
 import numpy as np
 import torch
 import torch.nn.functional as F
 from clips import read_clips
 from model.ifnet_v425 import IFNet
 
-S = '/home/claudio/rust-target/uodynamapper-scratch/stride'
+S = f'{SCRATCH}/stride'
 PAD, BAND, PCT, ALPHA = 64, 0.2, 10, 0.5
 R2 = np.sqrt(0.5)
 # Server direction -> (unit screen direction of travel, screen px per tile); 3..7 are the stored, unmirrored ones.
 FACINGS = {3: ((0.0, 1.0), 44.0), 4: ((-R2, R2), 44 * R2), 5: ((-1.0, 0.0), 44.0), 6: ((-R2, -R2), 44 * R2),
            7: ((0.0, -1.0), 44.0)}
 net = IFNet()
-st = torch.load('/home/claudio/rust-target/uodynamapper-scratch/rife/models/v4.25/train_log/flownet.pkl', map_location='cpu', weights_only=True)
+st = torch.load(f'{SCRATCH}/rife/models/v4.25/train_log/flownet.pkl', map_location='cpu', weights_only=True)
 net.load_state_dict({k.replace('module.', ''): v for k, v in st.items()}, False)
 net.eval(); torch.set_grad_enabled(False); torch.set_num_threads(8)
 

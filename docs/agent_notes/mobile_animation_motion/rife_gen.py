@@ -2,11 +2,13 @@
 RGBA). The network sees the frames over grey (for its flow) and warps, with the same flow, the premultiplied colour
 and the alpha, so the in-betweens keep a clean alpha. CPU only; weights loaded with weights_only=True.
 usage: gen.py <src cc|ec> <file body> <out npz>"""
+import os
 import sys
 import time
 
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/rife')
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/anim-interp/py')
+SCRATCH = os.path.expanduser(os.environ.get('UODYNAMAPPER_SCRATCH', '~/rust-target/uodynamapper-scratch'))
+sys.path.insert(0, f'{SCRATCH}/rife')
+sys.path.insert(0, f'{SCRATCH}/anim-interp/py')
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -14,8 +16,8 @@ from clips import read_clips
 from model.ifnet_v425 import IFNet
 
 PAD, GREY, TS = 64, 0.5, (0.25, 0.5, 0.75)
-WEIGHTS = '/home/claudio/rust-target/uodynamapper-scratch/rife/models/v4.25/train_log/flownet.pkl'
-D = '/home/claudio/rust-target/uodynamapper-scratch/ingame-anim'
+WEIGHTS = f'{SCRATCH}/rife/models/v4.25/train_log/flownet.pkl'
+D = f'{SCRATCH}/ingame-anim'
 src, body, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 clip = [c for c in read_clips(f'{D}/{src}/{src}_{body:05}.bin.zst') if c['cls'] == 1][0]
 frames = np.ascontiguousarray(clip['frames'][:, :, ::-1])   # facing east is the mirrored stored direction

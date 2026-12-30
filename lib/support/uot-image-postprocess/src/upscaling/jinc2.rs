@@ -1,10 +1,10 @@
 //! Hyllian Jinc2 windowed-jinc resampling with anti-ringing.
 //!
 //! Reference files:
-//! - /home/claudio/Scaricati/jinc2.glsl
-//! - /home/claudio/Scaricati/jinc2-sharp.glsl
-//! - /home/claudio/Scaricati/jinc2-sharper.glsl
-//! - /home/claudio/Scaricati/jinc2-sharpest.glsl.txt
+//! - `jinc2.glsl`
+//! - `jinc2-sharp.glsl`
+//! - `jinc2-sharper.glsl`
+//! - `jinc2-sharpest.glsl.txt`
 //!
 //! Original shader by Hyllian, MIT licensed.
 

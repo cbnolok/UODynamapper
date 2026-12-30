@@ -37,13 +37,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(REPO / 'skills/shared-machine-runs/scripts')]
+import shared_machine as sm  # noqa: E402
 from shader_stats_table import blocks  # noqa: E402
 
 ASSETS = Path('dynamapper/assets')
 SHADERS = ASSETS / 'shaders'
 PRESETS = ASSETS / 'settings/shaders'
-OUT = Path(os.environ.get('HP_SCRATCH', '/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling/work'))
+OUT = Path(os.environ.get('HP_SCRATCH', sm.SCRATCH / 'renderer-profiling/work'))
 OUT /= 'registers'
 
 STYLES = ('classic', 'enhanced', 'kr', 'painterly')

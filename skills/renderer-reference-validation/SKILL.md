@@ -84,7 +84,7 @@ The harness hides the player. A fixture's `mobiles` list places standing test mo
 
 Each capture stores the digests of the collected statics, static lights and light sprites (`status.art.digest`, `status.static_lights.digest`, `status.client_light_sprites.digest`), which do not depend on the loading order. When the baseline and the label come from one binary (a live run against a `--fresh-launch` one), compare marks a capture changed if a digest differs, even when the pixels stay within tolerance. `--reload-land-check` also sends `reload_land` after each capture, dropping the loaded map blocks and the cached statics as 60 idle seconds would, and reports a problem when the statics or lights rebuilt from scratch differ from the cached ones. It would have caught the client shadows that lost their land after idling (2026-11-16) and costs about a second per capture.
 
-Labels default to `/home/claudio/rust-target/uodynamapper-scratch/visual-baselines/`, outside the repository. A label stores the tree commit, the binary hash and a hash of each fixture's view. A fixture edited after the baseline reports `stale` instead of a diff. Captures are lossless WebP by default; `--format jpeg` is leaner for throwaway runs.
+Labels default to `$HOME/rust-target/uodynamapper-scratch/visual-baselines/`, outside the repository. Set `UODYNAMAPPER_SCRATCH` to change the scratch root. Use `--packages` or `UDD_PACKAGE_DIR` to select the asset packages. A label stores the tree commit, the binary hash and a hash of each fixture's view. A fixture edited after the baseline reports `stale` instead of a diff. Captures are lossless WebP by default; `--format jpeg` is leaner for throwaway runs.
 
 ### Where two labels differ
 

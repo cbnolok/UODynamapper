@@ -7,7 +7,7 @@ description: Measure where the renderer's frame time goes on this machine: GPU- 
 
 Every command runs from the repository root, with `python3 -I -B`. Each code block sets the shell variables it uses,
 so it can be copied alone (shell variables do not survive between tool calls in most harnesses). Scratch goes under
-`/home/claudio/rust-target/uodynamapper-scratch/`, never `/tmp` (a RAM disk).
+`$HOME/rust-target/uodynamapper-scratch/`, never `/tmp` (a RAM disk).
 
 The machine: a laptop with a Radeon 880M APU (RADV gfx1150, Mesa, ACO). CPU and GPU share the memory bandwidth, so GPU
 load raises CPU time too. The targets and how they stand: [fps_and_cpu_targets.md](../../docs/agent_notes/fps_and_cpu_targets.md).
@@ -36,20 +36,22 @@ load raises CPU time too. The targets and how they stand: [fps_and_cpu_targets.m
 ## Build what you time
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 mkdir -p "$S/bin"
 cargo build --release -p dynamapper --no-default-features --features linux_wayland,linux_x11
-cp /home/claudio/rust-target/uodynamapper/release/dynamapper "$S/bin/after"
+BUILD_TARGET="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+cp "$BUILD_TARGET/release/dynamapper" "$S/bin/after"
 ```
 
-Copy the binary under a name at once: the next build overwrites it. Never pass `CARGO_TARGET_DIR` or `--target-dir`.
+Copy the binary under a name at once: the next build overwrites it.
 For the "before" binary, build the old commit in its own worktree, which is also its tree:
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 git worktree add --detach "$S/before" OLD_COMMIT
 (cd "$S/before" && cargo build --release -p dynamapper --no-default-features --features linux_wayland,linux_x11)
-cp /home/claudio/rust-target/uodynamapper/release/dynamapper "$S/bin/before"
+BUILD_TARGET="$(cd "$S/before" && cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+cp "$BUILD_TARGET/release/dynamapper" "$S/bin/before"
 ```
 
 When a change touches only `dynamapper/assets` (shaders, presets), one binary with two trees is enough. Remove the
@@ -98,13 +100,13 @@ diagnostics off), `--walk` (hold `KeyW` while sampling, then go back to the star
 perf](#which-cpu-thread-system-or-function-costs-what)), `--toggle KEY=VALUE` (sample each scene again after a
 control-socket `set`, then set it back), `--env K=V` (extra environment for the app), `--sample S`, `--no-bench` (don't
 hold the shared timing marker: untimed launches only). Launch folders and app logs go under `$HP_SCRATCH`, by default
-`/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling/work/fp-LABEL/`; each row keeps its app log's path
+`$HOME/rust-target/uodynamapper-scratch/renderer-profiling/work/fp-LABEL/`; each row keeps its app log's path
 in `log`.
 
 ## Is this frame GPU-bound or CPU-bound?
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/bound.json" --label now \
   --binary "$S/bin/after" --style classic painterly --scene city-britain zoomout-britain
 ```
@@ -125,7 +127,7 @@ gets a `Render passes` line every dump: each pass, its GPU ms and pipeline stati
 `+`. The script keeps each pass's median, first dump dropped. To see them:
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 python3 -I -B skills/renderer-profiling/scripts/frame_profile.py report "$S/bound.json" --passes 12
 ```
 
@@ -149,7 +151,7 @@ Time a **probe**: the same binary with a tree that differs in one thing. `probe-
 `dynamapper/assets` and replaces only the files you change:
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 python3 -I -B skills/renderer-profiling/scripts/frame_profile.py probe-tree "$S/trees/nogrunge" \
   --set settings/shaders/land.toml:painterly.afternoon.effects.enable_grunge=0
 ```
@@ -160,7 +162,7 @@ UOD-Painterly effect switches are in `[painterly.afternoon.effects]` of `dynamap
 `--tree` picks the source tree (default this checkout). Then time the base and the probe in turn:
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 python3 -I -B skills/renderer-profiling/scripts/frame_profile.py ab "$S/probe.json" --style painterly \
   --scene city-britain zoomout-britain \
   --variant base "$S/bin/after" . --variant nogrunge "$S/bin/after" "$S/trees/nogrunge"
@@ -177,7 +179,7 @@ A world setting the control socket can switch needs no tree: `--toggle enable_st
   [harness's](../renderer-reference-validation/SKILL.md#regression-harness) `compare` and `--tree`:
 
   ```sh
-  S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+  S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
   HP_SCRATCH="$S" python3 -I -B skills/renderer-profiling/scripts/hp_measure.py run "$S/id-base.json" --label id-base \
     --binary "$S/bin/after" --tree . --style painterly --scene city-britain land-mountains --capture --no-off --sample 1
   HP_SCRATCH="$S" python3 -I -B skills/renderer-profiling/scripts/hp_measure.py run "$S/id-nogrunge.json" --label id-nogrunge \
@@ -199,7 +201,7 @@ A world setting the control socket can switch needs no tree: `--toggle enable_st
    main thread under the binary's name, `Compute Task Po...`, `background-N`). For figures at the cap:
 
    ```sh
-   S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+   S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
    python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/cap.json" --label now \
      --binary "$S/bin/after" --cap 60 --no-diag --scene city-britain
    ```
@@ -218,9 +220,10 @@ A world setting the control socket can switch needs no tree: `--toggle enable_st
    ptrace scope keeps perf from attaching to a running app).
 
    ```sh
-   S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+   S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
    cargo build --profile profiling -p dynamapper --no-default-features --features linux_wayland,linux_x11
-   cp /home/claudio/rust-target/uodynamapper/profiling/dynamapper "$S/bin/prof"
+   BUILD_TARGET="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+   cp "$BUILD_TARGET/profiling/dynamapper" "$S/bin/prof"
    python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/perf.json" --label prof \
      --binary "$S/bin/prof" --style classic --scene city-britain --cap 60 --no-diag --perf "$S/perf"
    perf report -i "$S/perf/prof-classic-ortho.data" --no-children --sort comm,sym --percent-limit 0.5 --stdio | head -80
@@ -306,7 +309,7 @@ loop. What lowered the land's demand, and what did not, is in
 versions:
 
 ```sh
-R=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling/work/registers
+R="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling/work/registers"
 python3 -I -B skills/renderer-profiling/scripts/shader_registers.py report --shader art --against dev --keep
 python3 -I -B skills/renderer-profiling/scripts/shader_registers.py stages "$R/art-dev.log" "$R/art-this.log"
 ```
@@ -321,7 +324,7 @@ For the pipelines the probe does not know, or to confirm its figures: an untimed
 and every cache off, so every pipeline compiles and reports:
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 python3 -I -B skills/renderer-profiling/scripts/frame_profile.py run "$S/stats.json" --label stats \
   --binary "$S/bin/after" --style painterly --scene city-britain --sample 2 --no-bench \
   --env RADV_DEBUG=shaderstats,nocache --env MESA_SHADER_CACHE_DISABLE=1
@@ -341,7 +344,7 @@ help when they cross a step to more waves), `instr` (static instruction count), 
 ## Did my change help, or is it noise?
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 python3 -I -B skills/renderer-profiling/scripts/frame_profile.py ab "$S/ab.json" --style classic painterly \
   --variant before "$S/bin/before" "$S/before" --variant after "$S/bin/after" .
 python3 -I -B skills/renderer-profiling/scripts/frame_profile.py report "$S/ab.json"
@@ -392,7 +395,7 @@ without keeping the view when it is off.
 run, and the same number of rounds:
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 python3 -I -B skills/renderer-profiling/scripts/paired_timing.py run "$S/floor.json" \
   --variant before "$S/bin/before" "$S/before" --variant again "$S/bin/before" "$S/before" \
   --view city:1496,1628,10:1,2.5,5 --view mountains:2542,488,-5:1
@@ -402,7 +405,7 @@ python3 -I -B skills/renderer-profiling/scripts/paired_timing.py report "$S/floo
 **3. Time "before" against "after".** Give "before" first, since the report is the second minus the first:
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 python3 -I -B skills/renderer-profiling/scripts/paired_timing.py run "$S/pair.json" \
   --variant before "$S/bin/before" "$S/before" --variant after "$S/bin/after" . \
   --view city:1496,1628,10:1,2.5,5 --view mountains:2542,488,-5:1
@@ -472,7 +475,7 @@ The user judges a visual change from lossless clips, not from sheets of stills. 
 binary and its tree, then make the clips:
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"
 python3 -I -B skills/renderer-profiling/scripts/capture_views.py before --binary "$S/bin/before" --tree "$S/before" --style painterly
 python3 -I -B skills/renderer-profiling/scripts/capture_views.py after --binary "$S/bin/after" --style painterly
 python3 -I -B skills/renderer-profiling/scripts/before_after_video.py "$S/views/before" "$S/views/after" \
@@ -496,7 +499,7 @@ The [shared-machine-runs skill](../shared-machine-runs/SKILL.md) has the locks, 
   wait for theirs by PID. To wait for your own background run, count its rows in the result JSON, not processes.
 - **After previews**, `shared_machine.py leftovers --under YOUR-FOLDER --kill` stops the session daemons they leak.
 - **When done**, remove the launch folders, about 10 MB for every launch of every round
-  (`rm -r /home/claudio/rust-target/uodynamapper-scratch/renderer-profiling/work`), perf data, probe trees and
+  (`rm -r $HOME/rust-target/uodynamapper-scratch/renderer-profiling/work`), perf data, probe trees and
   worktrees (`git worktree remove`) for real, not to the Trash; keep the result JSONs a note quotes.
 
 ## Next step: Radeon GPU Profiler

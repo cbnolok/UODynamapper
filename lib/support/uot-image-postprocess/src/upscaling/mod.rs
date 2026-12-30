@@ -7,7 +7,7 @@
 //! - Super-xBR: https://github.com/hansonw/super-xbr
 //! - ScaleFX: https://github.com/Themaister/slang-shaders/tree/master/scalefx
 //! - OmniScale: https://github.com/Themaister/slang-shaders/tree/master/omniscale
-//! - Jinc2: /home/claudio/Scaricati/jinc2*.glsl
+//! - Jinc2: Hyllian's shader variants listed in [`jinc2`].
 //! - Cheap Upscaling Triangulation: https://github.com/Swordfish90/cheap-upscaling-triangulation
 //! - SaI/SuperSaI/SuperEagle: https://github.com/libretro/RetroArch/blob/master/gfx/video_filters/2xsai.c
 //! - LQ2x: https://github.com/libretro/RetroArch/blob/master/gfx/video_filters/lq2x.c

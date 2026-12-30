@@ -72,7 +72,7 @@ Choices that matter:
 
 ```sh
 SC=skills/renderer-scripted-capture/scripts/scripted_capture.py
-OUT=/home/claudio/rust-target/uodynamapper-scratch/YOUR-FOLDER
+OUT="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/YOUR-FOLDER"
 python3 -I -B $SC PLAN.toml before --binary OLD_DYNAMAPPER --tree OLD_CHECKOUT --out $OUT
 python3 -I -B $SC PLAN.toml after  --binary NEW_DYNAMAPPER --tree NEW_CHECKOUT --out $OUT
 ```

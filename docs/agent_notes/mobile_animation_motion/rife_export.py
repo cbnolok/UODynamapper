@@ -2,17 +2,20 @@
 IFNet_HDv3.py), and reference tensors of one 64x64 and one 256x256 pair (Classic dog, Enhanced wyrm) at t = 0.25,
 0.5, 0.75: the 14-channel input, each block's flow and mask, and the merged 7-channel output, all f32 little-endian,
 with a JSON index."""
+import os
 import json, struct, sys
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/rife')
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/anim-interp/py')
+
+SCRATCH = os.path.expanduser(os.environ.get('UODYNAMAPPER_SCRATCH', '~/rust-target/uodynamapper-scratch'))
+sys.path.insert(0, f'{SCRATCH}/rife')
+sys.path.insert(0, f'{SCRATCH}/anim-interp/py')
 import numpy as np
 import torch
 import torch.nn.functional as F
 from clips import read_clips
 from model.ifnet_v425 import IFNet
 
-OUT = '/home/claudio/rust-target/uodynamapper-scratch/rife/export'
-state = torch.load('/home/claudio/rust-target/uodynamapper-scratch/rife/models/v4.25/train_log/flownet.pkl', map_location='cpu', weights_only=True)
+OUT = f'{SCRATCH}/rife/export'
+state = torch.load(f'{SCRATCH}/rife/models/v4.25/train_log/flownet.pkl', map_location='cpu', weights_only=True)
 state = {k.replace('module.', ''): v for k, v in state.items()}
 net = IFNet()
 missing, unexpected = net.load_state_dict(state, False)
@@ -33,7 +36,7 @@ print('weights bytes', 8 + len(h) + off)
 # fp16-rounded weights for the reference, so the port is compared with what it will load
 net.load_state_dict({k: v.to(torch.float16).to(torch.float32) for k, v in used.items()}, False)
 net.eval(); torch.set_grad_enabled(False)
-D = '/home/claudio/rust-target/uodynamapper-scratch/ingame-anim'
+D = f'{SCRATCH}/ingame-anim'
 index = {}
 for name, src, body, pair in [('dog', 'cc', 217, 1), ('wyrm', 'ec', 46, 2)]:
     clip = [c for c in read_clips(f'{D}/{src}/{src}_{body:05}.bin.zst') if c['cls'] == 1][0]

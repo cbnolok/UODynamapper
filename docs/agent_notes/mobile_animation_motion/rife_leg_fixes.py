@@ -1,18 +1,21 @@
 """Classic horse (body 200, walk, east) pair 0 -> 1 in-betweens at t = 1/4, 1/2, 3/4, front legs 6x: RIFE as now;
 with the last block at 2x resolution (scale list halved); on 2x (nearest) upscaled frames then downsampled; and with
 each pixel taken whole from one frame (mask > 0.5) plus nearest warp."""
+import os
 import sys
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/rife')
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/anim-interp/py')
+
+SCRATCH = os.path.expanduser(os.environ.get('UODYNAMAPPER_SCRATCH', '~/rust-target/uodynamapper-scratch'))
+sys.path.insert(0, f'{SCRATCH}/rife')
+sys.path.insert(0, f'{SCRATCH}/anim-interp/py')
 import numpy as np, torch, torch.nn.functional as F
 from PIL import Image, ImageDraw
 from clips import read_clips
 from model.ifnet_v425 import IFNet
 
 net = IFNet()
-st = torch.load('/home/claudio/rust-target/uodynamapper-scratch/rife/models/v4.25/train_log/flownet.pkl', map_location='cpu', weights_only=True)
+st = torch.load(f'{SCRATCH}/rife/models/v4.25/train_log/flownet.pkl', map_location='cpu', weights_only=True)
 net.load_state_dict({k.replace('module.', ''): v for k, v in st.items()}, False); net.eval(); torch.set_grad_enabled(False)
-fr = [c for c in read_clips('/home/claudio/rust-target/uodynamapper-scratch/ingame-anim/cc/cc_00200.bin.zst') if c['cls'] == 1][0]['frames']
+fr = [c for c in read_clips(f'{SCRATCH}/ingame-anim/cc/cc_00200.bin.zst') if c['cls'] == 1][0]['frames']
 fr = np.ascontiguousarray(fr[:, :, ::-1]); n, h, w, _ = fr.shape
 
 
@@ -65,4 +68,4 @@ cw, ch = rows[0][0].size
 sheet = Image.new('RGB', (5 * (cw + 4), len(rows) * (ch + 4)), (20, 20, 20))
 for r, row in enumerate(rows):
     for c, im in enumerate(row): sheet.paste(im, (c * (cw + 4), r * (ch + 4)))
-sheet.save('/home/claudio/rust-target/uodynamapper-scratch/stride/out/legfix.png'); print(sheet.size)
+sheet.save(f'{SCRATCH}/stride/out/legfix.png'); print(sheet.size)

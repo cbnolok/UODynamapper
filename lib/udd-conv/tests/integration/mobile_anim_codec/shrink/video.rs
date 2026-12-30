@@ -7,7 +7,6 @@ use super::*;
 use uocf::animation_sequence::AnimationSequence;
 
 const FFMPEG: &str = "ffmpeg";
-const OUTPUT_DIR: &str = "/home/claudio/rust-target/uodynamapper-scratch/anim-codec/av1";
 const BODIES_PER_CLIENT: usize = 12;
 const CRF_LEVELS: [u32; 5] = [10, 20, 30, 40, 50];
 const CPU_USED: u32 = 6;
@@ -286,8 +285,8 @@ fn sheet_row(planes: &Planes, action: u16, direction: u32, position: usize) -> O
 
 pub(super) fn part_s6(sources: &Sources, bodies: &[BodySource], present: &[(Client, u64, usize)], cc_dir: &Path, time: bool) {
     let ec_dir = PathBuf::from(std::env::var_os(EC_CLIENT_DIR_ENV).expect("the Enhanced client folder"));
-    std::fs::create_dir_all(OUTPUT_DIR).expect("the sheet folder");
-    std::fs::write(Path::new(OUTPUT_DIR).join("README.txt"), SHEET_README).expect("the sheet notes");
+    let output_dir = create_sheet_output_dir("av1");
+    std::fs::write(output_dir.join("README.txt"), SHEET_README).expect("the sheet notes");
     let state = cpu_state();
     println!("\n### s6 (LOSSY): AV1 4:4:4, libaom cpu-used {CPU_USED}, per (action, direction); CPU {state}; load average {}", load_average());
     let ec_sequences = halved::load_sequences(&ec_dir);
@@ -399,7 +398,7 @@ pub(super) fn part_s6(sources: &Sources, bodies: &[BodySource], present: &[(Clie
                 println!("  worst at CRF {crf}: {} action {action} stream {direction} frame {position}, {score:.1}", planes[n].label);
                 if let Some(row) = sheet_row(&planes[n], action, direction, position) {
                     let name = format!("worst_crf{crf}_{}_action{action}_{direction}_{position}.png", halved::slug(&planes[n].label));
-                    halved::write_sheet(&Path::new(OUTPUT_DIR).join(name), &[row]);
+                    halved::write_sheet(&output_dir.join(name), &[row]);
                 }
             }
         }

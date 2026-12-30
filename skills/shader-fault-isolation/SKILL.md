@@ -14,7 +14,7 @@ Run the commands from the root of your checkout. The checkout's own shaders are 
 ```sh
 SM=skills/shader-fault-isolation/scripts/shader_marks.py
 SC=skills/renderer-scripted-capture/scripts/scripted_capture.py
-OUT=/home/claudio/rust-target/uodynamapper-scratch/YOUR-FOLDER       # shell variables end with the call: set them each time
+OUT="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/YOUR-FOLDER"       # shell variables end with the call: set them each time
 ```
 
 ## 1. Pin the fault down

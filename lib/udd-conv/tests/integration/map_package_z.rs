@@ -2,7 +2,7 @@
 //! `UMAP` record carries the z bounds of its land and statics.
 //!
 //! The ignored test reads installed packages packed before the z bounds and checks that they decode as before:
-//! `UDD_PACKAGE_DIR=/home/claudio/test/uddp TMPDIR=<scratch> cargo test --release -p udd-conv --test integration
+//! `UDD_PACKAGE_DIR=/path/to/uddp TMPDIR=/path/to/scratch cargo test --release -p udd-conv --test integration
 //! map_package_z:: -- --ignored --nocapture`.
 
 use std::{

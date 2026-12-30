@@ -29,7 +29,7 @@ fresh launch too, [shader-fault-isolation](../shader-fault-isolation/SKILL.md).
 
 ```sh
 SS=skills/renderer-state-stress/scripts/state_stress.py
-OUT=/home/claudio/rust-target/uodynamapper-scratch/YOUR-FOLDER
+OUT="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/YOUR-FOLDER"
 python3 -I -B $SS tour after --binary NEW_DYNAMAPPER --tree NEW_CHECKOUT --out $OUT
 ```
 

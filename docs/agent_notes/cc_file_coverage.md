@@ -15,7 +15,7 @@ Rerun the audit's evidence:
 
 ```sh
 C=/mnt/dati/_proj_local/_uo_clients
-TMPDIR=/home/claudio/test/uop/<date> UO_CC_CLIENT_DIR="$C/_Ultima Online Classic" \
+TMPDIR="/path/to/audit-scratch" UO_CC_CLIENT_DIR="$C/_Ultima Online Classic" \
   UO_CLASSIC_CLIENT_ROOTS="$C/_Ultima Online Classic:$C/Ultima Online Classic_7_0_20_0:$C/Ultima Online Mondain's Legacy:$C/Ultima Online Gold" \
   cargo test --release -p uocf --test real_files -- --ignored \
   uop_package_unchanged_save::every_classic entry_editor_client_packages::every_shipped classic_client_eras \

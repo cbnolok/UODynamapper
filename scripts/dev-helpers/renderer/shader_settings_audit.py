@@ -57,15 +57,18 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
 REPO = Path(os.environ.get('DYNAMAPPER_REPO', SCRIPT.parents[3]))
-SCRATCH = Path(os.environ.get('SHADER_AUDIT_SCRATCH',
-                              '/home/claudio/rust-target/uodynamapper-scratch/shader-settings-audit'))
+SHARED = REPO / 'skills/shared-machine-runs/scripts'
+sys.path.insert(0, str(SHARED))
+import shared_machine as sm  # noqa: E402
+
+SCRATCH = Path(os.environ.get('SHADER_AUDIT_SCRATCH', sm.SCRATCH / 'shader-settings-audit'))
 BINARY = SCRATCH / 'rig/bin/dynamapper'
 RUNS = SCRATCH / 'runs'
 CAPS = SCRATCH / 'caps'
 RESULTS = SCRATCH / 'results'
 SHEETS = SCRATCH / 'sheets'
 PLAN = SCRATCH / 'plan.json'
-PACKAGES = Path('/home/claudio/test/uddp')
+PACKAGES = Path(os.environ.get('UDD_PACKAGE_DIR') or Path.home() / 'test/uddp').expanduser().resolve()
 PREVIEW = REPO / 'skills/kde-x11-preview/scripts/preview.py'
 DESKTOP = 'Desktop 4'
 # Launches copy the assets from SCRATCH/assets when that folder exists, a copy pinned when the measurement started,
@@ -501,9 +504,8 @@ def load_plan():
     return json.loads(PLAN.read_text())
 
 
-SCRATCH_ROOT = Path('/home/claudio/rust-target/uodynamapper-scratch')
-PREVIEW_LOCK = SCRATCH_ROOT / 'preview.lock'
-LOWPRIO = REPO / 'skills/shared-machine-runs/scripts/lowprio.sh'
+PREVIEW_LOCK = sm.PREVIEW_LOCK
+LOWPRIO = SHARED / 'lowprio.sh'
 LAUNCH_ATTEMPTS = 2
 
 
@@ -519,6 +521,7 @@ def run_all(launch_ids):
     if unknown:
         raise SystemExit(f'unknown launches: {unknown}')
     RUNS.mkdir(parents=True, exist_ok=True)
+    PREVIEW_LOCK.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, DYNAMAPPER_REPO=str(REPO))
     with (SCRATCH / 'run_all.log').open('a') as log:
         for launch_id in ids:

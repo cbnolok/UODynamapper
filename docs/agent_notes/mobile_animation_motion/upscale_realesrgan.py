@@ -1,8 +1,11 @@
 """Enhanced walk frames upscaled 4x: nearest, bicubic, Real-ESRGAN realesr-animevideov3 and realesr-general-x4v3
 (SRVGGNetCompact, BSD-3). Colour goes through the network premultiplied over 50% grey; alpha goes through it as a grey
 image. Timing per frame on CPU, 8 threads."""
+import os
 import sys, time
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/anim-interp/py')
+
+SCRATCH = os.path.expanduser(os.environ.get('UODYNAMAPPER_SCRATCH', '~/rust-target/uodynamapper-scratch'))
+sys.path.insert(0, f'{SCRATCH}/anim-interp/py')
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 from PIL import Image, ImageDraw
 from clips import read_clips
@@ -27,7 +30,7 @@ def load(path, n):
     sd = sd.get('params', sd.get('params_ema', sd)); m.load_state_dict(sd); m.eval(); return m
 
 torch.set_grad_enabled(False); torch.set_num_threads(8)
-D = '/home/claudio/rust-target/uodynamapper-scratch/upscale/dl'
+D = f'{SCRATCH}/upscale/dl'
 models = [('animevideov3', load(f'{D}/realesr-animevideov3.pth', 16)), ('general-x4v3', load(f'{D}/realesr-general-x4v3.pth', 32))]
 print('params', [sum(p.numel() for p in m.parameters()) for _, m in models])
 Z, BG = 4, (96, 110, 80)
@@ -46,7 +49,7 @@ def comp(rgba):
 
 rows = []
 for body, crop in [(200, None), (46, None), (217, None), (826, (0.25, 0.45, 0.75, 0.95))]:
-    fr = [c for c in read_clips(f'/home/claudio/rust-target/uodynamapper-scratch/ingame-anim/ec/ec_{body:05}.bin.zst') if c['cls'] == 1][0]['frames'][2]
+    fr = [c for c in read_clips(f'{SCRATCH}/ingame-anim/ec/ec_{body:05}.bin.zst') if c['cls'] == 1][0]['frames'][2]
     ys, xs = np.nonzero(fr[..., 3]); fr = fr[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
     if crop:
         h, w = fr.shape[:2]; fr = fr[int(crop[1] * h):int(crop[3] * h), int(crop[0] * w):int(crop[2] * w)]
@@ -66,4 +69,4 @@ for name, cells in rows:
     for t, c in cells:
         d.text((x + 2, y + 2), f'{name}: {t}', fill=(255, 255, 220)); sheet.paste(c, (x, y + LABEL)); x += c.width + GAP
     y += cells[0][1].height + LABEL + GAP
-sheet.save('/home/claudio/rust-target/uodynamapper-scratch/upscale/out/sr_ec.png'); print(sheet.size)
+sheet.save(f'{SCRATCH}/upscale/out/sr_ec.png'); print(sheet.size)

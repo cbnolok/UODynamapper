@@ -40,7 +40,7 @@ just build-local-workspace-release-nightly       # release (nightly, best optimi
 just bevy-lint                                   # Bevy-specific lints
 ```
 
-**Cargo target directory**: on the maintainer's machine, keep the one configured in `.cargo/config.toml` and never pass `CARGO_TARGET_DIR` or `--target-dir`. Elsewhere, set `CARGO_TARGET_DIR` as [docs/DEVELOPER_SETUP.md](docs/DEVELOPER_SETUP.md) says.
+**Cargo target directory**: Cargo defaults to the workspace's `target/`. See [developer setup](docs/DEVELOPER_SETUP.md#build-output) for configuring an external target directory. Scripts that locate a built binary should read `target_directory` from `cargo metadata --no-deps --format-version 1`.
 
 **dynamapper debug build**: built for quick iteration, with no debug info and no symbol table (`[profile.dev.package.dynamapper]` in `Cargo.toml` gives the measurements). Rebuilds are about a third faster and the binary is less than half the size. Panics keep their message, file and line, but backtraces show no function names: use the `profiling` profile through the `just` recipes when you need names, for perf or for a backtrace.
 

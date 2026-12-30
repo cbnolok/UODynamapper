@@ -30,7 +30,7 @@ import sys
 import time
 from pathlib import Path
 
-SCRATCH = Path('/home/claudio/rust-target/uodynamapper-scratch')
+SCRATCH = Path(os.environ.get('UODYNAMAPPER_SCRATCH') or Path.home() / 'rust-target/uodynamapper-scratch').expanduser().absolute()
 BENCHMARK_LOCK = SCRATCH / 'BENCHMARK_RUNNING'
 PREVIEW_LOCK = SCRATCH / 'preview.lock'
 BENCHMARK_POLL_SECONDS = 2
@@ -120,6 +120,7 @@ def benchmark_hold(owner, say=log):
     """Hold the timing marker as "owner" (who and what for)."""
     # The marker is the outer lock: a holder of the preview lock must not wait for it.
     refuse_nested(HELD_TIMING, HELD_PREVIEW)
+    BENCHMARK_LOCK.parent.mkdir(parents=True, exist_ok=True)
     while True:
         wait_benchmark_free(say)
         # Stamped when created, not when the wait began: created exclusively, never over another's.
@@ -242,7 +243,8 @@ def status():
         print(f'  {pid}: {shown(args)}')
     memory = next(int(line.split()[1]) * 1024 for line in Path('/proc/meminfo').read_text().splitlines()
                   if line.startswith('MemAvailable:')) / GIB
-    disk = shutil.disk_usage(SCRATCH).free / GIB
+    disk_path = next(path for path in (SCRATCH, *SCRATCH.parents) if path.is_dir())
+    disk = shutil.disk_usage(disk_path).free / GIB
     print(f'memory available: {memory:.1f} GiB' + ('  LOW' if memory < LOW_MEMORY_GIB else ''))
     print(f'disk free for the scratch folder: {disk:.1f} GiB' + ('  LOW' if disk < LOW_DISK_GIB else ''))
     print(f'load: {" ".join(f"{value:.1f}" for value in os.getloadavg())} on {os.cpu_count()} CPUs')
@@ -277,7 +279,8 @@ def run(args):
 
 def clean(args):
     folder = args.under.resolve()
-    if folder == SCRATCH or SCRATCH not in folder.parents:
+    scratch = SCRATCH.resolve()
+    if folder == scratch or scratch not in folder.parents:
         raise LockError(f'--under must name your own folder inside {SCRATCH}, not {folder}')
     found = leftovers(processes(), folder)
     for pid, _, _, arguments, cwd in found:

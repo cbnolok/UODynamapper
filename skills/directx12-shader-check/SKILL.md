@@ -32,7 +32,7 @@ Run everything from the root of your checkout.
 One command, with a work folder of your own under the scratch folder (never `/tmp`, a small RAM disk):
 
 ```sh
-skills/directx12-shader-check/scripts/dxc_check.sh /home/claudio/rust-target/uodynamapper-scratch/<your folder>/dxc
+skills/directx12-shader-check/scripts/dxc_check.sh "${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/your-folder/dxc"
 ```
 
 The script:

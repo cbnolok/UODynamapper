@@ -12,9 +12,10 @@ trace (`dynamapper/src/app/span_trace.rs`); these scripts run it and read it.
 ## A walk, traced
 
 ```sh
-S=/home/claudio/rust-target/uodynamapper-scratch
+S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}"
 cargo build --profile profiling -p dynamapper --features span_trace
-cp /home/claudio/rust-target/uodynamapper/profiling/dynamapper "$S/dynamapper-trace"   # .cargo/config.toml target-dir
+BUILD_TARGET="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+cp "$BUILD_TARGET/profiling/dynamapper" "$S/dynamapper-trace"
 T="$S/trace" && mkdir -p "$T"
 KEYLOG="$T/keys.log" DYNAMAPPER_SPAN_TRACE="$T/trace.txt" \
   python3 -I -B skills/renderer-profiling/scripts/span_trace/bench.py run "$T/bench.json" \

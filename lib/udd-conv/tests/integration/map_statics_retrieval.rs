@@ -13,7 +13,7 @@
 //! cold passes are left out.
 //!
 //! Run with `--release`:
-//! `UDD_PACKAGE_DIR=/home/claudio/test/uddp TMPDIR=<scratch> cargo test --release -p udd-conv --test integration map_statics_retrieval:: -- --ignored --nocapture`.
+//! `UDD_PACKAGE_DIR=/path/to/uddp TMPDIR=/path/to/scratch cargo test --release -p udd-conv --test integration map_statics_retrieval:: -- --ignored --nocapture`.
 //! The repacked variants are written under `TMPDIR` and removed at the end.
 
 use std::{

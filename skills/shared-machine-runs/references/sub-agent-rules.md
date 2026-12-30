@@ -7,7 +7,7 @@ Read this in full before your first command. Each rule is here because somebody 
   worktrees start from `main`, which is far behind.
 - Read `AGENTS.md` and `ENGINEERING.md`, then the notes in `docs/agent_notes/` about your subject.
 - Write temporary files only in the scratch folder your task names, under
-  `/home/claudio/rust-target/uodynamapper-scratch/`. Never in `/tmp`.
+  `$HOME/rust-target/uodynamapper-scratch/`. Never in `/tmp`.
 
 **Code**
 - Named constants, no magic numbers. Keep existing comments; update them when they become wrong.
@@ -25,7 +25,7 @@ Read this in full before your first command. Each rule is here because somebody 
   touch the user's windows, desktop or saved settings.
 - Use windows of at most 1900x1100: larger ones come up maximized, at another size.
 - Discard the first capture of a launch and of every switch.
-- `/home/claudio/test/uddp/` and `/mnt/dati/_proj_local/_uo_clients/` are read only. Never execute a client's program.
+- `$HOME/test/uddp/` and `/mnt/dati/_proj_local/_uo_clients/` are read only. Never execute a client's program.
 - Time release builds with the shipped features. Don't poll the control socket's `status` while you time: use
   `frame_times`.
 - If the system kills a job, or the disk falls under 10 GiB, stop and report.

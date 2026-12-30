@@ -14,35 +14,48 @@ Run these from the repository root.
    sudo apt-get install libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config clang mold
    ```
 
-2. **Choose the build folder.** The committed [Cargo configuration](../.cargo/config.toml) writes to a folder of the maintainer's. Set your own in each terminal, or in your shell's profile:
-
-   ```sh
-   export CARGO_TARGET_DIR=target          # PowerShell: $env:CARGO_TARGET_DIR = "target"
-   ```
-
-3. **On Linux, choose the linker.** The same file links with `clang` and [wild](https://github.com/davidlattimore/wild). If you don't have wild, use mold, as the release workflow's tests do:
+2. **On Linux, choose the linker.** The [Cargo configuration](../.cargo/config.toml) links with `clang` and [wild](https://github.com/davidlattimore/wild). If you don't have wild, use mold, as the release workflow's tests do:
 
    ```sh
    export RUSTFLAGS="-C force-frame-pointers=yes -C link-arg=-fuse-ld=mold"
    ```
 
-4. **Build** the renderer and the converter:
+3. **Build** the renderer and the converter:
 
    ```sh
    cargo build --locked -p dynamapper -p udd-conv-gui
    ```
 
-5. **Make the packages** with `cargo run --locked -p udd-conv-gui`, as in the [quick start](../README.md#quick-start). Put them outside the checkout, for example in `/path/to/uddp`.
+4. **Make the packages** with `cargo run --locked -p udd-conv-gui`, as in the [quick start](../README.md#quick-start). Put them outside the checkout, for example in `/path/to/uddp`.
 
-6. **Name that folder** in a copy of the settings, which git ignores. Copy `dynamapper/assets/settings/runtime_assets.toml` to `dynamapper/cache/settings/` and set `udd_path` in the copy.
+5. **Name that folder** in a copy of the settings, which git ignores. Copy `dynamapper/assets/settings/runtime_assets.toml` to `dynamapper/cache/settings/` and set `udd_path` in the copy.
 
-7. **Run** it:
+6. **Run** it:
 
    ```sh
    cargo run --locked -p dynamapper
    ```
 
 The [release workflow](../.github/workflows/release.yml) has the exact dependencies of every platform. [Settings and files](USER_GUIDE.md#settings-and-files) explains `assets/` and `cache/`.
+
+## Build output
+
+Cargo defaults to `target/` at the workspace root. To put UODynamapper's output in your home directory, set this in the shell you use for this workspace.
+
+```sh
+export CARGO_TARGET_DIR="$HOME/rust-target/uodynamapper"
+```
+
+In PowerShell, use `$env:CARGO_TARGET_DIR = Join-Path $HOME 'rust-target/uodynamapper'`.
+
+The global `~/.cargo/config.toml` file accepts a fixed `build.target-dir` for all workspaces. Cargo has no project-name template for this setting and treats `$HOME` and `~` as literal text in TOML. For a separate directory named after each project, set `CARGO_TARGET_DIR` in that project's environment. [Cargo configuration](https://doc.rust-lang.org/cargo/reference/config.html#buildtarget-dir)
+
+To centralize just the intermediate build files, set `build-dir` under `[build]` in `~/.cargo/config.toml`. With Cargo's default home location, the following puts them under `~/rust-target` in directories keyed by workspace path. Finished artifacts still go to the project's `target/` unless you configure `target-dir` separately. [Cargo build cache](https://doc.rust-lang.org/cargo/reference/build-cache.html)
+
+```toml
+[build]
+build-dir = "{cargo-cache-home}/../rust-target/{workspace-path-hash}"
+```
 
 ## Release and profiling builds
 
@@ -66,6 +79,8 @@ python3 scripts/uddconv/uddconv.py all --ccdir "/path/to/Classic" --ecdir "/path
 ```
 
 `animations`, `gumps`, `ec-gumps` and `maps-statics` in place of `all` build one part. Each has its own `--help`. The [asset pipeline](dev_wiki/ASSET_PIPELINE.md) explains the packages and the single commands.
+
+The shell wrappers in `scripts/uddconv/` also accept `UO_CC_CLIENT_DIR`, `UO_EC_CLIENT_DIR`, and `UDD_PACKAGE_DIR` as defaults. Command-line paths take precedence.
 
 ## Check a change
 

@@ -6,8 +6,9 @@ description: Run builds, timings and renderer previews on a machine other agents
 # Runs on a shared machine
 
 Several agents, and the user, share one GPU, one CPU, 27 GB of memory and one nearly full disk. Two locks, a build
-wrapper and a few habits keep their runs apart. Everything lives under the **scratch folder**,
-`/home/claudio/rust-target/uodynamapper-scratch`. Run the commands from the root of your checkout or worktree.
+wrapper and a few habits keep their runs apart. The **scratch folder** defaults to
+`$HOME/rust-target/uodynamapper-scratch`. Set `UODYNAMAPPER_SCRATCH` to use another folder. Sessions sharing
+the machine should use the same path for the locks. Run commands from the root of your checkout or worktree.
 
 ## Look first
 

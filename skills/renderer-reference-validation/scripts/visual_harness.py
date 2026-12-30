@@ -79,7 +79,7 @@ import shared_machine as sm  # noqa: E402
 SCRATCH_ROOT = sm.SCRATCH
 DEFAULT_ROOT = SCRATCH_ROOT / 'visual-baselines'
 LOWPRIO = SHARED / 'lowprio.sh'
-DEFAULT_PACKAGES = Path('/home/claudio/test/uddp')
+DEFAULT_PACKAGES = Path(os.environ.get('UDD_PACKAGE_DIR') or Path.home() / 'test/uddp').expanduser().resolve()
 DESKTOP = 'Desktop 4'
 HARNESS_VERSION = 1
 
@@ -465,8 +465,8 @@ def load_fixtures(path=FIXTURES, settings_files=None):
                                                 for v in crop) or crop[2] == 0 or crop[3] == 0):
                 raise reader.error(line, f'{where}: reference crop is [x, y, width, height] in pixels')
             # A reference kept in the repository is named from its root.
-            if not Path(reference['path']).is_absolute():
-                reference = {**reference, 'path': str(REPO / reference['path'])}
+            reference_path = Path(reference['path']).expanduser()
+            reference = {**reference, 'path': str(REPO / reference_path)}
         fixture = Fixture(
             name=name, guards=' '.join(guards.split()), tier=table['tier'], map=position[0], x=position[1],
             y=position[2], z=position[3], tags=tuple(tags),
@@ -1259,7 +1259,7 @@ class Context:
         self.label = label
         self.root = args.root
         self.window = args.window
-        self.packages = args.packages
+        self.packages = args.packages.expanduser().resolve()
         self.binary = args.binary.resolve() if args.binary else None
         self.tree = args.tree.resolve()
         self.files = SettingsFiles(self.tree / 'dynamapper/assets')

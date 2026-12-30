@@ -36,7 +36,7 @@ mean; one that is not clearly larger than its error is noise.
 differs from TREE in one setting or shader.
 
 Launch directories and sockets go under $HP_SCRATCH, by default
-/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling; OUT.json goes where you say.
+renderer-profiling in the shared scratch directory. OUT.json goes where you say.
 """
 import argparse
 import json
@@ -50,12 +50,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-DEFAULT_SCRATCH = '/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling'
-os.environ.setdefault('HP_SCRATCH', DEFAULT_SCRATCH)
 sys.path[:0] = [str(HERE), str(REPO / 'skills/renderer-reference-validation/scripts')]
+import visual_harness as vh  # noqa: E402
+
+DEFAULT_SCRATCH = vh.SCRATCH_ROOT / 'renderer-profiling'
+os.environ.setdefault('HP_SCRATCH', str(DEFAULT_SCRATCH))
 import gp_measure as gp  # noqa: E402
 import hp_measure as hp  # noqa: E402
-import visual_harness as vh  # noqa: E402
 import frame_benchmark as fb  # noqa: E402
 
 hp.BENCHMARK_OWNER = 'renderer-profiling frame_profile.py'

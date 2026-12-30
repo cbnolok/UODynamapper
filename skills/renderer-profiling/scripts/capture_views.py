@@ -17,12 +17,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-DEFAULT_SCRATCH = Path('/home/claudio/rust-target/uodynamapper-scratch/renderer-profiling')
-os.environ.setdefault('HP_SCRATCH', str(DEFAULT_SCRATCH))
 sys.path[:0] = [str(HERE), str(REPO / 'skills/renderer-reference-validation/scripts')]
+import visual_harness as vh  # noqa: E402
+
+DEFAULT_SCRATCH = vh.SCRATCH_ROOT / 'renderer-profiling'
+os.environ.setdefault('HP_SCRATCH', str(DEFAULT_SCRATCH))
 import gp_measure as gp  # noqa: E402
 import hp_measure as hp  # noqa: E402
-import visual_harness as vh  # noqa: E402
 import frame_benchmark as fb  # noqa: E402
 
 MAP = 1

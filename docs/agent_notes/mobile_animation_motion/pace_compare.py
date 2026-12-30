@@ -1,8 +1,11 @@
 """Walk pacing candidates side by side, RIFE x4 + 50% fade, camera following a walk east at 0.4 s a step: each column
 plays the same clip over a different cycle length.
 usage: pace.py <src> <file body> <rife npz> <ground png> <out mp4> <title=cycle_secs> ..."""
+import os
 import subprocess, sys
-sys.path.insert(0, '/home/claudio/rust-target/uodynamapper-scratch/anim-interp/py')
+
+SCRATCH = os.path.expanduser(os.environ.get('UODYNAMAPPER_SCRATCH', '~/rust-target/uodynamapper-scratch'))
+sys.path.insert(0, f'{SCRATCH}/anim-interp/py')
 import numpy as np
 from PIL import Image, ImageDraw
 from clips import read_clips

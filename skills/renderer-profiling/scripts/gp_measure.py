@@ -20,12 +20,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-# Launch directories and sockets: HP_SCRATCH (hp_measure.py), by default this study's folder of the shared scratch.
-os.environ.setdefault('HP_SCRATCH', '/home/claudio/rust-target/uodynamapper-scratch/gpu-profile')
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / 'skills/renderer-reference-validation/scripts'))
-import hp_measure as hp  # noqa: E402
 import visual_harness as vh  # noqa: E402
+
+# Launch directories and sockets: HP_SCRATCH (hp_measure.py), by default this study's folder of the shared scratch.
+os.environ.setdefault('HP_SCRATCH', str(vh.SCRATCH_ROOT / 'gpu-profile'))
+import hp_measure as hp  # noqa: E402
 import frame_benchmark as fb  # noqa: E402
 
 hp.BENCHMARK_OWNER = 'gpu-profile agent (GPU frame profile: per-pass timings)'

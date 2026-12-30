@@ -21,7 +21,8 @@ clearly visible.
 
 The other ten are the 2026-11-21 prototypes, kept as a record of the methods. Nine of them (`pace_compare`,
 `rife_crisp_warp`, `rife_export`, `rife_gen`, `rife_leg_fixes`, `stride_measure`, `upscale_realesrgan`, `upscale_span`,
-`upscale_span_export`) import from a scratch folder that is not in the repository, so they do not run as they are;
+`upscale_span_export`) use external modules and study data under `~/rust-target/uodynamapper-scratch`.
+Set `UODYNAMAPPER_SCRATCH` to point to a different copy of that directory.
 `rife_warplayer.py` is the warp they share. All need PyTorch.
 
 GPU figures are from a Radeon 880M (RADV) unless another device is named.
