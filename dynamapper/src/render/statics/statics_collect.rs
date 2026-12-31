@@ -4261,7 +4261,7 @@ pub(crate) mod tests {
     }
 
     /// An item that an effect shows gives up its painted stand-in for an effect that draws something lasting, and only
-    /// for that: not when dyed, as the effects are drawn in their own colours, nor in dot mode.
+    /// for that: not in dot mode.
     #[test]
     fn an_item_keeps_its_picture_unless_its_effect_lasts() {
         let shared = StaticBuildShared { effect_items: Some(effects_of(&[CREST])), ..stand_in_packages() };
@@ -4273,7 +4273,6 @@ pub(crate) mod tests {
             matches!(kind, Some(StaticVisualKind::EffectStandIn { .. }))
         };
         assert!(!shown(CREST, 0, frame, &shared));
-        assert!(shown(CREST, 1, frame, &shared), "dyed");
         assert!(shown(WALL, 0, frame, &shared), "its effect draws nothing that lasts");
         let sprites = StaticCollectFrameConfig { effect_items_as_sprites: true, ..frame };
         assert!(shown(CREST, 0, sprites, &stand_in_packages()), "as in dot mode");

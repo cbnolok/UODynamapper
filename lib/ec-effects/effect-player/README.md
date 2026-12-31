@@ -8,7 +8,8 @@ the package through `udd-assets`, and how an effect looks is decided by [`partic
 - **`resolve`**: which particle systems an entry plays. An entry is a list of definition nodes: particles, things that
   are not drawn, and choices among children (by the object's hue, the detail level, at random, in turns). `walk`
   reports every node that one play reaches and the choice it makes. `resolve` keeps the particles that can be drawn,
-  each with the key of its simulation (`VariantKey`) and its place. The effect inspector shows what `walk` reports.
+  each with the key of its simulation (`VariantKey`) and its place. `hue_cases` lists the hues that change what is
+  played. The effect inspector shows what `walk` reports.
 - **`variant`**: the simulations of a `VariantKey`. The copies of a placed effect share up to eight, which are seven
   seconds old when they are first shown and never end (`LoopingVariant`); a copy takes its own by its cell
   (`seed_of_cell`). An effect that is played starts one of its own (`OneShot`).

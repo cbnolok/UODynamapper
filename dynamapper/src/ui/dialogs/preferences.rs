@@ -572,8 +572,8 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
                          particle effect show a picture, which moves with \"Animate Them\": one made from unused art \
                          of that client for waterfalls, lava falls, swamp ripples and bubbles, for the others their \
                          Classic art. Off, their particle effects play, and those of braziers, fountains, smoke and \
-                         the like beside their pictures; an item whose effect shows nothing that lasts keeps its \
-                         picture. Classic art always shows pictures.",
+                         the like beside their pictures; an item whose effect shows nothing that lasts, or nothing in \
+                         the item's hue, keeps its picture. Classic art always shows pictures.",
                     );
             });
             ui.checkbox(&mut draft.world_rendering.enable_static_lights, "Render Static Light Decals");

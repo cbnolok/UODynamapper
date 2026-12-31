@@ -181,6 +181,22 @@ impl Walker<'_> {
     }
 }
 
+/// The hues for which a node that one play of the root nodes `roots` reaches has a case, in ascending order. With any
+/// other hue the play is the same.
+pub fn hue_cases(package: &EffectsEcPackage, roots: &[u32], context: &ResolveContext) -> Vec<u32> {
+    let mut hues = Vec::new();
+    walk(package, roots, context, &mut || 0.0, &mut |visit| {
+        if let EffectNode::PropertyFlag { property_mode: true, property: PROPERTY_FLAG_OBJECT_HUE, cases, .. } =
+            package.node(visit.node)
+        {
+            hues.extend(cases.iter().map(|case| case.key));
+        }
+    });
+    hues.sort_unstable();
+    hues.dedup();
+    hues
+}
+
 /// The parts that one play of the root nodes `roots` draws: the particles whose system has a payload. The others name a
 /// system that the client lacks or cannot compile, and it plays nothing for them either. A Random node plays its first
 /// entry.
@@ -288,6 +304,9 @@ mod tests {
         assert_eq!(played(roots, &package, &of_hue(CASE_HUE)), [systems::SMOKE]);
         assert!(resolve(&package, roots.unwrap(), &of_hue(CASE_HUE))[0].variant.hued);
         assert!(played(roots, &package, &of_hue(CASE_HUE + 1)).is_empty(), "the default child is a sound");
+        assert_eq!(hue_cases(&package, roots.unwrap(), &ResolveContext::default()), [NO_HUE, CASE_HUE]);
+        let plain = package.collection_roots(ids::PLAIN).unwrap();
+        assert!(hue_cases(&package, plain, &ResolveContext::default()).is_empty());
     }
 
     #[test]

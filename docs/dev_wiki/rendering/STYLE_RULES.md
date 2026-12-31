@@ -324,17 +324,19 @@ the style.
 - **With `world_rendering.effect_items_as_sprites` off, the map's statics and placed items play the Enhanced Client's
   effects**, in the styles with EC art; Classic art never does. An item plays those of its tileart record that loop, by
   the simulator `lib/ec-effects/particle-sim`: 250 items on 2026-12-30. It has its own picture beside them, as in the
-  client, and no sprite in place of the effect. An item keeps its sprite, and plays nothing, when it has a hue (those
-  effects are not drawn yet) or when none of its effects ever shows anything (the flames of the wall torches, which
-  draw nothing in the client either: their frames are in the item's picture). An effect stands at its item's base, is
-  ordered as an upright picture there, and is hidden by what stands in front of it. What reaches below the ground there
-  lies on the ground, as the feet of a mobile do, and fades out over three rows of cells (`effect_ground_cover`): the
-  drops of a fall are longer than its cliff (section 8). The piece of a fall lies over the cliff of its own cell and
-  those beside it, and a foot of a fall that is placed in liquid behind the slope of its cell shows none
-  (`effect_place`). Two pieces of the lava falls whose effect files are missing play those of their neighbours
-  (`LAVA_WITHOUT_EFFECT`). The night darkens it, the fog covers it, and outside the player's cave it is darkened as what
-  stands there (section 4). It casts no shadow. With `animate_static_items` off, all stand still at one moment of their
-  play. From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn.
+  client, and no sprite in place of the effect. The hue of an item picks the case of an effect that has any: a waterfall
+  is blood with 32 and 33, swamp with 52 and 152, acid with 355; the bubbles 0x090D are red with 237. An effect without
+  cases, such as a fire, plays in its own colours whatever the hue, as in the client. An item keeps its sprite, and
+  plays nothing, when its effect has no case for its hue (map 1 at 6333,470) or when none of its effects ever shows
+  anything (the flames of the wall torches, which draw nothing in the client either: their frames are in the item's
+  picture). An effect stands at its item's base, is ordered as an upright picture there, and is hidden by what stands in
+  front of it. What reaches below the ground there lies on the ground, as the feet of a mobile do, and fades out over
+  three rows of cells (`effect_ground_cover`): the drops of a fall are longer than its cliff (section 8). The piece of a
+  fall lies over the cliff of its own cell and those beside it, and a foot of a fall that is placed in liquid behind the
+  slope of its cell shows none (`effect_place`). Two pieces of the lava falls whose effect files are missing play those
+  of their neighbours (`LAVA_WITHOUT_EFFECT`). The night darkens it, the fog covers it, and outside the player's cave it
+  is darkened as what stands there (section 4). It casts no shadow. With `animate_static_items` off, all stand still at
+  one moment of their play. From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn.
 
   **Still liquid lies under the effects too, or the rock, the sand and the black floor of a dungeon show through
   them**: under those that are seen through as their pictures are, under those whose pictures are a whole tile of
@@ -361,7 +363,8 @@ the style.
   `wants_stand_in`, `liquid_under_effect` (`art/static_source.rs`), `emit_effect_anchor`, `effect_place`,
   `seen_through_to`, `still_liquid_under` (`art/statics_collect.rs`), `effect_view_z`
   (`sh/effects/particle_effects.wesl`). Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`,
-  `an_anchor_goes_with_its_static`, `classic_art_draws_no_effects`, `an_effect_lies_over_the_slope_of_its_cell`,
+  `the_hue_of_an_item_picks_its_effect_or_leaves_it_its_picture`, `an_anchor_goes_with_its_static`,
+  `classic_art_draws_no_effects`, `an_effect_lies_over_the_slope_of_its_cell`,
   `still_liquid_lies_under_what_is_seen_through_where_none_is_drawn`, `an_effect_is_drawn_at_every_depth`,
   `the_effects_in_view_are_drawn_from_the_farthest_on`, `an_effect_lies_over_its_item_and_under_the_row_in_front`;
   fixtures `effects-*`.
@@ -566,6 +569,7 @@ tables (`TileMetaPackageRes::for_world_analyses`) whatever the art source. No vi
 | The jets of the fountains and other tall effects cut off in the air (EC): they reach the near plane of its camera. | 2026-12-30 | drawn whole | `effect_view_z` | Fixture `effects-fountain` |
 | Lines of foam across an open pool (EC): feet of falls placed in the liquid behind the slope of their cells. | 2026-12-30 | such a foot plays no effect | `effect_place` | Fixture `effects-waterfall-foot-on-slope` |
 | Bare rock, sand or black floor under ripples, whirlpools, swamp bubbles and the feet of falls in the pools of the dungeons (EC, by its data): the effects are seen through, and nothing lies under them. | 2026-12-31 | still liquid of the land lies there | `still_liquid_under` | Fixtures `effects-swamp-pool`, `effects-lava-cave`, `effects-pool-ripples`, `effects-fall-between-tiers` |
+| No waterfall where the map dyes one in a hue that its effect has no case for (EC, map 1 at 6333,470): the client shows nothing. | 2026-12-31 | the painted picture stands there, dyed | `EffectItems::parts` (`effects/items.rs`) | Fixture `effects-hues-of-a-fall` |
 | Holes in two lava falls (EC): two pieces name effect files that no client has. | 2026-12-30 | they play the effects of the pieces beside them | `LAVA_WITHOUT_EFFECT` (`effects/items.rs`) | Test `placed_items_that_draw` |
 | CC client's coloured lights read their colour table before its start at a negative light.mul value, brightening the pixels the white lights darken. | 2026-11-16 (857e4c1f) | negative values darken, whatever the colour | `lighting/static_lights.rs` | Test `a_light_texture_signs_its_darkening_pixels_whatever_the_hue` |
 | KR counts each object's height layer from its own cell's land, dropping whole walls of a building on uneven land. | user (44e4212a) | layers counted from the player's cell; roofs keep KR's own count | `kr_layer_cut_z` | Test `kr_layers_count_from_the_players_cell`; fixture `britain-house-z30-zview-kr-rule` |

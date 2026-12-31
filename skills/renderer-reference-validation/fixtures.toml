@@ -1868,6 +1868,37 @@ styles = ["enhanced"]
 settings = { world_rendering = { effect_items_as_sprites = false } }
 
 [[fixture]]
+name = "effects-hues-of-a-fall"
+guards = """Pieces of a waterfall in every hue its effects have a case for, from the back to the front: none, 32 and 33 \
+(blood), 52 and 152 (swamp), 355 (acid); then one they have none for, 61, which keeps its painted picture, dyed, where \
+the client draws nothing."""
+tier = "quick"
+tags = ["effects"]
+map = 1
+x = 2111
+y = 790
+z = 0
+zoom = 0.6
+styles = ["enhanced", "kr", "painterly"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+items = [
+    { graphic = 0x34ED, x = 2110, y = 784, z = 0 },
+    { graphic = 0x34FF, x = 2111, y = 784, z = 0 },
+    { graphic = 0x34ED, x = 2110, y = 786, z = 0, hue = 32 },
+    { graphic = 0x34FF, x = 2111, y = 786, z = 0, hue = 32 },
+    { graphic = 0x34ED, x = 2110, y = 788, z = 0, hue = 33 },
+    { graphic = 0x34FF, x = 2111, y = 788, z = 0, hue = 33 },
+    { graphic = 0x34ED, x = 2110, y = 790, z = 0, hue = 52 },
+    { graphic = 0x34FF, x = 2111, y = 790, z = 0, hue = 52 },
+    { graphic = 0x34ED, x = 2110, y = 792, z = 0, hue = 152 },
+    { graphic = 0x34FF, x = 2111, y = 792, z = 0, hue = 152 },
+    { graphic = 0x34ED, x = 2110, y = 794, z = 0, hue = 355 },
+    { graphic = 0x34FF, x = 2111, y = 794, z = 0, hue = 355 },
+    { graphic = 0x34ED, x = 2110, y = 796, z = 0, hue = 61 },
+    { graphic = 0x34FF, x = 2111, y = 796, z = 0, hue = 61 },
+]
+
+[[fixture]]
 name = "effects-outside-player-cave"
 guards = """Fire, a campfire, sparkles and the bubbles of a fountain outside the player's cave (map 1, the pentagram \
 room north of Britain), beside a fire in it: darkened and greyed as the statics there, not a white ball with a pink \
