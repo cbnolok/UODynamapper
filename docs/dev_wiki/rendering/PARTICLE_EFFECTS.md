@@ -24,8 +24,8 @@ Code: `dynamapper/src/render/effects/` and `dynamapper/assets/shaders/world/effe
 There are two kinds of effects, drawn by the same pass:
 
 - **Effects of items.** A static of the map, or a placed item, whose tile record names an effect plays it for as long as
-  it stands there. Only effects that never end are played so: 250 items have one, with 169 different simulations
-  (`items.rs`).
+  it stands there. Only effects that never end are played so: 250 items have one; they play 169
+  different variants of effects (`items.rs`), each with up to 8 simulations.
 - **Requested effects.** One effect that is asked for, as a server does for a spell or an explosion: on a mobile, on a
   cell, in flight from one to the other, or a lightning (`requests.rs`). It has a start and an end.
 
@@ -179,8 +179,9 @@ UOD-Painterly.
   0.46 ms of CPU and 0.32 ms of GPU.
 - The frame grows by more than the pass, as the two copies of the picture run outside it.
 - The GPU meets its targets, 0.5 ms at zoom 1 and 1.0 ms at zoom 5. **The CPU does not meet its own**, 0.3 ms at zoom 1
-  and 1.0 ms at zoom 5. At zoom 5 making the triangles takes 0.57 ms and stepping the simulations 0.32 ms. At zoom 1
-  about half is the pass itself: its commands, copies and uploads.
+  and 1.0 ms at zoom 5. A function profile, taken beside other work, puts about a third of the CPU time at zoom 5
+  in making the triangles and about a fifth in stepping the simulations; at zoom 1 about half is the pass itself: its
+  commands, copies and uploads.
 
 Three things would take more off, none of them built: sprites that the GPU expands from one record each, which is a
 second way through the shader; 4 simulations for each effect instead of 8, which changes the picture; and at most 60

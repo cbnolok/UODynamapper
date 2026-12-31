@@ -414,8 +414,8 @@ per effect in the median, and it would go wrong without a warning whenever the s
 compared with others and stays as it is
 ([the study](../../docs/agent_notes/proposals/2026-12-23-effects-storage-format.md), sections 2 and 4).
 
-[`effect-player`](../ec-effects/effect-player/README.md) does this work for Dynamapper, and the effect inspector uses its
-rules. What it works out, and what another reader would have to:
+[`effect-player`](../ec-effects/effect-player/README.md) does this work for Dynamapper, and the effect inspector uses
+its rules. What it works out, and what another reader would have to:
 
 - **which systems an entry plays**: a walk over its nodes, which can choose by the object's hue, by the detail level, at
   random or in turns. A placed item leaves out what is for projectiles only (attach mode 2);

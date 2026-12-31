@@ -18,9 +18,9 @@ Dynamapper draws what comes out of it: [Particle effects](../../../docs/dev_wiki
   is played starts one of its own (`OneShot`).
 - **`clock`**: turns the times of frames into the simulations' updates, whole milliseconds and at most 33 of them.
 - **`flatten`**: turns the frames of the simulations into one list of vertices and triangles, records of the textures
-  and the pixel formula they are drawn with (`EffectState`), and runs of equal blending in the client's draw order. Three
-  of the five blendings (`EffectBlend`) serve the effects of the package; `Subtract` and `ReverseSubtract` are there for
-  the render modes of the Classic client's frames, which a renderer can draw with the same records.
+  and the pixel formula they are drawn with (`EffectState`), and runs of equal blending in the client's draw order.
+  Three of the five blendings (`EffectBlend`) serve the effects of the package; `Subtract` and `ReverseSubtract` are
+  there for the render modes of the Classic client's frames, which a renderer can draw with the same records.
 - **`textures`**: the package's textures as the layers of six texture arrays, which a renderer binds once.
   `TextureWord` packs where a texture lies and how it is addressed into one `u32` for the shader.
 - **`test_package`** (feature `test-package`): a small synthetic package for the tests of the crates that use this one.
@@ -47,8 +47,8 @@ Dynamapper draws what comes out of it: [Particle effects](../../../docs/dev_wiki
   does, puts out what `EffectOutput` says and blends by `EffectBlend`.
 - Positions are right and up from the anchor, up in the renderer's height (`EFFECT_UNIT_WORLD_Y`). Of the depth along
   the client's view two things are kept: how many rows of cells a vertex lies nearer than the anchor
-  (`EffectVertex::rows_nearer`), by which a shader can tell what has sunk into the ground, and the mean depth of all that
-  one simulation drew (`FlatSpan::depth`), which orders the parts of an effect that has several.
+  (`EffectVertex::rows_nearer`), by which a shader can tell what has sunk into the ground, and the mean depth of all
+  that one simulation drew (`FlatSpan::depth`), which orders the parts of an effect that has several.
 - Hidden faces are left out here, so the renderer draws both. The client's depth buffer is not used.
 - Everything is drawn, however near or far. The client's camera has a near plane 1.87 units before an effect in the
   middle of its screen, and what lies before it is lost there: the jets of the fountains, half of a poison field, some

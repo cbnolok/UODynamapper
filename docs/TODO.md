@@ -525,11 +525,12 @@ and requested ones (see "Later"). These need a person at the GUI or in a running
     on the laptop at 2.0 GHz. Sprites that the GPU expands from one record each, or 4 simulations for each effect in
     place of 8, would take off a part; both have a price, which the page names. The GPU meets its targets.
 - Three spells play an effect that suits them less than the others', as the package has nothing better
-  (`runtime_specs/effects/Spells.kdl`): Evil Omen (105) ends in a hard white disc, which is the client's own picture;
-  Summon Fiend (608) and Dryad Allure (612) play around the feet.
+  (`runtime_specs/effects/Spells.kdl`): Evil Omen (105) ends in a hard white disc, which is what the client's file
+  makes; Summon Fiend (608) and Dryad Allure (612) play around the feet.
 - Pack `effects_ec.uddp` again (`udd-cli pack pack-ec-effects`) where the installed one is older than 2026-12-31. In the
   older one, 173 of the 239 textures have texels that should be clear and are not, so swamp ripples (item 12819), lava
-  bubbles (item 6773) and the flying pieces of some requested effects show squares around them.
+  bubbles (item 6773) and the flying pieces of some requested effects show squares around them. The edges of fires and
+  spells change by a few levels with it, so record the `effects-*` baselines of the visual harness again.
 - Sound and music: the clients' formats and playback rules are documented
   ([ec_audio_formats.md](agent_notes/ec_audio_formats.md)); the app has no audio at all.
 
