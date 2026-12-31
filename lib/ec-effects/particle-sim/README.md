@@ -363,5 +363,6 @@ to match the client, and the research docs mark it **confirmed**. Each item give
   `--raw`. DXT1/DXT5 sources stay BC1/BC3.
 - **Client:** It uploads the decoded texture in its source format.
 - **Evidence:** `lib/udd-conv/src/effects_ec.rs` (`EffectsEcPackOptions::bc7`).
-- **Impact:** Lossy colour unless `--raw` is used.
+- **Impact:** Lossy colour and alpha unless `--raw` is used. Texels with alpha 0 keep it exactly, so the alpha test
+  drops what it drops in the client; some of the faintest texels beside them (alpha up to 42 of 255) turn clear as well.
 - **Verify:** Compare packages built with and without `--raw`.

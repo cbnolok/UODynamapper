@@ -49,7 +49,7 @@ use uocf::enhanced::tileart::TileArtEntry;
 use uocf::uop_container::hash::hash_file_name_single;
 use uocf::uop_container::package::{LoadMode, UopPackage};
 
-use crate::bc7::{ImageExtent, RawImageFormat, encode_to_bc7, preferred_bc7_encoder_backend};
+use crate::bc7::{ImageExtent, encode_to_bc7_keeping_clear_texels, preferred_bc7_encoder_backend};
 use crate::package_progress::build_and_write_package_with_progress;
 use crate::progress::{ProgressBar, ProgressStyle};
 use crate::source_paths::find_first_existing_file;
@@ -1306,7 +1306,8 @@ fn build_texture(
                 for (level, rgba) in levels.iter().enumerate() {
                     let (w, h) = mip_extent(width, height, level as u32);
                     let extent = ImageExtent::new(w, h).map_err(|error| eyre!("{name}: {error:?}"))?;
-                    let encoded = encode_to_bc7(rgba, extent, RawImageFormat::Rgba8888, preferred_bc7_encoder_backend())
+                    // An effect drawn with the client's alpha test shows any texel whose alpha is not exactly 0.
+                    let encoded = encode_to_bc7_keeping_clear_texels(rgba, extent, preferred_bc7_encoder_backend())
                         .map_err(|error| eyre!("{name}: BC7 encode: {error:?}"))?;
                     blocks.extend_from_slice(encoded.blocks());
                 }

@@ -404,6 +404,8 @@ file).
   (`GenerateMipmapLevels`, `:1108-1290`). Authored levels are kept as they are.
 - RGBA8 textures whose size is a multiple of 4 are encoded to BC7, every level included, unless the packer is
   given `--raw`. BC1 and BC3 sources stay as they are. Sizes that are not a multiple of 4 stay RGBA8.
+  A texel with alpha 0 has alpha 0 after the decode too (`encode_to_bc7_keeping_clear_texels`): many effects add their
+  whole colour wherever alpha is not exactly 0, and the texels under alpha 0 are not black.
 
 ### What the package leaves to the reader
 

@@ -146,6 +146,22 @@ fn pack_one_block(
     flags: u32,
     force_rgb: bool,
 ) {
+    let pixels = &block_texels(rgba_pixels, width, height, blocks_x, block_index);
+    if force_rgb {
+        pack_bc7_rgb(block, pixels, flags);
+    } else {
+        pack_bc7_rgba(block, pixels, flags);
+    }
+}
+
+/// The texels of block `block_index` (blocks row by row, `blocks_x` in a row). A partial block repeats the edge texels.
+pub(super) fn block_texels(
+    rgba_pixels: &[u8],
+    width: usize,
+    height: usize,
+    blocks_x: usize,
+    block_index: usize,
+) -> [Pixel; 16] {
     let block_y = block_index / blocks_x;
     let block_x = block_index % blocks_x;
     let mut pixels = [[0u8; 4]; 16];
@@ -175,11 +191,5 @@ fn pack_one_block(
             }
         }
     }
-
-    let pixels: &[Pixel; 16] = &pixels;
-    if force_rgb {
-        pack_bc7_rgb(block, pixels, flags);
-    } else {
-        pack_bc7_rgba(block, pixels, flags);
-    }
+    pixels
 }

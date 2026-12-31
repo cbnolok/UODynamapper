@@ -12,6 +12,8 @@ SIMD-assisted BC7 analytical encoder and decoder, translated and incrementally
 optimized from the basis-universal implementation.
 
 - Full BC7 mode support with analytical block encoding.
+- `encode_to_bc7_keeping_clear_texels` for pictures drawn with an alpha test: every
+  texel with alpha 0 decodes to alpha 0 exactly, which the plain encoder does not promise.
 - SIMD acceleration via the `wide` crate (SSE2 / AVX2 / NEON-compatible).
 - Parallel encoding via `rayon`.
 - **BC7 RDO pass** (Rate-Distortion Optimization): deliberately allows tiny,

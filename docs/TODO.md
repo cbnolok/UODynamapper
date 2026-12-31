@@ -528,10 +528,9 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
   in a hard white disc, which may be a fault of ours, as its particles take two textures and no base map; the cloud of
   Dispel (41) and Dispel Field (34) rises from below the feet; Summon Fiend (608) and Dryad Allure (612) play around
   them.
-- Particle textures lose their full transparency when they are packed: BC7 turns an alpha of 0 into one of a few levels
-  in blocks that also hold brighter texels, and the swamp ripple (item 12819, `03004111_bubble_splash_swamp.tga`), seen
-  close, shows the faint edges of its square. Keep a texture as plain pixels in `lib/udd-conv/src/effects_ec.rs` where
-  BC7 changes which texels are transparent, and pack `effects_ec.uddp` again.
+- Pack `effects_ec.uddp` again (`udd-cli pack pack-ec-effects`) where the installed one is older than 2026-12-31. In the
+  older one, 173 of the 239 textures have texels that should be clear and are not, so swamp ripples (item 12819), lava
+  bubbles (item 6773) and the flying pieces of some requested effects show squares around them.
 - Sound and music: the clients' formats and playback rules are documented
   ([ec_audio_formats.md](agent_notes/ec_audio_formats.md)); the app has no audio at all.
 
