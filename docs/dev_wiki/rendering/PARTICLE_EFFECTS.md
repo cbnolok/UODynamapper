@@ -240,9 +240,20 @@ figures are ms a frame with `effect_display` on `particles` less those on `frame
 | many kinds at once, zoom 5 (map 5 at 1111,1078) | 849 | 1.6 | 1.2 | 0.13 to 0.14 | 0.3 to 0.4 |
 | open field without effects | 0 | none | none | none | none |
 
-- With `frames` and nothing requested there is no cost: nothing is loaded, and the pass returns at once.
+- With `frames` and nothing requested or placed near the view there is no cost: nothing is loaded, and the pass returns at once.
 - One looping requested effect takes 0.1 ms of CPU, twenty 0.2 to 0.3 ms. Twenty Flame Strikes at once take 0.35 to
   0.46 ms of CPU and 0.32 ms of GPU.
+- Forty effects of a scene file in view at zoom 1, of ten kinds, against the same place without them; here the CPU's
+  clock was free, and other work took up to 3.6 of its 20 threads:
+
+  | `effect_display` | CPU, all threads | of it the main thread | The pass on the GPU | The whole frame |
+  |---|---:|---:|---:|---:|
+  | `frames` | 1.0 | 0.5 | 0.08 | 0.25 |
+  | `particles` | 1.1 to 1.2 | 0.9 | 0.15 | 0.35 |
+  | `both` | 1.7 to 1.9 | 1.0 to 1.2 | 0.18 | 0.4 to 0.5 |
+
+  That is the playing itself: forty rows of four kinds took what the same forty take as requests, to 0.05 ms of the
+  main thread.
 - The frame grows by more than the pass, as the two copies of the picture run outside it.
 - The GPU meets its targets, 0.5 ms at zoom 1 and 1.0 ms at zoom 5. **The CPU does not meet its own**, 0.3 ms at zoom 1
   and 1.0 ms at zoom 5. A function profile, taken beside other work, puts about a third of the CPU time at zoom 5
