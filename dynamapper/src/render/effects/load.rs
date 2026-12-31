@@ -32,10 +32,45 @@ pub(crate) struct EffectAssets {
     pub package: Arc<EffectsEcPackage>,
     /// Where the texture arrays hold each texture.
     pub textures: TextureLayers,
-    /// What the items play.
+    pub placed: PlacedEffectsState,
+}
+
+/// What the items of the map play.
+#[derive(Default)]
+pub(crate) struct PlacedEffects {
     pub items: Arc<EffectItems>,
     /// The simulations of their parts, which run while a copy is in view.
     pub variants: Vec<LoopingVariant>,
+}
+
+/// How far the load of [`PlacedEffects`] is. It follows that of the package, and starts only once the items are to play
+/// them, so that no requested effect waits for it.
+#[derive(Default)]
+pub(crate) enum PlacedEffectsState {
+    #[default]
+    NotAsked,
+    Loading(Task<PlacedEffects>),
+    Ready(PlacedEffects),
+}
+
+impl PlacedEffectsState {
+    /// Starts the load from `package`, and takes over what it loaded.
+    fn load(&mut self, package: &Arc<EffectsEcPackage>) {
+        match self {
+            Self::NotAsked => {
+                let package = package.clone();
+                let job = move || load_placed(&package);
+                *self = Self::Loading(background_pool().spawn(Priority::Ahead, "effects of items", job));
+            }
+            Self::Loading(task) => match task.poll() {
+                TaskPoll::Pending => {}
+                TaskPoll::Ready(placed) => *self = Self::Ready(placed),
+                // The panic has been logged. The items keep their pictures.
+                TaskPoll::Failed => *self = Self::Ready(PlacedEffects::default()),
+            },
+            Self::Ready(_) => {}
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -70,7 +105,8 @@ impl PlayableEffects<'_> {
     /// What the items play, once it is loaded and the pass draws it.
     pub(crate) fn items(&self) -> Option<Arc<EffectItems>> {
         match self.state.as_deref()? {
-            EffectAssetsState::Ready(assets) if self.draw_ready.as_ref()?.get() => Some(assets.items.clone()),
+            EffectAssetsState::Ready(EffectAssets { placed: PlacedEffectsState::Ready(placed), .. })
+                if self.draw_ready.as_ref()?.get() => Some(placed.items.clone()),
             _ => None,
         }
     }
@@ -116,6 +152,9 @@ pub(super) fn sys_load_effects(
                 &format!("The particle effects are not drawn: {failure}"));
             *state = EffectAssetsState::Missing;
         }
+        EffectAssetsState::Ready(EffectAssets { package, placed, .. }) if effects_wanted(&settings, &source_state) => {
+            placed.load(package);
+        }
         EffectAssetsState::Ready(_) | EffectAssetsState::Missing => {}
     }
 }
@@ -134,11 +173,18 @@ fn load_effects(
     let (layers, uploads) = TextureLayers::load(&package)?;
     let textures = EffectTextures::upload(device, queue, &layers, &uploads);
     let bytes: usize = uploads.iter().flat_map(|upload| &upload.mips).map(|mip| mip.bytes.len()).sum();
-    let textures_ms = start.elapsed().as_millis();
-    let (items, variants) = load_items(&package);
     console_logger::one(LogSev::Info, LogAbout::RenderWorldArt, &format!(
-        "Particle effects loaded: {} textures, {:.1} MB, {textures_ms} ms; {} effects of {} items, {} ms",
-        uploads.len(), bytes as f64 / 1e6, variants.len(), items.len(), start.elapsed().as_millis() - textures_ms,
+        "Particle effects loaded: {} textures, {:.1} MB, {} ms",
+        uploads.len(), bytes as f64 / 1e6, start.elapsed().as_millis(),
     ));
-    Ok((EffectAssets { package, textures: layers, items: Arc::new(items), variants }, textures))
+    Ok((EffectAssets { package, textures: layers, placed: PlacedEffectsState::default() }, textures))
+}
+
+fn load_placed(package: &EffectsEcPackage) -> PlacedEffects {
+    let start = Instant::now();
+    let (items, variants) = load_items(package);
+    console_logger::one(LogSev::Info, LogAbout::RenderWorldArt, &format!(
+        "{} effects of {} items made ready, {} ms", variants.len(), items.len(), start.elapsed().as_millis(),
+    ));
+    PlacedEffects { items: Arc::new(items), variants }
 }

@@ -1,5 +1,5 @@
-//! What the items of the map play: the parts of their effects that never end. They are run warm as the package is
-//! loaded. So it is known which of them draw something, and an item gives up its picture only for an effect that does;
+//! What the items of the map play: the parts of their effects that never end. They are run warm before any item plays
+//! one. So it is known which of them draw something, and an item gives up its picture only for an effect that does;
 //! and an effect that comes into view has no start to wait for.
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ const LAVA_WITHOUT_EFFECT: [(u16, u16); 2] = [(0x1A1E, 0x1A23), (0x1A6D, 0x1A65)
 /// A part of the effect of an item.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ItemPart {
-    /// Its simulations, by index in `EffectAssets::variants`.
+    /// Its simulations, by index in `PlacedEffects::variants`.
     pub variant: usize,
     /// From the item's anchor right along the plane of upright art and up, in world units.
     pub offset: Vec2,

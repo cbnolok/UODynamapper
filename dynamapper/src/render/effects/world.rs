@@ -8,11 +8,12 @@ use bevy::math::{DVec3, FloatOrd};
 use bevy::prelude::*;
 use effect_player::clock::EffectClock;
 use effect_player::flatten::{EffectBox, FlatSpan};
+use effect_player::textures::TextureLayers;
 use effect_player::variant::seed_of_cell;
 use serde::Serialize;
 
 use super::frame::{EffectCopy, EffectDraw, EffectFrame};
-use super::load::{EffectAssets, EffectAssetsState, effects_wanted};
+use super::load::{EffectAssets, EffectAssetsState, PlacedEffects, PlacedEffectsState, effects_wanted};
 use super::requests::ActiveEffects;
 use crate::content::MapPlanesRes;
 use crate::prelude::*;
@@ -72,7 +73,7 @@ pub(crate) struct EffectCounts {
 
 /// A part of an effect whose place is in the view.
 struct CopyInView {
-    /// In `EffectAssets::variants`.
+    /// In `PlacedEffects::variants`.
     variant: usize,
     seed: u32,
     /// The world position of the part's anchor.
@@ -189,9 +190,11 @@ pub(super) fn sys_update_effects(
     let cave_lift_z = cave_lift_z(map_z_band(map_planes.as_deref(), scene.map_id));
     let requested = std::mem::take(&mut requested.drawn);
     match &mut *assets {
-        EffectAssetsState::Ready(assets) => fill_frame(
-            &mut frame, &mut counts, &statics.effect_anchors, requested, assets, &view, &steps, cave_lift_z),
-        // The Classic form of a request needs no package.
+        EffectAssetsState::Ready(EffectAssets { textures, placed: PlacedEffectsState::Ready(placed), .. }) => {
+            fill_frame(&mut frame, &mut counts, &statics.effect_anchors, requested, textures, placed, &view, &steps,
+                cave_lift_z);
+        }
+        // The triangles of a request are in the frame already.
         _ => lay_out(&mut frame, &mut counts, requested.into_iter(), &view),
     }
 }
@@ -204,12 +207,13 @@ pub(super) fn fill_frame(
     counts: &mut EffectCounts,
     anchors: &[EffectAnchor],
     requested: Vec<DrawnPart>,
-    assets: &mut EffectAssets,
+    textures: &TextureLayers,
+    placed_effects: &mut PlacedEffects,
     view: &EffectView,
     steps: &[u32],
     cave_lift_z: f32,
 ) {
-    let EffectAssets { textures, items, variants, .. } = assets;
+    let PlacedEffects { items, variants } = placed_effects;
     let mut copies = Vec::new();
     for anchor in anchors {
         let [x, z] = anchor.cell;

@@ -8,7 +8,7 @@ use effect_player::variant::seed_of_cell;
 
 use super::frame::EffectFrame;
 use super::items::load_items;
-use super::load::EffectAssets;
+use super::load::PlacedEffects;
 use super::tests::{TEST_FOCUS, TEST_WINDOW, TEST_ZOOMS, TestCamera, test_cameras};
 use super::world::{EffectAnchor, EffectCounts, EffectView, fill_frame};
 use crate::render::statics::static_batches::STATIC_FLAG_CAVE_OUTSIDE;
@@ -33,19 +33,27 @@ pub(super) fn view_of(camera: &TestCamera) -> EffectView {
     }
 }
 
-fn test_assets() -> EffectAssets {
+/// The effects of the items of a package, and its textures.
+struct TestAssets {
+    placed: PlacedEffects,
+    textures: TextureLayers,
+}
+
+fn test_assets() -> TestAssets {
     assets_of(TestPackage::standard())
 }
 
-fn assets_of(package: TestPackage) -> EffectAssets {
+fn assets_of(package: TestPackage) -> TestAssets {
     let (package, _) = open(package);
     let (items, variants) = load_items(&package);
-    EffectAssets { textures: TextureLayers::load(&package).unwrap().0, items: items.into(), variants, package }
+    let placed = PlacedEffects { items: items.into(), variants };
+    TestAssets { placed, textures: TextureLayers::load(&package).unwrap().0 }
 }
 
-fn drawn(anchors: &[EffectAnchor], assets: &mut EffectAssets, view: &EffectView) -> (EffectFrame, EffectCounts) {
+fn drawn(anchors: &[EffectAnchor], assets: &mut TestAssets, view: &EffectView) -> (EffectFrame, EffectCounts) {
     let (mut frame, mut counts) = default();
-    fill_frame(&mut frame, &mut counts, anchors, Vec::new(), assets, view, &[STEP_MS], 0.0);
+    fill_frame(&mut frame, &mut counts, anchors, Vec::new(), &assets.textures, &mut assets.placed, view, &[STEP_MS],
+        0.0);
     (frame, counts)
 }
 
@@ -99,7 +107,7 @@ fn an_effect_stands_in_the_plane_of_its_items_art() {
 #[test]
 fn copies_of_one_simulation_share_its_triangles() {
     let mut assets = test_assets();
-    let seeds = assets.variants[0].seed_count();
+    let seeds = assets.placed.variants[0].seed_count();
     let camera = &test_cameras()[1];
     let [x, y] = [TEST_FOCUS.x as u16, TEST_FOCUS.z as u16];
     // The cells of a row, by the simulation that plays there.
