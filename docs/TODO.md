@@ -524,10 +524,9 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
   completely, and the best particle plugin at most 59.
   [The study](agent_notes/proposals/2026-12-23-effects-storage-format.md) has the comparison and the phases of the
   drawing. Still open, for its phase 5: what to show for the 7 variants that end.
-- Spells whose best effect of the package still shows badly (`runtime_specs/effects/Spells.kdl`): Evil Omen (105) ends
-  in a hard white disc, which may be a fault of ours, as its particles take two textures and no base map; the cloud of
-  Dispel (41) and Dispel Field (34) rises from below the feet; Summon Fiend (608) and Dryad Allure (612) play around
-  them.
+- Three spells play an effect that suits them less than the others', as the package has nothing better
+  (`runtime_specs/effects/Spells.kdl`): Evil Omen (105) ends in a hard white disc, which is the client's own picture;
+  Summon Fiend (608) and Dryad Allure (612) play around the feet.
 - Pack `effects_ec.uddp` again (`udd-cli pack pack-ec-effects`) where the installed one is older than 2026-12-31. In the
   older one, 173 of the 239 textures have texels that should be clear and are not, so swamp ripples (item 12819), lava
   bubbles (item 6773) and the flying pieces of some requested effects show squares around them.
