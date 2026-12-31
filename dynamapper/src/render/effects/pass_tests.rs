@@ -1,8 +1,9 @@
 //! The pass itself, drawn without a window, against the simulator's rasterizer. The effects are those of the installed
-//! package.
+//! package. Set `UDD_PACKAGE_DIR` to the directory containing `effects_ec.uddp` and run
+//! `cargo test -p dynamapper pass_tests:: -- --ignored --nocapture`.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -44,7 +45,7 @@ use crate::render::view::camera::{
 use crate::render::world_draw_hold::ExtractedWorldDrawHold;
 use crate::util_lib::wesl_source::wesl_f32_const;
 
-const TEST_PACKAGE_DIR: &str = "/home/claudio/test/uddp";
+const PACKAGE_DIR_ENV: &str = "UDD_PACKAGE_DIR";
 /// The ground lies so far below the effects that none sinks into it.
 const GROUND_WORLD_Y: f32 = -1000.0;
 /// A frame shows many pictures at once: its side in pictures, and in pixels.
@@ -76,6 +77,13 @@ struct Headless {
 impl Headless {
     /// The world is empty; its depth is `depth` everywhere.
     fn new(msaa: Msaa, depth: f32) -> Self {
+        let package_dir = std::env::var_os(PACKAGE_DIR_ENV)
+            .filter(|dir| !dir.is_empty())
+            .expect("set UDD_PACKAGE_DIR to the directory containing effects_ec.uddp");
+        let package_path = PathBuf::from(package_dir).join(EFFECTS_EC_PACKAGE_FILE_NAME);
+        let package = EffectsEcPackage::load(&package_path)
+            .unwrap_or_else(|error| panic!("cannot load {}: {error}", package_path.display()));
+
         let mut app = App::new();
         let render = RenderPlugin { synchronous_pipeline_compilation: true, ..default() };
         app.add_plugins(windowless_plugins(&assets_folder(), render).disable::<PipelinedRenderingPlugin>())
@@ -89,7 +97,6 @@ impl Headless {
         app.finish();
         app.cleanup();
 
-        let package = EffectsEcPackage::load(&Path::new(TEST_PACKAGE_DIR).join(EFFECTS_EC_PACKAGE_FILE_NAME)).unwrap();
         let (textures, uploads) = TextureLayers::load(&package).unwrap();
         let layers = layer_textures(&package, &textures, &uploads);
         let world = app.world_mut();
@@ -262,7 +269,7 @@ fn assert_drawn_alike(headless: &mut Headless, cases: &[(String, FlatFrame)], pi
 
 /// Every variant of the package, at a few ages.
 #[test]
-#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+#[ignore = "requires a Vulkan adapter and UDD_PACKAGE_DIR with effects_ec.uddp"]
 fn the_pass_draws_as_the_rasterizer() {
     // An edge that runs through the middle of a pixel can cover it in one picture alone, and where dozens of triangles
     // lie over each other the last digits of a texel add up.
@@ -300,7 +307,7 @@ fn textured_square(word: TextureWord, uv: Rect) -> FlatFrame {
 /// A texture of every shape in every array, repeated and clamped along each axis, magnified over its edges and shrunk.
 /// The frame is multisampled, so its depth is.
 #[test]
-#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+#[ignore = "requires a Vulkan adapter and UDD_PACKAGE_DIR with effects_ec.uddp"]
 fn textures_repeat_and_clamp_as_in_the_rasterizer() {
     const RANGES: [(f32, f32); 5] = [(-0.1, 0.1), (0.9, 1.1), (-0.6, 1.6), (-3.1, 4.3), (1.7, -0.7)];
 
@@ -336,7 +343,7 @@ fn background_and_square() -> ([u8; 4], FlatFrame) {
 
 /// What the frame shows nearer than the effects hides them.
 #[test]
-#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+#[ignore = "requires a Vulkan adapter and UDD_PACKAGE_DIR with effects_ec.uddp"]
 fn a_nearer_depth_hides_the_effects() {
     let (background, square) = background_and_square();
     for msaa in [Msaa::Off, Msaa::Sample4] {
@@ -351,7 +358,7 @@ fn a_nearer_depth_hides_the_effects() {
 
 /// The pass leaves the frame outside the area of its effects as it is.
 #[test]
-#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+#[ignore = "requires a Vulkan adapter and UDD_PACKAGE_DIR with effects_ec.uddp"]
 fn only_the_area_of_the_effects_changes() {
     let (background, square) = background_and_square();
     let copy = |_| placed(&square, Vec2::ZERO, ORTHO_SIZE_FACTOR);
@@ -371,7 +378,7 @@ fn only_the_area_of_the_effects_changes() {
 /// Outside the player's cave what covers the ground takes the tone of the statics there, and light, which only adds to
 /// the ground, never shows brighter than white does in that tone, however many layers of it lie on a pixel.
 #[test]
-#[ignore = "requires a Vulkan adapter and effects_ec.uddp; run explicitly for changes to the particle effects"]
+#[ignore = "requires a Vulkan adapter and UDD_PACKAGE_DIR with effects_ec.uddp"]
 fn no_effect_outside_the_cave_is_brighter_than_its_tone() {
     const DEPTH_WESL: &str = include_str!("../../../assets/shaders/world/art/depth.wesl");
     const GREY: f32 = 0.6;
