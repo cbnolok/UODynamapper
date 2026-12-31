@@ -152,7 +152,7 @@ impl EffectView {
 }
 
 /// `offset`, right along the plane of upright art and up, in the world.
-pub(super) fn upright_offset(offset: Vec2) -> Vec3 {
+pub(crate) fn upright_offset(offset: Vec2) -> Vec3 {
     let right = STATIC_BILLBOARD_RIGHT_XZ * offset.x;
     Vec3::new(right.x, offset.y, right.y)
 }

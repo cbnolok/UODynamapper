@@ -16,6 +16,10 @@ pub struct ActionToggleShaderSettings;
 #[derive(Event)]
 pub struct ActionToggleWorldScene;
 
+/// Action to toggle the Effects window (F5)
+#[derive(Event)]
+pub struct ActionToggleEffectsDialog;
+
 /// Action to toggle fullscreen (F11 / Alt+Enter)
 #[derive(Event)]
 pub struct ActionToggleFullscreen;

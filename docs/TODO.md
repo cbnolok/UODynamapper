@@ -515,13 +515,16 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 - Draw the rest of the Enhanced Client's particle effects (`dynamapper/src/render/effects`). With
   `world_rendering.effect_items_as_sprites` off (on by default), the map statics and placed items without a hue
   play theirs: fires, smoke, sparkles, waterfalls, lava falls, moongates, whirlpools, fountains. Still missing: the
-  effects of hued items, which keep their pictures; the effects of mobiles and their equipment; a window and scene
-  file rows for the effects a server asks for, which only the control channel plays (`play_effect`, `cast_spell`);
+  effects of hued items, which keep their pictures; the effects of mobiles and their equipment; scene file rows for the
+  effects a server asks for, which the Effects window (F5) and the control channel play (`play_effect`, `cast_spell`);
   the still liquid under an effect, and the wall pieces added to complete a stand-in picture, which stay as with the
   pictures. The format they are stored in (`effects_ec.uddp`) stays (the user, 2026-12-23: keep it if it is the
   easiest for Bevy to read and draw). glTF holds none of the 139 placed variants completely, and the best particle
   plugin at most 59. [The study](agent_notes/proposals/2026-12-23-effects-storage-format.md) has the comparison and the phases of the
   drawing. Still open, for its phase 5: what to show for the 7 variants that end.
+- Spells whose best effect of the package still shows badly (`runtime_specs/effects/Spells.kdl`): Evil Omen (105) ends
+  in a hard white disc, which may be a fault of ours, as its particles take two textures and no base map; the cloud of
+  Dispel (41) and Dispel Field (34) rises from below the feet; Summon Fiend (608) and Dryad Allure (612) play around them.
 - Particle textures lose their full transparency when they are packed: BC7 turns an alpha of 0 into one of a few levels
   in blocks that also hold brighter texels, and the swamp ripple (item 12819, `03004111_bubble_splash_swamp.tga`), seen
   close, shows the faint edges of its square. Keep a texture as plain pixels in `lib/udd-conv/src/effects_ec.rs` where

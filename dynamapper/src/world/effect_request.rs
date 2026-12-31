@@ -16,8 +16,8 @@ use parking_lot::Mutex;
 use udd_assets::EffectsEcPackage;
 use udd_assets::tilemeta::item_animations::TileMetaClassicItemAnimation;
 
-use super::coords::{UOVec3, scale_uo_z_to_bevy_units};
-use super::placed::PlacedId;
+use super::coords::{UOVec3, UOVec4, scale_uo_z_to_bevy_units};
+use super::placed::{PlacedId, PlacedKind, PlacedObjects};
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::render::view::camera::UO_TILE_PIXEL_SIZE;
 
@@ -87,6 +87,22 @@ pub struct EffectEnd {
 }
 
 impl EffectEnd {
+    /// The player, whose cell is `at`.
+    pub fn player(at: UOVec4) -> Self {
+        Self { object: Some(EffectObject::Player), ..Self::cell(at) }
+    }
+
+    /// The mobile `id` of those `placed`, if it is on the map `map_id`.
+    pub fn placed_mobile(placed: &PlacedObjects, id: PlacedId, map_id: u8) -> Option<Self> {
+        let object = placed.get(id)
+            .filter(|object| object.map_id == map_id && matches!(object.kind, PlacedKind::Mobile { .. }))?;
+        Some(Self { object: Some(EffectObject::Placed(id)), x: object.x, y: object.y, z: object.z })
+    }
+
+    pub fn cell(at: UOVec4) -> Self {
+        Self { object: None, x: at.x, y: at.y, z: at.z }
+    }
+
     /// Its cell, in world space.
     pub fn cell_corner(&self) -> Vec3 {
         UOVec3::new(self.x, self.y, self.z).to_vec3()

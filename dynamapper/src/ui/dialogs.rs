@@ -1,3 +1,4 @@
+pub mod effects;
 pub mod keybindings_help;
 pub mod gump;
 pub mod image_background;
@@ -18,6 +19,7 @@ use crate::prelude::*;
 use crate::util_lib::tracked_plugin::*;
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
+use effects::EffectsDialogPlugin;
 use gump::GumpDialogPlugin;
 use keybindings_help::KeybindingsHelpPlugin;
 use shading::{ShadingUiPlugin, ShadingUiState};
@@ -50,6 +52,9 @@ impl Plugin for DialogsPlugin {
                 registered_by: "DialogsPlugin",
             },
             WorldScenePlugin {
+                registered_by: "DialogsPlugin",
+            },
+            EffectsDialogPlugin {
                 registered_by: "DialogsPlugin",
             },
         ))

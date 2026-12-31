@@ -355,12 +355,13 @@ mod tests {
     /// Against the packages: every effect a row names is in the package, can be seen and ends, and every item has a
     /// Classic picture or particles.
     #[test]
-    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    #[ignore = "requires current canonical packages in UDD_PACKAGE_DIR"]
     fn every_spell_is_in_the_packages() {
-        /// About 5 screen pixels. The smallest, the hit of Energy Bolt, is a glow of 6.
-        const MIN_SEEN_SIZE: f32 = 0.15;
-        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
-            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        /// About 31 screen pixels, the length of a cell's edge. The letters over a sleeper are just larger. The package
+        /// has smaller entries, such as 4043 and 9971, which nobody sees on a mobile.
+        const MIN_SEEN_SIZE: f32 = 1.0;
+        let root = std::path::PathBuf::from(std::env::var_os("UDD_PACKAGE_DIR")
+            .expect("set UDD_PACKAGE_DIR to the matching current package directory"));
         let effects = EffectsEcPackage::load(root.join("effects_ec.uddp")).unwrap();
         let tilemeta = TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
         let art = TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap();

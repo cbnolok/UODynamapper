@@ -39,6 +39,8 @@ pub struct SectKeybindings {
     pub shader_settings: KeyCode,
     /// Toggles the World Scene window: the time of day, light level, player look and z.
     pub world_scene: KeyCode,
+    /// Toggles the Effects window, which plays spells and other effects.
+    pub effects: KeyCode,
     pub user_settings: KeyCode,
     pub keybindings_help: KeyCode,
     pub increase_z: KeyCode,

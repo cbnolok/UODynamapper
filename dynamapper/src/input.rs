@@ -79,6 +79,8 @@ fn sys_dispatch_keyboard_input(
             commands.trigger(ActionToggleShaderSettings);
         } else if key == settings.keybindings.world_scene {
             commands.trigger(ActionToggleWorldScene);
+        } else if key == settings.keybindings.effects {
+            commands.trigger(ActionToggleEffectsDialog);
         } else if key == KeyCode::Escape {
             commands.trigger(ActionCloseActiveDialog);
         }

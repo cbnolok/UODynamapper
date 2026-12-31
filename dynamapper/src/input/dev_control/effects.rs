@@ -12,9 +12,9 @@ use crate::prelude::*;
 use crate::render::effects::load::{EffectAssetsState, effect_style};
 use crate::render::effects::requests::{ActiveEffects, EffectHandle, PlayOptions};
 use crate::render::statics::static_source::StaticArtSourceState;
-use crate::world::effect_request::{EffectEnd, EffectObject, EffectRequest, EffectShow, resolve_request};
+use crate::world::effect_request::{EffectEnd, EffectRequest, EffectShow, resolve_request};
 use crate::world::maps::WorldGeoData;
-use crate::world::placed::{PlacedKind, PlacedObjects};
+use crate::world::placed::PlacedObjects;
 use crate::world::spells::{Spells, spell_requests};
 use crate::world::teleport::check_cell;
 
@@ -113,20 +113,17 @@ pub(super) struct EffectPlaces<'a> {
 
 impl EffectPlaces<'_> {
     fn end(&self, end: End) -> Result<EffectEnd, String> {
-        let UOVec4 { x, y, z, m: map_id } = self.player;
+        let map_id = self.player.m;
         match end {
-            End::Player(PlayerWord::Player) => Ok(EffectEnd { object: Some(EffectObject::Player), x, y, z }),
+            End::Player(PlayerWord::Player) => Ok(EffectEnd::player(self.player)),
             End::Placed(PlacedEnd { id }) => {
-                let placed_id = super::placed::placed_id(id)?;
-                let object = self.placed.get(placed_id)
-                    .filter(|object| object.map_id == map_id && matches!(object.kind, PlacedKind::Mobile { .. }))
-                    .ok_or_else(|| format!("{id} is no mobile placed on map {map_id}"))?;
-                let (x, y, z) = (object.x, object.y, object.z);
-                Ok(EffectEnd { object: Some(EffectObject::Placed(placed_id)), x, y, z })
+                EffectEnd::placed_mobile(self.placed, super::placed::placed_id(id)?, map_id)
+                    .ok_or_else(|| format!("{id} is no mobile placed on map {map_id}"))
             }
             End::Cell(CellEnd { x, y, z }) => {
-                check_cell(UOVec4::new(x, y, z, map_id), self.world)?;
-                Ok(EffectEnd { object: None, x, y, z })
+                let cell = UOVec4::new(x, y, z, map_id);
+                check_cell(cell, self.world)?;
+                Ok(EffectEnd::cell(cell))
             }
         }
     }
@@ -241,9 +238,9 @@ mod tests {
     use super::super::placed::{control_object, tests::store};
     use super::*;
     use crate::input::dev_control::ControlCommand;
-    use crate::world::effect_request::{EFFECT_TICK, EffectKind};
+    use crate::world::effect_request::{EFFECT_TICK, EffectKind, EffectObject};
     use crate::world::maps::MapPlaneMetadata;
-    use crate::world::placed::{ClipSecs, PlacedId};
+    use crate::world::placed::{ClipSecs, PlacedId, PlacedKind};
 
     const MAP: u8 = 0;
     const PLAYER: UOVec4 = UOVec4::new(1410, 1690, 5, MAP);

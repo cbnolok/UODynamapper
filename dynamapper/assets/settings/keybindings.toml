@@ -1,5 +1,6 @@
 shader_settings = "F3"
 world_scene = "F4"
+effects = "F5"
 user_settings = "F2"
 keybindings_help = "F1"
 increase_z = "PageUp"

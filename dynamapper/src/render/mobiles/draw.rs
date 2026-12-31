@@ -19,8 +19,8 @@ use crate::render::assets::art::ART_STATS_NONE;
 use crate::render::lighting::static_lights::RenderStaticLightInstances;
 use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::render::statics::statics_collect::static_art_billboard_local_light_corners;
-use crate::render::statics::static_placement::{apply_cc_static_world_anchor_translation, StaticDepthClass,
-    STATIC_ART_Y_BIAS};
+use crate::render::statics::static_placement::{apply_cc_static_world_anchor_translation, StaticBillboardBounds,
+    StaticDepthClass, STATIC_ART_Y_BIAS};
 use crate::settings::Settings;
 use crate::render::statics::statics_draw::{build_art_batch_mesh, ArtSpriteMaterial, ArtSpriteRenderAssets};
 use crate::world::caves::CavesRes;
@@ -296,6 +296,18 @@ pub struct MobileShownLayers {
     layers: Vec<DrawnFrame>,
     /// Whether each layer shows its 2x frames (upscales.rs).
     upscales: MobileUpscaleSwitches,
+}
+
+impl MobileShownLayers {
+    /// The cards of the layers, from the anchor of the mobile right along the plane of upright art and up, each as the
+    /// first frame of its clip has it.
+    pub(crate) fn cards(&self, clips: &MobileClips) -> impl Iterator<Item = StaticBillboardBounds> {
+        self.layers.iter().filter_map(|layer| {
+            let clip = clips.resident(layer.key)?;
+            let frame = clip.frames.first()?.placement;
+            Some(mobile_card_bounds(frame, clip.mirrored, layer.offset_px, MOBILE_PIXEL_RATIO))
+        })
+    }
 }
 
 /// A mobile held at one point of its clip, whose clock never runs: the placed objects' mobiles (`mirror`), which a
