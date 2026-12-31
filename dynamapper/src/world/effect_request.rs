@@ -139,7 +139,7 @@ pub struct EffectRequest {
     pub explodes: bool,
     /// Bit 1 of the packet's explode byte: the effect flies back to the source.
     pub returns: bool,
-    /// As sent: the frames are drawn with the hue one higher, and with none for 0.
+    /// The hue drawn, as the hues are numbered elsewhere, 0 for none; the packets' is another ([`hue_drawn`]).
     pub hue: u16,
     pub render_mode: u8,
     /// The particle effect of a fixed one; 0 for the item's own.
@@ -201,16 +201,11 @@ impl EffectRequest {
         }
     }
 
-    /// The hue of its frames, as the hues are numbered elsewhere.
-    pub fn frames_hue(&self) -> Option<u16> {
-        self.hue.checked_add(1).filter(|_| self.hue != 0)
-    }
-
     /// The hue that the particles of `entry` are chosen by, 0 for none: those of an item have the hue of its frames,
     /// those of a collection effect none.
     pub fn particle_hue(&self, entry: EntryRef) -> u32 {
         match entry {
-            EntryRef::Item(_) => self.frames_hue().unwrap_or(0).into(),
+            EntryRef::Item(_) => self.hue.into(),
             EntryRef::Collection(_) => 0,
         }
     }
@@ -324,6 +319,11 @@ impl EffectFrameArt {
             Self::Enhanced => "Enhanced",
         }
     }
+}
+
+/// The hue that is drawn for the hue `sent` in a packet, which numbers them one lower: 0 is none, in both.
+pub const fn hue_drawn(sent: u16) -> u16 {
+    if sent == 0 { 0 } else { sent.wrapping_add(1) }
 }
 
 /// What an effect depends on in how the world is drawn.
@@ -745,8 +745,13 @@ mod tests {
     fn only_the_particles_of_an_item_take_the_hue() {
         let request = |hue| EffectRequest { hue, ..EffectRequest::fixed(MAP, EFFECT_ITEM, CELL) };
         assert_eq!(request(0).particle_hue(EntryRef::Item(EFFECT_ITEM)), 0);
-        assert_eq!(request(32).particle_hue(EntryRef::Item(EFFECT_ITEM)), 33);
+        assert_eq!(request(33).particle_hue(EntryRef::Item(EFFECT_ITEM)), 33);
         assert_eq!(request(32).particle_hue(EntryRef::Collection(ids::PLAIN)), 0);
+    }
+
+    #[test]
+    fn a_sent_hue_is_one_less_than_the_hue_drawn() {
+        assert_eq!([0, 1, 32, 0xFFFE, 0xFFFF].map(hue_drawn), [0, 2, 33, 0xFFFF, 0]);
     }
 
     #[test]

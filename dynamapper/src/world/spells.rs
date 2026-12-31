@@ -12,7 +12,7 @@ use uot_kdl::ast::Node;
 use uot_kdl::span::LineSpan;
 use uot_kdl::strict::{self, NodeSchema};
 
-use super::effect_request::{EffectEnd, EffectRequest};
+use super::effect_request::{EffectEnd, EffectRequest, hue_drawn};
 use crate::settings::runtime_specs::SpecFiles;
 
 /// The folder of the file under `runtime_specs`, and its name.
@@ -73,7 +73,8 @@ pub enum SpellStep {
     On(StepLook),
     /// Where the target stands.
     At(StepLook),
-    /// Flies from the caster to the target, and explodes there when it names an effect for it.
+    /// Flies from the caster to the target, and explodes there when it names an effect for it. The hue is as in
+    /// `StepLook`.
     To { item: u16, speed: u8, explode_effect: Option<u16>, hue: u16, mode: u8 },
     /// A lightning on the target.
     Bolt,
@@ -85,6 +86,7 @@ pub struct StepLook {
     pub item: u16,
     pub duration: u8,
     pub effect: u16,
+    /// The one drawn (`hue_drawn`), 0 for none.
     pub hue: u16,
     pub mode: u8,
 }
@@ -163,6 +165,7 @@ fn decode_step(node: &Node<LineSpan>) -> eyre::Result<SpellStep> {
     // The number a property gives, and 0 when it is left out.
     let u8_or_0 = |name| strict::property(node, name).map_or(Ok(0), |value| strict::value_u8(value, name));
     let u16_or_0 = |name| strict::property(node, name).map_or(Ok(0), |value| strict::value_u16(value, name));
+    let hue = || eyre::Ok(hue_drawn(u16_or_0(HUE_PROPERTY)?));
     let first_number = |what| {
         let [number] = strict::arguments(node)?;
         strict::value_u16(number, what)
@@ -172,7 +175,7 @@ fn decode_step(node: &Node<LineSpan>) -> eyre::Result<SpellStep> {
             item: first_number("the item")?,
             duration: u8_or_0(DURATION_PROPERTY)?,
             effect: u16_or_0(EFFECT_PROPERTY)?,
-            hue: u16_or_0(HUE_PROPERTY)?,
+            hue: hue()?,
             mode: u8_or_0(MODE_PROPERTY)?,
         })
     };
@@ -187,7 +190,7 @@ fn decode_step(node: &Node<LineSpan>) -> eyre::Result<SpellStep> {
             explode_effect: strict::property(node, EXPLODE_EFFECT_PROPERTY)
                 .map(|value| strict::value_u16(value, EXPLODE_EFFECT_PROPERTY))
                 .transpose()?,
-            hue: u16_or_0(HUE_PROPERTY)?,
+            hue: hue()?,
             mode: u8_or_0(MODE_PROPERTY)?,
         },
         BOLT_NODE => {
@@ -284,7 +287,7 @@ mod tests {
             target: SpellTarget::Mobile,
             steps: vec![
                 SpellStep::Hands { effect: 9041 },
-                SpellStep::To { item: 0x36D4, speed: 7, explode_effect: Some(4019), hue: 32, mode: 3 },
+                SpellStep::To { item: 0x36D4, speed: 7, explode_effect: Some(4019), hue: 33, mode: 3 },
                 SpellStep::At(look),
                 SpellStep::Bolt,
             ],
@@ -314,7 +317,7 @@ mod tests {
     #[test]
     fn steps_play_on_the_target_or_at_its_cell() {
         let steps = requests("spell 1 \"A\" school=\"S\" target=\"caster\" { on 5 duration=9 hue=2; at 5 mode=3; }");
-        let on = EffectRequest { duration: 9, hue: 2, ..EffectRequest::fixed(MAP, 5, CASTER) };
+        let on = EffectRequest { duration: 9, hue: 3, ..EffectRequest::fixed(MAP, 5, CASTER) };
         let feet = EffectEnd { object: None, ..CASTER };
         let at = EffectRequest { render_mode: 3, ..EffectRequest::fixed(MAP, 5, feet) };
         assert_eq!(steps.iter().map(|(_, request)| *request).collect::<Vec<_>>(), [on, at]);

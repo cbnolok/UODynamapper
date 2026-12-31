@@ -2259,6 +2259,36 @@ effects = [
 settings = { world_rendering = { effect_display = "both" } }
 
 [[fixture]]
+name = "effects-requested-painted-frames"
+guards = """The painted frames of what is thrown and shot, under the default settings (map 1): eight arrows around the \
+player, each with its head to where it flies; a bolt; an arrow hued as a whole; a sword, a hammer and a rock in \
+flight. The flame strike beside them has no painted frames and shows its Classic ones."""
+tier = "full"
+tags = ["effects", "requested-effects"]
+map = 1
+x = 2111
+y = 790
+z = 0
+zoom = 0.6
+styles = ["enhanced"]
+effects = [
+    { kind = "moving", source = "player", target = { x = 2111, y = 784, z = 0 }, item = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 784, z = 0 }, item = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 790, z = 0 }, item = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 796, z = 0 }, item = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2111, y = 796, z = 0 }, item = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 796, z = 0 }, item = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 790, z = 0 }, item = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 784, z = 0 }, item = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = { x = 2115, y = 785, z = 0 }, target = { x = 2118, y = 782, z = 0 }, item = 0x1BFE, speed = 1, hold_secs = 0.2 },
+    { kind = "moving", source = { x = 2115, y = 788, z = 0 }, target = { x = 2118, y = 785, z = 0 }, item = 0x0F42, speed = 1, hue = 32, hold_secs = 0.2 },
+    { kind = "moving", source = { x = 2104, y = 796, z = 0 }, target = { x = 2107, y = 793, z = 0 }, item = 0x0F5F, speed = 1, hold_secs = 0.2 },
+    { kind = "moving", source = { x = 2104, y = 799, z = 0 }, target = { x = 2107, y = 796, z = 0 }, item = 0x0FB4, speed = 1, hold_secs = 0.2 },
+    { kind = "moving", source = { x = 2107, y = 802, z = 0 }, target = { x = 2110, y = 799, z = 0 }, item = 0x1363, speed = 1, hold_secs = 0.2 },
+    { kind = "at", target = { x = 2106, y = 792, z = 0 }, item = 0x3709, duration = 30, hold_secs = 0.7 },
+]
+
+[[fixture]]
 name = "effects-classic-art-frames"
 guards = """The Classic frames of effects in the styles of Enhanced art (map 1): a torch on a wall, a brazier, a \
 campfire and a fire, all burning and of one art; three pieces of a waterfall; an arrow in flight, its texels sharp. \

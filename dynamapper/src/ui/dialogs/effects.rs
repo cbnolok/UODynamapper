@@ -75,6 +75,7 @@ const TARGET_MOBILE_TIP: &str = "The next click on a placed mobile sets it, also
 const REPEAT_TIP: &str = "Play starts it. It ends when this is unchecked, with Clear, and when the window closes.";
 const CLEAR_TIP: &str = "Takes away what this window has played, and stops repeating.";
 const DURATION_TIP: &str = "In ticks of 50 ms. 0: the frames play once, and particles until they end by themselves.";
+const HUE_TIP: &str = "The hue the frames are drawn with, 0 for none. An effect packet has it one lower.";
 const RENDER_MODE_TIP: &str = "How the frames of the item blend with the world, as the Classic Client numbers it.";
 
 const READING_PACKAGE: &str = "Reading the effects package...";
@@ -788,8 +789,8 @@ fn edit_fields(ui: &mut egui::Ui, fields: &mut EffectRequest) {
             ui.add(egui::DragValue::new(&mut fields.duration)).on_hover_text(DURATION_TIP);
             ui.weak(format!("{} s", (EFFECT_TICK * fields.duration.into()).as_secs_f32()));
         });
-        ui.label("Hue");
-        ui.add(egui::DragValue::new(&mut fields.hue));
+        ui.label("Hue").on_hover_text(HUE_TIP);
+        ui.add(egui::DragValue::new(&mut fields.hue)).on_hover_text(HUE_TIP);
         ui.end_row();
         ui.label("Blending").on_hover_text(RENDER_MODE_TIP);
         ui.add(egui::DragValue::new(&mut fields.render_mode)).on_hover_text(RENDER_MODE_TIP);

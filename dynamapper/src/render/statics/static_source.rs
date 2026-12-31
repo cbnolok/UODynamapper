@@ -350,6 +350,19 @@ fn effect_stand_in_visual_kind(
     Some(StaticVisualKind::EffectStandIn { slot })
 }
 
+/// The slots of the painted pictures that show the frames `items` of a requested effect: that which stands in for the
+/// effect of a frame, else its own, unless that shows nothing without the effect. `None` when a frame has neither, as
+/// the two arts do not mix in one animation.
+pub(crate) fn painted_effect_pictures(
+    items: &[u32],
+    tex_art_ec: &udd_assets::tex_art_ec::TexArtEcPackage,
+) -> Option<Vec<u32>> {
+    let own_picture = |item| tex_art_ec.present_slot(item)
+        .filter(|slot| slot.is_static() && !enhanced_art_is_blank(tex_art_ec, item))
+        .map(|slot| slot.art_id);
+    items.iter().map(|&item| tex_art_ec.effect_stand_in(item).or_else(|| own_picture(item))).collect()
+}
+
 /// The items, with their frames, whose stand-ins are painted for the liquid of the Enhanced land (udd-conv
 /// `stand_in_repair`), and the light, linear, that brings them to that of the Kingdom Reborn land.
 const STAND_IN_LIGHT_OVER_KR_LAND: &[(std::ops::RangeInclusive<u16>, [f32; 3])] = &[

@@ -12,7 +12,7 @@ use crate::prelude::*;
 use crate::render::effects::load::{EffectAssetsState, effect_style};
 use crate::render::effects::requests::{ActiveEffects, EffectHandle, PlayOptions};
 use crate::render::statics::static_source::StaticArtSourceState;
-use crate::world::effect_request::{EffectEnd, EffectRequest, EffectShow, resolve_request};
+use crate::world::effect_request::{EffectEnd, EffectRequest, EffectShow, hue_drawn, resolve_request};
 use crate::world::maps::WorldGeoData;
 use crate::world::placed::PlacedObjects;
 use crate::world::spells::{Spells, spell_requests};
@@ -154,7 +154,7 @@ impl PlayEffect {
             fixed_direction: self.fixed_direction,
             explodes: self.explode & EXPLODES_BIT != 0,
             returns: self.explode & RETURNS_BIT != 0,
-            hue: self.hue,
+            hue: hue_drawn(self.hue),
             render_mode: self.render_mode,
             effect: self.effect,
             explode_effect: self.explode_effect,
@@ -289,11 +289,12 @@ mod tests {
         assert_eq!((at_player.kind, at_player.source.object), (EffectKind::AtCell, None));
 
         let flight = request(json!({"kind": "moving", "item": 14036, "speed": 7, "explode": 3, "explode_effect": 4019,
-            "source": {"x": 1420, "y": 1690, "z": -3}, "target": {"id": mobile.get()}}), &placed);
+            "hue": 32, "source": {"x": 1420, "y": 1690, "z": -3}, "target": {"id": mobile.get()}}), &placed);
         let from = EffectEnd { object: None, x: 1420, y: 1690, z: -3 };
         let to = EffectEnd { object: Some(EffectObject::Placed(mobile)), x: 1420, y: 1691, z: 7 };
         let expected = EffectRequest::moving(MAP, 14036, 7, from, to);
-        assert_eq!(flight, Ok(EffectRequest { explodes: true, returns: true, explode_effect: 4019, ..expected }));
+        let flies_back = EffectRequest { explodes: true, returns: true, explode_effect: 4019, hue: 33, ..expected };
+        assert_eq!(flight, Ok(flies_back), "with the hue drawn, one more than that sent");
         let lightning = request(json!({"kind": "lightning", "target": {"id": mobile.get()}}), &placed);
         assert_eq!(lightning, Ok(EffectRequest::lightning(MAP, to)));
     }

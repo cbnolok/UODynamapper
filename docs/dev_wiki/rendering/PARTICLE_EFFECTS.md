@@ -191,8 +191,12 @@ Good to know when working with them:
 - A flight is followed by its explosion, or by the flight back. What follows plays also when the target is gone.
 - An effect on a mobile moves with it, and stops when the mobile goes.
 - At most 64 play at once (`MAX_ACTIVE_EFFECTS`). For one more the oldest goes.
-- The Classic form (`frames.rs`) draws the frames of the item with the same pass: hued, turned to the flight and blended
-  by the request's render mode, each texel a sharp square.
+- The frames (`frames.rs`) are drawn by the same pass: hued, turned to the flight and blended by the request's render
+  mode, each texel a sharp square. Which frames, their order and their time are the Classic client's. With
+  `effect_frames` on `enhanced` their pictures are the painted ones when there is one for each frame: of what is thrown
+  and shot (arrows, bolts, a rock, a sword, a hammer), of no spell. Half transparent texels stay so.
+- The hue of a request is the one drawn, as every other hue here. The packets number it one lower, and so do
+  `Spells.kdl` and `play_effect`, which take a packet's numbers.
 
 No client file says what a spell looks like: the servers choose it. Ours are in a table,
 `dynamapper/assets/runtime_specs/effects/Spells.kdl`, which is read at startup. Its comments explain the rows and where

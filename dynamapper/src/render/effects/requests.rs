@@ -512,7 +512,7 @@ fn load_script(
         let parts = particles.zip(package)
             .map_or_else(Vec::new, |(entry, package)| load_parts(package, entry, request.particle_hue(entry)));
         let frames = frames.map(|form| match form {
-            FrameForm::Item(item) => sources.item_frames(item, &request),
+            FrameForm::Item(item) => sources.item_frames(item, &request, style.frame_art),
             FrameForm::Lightning => sources.lightning(seed),
         });
         let frames_pass = sources.clock(request.item).pass();

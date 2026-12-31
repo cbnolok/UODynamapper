@@ -3562,6 +3562,15 @@ pub(crate) mod tests {
             assert_eq!(enhanced(picture, &art, TORCH), StaticVisualKind::EcRegular { art_id: TORCH.into() });
         }
 
+        // The frames of a requested effect.
+        let requested = |item, art: &TexArtEcPackageRes| painted_effect_pictures(&frames(item).map(u32::from), &art.0);
+        assert_eq!(requested(LAVA_FALL, &art), Some(vec![TEX_ART_EC_ITEM_SLOTS, TEX_ART_EC_ITEM_SLOTS + 1]));
+        assert_eq!(requested(TORCH, &bare_art), Some(frames(TORCH).map(u32::from).to_vec()), "their own pictures");
+        for item in [FIRE, MOONGATE] {
+            assert_eq!(requested(item, &art), None, "{item:#x} has no picture");
+        }
+        assert_eq!(requested(WATERFALL, &bare_art), None, "only one of its frames has a picture");
+
         let land = TileAtlas::new(Default::default(), 0);
         let resources = StaticCollectResources { tex_art_cc: Some(&classic_art), tex_art_ec: Some(&art),
             tex_land_ec: None, tilemeta: Some(&tilemeta), tex_aux_ec: None, static_lights: &Default::default(),
