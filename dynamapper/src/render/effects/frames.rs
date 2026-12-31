@@ -638,10 +638,11 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
 
         const SPELLS: &str = include_str!("../../../assets/runtime_specs/effects/Spells.kdl");
         for spell in Spells::decode("Spells.kdl", SPELLS).unwrap().0 {
-            for (_, request) in spell_requests(&spell, 0, at, at).into_iter().filter(|(_, request)| request.item != 0) {
-                let frames = sources.item_frames(request.item, &request, EffectFrameArt::Enhanced);
+            let requests = spell_requests(&spell, 0, at, at).into_iter().map(|(_, request)| request);
+            for request in requests.filter(|request| request.effect != 0) {
+                let frames = sources.item_frames(request.effect, &request, EffectFrameArt::Enhanced);
                 let is_classic = |picture: &Picture| matches!(picture.id, PictureId::Item { .. });
-                assert!(frames.pictures.iter().flatten().all(is_classic), "{}: {:#x}", spell.name, request.item);
+                assert!(frames.pictures.iter().flatten().all(is_classic), "{}: {:#x}", spell.name, request.effect);
             }
         }
     }

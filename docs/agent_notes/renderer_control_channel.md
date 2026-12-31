@@ -374,16 +374,17 @@ as after an item's.
 Effects played once, as a server asks for them with the packets 0x70, 0xC0 and 0xC7 (`world::effect_request`,
 `render::effects::requests`, 2026-12-30). They play on the player's map:
 
-- `{"command":"play_effect","kind":"on","effect":5052,"target":"player"}`: plays one effect. `kind` is `on` (on an
+- `{"command":"play_effect","kind":"on","parteffect":5052,"target":"player"}`: plays one effect. `kind` is `on` (on an
   object, which it follows), `at` (at a cell, or at the present cell of an object), `moving` (from `source` to
   `target`; the other kinds take no `source`) or `lightning`. An end is `"player"`, `{"id":N}`, a placed mobile, or
-  `{"x","y","z"}`. The other fields are the packet's, all 0 when left out: `item`, `speed`, `duration` (ticks of
-  50 ms), `explode` (1 explodes, 2 flies back), `hue`, `render_mode`, `effect` and `explode_effect`, and
-  `fixed_direction` (false). The numbers are a packet's too: `effect` is one more than the entry of
-  `effects_ec.uddp`, `hue` one less than the hue drawn. The reply is `{"ok":true,"id":N}`, with a `note` when it
-  shows nothing. With Classic art, or while `effect_display` is `frames`, the frames of its `item` show, turned to
-  where a `moving` one flies, or the lightning's; with Enhanced art and `particles` its particles, with `both` the
-  particles over the frames. An `effect` without an `item` shows its particles with Enhanced art whatever is set
+  `{"x","y","z"}`. The other fields are the packet's, all 0 when left out: `effect`, the animated item, which the
+  packets call its item; `parteffect`, the particle effect, which they call the effect; `speed`, `duration` (ticks of
+  50 ms), `explode` (1 explodes, 2 flies back), `hue`, `render_mode` and `explode_parteffect`; and `fixed_direction`
+  (false). The numbers are a packet's too: `parteffect` is one more than the entry of `effects_ec.uddp`, `hue` one
+  less than the hue drawn. The reply is `{"ok":true,"id":N}`, with a `note` when it shows nothing. With Classic art,
+  or while `effect_display` is `frames`, the frames of its `effect` show, turned to where a `moving` one flies, or the
+  lightning's; with Enhanced art and `particles` its particles, with `both` the particles over the frames. A
+  `parteffect` without an `effect` shows its particles with Enhanced art whatever is set
   ([every case](../dev_wiki/rendering/PARTICLE_EFFECTS.md#what-shows-for-a-request)).
 - `{"command":"cast_spell","spell":18,"target":{"id":N}}`: plays a spell of `runtime_specs/effects/Spells.kdl`, the
   hands of the caster first. Optional `source`, the caster (the player when left out), and `target` (the caster). The

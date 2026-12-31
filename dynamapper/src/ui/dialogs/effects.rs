@@ -1,6 +1,6 @@
-//! The Effects window: plays the spells of `Spells.kdl` (`world::spells`), the entries of the effects package and the
-//! items that have an effect there, as the control channel does (`ActiveEffects::play`). The player casts them; the
-//! target is the player, or a cell or a placed mobile that is clicked.
+//! The Effects window: plays the spells of `Spells.kdl` (`world::spells`), the items that have an effect in the effects
+//! package and the particle effects there, as the control channel does (`ActiveEffects::play`). The player casts them;
+//! the target is the player, or a cell or a placed mobile that is clicked.
 //!
 //! An effect goes on after the window closes, but none is repeated any more; those of another map are taken away by
 //! `render::effects::requests`, and the window forgets them, the target and the repeating with them.
@@ -47,22 +47,23 @@ const REPEAT_SECS_DEFAULT: f32 = 2.0;
 const REPEAT_SECS_MIN: f32 = 0.2;
 const REPEAT_SECS_MAX: f32 = 60.0;
 const REPEAT_SECS_DRAG_SPEED: f32 = 0.05;
-/// How long an item of the list shows, in `EFFECT_TICK`s: the frames of one that does not animate would be gone at
-/// once.
+/// How long an item of the list of effects shows, in `EFFECT_TICK`s: the frames of one that does not animate would be
+/// gone at once.
 const ITEM_TICKS: u8 = 60;
 /// The speed of a flight until another is set, that of the spells in `Spells.kdl`.
 const FLIGHT_SPEED: u8 = 5;
 
 const TABS: [(&str, Tab, &str); 3] = [
     ("Spells", Tab::Spells, "The spells of the runtime spec effects/Spells.kdl."),
-    ("Effects", Tab::Effects, "The effects a server can name, of the Enhanced Client's package. \"Loops\": without a \
-        duration it plays until Clear."),
-    ("Items", Tab::Items, "The items that have an effect in the Enhanced Client's package."),
+    ("Effects", Tab::Effects, "The items that have particles of their own in the Enhanced Client's package, besides \
+        their frames."),
+    ("Particle Effects", Tab::Parteffects, "The particle effects a server can name, of the Enhanced Client's package. \
+        \"Loops\": without a duration it plays until Clear."),
 ];
 const KINDS: [(&str, EffectKind, &str); 4] = [
     ("On the target", EffectKind::OnObject, "It follows a mobile, and stays on a cell."),
     ("Where it stands", EffectKind::AtCell, "At the cell of the target, where it stays."),
-    ("Flying to it", EffectKind::Moving, "From the player to the target, always as its item."),
+    ("Flying to it", EffectKind::Moving, "From the player to the target, always as its effect."),
     ("Lightning", EffectKind::Lightning, "A lightning that strikes the target."),
 ];
 
@@ -74,9 +75,11 @@ const TARGET_MOBILE_TIP: &str = "The next click on a placed mobile sets it, also
     does nothing else, and Escape closes the window instead.";
 const REPEAT_TIP: &str = "Play starts it. It ends when this is unchecked, with Clear, and when the window closes.";
 const CLEAR_TIP: &str = "Takes away what this window has played, and stops repeating.";
+const EFFECT_TIP: &str = "The animated item whose frames play, 0 for none.";
+const PARTEFFECT_TIP: &str = "As effect packets number it. 0: the effect's own particles, if it has any.";
 const DURATION_TIP: &str = "In ticks of 50 ms. 0: the frames play once, and particles until they end by themselves.";
 const HUE_TIP: &str = "The hue the frames are drawn with, 0 for none. An effect packet has it one lower.";
-const RENDER_MODE_TIP: &str = "How the frames of the item blend with the world, as the Classic Client numbers it.";
+const RENDER_MODE_TIP: &str = "How the frames of the effect blend with the world, as the Classic Client numbers it.";
 
 const READING_PACKAGE: &str = "Reading the effects package...";
 const NO_PACKAGE: &str = "There is no effects package (effects_ec.uddp).";
@@ -116,7 +119,7 @@ enum Tab {
     #[default]
     Spells,
     Effects,
-    Items,
+    Parteffects,
 }
 
 /// What the effects play on, and where a flight ends.
@@ -144,7 +147,7 @@ impl Target {
 /// A row of a list.
 #[derive(Debug)]
 struct Row {
-    /// The spell's, the effect's as packets number it, or the item's.
+    /// The spell's, the item's, or the particle effect's as packets number it.
     id: u16,
     text: String,
     /// `text` in lower case, for the search.
@@ -174,8 +177,10 @@ fn rows_found<'a>(rows: &'a [Row], search: &str) -> Vec<&'a Row> {
 /// The effects package and its rows.
 struct PackageRows {
     package: EffectsEcPackage,
+    /// The items that have an effect.
     effects: Vec<Row>,
-    items: Vec<Row>,
+    /// The particle effects, the entries of the collection.
+    parteffects: Vec<Row>,
 }
 
 impl PackageRows {
@@ -193,20 +198,20 @@ impl PackageRows {
             let names = if names.is_empty() { "no particles".to_owned() } else { names.join(", ") };
             (names, parts.iter().any(|part| part.variant.looping))
         };
-        let effects = package.collection().iter().filter_map(|record| {
+        let parteffects = package.collection().iter().filter_map(|record| {
             let id = u16::try_from(record.collection_id).ok()?.checked_add(1)?;
             let (names, loops) = particles(record.list_first, record.list_count);
             Some(Row::new(id, format!("{id}  {names}{}", if loops { "  (loops)" } else { "" }), loops))
         });
-        let items = package.tileart().iter().filter_map(|record| {
+        let effects = package.tileart().iter().filter_map(|record| {
             let id = u16::try_from(record.tile_id).ok()?;
             let (names, loops) = particles(record.list_first, record.list_count);
             let item_name = tilemeta.and_then(|tilemeta| tilemeta.item_tile(record.tile_id))
                 .map(|tile| tile.name_ascii());
             Some(Row::new(id, format!("{id:#06X}  {id}  {}  ({names})", item_name.unwrap_or_default().trim()), loops))
         });
-        let (effects, items) = (effects.collect(), items.collect());
-        Self { package, effects, items }
+        let (effects, parteffects) = (effects.collect(), parteffects.collect());
+        Self { package, effects, parteffects }
     }
 }
 
@@ -378,7 +383,7 @@ impl EffectsDialogState {
         match self.tab {
             Tab::Spells => &self.spells,
             Tab::Effects => package.map_or(&[], |package| &package.effects),
-            Tab::Items => package.map_or(&[], |package| &package.items),
+            Tab::Parteffects => package.map_or(&[], |package| &package.parteffects),
         }
     }
 
@@ -387,8 +392,8 @@ impl EffectsDialogState {
         let fields = &mut self.fields;
         match self.tab {
             Tab::Spells => self.spell = Some(id),
-            Tab::Effects => (fields.item, fields.effect, fields.duration) = (0, id, 0),
-            Tab::Items => (fields.item, fields.effect, fields.duration) = (id, 0, ITEM_TICKS),
+            Tab::Effects => (fields.effect, fields.parteffect, fields.duration) = (id, 0, ITEM_TICKS),
+            Tab::Parteffects => (fields.effect, fields.parteffect, fields.duration) = (0, id, 0),
         }
     }
 
@@ -396,7 +401,7 @@ impl EffectsDialogState {
         match self.tab {
             Tab::Spells => self.spell == Some(id),
             Tab::Effects => self.fields.effect == id,
-            Tab::Items => self.fields.item == id,
+            Tab::Parteffects => self.fields.parteffect == id,
         }
     }
 
@@ -407,16 +412,20 @@ impl EffectsDialogState {
         if self.tab == Tab::Spells {
             return text(&self.spells, self.spell?);
         }
-        let EffectRequest { kind, item, effect, .. } = self.fields;
+        let EffectRequest { kind, effect, parteffect, .. } = self.fields;
         if kind == EffectKind::Lightning {
             return Some("Lightning".to_owned());
         }
-        let (items, effects) =
-            self.package.rows().map_or((&[][..], &[][..]), |rows| (&rows.items[..], &rows.effects[..]));
-        let item = (item != 0).then(|| text(items, item).unwrap_or_else(|| format!("{item:#06X}")));
-        let effect = (effect != 0).then(|| text(effects, effect).unwrap_or_else(|| effect.to_string()));
-        let names = [item.map(|item| format!("Item {item}")), effect.map(|effect| format!("Effect {effect}"))];
-        let names: Vec<String> = names.into_iter().flatten().collect();
+        let (effects, parteffects) =
+            self.package.rows().map_or((&[][..], &[][..]), |rows| (&rows.effects[..], &rows.parteffects[..]));
+        let mut names = Vec::new();
+        if effect != 0 {
+            names.push(format!("Effect {}", text(effects, effect).unwrap_or_else(|| format!("{effect:#06X}"))));
+        }
+        if parteffect != 0 {
+            let name = text(parteffects, parteffect).unwrap_or_else(|| parteffect.to_string());
+            names.push(format!("Particle effect {name}"));
+        }
         (!names.is_empty()).then(|| names.join("; "))
     }
 
@@ -429,8 +438,8 @@ impl EffectsDialogState {
                 let spell = self.spell.and_then(|id| spells.get(id));
                 spell.map_or_else(Vec::new, |spell| spell_requests(spell, player.m, caster, target))
             }
-            Tab::Effects | Tab::Items => {
-                let names_one = self.fields.item != 0 || self.fields.effect != 0;
+            Tab::Effects | Tab::Parteffects => {
+                let names_one = self.fields.effect != 0 || self.fields.parteffect != 0;
                 (names_one || self.fields.kind == EffectKind::Lightning)
                     .then(|| (Duration::ZERO, aimed(&self.fields, player.m, caster, target)))
                     .into_iter().collect()
@@ -440,13 +449,14 @@ impl EffectsDialogState {
 
     /// Whether one of the `requests` plays until it is cleared, so that it has to go before it is played again.
     fn never_ends(&self, requests: &[(Duration, EffectRequest)]) -> bool {
-        let loops = |effect: u16| {
-            self.package.rows().is_some_and(|package| package.effects.iter().any(|row| row.id == effect && row.loops))
+        let loops = |parteffect: u16| {
+            let rows = self.package.rows().map_or(&[][..], |package| &package.parteffects);
+            rows.iter().any(|row| row.id == parteffect && row.loops)
         };
         requests.iter().any(|(_, request)| match request.kind {
             // The flight itself ends, whatever it shows.
-            EffectKind::Moving => request.ends_in_explosion() && loops(request.explode_effect),
-            _ => request.duration == 0 && loops(request.effect),
+            EffectKind::Moving => request.ends_in_explosion() && loops(request.explode_parteffect),
+            _ => request.duration == 0 && loops(request.parteffect),
         })
     }
 
@@ -555,7 +565,7 @@ fn sys_render_effects_dialog(
             }
             ui.collapsing("All fields", |ui| match state.tab {
                 Tab::Spells => fields_of_steps(ui, &requests),
-                Tab::Effects | Tab::Items => edit_fields(ui, &mut state.fields),
+                Tab::Effects | Tab::Parteffects => edit_fields(ui, &mut state.fields),
             });
         }));
 
@@ -720,7 +730,7 @@ fn what_shows(
 fn show_text(delay: Duration, request: &EffectRequest, show: EffectShow) -> String {
     let when = if delay.is_zero() { "At once".to_owned() } else { format!("After {} s", delay.as_secs_f32()) };
     let frames = show.frames.map(|form| match form {
-        FrameForm::Item(item) => format!("the frames of item {item:#06X}"),
+        FrameForm::Item(item) => format!("the frames of effect {item:#06X}"),
         FrameForm::Lightning => "the Classic lightning".to_owned(),
     });
     let what = match (frames, show.particles) {
@@ -749,14 +759,14 @@ fn show_text(delay: Duration, request: &EffectRequest, show: EffectShow) -> Stri
 /// The numbers of a spell's steps.
 fn fields_of_steps(ui: &mut egui::Ui, requests: &[(Duration, EffectRequest)]) {
     egui::Grid::new("effects_steps").striped(true).show(ui, |ui| {
-        for heading in ["Item", "Effect", "Duration", "Speed", "Hue", "Blending", "Explosion"] {
+        for heading in ["Effect", "Particle effect", "Duration", "Speed", "Hue", "Blending", "Explosion"] {
             ui.weak(heading);
         }
         ui.end_row();
         for (_, request) in requests {
-            ui.label(format!("{:#06X}", request.item));
-            let numbers = [request.effect, request.duration.into(), request.speed.into(), request.hue,
-                request.render_mode.into(), request.explode_effect];
+            ui.label(format!("{:#06X}", request.effect));
+            let numbers = [request.parteffect, request.duration.into(), request.speed.into(), request.hue,
+                request.render_mode.into(), request.explode_parteffect];
             for number in numbers {
                 ui.label(number.to_string());
             }
@@ -778,11 +788,11 @@ fn edit_fields(ui: &mut egui::Ui, fields: &mut EffectRequest) {
         }
     });
     egui::Grid::new("effects_fields").num_columns(4).show(ui, |ui| {
-        ui.label("Item");
-        ui.add(egui::DragValue::new(&mut fields.item).hexadecimal(4, false, true).prefix("0x")
-            .custom_parser(parse_item));
-        ui.label("Effect");
-        ui.add(egui::DragValue::new(&mut fields.effect));
+        ui.label("Effect").on_hover_text(EFFECT_TIP);
+        ui.add(egui::DragValue::new(&mut fields.effect).hexadecimal(4, false, true).prefix("0x")
+            .custom_parser(parse_item)).on_hover_text(EFFECT_TIP);
+        ui.label("Particle Effect").on_hover_text(PARTEFFECT_TIP);
+        ui.add(egui::DragValue::new(&mut fields.parteffect)).on_hover_text(PARTEFFECT_TIP);
         ui.end_row();
         ui.label("Duration").on_hover_text(DURATION_TIP);
         ui.horizontal(|ui| {
@@ -801,8 +811,8 @@ fn edit_fields(ui: &mut egui::Ui, fields: &mut EffectRequest) {
             ui.label("Speed");
             ui.add(egui::DragValue::new(&mut fields.speed));
             ui.checkbox(&mut fields.returns, "Flies back");
-            ui.checkbox(&mut fields.explodes, "Explodes, with effect");
-            ui.add(egui::DragValue::new(&mut fields.explode_effect));
+            ui.checkbox(&mut fields.explodes, "Explodes, with particle effect");
+            ui.add(egui::DragValue::new(&mut fields.explode_parteffect));
             ui.checkbox(&mut fields.fixed_direction, "Frames not turned");
         });
     });

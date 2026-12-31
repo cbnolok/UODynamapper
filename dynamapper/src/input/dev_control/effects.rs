@@ -33,7 +33,7 @@ pub(super) struct PlayEffect {
     source: Option<End>,
     target: End,
     #[serde(default)]
-    item: u16,
+    effect: u16,
     #[serde(default)]
     speed: u8,
     #[serde(default)]
@@ -47,9 +47,9 @@ pub(super) struct PlayEffect {
     #[serde(default)]
     render_mode: u8,
     #[serde(default)]
-    effect: u16,
+    parteffect: u16,
     #[serde(default)]
-    explode_effect: u16,
+    explode_parteffect: u16,
     hold_secs: Option<f32>,
 }
 
@@ -135,16 +135,18 @@ impl PlayEffect {
         let target = places.end(self.target)?;
         let base = match (self.kind, self.source) {
             (Kind::Moving, Some(source)) => {
-                EffectRequest::moving(map_id, self.item, self.speed, places.end(source)?, target)
+                EffectRequest::moving(map_id, self.effect, self.speed, places.end(source)?, target)
             }
             (Kind::Moving, None) => return Err("a moving effect needs a source".into()),
             (_, Some(_)) => return Err("only a moving effect has a source".into()),
-            (Kind::Lightning, None) => EffectRequest { item: self.item, ..EffectRequest::lightning(map_id, target) },
-            (Kind::At, None) => EffectRequest::fixed(map_id, self.item, EffectEnd { object: None, ..target }),
+            (Kind::Lightning, None) => {
+                EffectRequest { effect: self.effect, ..EffectRequest::lightning(map_id, target) }
+            }
+            (Kind::At, None) => EffectRequest::fixed(map_id, self.effect, EffectEnd { object: None, ..target }),
             (Kind::On, None) if target.object.is_none() => {
                 return Err("an effect of the kind \"on\" needs an object as its target".into());
             }
-            (Kind::On, None) => EffectRequest::fixed(map_id, self.item, target),
+            (Kind::On, None) => EffectRequest::fixed(map_id, self.effect, target),
         };
         if self.explode & !(EXPLODES_BIT | RETURNS_BIT) != 0 {
             return Err(format!("explode {} is not 0 to 3", self.explode));
@@ -156,8 +158,8 @@ impl PlayEffect {
             returns: self.explode & RETURNS_BIT != 0,
             hue: hue_drawn(self.hue),
             render_mode: self.render_mode,
-            effect: self.effect,
-            explode_effect: self.explode_effect,
+            parteffect: self.parteffect,
+            explode_parteffect: self.explode_parteffect,
             ..base
         })
     }
@@ -271,7 +273,8 @@ mod tests {
         assert!(matches!(read(json!({"command": "clear_effects"})), Ok(ControlCommand::ClearEffects { id: None })));
         for command in [
             json!({"command": "play_effect", "kind": "at", "target": "player", "hold": 0.5}),
-            json!({"command": "cast_spell", "spell": 18, "effect": 4019}),
+            json!({"command": "cast_spell", "spell": 18, "parteffect": 4019}),
+            json!({"command": "play_effect", "kind": "at", "target": "player", "item": 14089}),
             json!({"command": "cast_spell"}),
             json!({"command": "clear_effects", "all": true}),
         ] {
@@ -283,17 +286,18 @@ mod tests {
     fn the_ends_are_the_player_a_placed_mobile_or_a_cell() {
         let (placed, [mobile, ..]) = placed();
         let player = EffectEnd { object: Some(EffectObject::Player), x: 1410, y: 1690, z: 5 };
-        let on_player = request(json!({"kind": "on", "item": 14089, "duration": 30, "target": "player"}), &placed);
+        let on_player = request(json!({"kind": "on", "effect": 14089, "duration": 30, "target": "player"}), &placed);
         assert_eq!(on_player, Ok(EffectRequest { duration: 30, ..EffectRequest::fixed(MAP, 14089, player) }));
-        let at_player = request(json!({"kind": "at", "effect": 5005, "target": "player"}), &placed).unwrap();
+        let at_player = request(json!({"kind": "at", "parteffect": 5005, "target": "player"}), &placed).unwrap();
         assert_eq!((at_player.kind, at_player.source.object), (EffectKind::AtCell, None));
 
-        let flight = request(json!({"kind": "moving", "item": 14036, "speed": 7, "explode": 3, "explode_effect": 4019,
-            "hue": 32, "source": {"x": 1420, "y": 1690, "z": -3}, "target": {"id": mobile.get()}}), &placed);
+        let flight = request(json!({"kind": "moving", "effect": 14036, "speed": 7, "explode": 3,
+            "explode_parteffect": 4019, "hue": 32, "source": {"x": 1420, "y": 1690, "z": -3},
+            "target": {"id": mobile.get()}}), &placed);
         let from = EffectEnd { object: None, x: 1420, y: 1690, z: -3 };
         let to = EffectEnd { object: Some(EffectObject::Placed(mobile)), x: 1420, y: 1691, z: 7 };
         let expected = EffectRequest::moving(MAP, 14036, 7, from, to);
-        let flies_back = EffectRequest { explodes: true, returns: true, explode_effect: 4019, hue: 33, ..expected };
+        let flies_back = EffectRequest { explodes: true, returns: true, explode_parteffect: 4019, hue: 33, ..expected };
         assert_eq!(flight, Ok(flies_back), "with the hue drawn, one more than that sent");
         let lightning = request(json!({"kind": "lightning", "target": {"id": mobile.get()}}), &placed);
         assert_eq!(lightning, Ok(EffectRequest::lightning(MAP, to)));
@@ -320,7 +324,7 @@ mod tests {
             json!({"kind": "on"}),
             json!({"kind": "at", "target": {"x": 7168, "y": 1690, "z": 0}}),
             json!({"kind": "at", "target": {"x": 1420, "y": 1690}}),
-            json!({"kind": "at", "target": "player", "item": 70000}),
+            json!({"kind": "at", "target": "player", "effect": 70000}),
             json!({"kind": "at", "target": "player", "looping": true}),
             json!({"kind": "at", "target": "player", "hold_secs": -0.1}),
             json!({"kind": "at", "target": "player", "hold_secs": 61.0}),

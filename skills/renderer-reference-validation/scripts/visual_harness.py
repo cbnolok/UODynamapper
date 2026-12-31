@@ -108,8 +108,8 @@ MAX_ITEM_ID = 0xFFFF
 MAX_FIXTURE_EFFECTS = 16
 MAX_HOLD_SECONDS = 60
 EFFECT_KINDS = ('moving', 'lightning', 'at', 'on')
-EFFECT_NUMBERS = {'item': 0xFFFF, 'speed': 0xFF, 'duration': 0xFF, 'explode': 3, 'hue': 0xFFFF, 'render_mode': 0xFF,
-                  'effect': 0xFFFF, 'explode_effect': 0xFFFF}
+EFFECT_NUMBERS = {'effect': 0xFFFF, 'speed': 0xFF, 'duration': 0xFF, 'explode': 3, 'hue': 0xFFFF, 'render_mode': 0xFF,
+                  'parteffect': 0xFFFF, 'explode_parteffect': 0xFFFF}
 MAX_SPELL_ID = 0xFFFF
 
 # A preview window two thirds of the screen or larger comes up maximized: keep at or under this size, or ask for the
@@ -2459,8 +2459,8 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
         mobiles = 'mobiles = [{ x = 1, y = 2, z = 0, body = 9, facing = 4 }]\n'
         listed = SAMPLE.replace('sources = ["ec/cc"]', f'sources = ["ec/cc"]\n{mobiles}effects = [{{ EFFECT }}]')
         fixtures = load_fixtures(self.write(listed.replace('EFFECT', 'kind = "on", target = { mobile = 0 }, '
-                                                           'effect = 5030, hold_secs = 0.5')), self.files)
-        self.assertEqual(fixtures[1].effects, ({'kind': 'on', 'target': {'mobile': 0}, 'effect': 5030,
+                                                           'parteffect = 5030, hold_secs = 0.5')), self.files)
+        self.assertEqual(fixtures[1].effects, ({'kind': 'on', 'target': {'mobile': 0}, 'parteffect': 5030,
                                                 'hold_secs': 0.5},))
         plain = load_fixtures(self.write(SAMPLE), self.files)
         self.assertNotIn('effects', plain[1].view())
@@ -2476,6 +2476,7 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
                               ('kind = "at", target = { x = 1, y = 2 }, hold_secs = 1', ('key "z"',)),
                               ('kind = "at", target = "player", hold_secs = 61', ('"hold_secs" 61',)),
                               ('kind = "at", target = "player", effect = 65536, hold_secs = 1', ('"effect" 65536',)),
+                              ('kind = "at", target = "player", item = 5, hold_secs = 1', ('unknown key "item"',)),
                               ('spell = 29, hue = 3, hold_secs = 1', ('unknown key "hue"',))):
             self.assert_rejected(listed.replace('EFFECT', effect), 'effects[0]', *words)
 

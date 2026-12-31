@@ -54,27 +54,29 @@ picture under `frames` and `both`, so that no painted flame burns beside Classic
 
 ### What shows for a request
 
-"Frames" are those of the item that the request names, "effect" the number that it names of the package:
+A request names an `effect`, the animated item whose frames play, and a `parteffect`, the particle effect by its
+number in the packets; either may be missing. The same two words stand in `Spells.kdl`, on the control channel and in
+the Effects window. "Own particles" are those that the record of the item names:
 
 | The request | `frames` | `particles` | `both` |
 |---|---|---|---|
-| in one place, no effect, an item with an effect of its own | frames | the item's particles | both |
-| in one place, no effect, an item without one | frames | frames | frames |
-| in one place, an effect of the package | frames | that effect | both |
-| in one place, an effect that the package lacks | frames | frames | frames |
-| in one place, effect 9501 ("nothing") | frames | nothing | frames |
-| in one place, effect 9502 ("the item alone") | frames | frames | frames |
-| in one place, no item, an effect of the package | that effect | that effect | that effect |
-| in one place, no item, any other effect | nothing | nothing | nothing |
-| in flight, an item with an effect of its own | frames | the item's particles | both |
-| in flight, an item without one, or with effect 9502 | frames | frames | frames |
-| in flight, no item | nothing | nothing | nothing |
-| a lightning | the Classic client's gumps | effect 667 | both |
+| in one place, an effect with own particles | frames | own particles | both |
+| in one place, an effect without | frames | frames | frames |
+| in one place, an effect and a particle effect | frames | the particle effect | both |
+| in one place, a particle effect that the package lacks | frames | frames | frames |
+| in one place, particle effect 9501 ("nothing") | frames | nothing | frames |
+| in one place, particle effect 9502 ("the item alone") | frames | frames | frames |
+| in one place, a particle effect alone | the particle effect | the particle effect | the particle effect |
+| in one place, alone, one that the package lacks, 9501 or 9502 | nothing | nothing | nothing |
+| in flight, an effect with own particles | frames | own particles | both |
+| in flight, an effect without, or with particle effect 9502 | frames | frames | frames |
+| in flight, no effect | nothing | nothing | nothing |
+| a lightning | the Classic client's gumps | particle effect 667 | both |
 | the explosion after a flight (9502 counts as 9501) | frames | as in one place | as in one place |
 
-A flight never plays the number it is sent with, as in the Enhanced Client. Without the package every request shows its
-frames, and so does Classic art, which has nothing for a request without an item. The code is `resolve_request` in
-`dynamapper/src/world/effect_request.rs`.
+A flight never plays the particle effect it is sent with, as in the Enhanced Client. Without the package every request
+shows its frames, and so does Classic art, which has nothing for a request without an effect. The code is
+`resolve_request` in `dynamapper/src/world/effect_request.rs`.
 
 ### In every case
 
@@ -84,10 +86,10 @@ An item shows its frames until the package is loaded and the pass can draw. No i
 ## From an item to a triangle
 
 1. **Load** (`load.rs`). The package is read by a background job when an effect is first wanted. With `effect_display`
-   on `frames` it is read only for a request without an item. Its 239 textures (7.7 MB) go into six texture arrays
-   (`textures.rs`), so that no draw has to be split by texture. A second job readies the effects of the items: it runs
-   each for at least 7 seconds of its own time (`WARM_UP_MS`), so that no fountain starts empty. That takes about a
-   second.
+   on `frames` it is read only for a particle effect that comes without an effect. Its 239 textures (7.7 MB) go into
+   six texture arrays (`textures.rs`), so that no draw has to be split by texture. A second job readies the effects of
+   the items: it runs each for at least 7 seconds of its own time (`WARM_UP_MS`), so that no fountain starts empty.
+   That takes about a second.
 2. **Anchors** (`emit_effect_anchor` in `render/statics/statics_collect.rs`). When a chunk of statics is built, each
    item that plays an effect leaves an anchor: its place, its draw order, its cave flags. So whatever hides the static,
    such as a floor cut away or a cave, hides its effect without a rule of its own.
@@ -175,18 +177,19 @@ their own clock, which this setting does not stop. The control channel can hold 
 ## Requested effects and spells
 
 An `EffectRequest` (`dynamapper/src/world/effect_request.rs`) has the fields of the packets 0x70, 0xC0 and 0xC7, by
-which a server asks for an effect. Dynamapper reads no packets yet. Three things ask for effects today:
+which a server asks for an effect; what the packets call the item is its `effect`, and their effect its `parteffect`.
+Dynamapper reads no packets yet. Three things ask for effects today:
 
-- the Effects window (**F5**), which plays spells, effects and the effects of items;
+- the Effects window (**F5**), which plays spells, effects and particle effects;
 - the control channel: `play_effect`, `cast_spell`, `clear_effects`;
 - the fixtures of the visual harness and the plans of the scripted capture, through the control channel.
 
 Good to know when working with them:
 
-- The number of an effect is a packet's everywhere. The entry in the package is one lower: effect 5052 is entry 5051.
+- The number of a particle effect is a packet's everywhere. The entry in the package is one lower: 5052 is entry 5051.
 - `resolve_request` alone decides what a request shows, from its fields, the art and the settings.
 - A duration counts ticks of 50 ms, for the frames and the particles alike. Without one the frames play once and the
-  item's own particles as long; an effect that the request names ends by itself or, when it loops, plays until it is
+  own particles as long; a particle effect that the request names ends by itself or, when it loops, plays until it is
   cleared.
 - A flight is followed by its explosion, or by the flight back. What follows plays also when the target is gone.
 - An effect on a mobile moves with it, and stops when the mobile goes.

@@ -515,7 +515,7 @@ fn load_script(
             FrameForm::Item(item) => sources.item_frames(item, &request, style.frame_art),
             FrameForm::Lightning => sources.lightning(seed),
         });
-        let frames_pass = sources.clock(request.item).pass();
+        let frames_pass = sources.clock(request.effect).pass();
         StageScript {
             request,
             frames,
@@ -750,7 +750,7 @@ mod tests {
     }
 
     fn effect_on(end: EffectEnd) -> EffectRequest {
-        EffectRequest { effect: EFFECT, ..EffectRequest::fixed(MAP, 0, end) }
+        EffectRequest { parteffect: EFFECT, ..EffectRequest::fixed(MAP, 0, end) }
     }
 
     #[test]
@@ -865,7 +865,7 @@ mod tests {
     #[test]
     fn a_flight_ends_in_its_explosion() {
         let mut scene = Scene::new();
-        let flight = EffectRequest { explodes: true, explode_effect: EFFECT,
+        let flight = EffectRequest { explodes: true, explode_parteffect: EFFECT,
             ..EffectRequest::moving(MAP, ITEM, 5, PLAYER, CELL) };
         scene.play(flight, default());
         let mut exploded = false;
@@ -899,7 +899,7 @@ mod tests {
             scene
         };
 
-        let mut scene = play(EffectRequest { explodes: true, explode_effect: EFFECT, ..flight });
+        let mut scene = play(EffectRequest { explodes: true, explode_parteffect: EFFECT, ..flight });
         (0..DRAIN_STEPS).for_each(|_| scene.step(STEP_MS));
         let [explosion] = scene.stages() else { panic!("the explosion loops, the flight is over") };
         assert_eq!((explosion.feet, explosion.ended), (last_seen, false));
@@ -988,7 +988,7 @@ mod tests {
     #[test]
     fn a_looping_effect_outlives_the_frames_under_it() {
         let mut scene = Scene { style: BOTH, ..Scene::new() };
-        scene.play(EffectRequest { item: ITEM, ..effect_on(CELL) }, default());
+        scene.play(EffectRequest { effect: ITEM, ..effect_on(CELL) }, default());
         scene.step(STEP_MS);
         let [stage] = scene.stages() else { panic!("it has one stage") };
         assert!(stage.shows_pictures() && !stage.shots.is_empty());
