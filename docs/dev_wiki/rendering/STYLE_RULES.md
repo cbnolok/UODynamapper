@@ -370,11 +370,19 @@ the style.
   across the whole fall, which is worse than the faint line that 1 z leaves (map 0 at 6271,1783). 2 z leave the rock
   bare in a dark bar (map 5 at 929,469).
 
-  Source: the EC client ([study](../../client_research/README.md)), user decision (2026-12-23); the still liquid:
-  Dynamapper (2026-12-31). Code: `EffectItems` (`effects/items.rs`), `sys_update_effects` (`effects/world.rs`),
-  `effect_picture`, `liquid_under_effect` (`art/static_source.rs`), `emit_effect_anchor`, `effect_place`,
-  `seen_through_to`, `still_liquid_under`, `liquid_over_top` (`art/statics_collect.rs`), `effect_view_z`
-  (`sh/effects/particle_effects.wesl`). Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`,
+  **With `both`, the effect of a crest or a wall plays over the pictures of its own fall around it**: those above it,
+  up to 15 z, and that of the piece beside it one row nearer, up to 2 z higher. In the plain order the picture of each
+  piece hides the water of the one below it, in dark bands across the fall and yellow lines across the lava, and each
+  crest the edge of its neighbour's drops. The pictures of the nearer row stay over it where another static stands on
+  the crest or right before it, or the drops would lie over that rock (map 5 at 501,1775). The foot has no such order:
+  its foam would lie on the rocks before it.
+
+  Source: the EC client ([study](../../client_research/README.md)), user decision (2026-12-23); the still liquid and the
+  order of a fall with `both`: Dynamapper (2026-12-31). Code: `EffectItems` (`effects/items.rs`), `sys_update_effects`
+  (`effects/world.rs`), `effect_picture`, `liquid_under_effect` (`art/static_source.rs`), `emit_effect_anchor`,
+  `effect_place`, `over_fall_pictures`, `seen_through_to`, `still_liquid_under`, `liquid_over_top`
+  (`art/statics_collect.rs`), `effect_view_z` (`sh/effects/particle_effects.wesl`). Tests:
+  `an_item_keeps_its_picture_unless_its_effect_lasts`, `an_effect_plays_over_the_pictures_of_its_fall`,
   `the_hue_of_an_item_picks_its_effect_or_leaves_it_its_picture`, `an_anchor_goes_with_its_static`,
   `classic_art_draws_no_effects`, `an_effect_lies_over_the_slope_of_its_cell`,
   `still_liquid_lies_under_what_is_seen_through_where_none_is_drawn`,

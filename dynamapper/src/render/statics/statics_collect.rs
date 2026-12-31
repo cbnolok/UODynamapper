@@ -40,7 +40,8 @@ use std::sync::Arc;
 use super::static_placement::{
     ART_QUAD_CORNERS, CC_FLAT_QUAD_FORWARD_XZ, CC_TILE_PIXEL_WIDTH, FLAT_QUAD_BILLBOARD, FLAT_QUAD_CC_FLAT,
     FLAT_QUAD_EC_CAMERA, FLAT_QUAD_EC_SURFACE,
-    GROUND_ART_Y_BIAS, GroundQuadBounds, STATIC_BILLBOARD_RIGHT_XZ, StaticBillboardBounds, StaticDepthClass,
+    GROUND_ART_Y_BIAS, GroundQuadBounds, PRIORITY_Z_STEPS_PER_ROW, STATIC_BILLBOARD_RIGHT_XZ, StaticBillboardBounds,
+    StaticDepthClass,
     apply_static_world_anchor_translation, assign_sprite_tie_levels, cc_ground_diamond, cc_static_tile_renders_flat,
     cc_static_uses_flat_geometry, cc_surface_like_flat_quad_center_offsets, cell_depth_anchor, depth_class_y_bias,
     ec_static_camera_quad, floor_tile,
@@ -51,8 +52,7 @@ use super::static_placement::{
 use super::static_source::{
     KrStaticPackages, KrStaticSources, STILL_LAVA, SeenThrough, StaticArtSourceState, StaticLandStyle,
     StaticSurfaceLikeResolutionCache, StaticVisualKind, classic_static_visual_kind, drawn_tile_data, effect_picture,
-    fall_of,
-    is_fall_piece_or_liquid_tile, land_grade_flag, liquid_under_effect, liquid_under_stand_in,
+    fall_of, is_fall_piece_or_liquid_tile, land_grade_flag, liquid_under_effect, liquid_under_stand_in,
     resolve_effective_art_source, shown_item, stand_in_light, static_tile_renders_wet, static_visual_kind,
     static_visual_renders_wet, surface_like_ground_material_payload, valid_texture_repetition,
 };
@@ -126,6 +126,10 @@ const PLAYED_WALL_GAP_Z: i32 = 2;
 /// How far over a wall's foot the piece at the same z in the cell diagonally behind it begins on the screen, in z: that
 /// cell lies 44 pixels higher there, and a z is 4 pixels.
 const CELL_BEHIND_RISE_Z: i16 = 11;
+/// How far above a piece of a fall the pictures of its fall may stand that its effect plays over, in z: in its own row
+/// of cells the wall and the crest above it, in the row before it the piece beside it (`over_fall_pictures`).
+const FALL_PICTURE_ABOVE_Z: i32 = 15;
+const FALL_PICTURE_BESIDE_Z: i32 = 2;
 /// From a cell to those on its left and right on the screen: they lie in its row, neither before it nor behind it.
 const CELLS_BESIDE: [IVec2; 2] = [IVec2::new(-1, 1), IVec2::new(1, -1)];
 /// A painted picture that stands in for an effect fades into the land by its own alpha and is graded as the land is. It
@@ -898,16 +902,18 @@ pub(super) fn build_static_chunk(
                 ));
             }
             let block_placed = placed_in((gx, gy));
-            // The statics of the blocks beside this one, which hold the cells before and behind the pieces of a fall at
-            // its ends (`stands_in_liquid`, `walls_up_to_next_piece`) and those around a swamp tile
-            // (`joins_a_swamp_pool`). Their placed tiles are not read (`chunk_placed_cells`).
+            // The statics of the blocks around this one, but for the one past its last corner: they hold the cells
+            // before, behind and beside the pieces of a fall at its ends (`stands_in_liquid`, `walls_up_to_next_piece`,
+            // `over_fall_pictures`) and those around a swamp tile (`joins_a_swamp_pool`). Their placed tiles are not
+            // read (`chunk_placed_cells`).
             let mut statics_beside = Vec::new();
             if statics_store.block_tiles(gx, gy).unwrap_or_default().iter().map(|tile| tile.graphic)
                 .chain(block_placed.iter().map(|tile| tile.graphic)).any(is_fall_piece_or_liquid_tile) {
                 let (left, above) = (gx.checked_sub(1), gy.checked_sub(1));
-                let before = [(left, Some(gy)), (Some(gx), above), (left, above)];
-                let before = before.into_iter().filter_map(|(x, y)| x.zip(y));
-                for (nx, ny) in before.chain([(gx + 1, gy), (gx, gy + 1)]) {
+                let (right, below) = (Some(gx + 1), Some(gy + 1));
+                let around = [(left, Some(gy)), (Some(gx), above), (left, above), (right, Some(gy)), (Some(gx), below),
+                    (right, above), (left, below)];
+                for (nx, ny) in around.into_iter().filter_map(|(x, y)| x.zip(y)) {
                     statics_beside.extend(statics_store.block_tiles(nx, ny).unwrap_or_default().iter()
                         .map(|tile| static_cell_tile(nx, ny, *tile)));
                 }
@@ -938,9 +944,11 @@ pub(super) fn build_static_chunk(
                 let piece = Some(render_tile).filter(|tile| is_fall_piece_or_liquid_tile(tile.graphic));
                 let liquid_over_top = piece.and_then(|piece| liquid_over_top(piece, nearby_tiles, frame, resources,
                     surface_resolution_cache, &mut build));
+                let over_pictures = piece.and_then(|piece| over_fall_pictures(piece, nearby_tiles, frame, resources,
+                    surface_resolution_cache));
                 // Before any static is left out for the liquid it lies on: its effect plays over that liquid.
-                emit_effect_anchor(render_tile, liquid_over_top, frame, resources, surface_resolution_cache,
-                    &mut build);
+                emit_effect_anchor(render_tile, liquid_over_top, over_pictures, frame, resources,
+                    surface_resolution_cache, &mut build);
                 // The liquid below shows instead of a map static of liquid (`lies_on_drawn_liquid`), and that above
                 // instead of the foot of a fall just under it.
                 if owner.is_none()
@@ -958,7 +966,8 @@ pub(super) fn build_static_chunk(
                 let [wall_top, played_wall_top] = piece.map_or([None; 2], |piece| walls_up_to_next_piece(piece,
                     nearby_tiles(), frame, resources, surface_resolution_cache));
                 if let Some(wall_top) = played_wall_top {
-                    emit_effect_anchor(wall_top, None, frame, resources, surface_resolution_cache, &mut build);
+                    emit_effect_anchor(wall_top, None, over_pictures, frame, resources, surface_resolution_cache,
+                        &mut build);
                 }
                 let first_pick = build.pick_tiles.len();
                 for drawn in liquid.into_iter().chain(liquid_over_top).chain([render_tile]).chain(wall_top) {
@@ -1669,11 +1678,13 @@ fn resolve_static_view<'a>(
 }
 
 /// Adds the anchor of the effect that `tile` plays, if it plays one (`EffectItems::draws`) that is seen there
-/// (`effect_place`). The effect of the top of a fall plays over the `liquid_over_top` too. The Enhanced Client leaves
-/// the effect of a HoverOver item out with its picture.
+/// (`effect_place`). The effect of the top of a fall plays over the `liquid_over_top` too, and that of any piece over
+/// the pictures up to the priority z `over_pictures` (`over_fall_pictures`). The Enhanced Client leaves the effect of a
+/// HoverOver item out with its picture.
 fn emit_effect_anchor(
     tile: StaticRenderTile,
     liquid_over_top: Option<StaticRenderTile>,
+    over_pictures: Option<f32>,
     frame: StaticCollectFrameConfig,
     resources: StaticCollectResources<'_>,
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
@@ -1691,6 +1702,7 @@ fn emit_effect_anchor(
     let Some((priority_z, ground_z)) = effect_place(tile, view.tilemeta, resources, build) else { return };
     let priority_z = liquid_over_top.map_or(priority_z, |liquid|
         priority_z.max(resolve_priority_z_units(liquid.z, view.tilemeta)));
+    let priority_z = over_pictures.map_or(priority_z, |over_pictures| priority_z.max(over_pictures));
     let anchor = EffectAnchor {
         graphic: tile.graphic,
         hue: tile.hue,
@@ -1702,6 +1714,46 @@ fn emit_effect_anchor(
         cave_flags: view.cave_flags,
     };
     build.effect_anchors.push((anchor, view.cut));
+}
+
+/// The priority z, counted from its own row, that the effect of `piece` needs to play over the pictures of its fall
+/// around it, where both show: a fall is a stack of pieces, and the picture of the one above hides the top of the water
+/// below it, in a dark band, and that of the crest beside it, one row nearer, the edge of its drops. No picture of the
+/// row before it counts where another static stands before the piece, or the drops would lie over a rock on the crest
+/// (map 5 at 501,1775). `None` for the foot of a fall, whose foam would lie on the rocks before it, and for what is no
+/// fall: their effects play over their own picture alone.
+fn over_fall_pictures<Statics: Iterator<Item = StaticRenderTile>>(
+    piece: StaticRenderTile,
+    nearby_statics: impl Fn() -> Statics,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> Option<f32> {
+    let fall = fall_of(piece.graphic).filter(|fall| piece.graphic <= *fall.walls.end())?;
+    if !frame.effect_display.shows_frames() || !plays_effect(piece, resources) {
+        return None;
+    }
+    let mut tile_data = |tile: StaticRenderTile| {
+        let kind = collected_visual_kind(frame, tile, resources, surface_resolution_cache);
+        let cc_art = resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc));
+        drawn_tile_data(kind, tile.graphic, resources.tilemeta_package(), cc_art, resources.kingdom_reborn).1
+    };
+    let steps_to = |other: &StaticRenderTile|
+        ((other.world_x - piece.world_x) as i32, (other.world_z - piece.world_z) as i32);
+    let rise_of = |other: &StaticRenderTile| i32::from(other.z) - i32::from(piece.z);
+    let height = tile_data(piece).map_or(0, |tile| i32::from(tile.height));
+    let is_covered = nearby_statics().filter(|other| !fall.pieces.contains(&other.graphic)
+        && matches!(steps_to(other), (0, 0) | (1, 0) | (0, 1)) && (1..height).contains(&rise_of(other)))
+        .any(|other| tile_data(other).is_some_and(|tile| tile.height != 0 && !tile.is_nodraw()));
+    nearby_statics().filter(|other| fall.pieces.contains(&other.graphic)).filter_map(|other| {
+        let (row, reach) = match steps_to(&other) {
+            (0, 0) | (1, -1) | (-1, 1) => (0.0, FALL_PICTURE_ABOVE_Z),
+            (1, 0) | (0, 1) if !is_covered => (1.0, FALL_PICTURE_BESIDE_Z),
+            _ => return None,
+        };
+        (rise_of(&other) <= reach).then(|| resolve_priority_z_units(other.z, tile_data(other))
+            + row * PRIORITY_Z_STEPS_PER_ROW as f32)
+    }).reduce(f32::max)
 }
 
 /// The priority z of the effect of `tile` and the z of the ground it spreads over: those of its picture, or of the land
@@ -4977,6 +5029,72 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// Where the frames show too, the effect of a crest or a wall plays over the pictures of its fall right above and
+    /// beside it, in blocks beside its own too. It plays over none of the row before it past a static that stands
+    /// there, and that of a foot over none at all.
+    #[test]
+    fn an_effect_plays_over_the_pictures_of_its_fall() {
+        use crate::world::statics::tests::store_of_statics;
+        use uocf::classic::statics::StaticTile;
+        const X: u16 = 20;
+        const Y: u16 = 9;
+        const CELL: [u16; 2] = [X, Y];
+        const RIGHT: [u16; 2] = [X + 1, Y - 1];
+        const LEFT: [u16; 2] = [X - 1, Y + 1];
+        const BEFORE: [[u16; 2]; 2] = [[X + 1, Y], [X, Y + 1]];
+        const BEHIND: [u16; 2] = [X - 1, Y];
+        const TWO_ROWS_BEFORE: [u16; 2] = [X + 1, Y + 1];
+        const ROW: f32 = PRIORITY_Z_STEPS_PER_ROW as f32;
+        const RISE: i16 = FALL_WALL_RISE_Z as i16;
+        const ABOVE: i16 = FALL_PICTURE_ABOVE_Z as i16;
+        const BESIDE: i16 = FALL_PICTURE_BESIDE_Z as i16;
+        // The crest has a height, which is one step of the priority z, and the wall has none.
+        const OWN_CREST: f32 = 1.0;
+        const OWN_WALL: f32 = 0.0;
+        let shared = StaticBuildShared { effect_items: Some(effects_of(&EFFECT_ITEMS)), ..stand_in_packages() };
+        let land = LandSnapshot::new(&TileAtlas::new(Default::default(), 1), AtlasCells::new(UVec2::ZERO, UVec2::ONE));
+        // Crests of the map, each at a corner of its block, and the cell beside it in the block across that corner.
+        const CORNERS: [([u16; 2], [u16; 2]); 2] = [([8, 7], [7, 8]), ([15, 16], [16, 15])];
+        let mut store = store_of_statics(&CORNERS.map(|([x, y], _)|
+            StaticTile { graphic: CREST, x_offset: x as u8, y_offset: y as u8, z: RISE, hue: 0 }));
+        // The priority z of each effect of the first of the placed `tiles`.
+        let mut priorities = |tiles: &[(u16, [u16; 2], i16)], effect_display| -> Vec<f32> {
+            let chunk = chunk_of_placed(tiles, ClientTextureSource::Ec, effect_display, &shared, &land, &mut store);
+            let (graphic, cell, _) = tiles[0];
+            chunk.effect_anchors.iter().filter(|(anchor, _)| (anchor.graphic, anchor.cell) == (graphic, cell))
+                .map(|(anchor, _)| anchor.priority_z).collect()
+        };
+        for (place, tiles, expected) in [
+            ("alone", &[(CREST, CELL, 0)][..], OWN_CREST),
+            ("under a crest", &[(WALL, CELL, 0), (CREST, CELL, RISE)], f32::from(RISE) + OWN_CREST),
+            ("under the highest crest", &[(WALL, CELL, 0), (CREST, CELL, ABOVE)], f32::from(ABOVE) + OWN_CREST),
+            ("far under a crest", &[(WALL, CELL, 0), (CREST, CELL, ABOVE + 1)], OWN_WALL),
+            ("between two walls", &[(CREST, CELL, 0), (WALL, LEFT, RISE), (WALL, RIGHT, RISE - 1)], f32::from(RISE)),
+            ("beside a crest", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0)], ROW + OWN_CREST),
+            ("on its other side", &[(CREST, CELL, 0), (CREST, BEFORE[1], BESIDE)], ROW + f32::from(BESIDE) + OWN_CREST),
+            ("beside a higher one", &[(CREST, CELL, 0), (CREST, BEFORE[1], BESIDE + 1)], OWN_CREST),
+            ("before a crest", &[(CREST, CELL, 0), (CREST, BEHIND, 0)], OWN_CREST),
+            ("two rows behind a crest", &[(CREST, CELL, 0), (CREST, TWO_ROWS_BEFORE, 0)], OWN_CREST),
+            ("beside another fall", &[(CREST, CELL, 0), (CREST_FACING_Y, BEFORE[0], 0)], OWN_CREST),
+            ("with a rock on it", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0), (BASIN_WALL, CELL, 1)], OWN_CREST),
+            ("behind a rock", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0), (BASIN_WALL, BEFORE[1], 1)], OWN_CREST),
+            ("over a rock", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0), (BASIN_WALL, CELL, 0)], ROW + OWN_CREST),
+            ("under a rock", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0), (BASIN_WALL, CELL, CREST_HEIGHT.into())],
+                ROW + OWN_CREST),
+            ("a foot under a wall", &[(FOOT, CELL, 0), (WALL, CELL, RISE)], 0.0),
+        ] {
+            assert_eq!(priorities(tiles, EffectDisplay::Both), [expected], "{place}");
+            let own = if tiles[0].0 == CREST { OWN_CREST } else { 0.0 };
+            assert_eq!(priorities(tiles, EffectDisplay::Particles), [own], "{place}, without the frames");
+        }
+        for (_, beside) in CORNERS {
+            assert_eq!(priorities(&[(WALL, beside, 0)], EffectDisplay::Both), [f32::from(RISE) + OWN_CREST],
+                "beside a crest of another block");
+        }
+        let gap = &[(WALL, CELL, 0), (CREST, CELL, RISE + PLAYED_WALL_GAP_Z as i16)];
+        assert_eq!(priorities(gap, EffectDisplay::Both), [f32::from(gap[1].2) + OWN_CREST; 2], "with a wall more");
     }
 
     /// A whole tile of swamp of the map drawn from its own Enhanced picture is left out on drawn liquid at its height,
