@@ -12,6 +12,9 @@ use uot_kdl::ast::Node;
 use uot_kdl::span::LineSpan;
 use uot_kdl::strict::{self, NodeSchema};
 
+use super::effect_request::properties::{
+    DURATION_PROPERTY, EXPLODE_PARTEFFECT_PROPERTY, HUE_PROPERTY, MODE_PROPERTY, PARTEFFECT_PROPERTY, SPEED_PROPERTY,
+};
 use super::effect_request::{EffectEnd, EffectRequest, hue_drawn};
 use crate::settings::runtime_specs::SpecFiles;
 
@@ -29,12 +32,6 @@ const ON_NODE: &str = "on";
 const AT_NODE: &str = "at";
 const TO_NODE: &str = "to";
 const BOLT_NODE: &str = "bolt";
-const DURATION_PROPERTY: &str = "duration";
-const PARTEFFECT_PROPERTY: &str = "parteffect";
-const SPEED_PROPERTY: &str = "speed";
-const EXPLODE_PARTEFFECT_PROPERTY: &str = "explode-parteffect";
-const HUE_PROPERTY: &str = "hue";
-const MODE_PROPERTY: &str = "mode";
 
 const FIXED_PROPERTIES: &[&str] = &[DURATION_PROPERTY, PARTEFFECT_PROPERTY, HUE_PROPERTY, MODE_PROPERTY];
 pub const SPELLS_SCHEMA: &[NodeSchema] = &[NodeSchema {

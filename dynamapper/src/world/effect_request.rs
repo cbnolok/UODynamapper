@@ -19,7 +19,7 @@ use udd_assets::EffectsEcPackage;
 use udd_assets::tilemeta::item_animations::TileMetaClassicItemAnimation;
 
 use super::coords::{UOVec3, UOVec4, scale_uo_z_to_bevy_units};
-use super::placed::{PlacedId, PlacedKind, PlacedObjects};
+use super::placed::{PlacedEffect, PlacedFlight, PlacedId, PlacedKind, PlacedObject, PlacedObjects};
 use crate::console_logger::{self, LogAbout, LogSev};
 use crate::render::view::camera::UO_TILE_PIXEL_SIZE;
 
@@ -52,6 +52,18 @@ const NOT_CAST_HANDS_TRAILS: [u16; 2] = [9043, 9053];
 /// How far above the feet the trails play, to be around the hands. The Enhanced Client plays them where the object
 /// stands, whichever hand the packet names.
 pub const CAST_HANDS_Z: i16 = 10;
+
+/// How the KDL files that hold effects name their fields: the spells' (`super::spells`) and the scene files'
+/// (`super::scene_file`).
+pub mod properties {
+    pub const EFFECT_PROPERTY: &str = "effect";
+    pub const PARTEFFECT_PROPERTY: &str = "parteffect";
+    pub const HUE_PROPERTY: &str = "hue";
+    pub const DURATION_PROPERTY: &str = "duration";
+    pub const MODE_PROPERTY: &str = "mode";
+    pub const SPEED_PROPERTY: &str = "speed";
+    pub const EXPLODE_PARTEFFECT_PROPERTY: &str = "explode-parteffect";
+}
 
 /// How near its target, in screen pixels, a flight of the Classic client ends.
 const CLASSIC_ARRIVAL_PX: f32 = 24.0;
@@ -178,6 +190,31 @@ impl EffectRequest {
     /// A lightning striking `end`.
     pub fn lightning(map_id: u8, end: EffectEnd) -> Self {
         Self { kind: EffectKind::Lightning, ..Self::fixed(map_id, 0, end) }
+    }
+
+    /// What the placed effect `object` plays; `None` for an object of another kind, and for a flight that ends off the
+    /// cells, which the store refuses.
+    pub fn of_placed(object: &PlacedObject) -> Option<Self> {
+        let PlacedKind::Effect(placed) = object.kind else { return None };
+        let start = EffectEnd { object: None, x: object.x, y: object.y, z: object.z };
+        let request = match placed.flight {
+            None => Self::fixed(object.map_id, placed.effect, start),
+            Some(PlacedFlight { to: [x, y, z], speed, explode_parteffect }) => {
+                let end = EffectEnd {
+                    object: None,
+                    x: u16::try_from(i32::from(start.x) + x).ok()?,
+                    y: u16::try_from(i32::from(start.y) + y).ok()?,
+                    z: i16::try_from(i32::from(start.z) + z).ok()?,
+                };
+                Self {
+                    explodes: explode_parteffect.is_some(),
+                    explode_parteffect: explode_parteffect.unwrap_or_default(),
+                    ..Self::moving(object.map_id, placed.effect, speed, start, end)
+                }
+            }
+        };
+        let PlacedEffect { parteffect, duration, render_mode, .. } = placed;
+        Some(Self { parteffect, duration, render_mode, hue: object.hue, ..request })
     }
 
     /// How far above the feet of its object, or above its cell, a fixed effect plays, in world units.
@@ -443,6 +480,11 @@ impl FrameClock {
         self.frame_time * u32::from(self.frame_count)
     }
 
+    /// Whether the last frame stays; else they start again.
+    pub fn plays_once(&self) -> bool {
+        self.play_once
+    }
+
     /// Which of the item's frames shows at `age`.
     pub fn frame(&self, age: Duration) -> usize {
         let count = usize::from(self.frame_count);
@@ -500,6 +542,17 @@ impl Flight {
         arrived
     }
 
+    /// How long it still takes to `target`, if that stays where it is.
+    pub fn time_left(&self, target: Vec3) -> Duration {
+        match self.pace {
+            FlightPace::Pixels(per_second) => {
+                let way_px = screen_px(target - self.position).length() - CLASSIC_ARRIVAL_PX;
+                Duration::from_secs_f32(way_px.max(0.0) / per_second)
+            }
+            FlightPace::Time(left) => left,
+        }
+    }
+
     pub fn position(&self) -> Vec3 {
         self.position
     }
@@ -540,6 +593,7 @@ fn enhanced_flight_seconds(cells: f32, speed: u8) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::placed::tests::{item, placed_effect, store_of_map};
     use effect_player::test_package::{self, TestPackage, ids};
 
     const MAP: u8 = 0;
@@ -756,6 +810,52 @@ mod tests {
     #[test]
     fn a_sent_hue_is_one_less_than_the_hue_drawn() {
         assert_eq!([0, 1, 32, 0xFFFE, 0xFFFF].map(hue_drawn), [0, 2, 33, 0xFFFF, 0]);
+    }
+
+    /// The request of a placed effect: a fixed one on its cell, or a flight whose end moves with it.
+    #[test]
+    fn a_placed_effect_asks_for_what_a_packet_would() {
+        const HUE: u16 = 0x21;
+        let store = store_of_map(4096, 0x4000);
+        let object = |effect| PlacedObject { hue: HUE, ..placed_effect(MAP, CELL.x, CELL.y, CELL.z, effect) };
+        let shown = PlacedEffect { effect: EFFECT_ITEM, parteffect: EFFECT, duration: 20, render_mode: 3,
+            ..Default::default() };
+        let fixed = EffectRequest { parteffect: EFFECT, duration: 20, render_mode: 3, hue: HUE,
+            ..EffectRequest::fixed(MAP, EFFECT_ITEM, CELL) };
+        assert_eq!(EffectRequest::of_placed(&object(shown)), Some(fixed));
+        assert_eq!(fixed.kind, EffectKind::AtCell);
+
+        for explode_parteffect in [None, Some(0), Some(EFFECT)] {
+            let flight = Some(PlacedFlight { to: [8, -4, 5], speed: 7, explode_parteffect });
+            let mut object = object(PlacedEffect { effect: EFFECT_ITEM, flight, ..Default::default() });
+            for (x, y, z) in [(CELL.x, CELL.y, CELL.z), (100, 200, -5)] {
+                (object.x, object.y, object.z) = (x, y, z);
+                let end = |x, y, z| EffectEnd { object: None, x, y, z };
+                let flies = EffectRequest { hue: HUE, explodes: explode_parteffect.is_some(),
+                    explode_parteffect: explode_parteffect.unwrap_or_default(),
+                    ..EffectRequest::moving(MAP, EFFECT_ITEM, 7, end(x, y, z), end(x + 8, y - 4, z + 5)) };
+                assert_eq!(EffectRequest::of_placed(&object), Some(flies));
+                assert_eq!(flies.after_flight(PARTICLES).is_some(), explode_parteffect.is_some());
+                assert_eq!(store.context().unwrap().check(&object), Ok(()));
+            }
+        }
+        assert_eq!(EffectRequest::of_placed(&item(MAP, CELL.x, CELL.y, CELL.z, EFFECT_ITEM)), None);
+    }
+
+    /// What is left is what the flight then takes, and half of that is halfway.
+    #[test]
+    fn a_flight_knows_the_time_left() {
+        const STEP: Duration = Duration::from_millis(10);
+        let (from, to) = (CELL.cell_corner(), CELL.cell_corner() + Vec3::new(10.0, 0.0, 4.0));
+        for style in [CLASSIC, PARTICLES] {
+            let flight = Flight::new(5, style, from, to);
+            let left = flight.time_left(to);
+            assert!((flight_seconds(flight, to, STEP) - left.as_secs_f32()).abs() <= 2.0 * STEP.as_secs_f32());
+            let mut halfway = flight;
+            assert!(!halfway.step(left / 2, to));
+            assert!((halfway.time_left(to).as_secs_f32() - left.as_secs_f32() / 2.0).abs() < 1e-3, "{style:?}");
+        }
+        assert_eq!(Flight::new(5, CLASSIC, from, from).time_left(from), Duration::ZERO);
     }
 
     #[test]

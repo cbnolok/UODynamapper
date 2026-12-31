@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use super::frame::{EffectCopy, EffectDraw, EffectFrame};
 use super::load::{EffectAssets, EffectAssetsState, PlacedEffects, PlacedEffectsState, effects_wanted};
+use super::mirror::EffectMirror;
 use super::requests::ActiveEffects;
 use crate::content::MapPlanesRes;
 use crate::prelude::*;
@@ -24,6 +25,7 @@ use crate::render::statics::static_source::StaticArtSourceState;
 use crate::render::terrain::mesh_material::cave_lift_z;
 use crate::render::view::camera::PlayerCamera;
 use crate::world::maps::map_z_band;
+use crate::world::placed::PlacedId;
 
 /// How far outside the view, in pixels, an effect is still drawn: a frame can reach past the box measured before it.
 const EFFECT_CULL_MARGIN_PX: f32 = 4.0;
@@ -57,8 +59,11 @@ pub(crate) struct EffectCounts {
     pub loading: bool,
     /// Whether time passes for them (`world_rendering.animate_static_items`).
     pub playing: bool,
-    /// The requested effects, and how many of these are not loaded yet.
+    /// The requested effects.
     pub requests: usize,
+    /// The effects of the store of placed objects that play, near the view.
+    pub placed: usize,
+    /// How many of both are not loaded yet.
     pub requests_waiting: usize,
     /// The statics that play one, in the chunks in view.
     pub anchors: usize,
@@ -86,6 +91,8 @@ pub(super) enum EffectId {
     /// That of the item on a cell whose base is at a world height: the items of a cell whose slope they lie on go
     /// upwards.
     Placed([u16; 2], FloatOrd),
+    /// An effect of the store of placed objects, and its `requests::EffectHandle`.
+    Row(PlacedId, u64),
     /// `requests::EffectHandle`.
     Requested(u64),
 }
@@ -156,6 +163,7 @@ pub(super) fn sys_update_effects(
     scene: Res<SceneStateData>,
     map_planes: Option<Res<MapPlanesRes>>,
     cameras: Query<(&Camera, &Transform), With<PlayerCamera>>,
+    mirror: Res<EffectMirror>,
     mut requested: ResMut<ActiveEffects>,
     mut assets: ResMut<EffectAssetsState>,
     mut frame: ResMut<EffectFrame>,
@@ -170,6 +178,7 @@ pub(super) fn sys_update_effects(
         loading,
         playing,
         requests: requested.len(),
+        placed: mirror.len(),
         requests_waiting: requested.waiting(),
         anchors: statics.effect_anchors.len(),
         ..default()

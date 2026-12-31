@@ -16,6 +16,13 @@ pub struct ExportChunkFootprint {
     pub tile_y1: u32,
 }
 
+impl ExportChunkFootprint {
+    /// The tile in its middle.
+    pub fn middle(&self) -> UVec2 {
+        UVec2::new(self.tile_x0.midpoint(self.tile_x1), self.tile_y0.midpoint(self.tile_y1))
+    }
+}
+
 /// Free camera only: the tiles the camera sees on the ground (`camera_ground_footprint`), on the chunk grid of the
 /// current scale. Like `ExportChunkFootprint` it replaces the player-derived chunk set; the camera updates it, and asks
 /// for a recompute, only when the view covers other chunks.

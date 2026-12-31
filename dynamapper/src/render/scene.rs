@@ -335,10 +335,10 @@ fn sys_update_worldmap_chunks_to_render(
         let cam_pos = player_transform.translation + PlayerCamera::BASE_OFFSET_FROM_PLAYER;
         // The chunks stream in from the centre of the view: the free camera's footprint's, else the follow camera's.
         let current_camera_chunk: (i32, i32) = match free_camera_footprint.as_deref() {
-            Some(FreeCameraFootprint(footprint)) => (
-                (footprint.tile_x0.midpoint(footprint.tile_x1) / TILE_NUM_PER_CHUNK_DIM) as i32,
-                (footprint.tile_y0.midpoint(footprint.tile_y1) / TILE_NUM_PER_CHUNK_DIM) as i32,
-            ),
+            Some(FreeCameraFootprint(footprint)) => {
+                let chunk = footprint.middle() / TILE_NUM_PER_CHUNK_DIM;
+                (chunk.x as i32, chunk.y as i32)
+            }
             None => (
                 (cam_pos.x.floor() as i32).div_euclid(TILE_NUM_PER_CHUNK_DIM as i32),
                 (cam_pos.z.floor() as i32).div_euclid(TILE_NUM_PER_CHUNK_DIM as i32),

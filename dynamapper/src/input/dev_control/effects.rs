@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::prelude::*;
 use crate::render::effects::load::{EffectAssetsState, effect_style};
-use crate::render::effects::requests::{ActiveEffects, EffectHandle, PlayOptions};
+use crate::render::effects::requests::{ActiveEffects, EffectHandle, Hold, PlayOptions};
 use crate::render::statics::static_source::StaticArtSourceState;
 use crate::world::effect_request::{EffectEnd, EffectRequest, EffectShow, hue_drawn, resolve_request};
 use crate::world::maps::WorldGeoData;
@@ -192,7 +192,7 @@ impl ControlEffects<'_> {
         settings: Option<&Settings>,
     ) -> Result<Value, String> {
         let request = command.request(places)?;
-        let options = PlayOptions { hold: hold(command.hold_secs)?, ..default() };
+        let options = PlayOptions { hold: hold(command.hold_secs)?.map(Hold::At), ..default() };
         let EffectHandle(id) = self.active.play(request, options);
         let mut reply = json!({"ok": true, "id": id});
         if let Some(note) = settings.and_then(|settings| self.note(&request, settings)) {
@@ -206,14 +206,14 @@ impl ControlEffects<'_> {
         let spell = self.spells.get(command.spell).ok_or_else(|| format!("no spell {}", command.spell))?;
         let source = places.end(command.source.unwrap_or(End::Player(PlayerWord::Player)))?;
         let target = command.target.map_or(Ok(source), |target| places.end(target))?;
-        let hold = hold(command.hold_secs)?;
+        let hold = hold(command.hold_secs)?.map(Hold::At);
         let ids: Vec<u64> = spell_requests(spell, places.player.m, source, target).into_iter()
-            .map(|(delay, request)| self.active.play(request, PlayOptions { hold, delay }).0)
+            .map(|(delay, request)| self.active.play(request, PlayOptions { hold, delay, ..default() }).0)
             .collect();
         Ok(json!({"ok": true, "name": spell.name, "ids": ids}))
     }
 
-    /// Takes away the effect `id`, or all of them; the reply says how many were still there.
+    /// Takes away the requested effect `id`, or all of them; the reply says how many were still there.
     pub(super) fn clear(&mut self, id: Option<u64>) -> Value {
         let removed = match id {
             Some(id) => usize::from(self.active.remove(EffectHandle(id))),

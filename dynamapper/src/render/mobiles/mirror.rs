@@ -64,15 +64,22 @@ pub(super) fn in_view(view: &[VisibleLandChunkTarget], map_id: u32, cell: UVec2)
     view.iter().any(|target| target.map_id == map_id && chunk_cells(target, 0).contains(cell))
 }
 
-/// The mobiles of `placed` on the map `map_id` near the land chunks in view `view` (`chunk_cells` with
-/// `MOBILE_MIRROR_MARGIN_CHUNKS`), by id.
-fn mobiles_near_view(placed: &PlacedObjects, map_id: u32, view: &[VisibleLandChunkTarget])
-    -> BTreeMap<PlacedId, PlacedObject> {
+/// The objects without tiles of `placed` that are `wanted`, on the map `map_id` near the land chunks in view `view`
+/// (`chunk_cells` with `margin_chunks`), by id.
+pub(crate) fn tileless_near_view(placed: &PlacedObjects, map_id: u32, view: &[VisibleLandChunkTarget],
+    margin_chunks: u32, wanted: impl Fn(&PlacedKind) -> bool) -> BTreeMap<PlacedId, PlacedObject> {
     view.iter().filter(|target| target.map_id == map_id)
-        .flat_map(|target| placed.tileless_in(map_id, chunk_cells(target, MOBILE_MIRROR_MARGIN_CHUNKS)))
-        .filter(|(_, object)| matches!(object.kind, PlacedKind::Mobile { .. }))
+        .flat_map(|target| placed.tileless_in(map_id, chunk_cells(target, margin_chunks)))
+        .filter(|(_, object)| wanted(&object.kind))
         .map(|(id, object)| (id, *object))
         .collect()
+}
+
+/// The mobiles of `placed` on the map `map_id` near the land chunks in view `view`, by id.
+fn mobiles_near_view(placed: &PlacedObjects, map_id: u32, view: &[VisibleLandChunkTarget])
+    -> BTreeMap<PlacedId, PlacedObject> {
+    tileless_near_view(placed, map_id, view, MOBILE_MIRROR_MARGIN_CHUNKS,
+        |kind| matches!(kind, PlacedKind::Mobile { .. }))
 }
 
 /// What the mirror changes to show the mobiles near the view, each list in id order.

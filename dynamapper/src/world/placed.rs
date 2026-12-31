@@ -4,9 +4,9 @@
 //! every static reader sees only the objects' tiles (`PlacedTile`): an item's one, a multi's one per part. They are
 //! kept by the 8x8 map block of their own cell, each block's in arrival order, with a change log per map
 //! (`BlockChangeLog`) so a cache rebuilds only what read the blocks changed. The objects of the kinds without tiles
-//! (`PlacedKind::has_tiles`: mobiles and lights) are kept by id in an index of their own by the same blocks
+//! (`PlacedKind::has_tiles`: mobiles, lights and effects) are kept by id in an index of their own by the same blocks
 //! (`PlacedObjects::tileless_in`), their changes recorded in the same log when the block readers read them
-//! (`PlacedKind::read_by_block_readers`: lights, not mobiles).
+//! (`PlacedKind::read_by_block_readers`: lights, not mobiles and effects).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -57,7 +57,7 @@ pub const MAX_PLACED_ID: u64 = (1 << f64::MANTISSA_DIGITS) - 1;
 /// Who placed an object. It never changes. The server (packets) and the user (drag-and-drop) join with their phases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlacedSource {
-    /// The control socket's `place_item`, `place_multi`, `spawn_mobile` and `place_light`.
+    /// The control socket's `place_item`, `place_multi`, `spawn_mobile`, `place_light` and `place_effect`.
     Control,
     /// A scene folder's map files (`world::scene_folder`).
     Scene,
@@ -105,21 +105,51 @@ pub enum PlacedKind {
     /// tileart's light scale), each the light id's own (`LightIdSprites.kdl`) when not given. It has no tiles; the
     /// static lights and the light sprites read it by its block.
     Light { light_id: u16, intensity: LightIntensity, texture: Option<u16>, scale: Option<LightSpriteScale> },
+    /// An effect that plays on its cell again and again, or flies from it, in the object's hue. It has no tiles; the
+    /// effects' mirror plays it while it is near the view (`render::effects::mirror`).
+    Effect(PlacedEffect),
+}
+
+/// What a placed effect plays (`EffectRequest::of_placed` makes a server's request of it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PlacedEffect {
+    /// The animated item whose frames or particles show; 0 for none.
+    pub effect: u16,
+    /// The particle effect, numbered as in the packets; 0 for the item's own.
+    pub parteffect: u16,
+    /// In ticks of `EFFECT_TICK`; 0 for none given.
+    pub duration: u8,
+    /// How its frames blend, as the packets number it: at most `MAX_EFFECT_RENDER_MODE`.
+    pub render_mode: u8,
+    /// From one start to the next; none when it starts again as soon as it is over.
+    pub every: Option<EffectInterval>,
+    pub flight: Option<PlacedFlight>,
+}
+
+/// The way of a placed effect that flies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PlacedFlight {
+    /// The cell and z it ends at, counted from the object's own, so that a move takes the whole flight along.
+    pub to: [i32; 3],
+    /// As in the packets.
+    pub speed: u8,
+    /// The particle effect of the explosion at its end; none for no explosion.
+    pub explode_parteffect: Option<u16>,
 }
 
 impl PlacedKind {
-    /// Whether it expands to tiles, which the static readers see. An object of a kind without (a mobile, a light) is
-    /// kept by id in an index of its own, by the block of its cell (`PlacedObjects::tileless_in`).
+    /// Whether it expands to tiles, which the static readers see. An object of a kind without (a mobile, a light, an
+    /// effect) is kept by id in an index of its own, by the block of its cell (`PlacedObjects::tileless_in`).
     pub fn has_tiles(self) -> bool {
-        !matches!(self, PlacedKind::Mobile { .. } | PlacedKind::Light { .. })
+        !matches!(self, PlacedKind::Mobile { .. } | PlacedKind::Light { .. } | PlacedKind::Effect(_))
     }
 
     /// Whether the readers of the change log (`PlacedObjects::changed_after`: the static chunks, the static lights and
     /// light sprites, the z-view and the mobiles' ground and ceiling) read it, so a change of an object of it records
-    /// its blocks there: every kind with tiles, and the lights. A mobile's change moves the revision alone,
-    /// which the mobile mirror follows, so it makes nothing that reads its block stale.
+    /// its blocks there: every kind with tiles, and the lights. A mobile's change and an effect's move the revision
+    /// alone, which their mirrors follow, so they make nothing that reads their block stale.
     pub fn read_by_block_readers(self) -> bool {
-        !matches!(self, PlacedKind::Mobile { .. })
+        !matches!(self, PlacedKind::Mobile { .. } | PlacedKind::Effect(_))
     }
 }
 
@@ -224,6 +254,23 @@ impl LightSpriteScale {
     }
 }
 
+/// The seconds a placed effect may take from one start to the next.
+pub const EFFECT_INTERVAL_SECS: RangeInclusive<f32> = 0.1..=3600.0;
+/// The last of the modes, from 0, that blend the frames of an effect.
+pub const MAX_EFFECT_RENDER_MODE: u8 = 7;
+
+bits_keyed_f32!(
+    /// The seconds from one start of a placed effect to the next. `PlacedContext::check` refuses one outside
+    /// `EFFECT_INTERVAL_SECS`.
+    EffectInterval
+);
+
+impl EffectInterval {
+    fn valid(self) -> bool {
+        EFFECT_INTERVAL_SECS.contains(&self.0)
+    }
+}
+
 /// The protocol's world-object flags byte (0x1A / 0xF3 / 0x78), as ClassicUO reads it (EntityFlags.cs): 0x20 Movable,
 /// 0x80 Hidden, the other bits mobile states. Every bit is kept; only Hidden draws differently.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -303,7 +350,7 @@ impl PlacedObject {
             PlacedKind::Item { graphic } => (Some(tile(self.x, self.y, self.z, graphic, None)), &[][..]),
             PlacedKind::Multi { multi_id } =>
                 (None, multis.and_then(|multis| multis.parts(multi_id)).unwrap_or_default()),
-            PlacedKind::Mobile { .. } | PlacedKind::Light { .. } => (None, &[][..]),
+            PlacedKind::Mobile { .. } | PlacedKind::Light { .. } | PlacedKind::Effect(_) => (None, &[][..]),
         };
         // A part off the u16 cells or the i16 z, which `PlacedContext::check` refuses, is left out.
         item.into_iter().chain(parts.iter().filter_map(move |part| {
@@ -318,7 +365,7 @@ impl PlacedObject {
         match self.kind {
             PlacedKind::Item { .. } => 1,
             PlacedKind::Multi { multi_id } => multis.and_then(|multis| multis.parts(multi_id)).map_or(0, <[_]>::len),
-            PlacedKind::Mobile { .. } | PlacedKind::Light { .. } => 0,
+            PlacedKind::Mobile { .. } | PlacedKind::Light { .. } | PlacedKind::Effect(_) => 0,
         }
     }
 }
@@ -389,7 +436,8 @@ impl PlacedContext {
     /// its multi one of the definitions with parts; a mobile has a body, faces one of the `DIRECTION_COUNT` directions
     /// and is held at a finite clip time, 0 or more; a light is of a light.mul shape, above 0 and at most
     /// `MAX_LIGHT_INTENSITY` times as bright, its texture one of the EC light textures (when they are loaded) and its
-    /// sprite scale inside `LIGHT_SPRITE_SCALE_RANGE`. The flags may be any byte, a mobile's mount any body.
+    /// sprite scale inside `LIGHT_SPRITE_SCALE_RANGE`; an effect is as `check_effect` says. The flags may be any byte,
+    /// a mobile's mount any body.
     pub fn check(&self, object: &PlacedObject) -> Result<(), PlacedError> {
         let map_id = object.map_id;
         let bounds = self.map_bounds(map_id)?;
@@ -442,7 +490,50 @@ impl PlacedContext {
                     _ => Ok(()),
                 }
             }
+            PlacedKind::Effect(effect) => self.check_effect(object, &effect, bounds),
         }
+    }
+
+    /// Whether the placed effect `object`, whose own cell is checked, can play: it has an item of the tile data's or a
+    /// particle effect, a flight the item; its mode and its interval lie inside their ranges; and a flight ends
+    /// elsewhere than it starts, inside the map and its z band. A particle effect that the effects package lacks is no
+    /// error, as the package is read only once it is wanted: the item shows.
+    fn check_effect(&self, object: &PlacedObject, effect: &PlacedEffect, bounds: &PlacedMapBounds)
+        -> Result<(), PlacedError> {
+        let &PlacedEffect { effect: item, parteffect, render_mode, every, flight, .. } = effect;
+        if u32::from(item) >= self.item_count {
+            return Err(PlacedError::UnknownGraphic { graphic: item, item_count: self.item_count });
+        }
+        if item == 0 && flight.is_some() {
+            return Err(PlacedError::FlightWithoutItem);
+        }
+        if item == 0 && parteffect == 0 {
+            return Err(PlacedError::EffectWithoutForm);
+        }
+        if render_mode > MAX_EFFECT_RENDER_MODE {
+            return Err(PlacedError::NotARenderMode(render_mode));
+        }
+        if let Some(every) = every.filter(|every| !every.valid()) {
+            return Err(PlacedError::NotAnEffectInterval(every));
+        }
+        let Some(PlacedFlight { to: way, .. }) = flight else {
+            return Ok(());
+        };
+        if way == [0; 3] {
+            return Err(PlacedError::FlightWithoutWay);
+        }
+        let start = [i32::from(object.x), i32::from(object.y), i32::from(object.z)];
+        let [x, y, z] = std::array::from_fn(|axis| start[axis].saturating_add(way[axis]));
+        let MapSizeCells { width, height } = bounds.size;
+        let inside = |cell: i32, side: u32| u32::try_from(cell).is_ok_and(|cell| cell < side);
+        if !inside(x, width) || !inside(y, height) {
+            return Err(PlacedError::OutsideMap { x, y, width, height });
+        }
+        let band = bounds.z_band;
+        if !(i32::from(band.min)..=i32::from(band.max)).contains(&z) {
+            return Err(PlacedError::ZOutsideBand { z, map_id: object.map_id, band });
+        }
+        Ok(())
     }
 
     /// The size and z band of the map `map_id`, when it is open with its statics.
@@ -494,6 +585,16 @@ pub enum PlacedError {
     UnknownLightTexture(u16),
     /// A light's sprite scale outside `LIGHT_SPRITE_SCALE_RANGE` or not a number.
     NotALightSpriteScale(LightSpriteScale),
+    /// An effect with neither an item nor a particle effect.
+    EffectWithoutForm,
+    /// An effect that flies without an item: a particle effect does not fly.
+    FlightWithoutItem,
+    /// A flight that ends where it starts.
+    FlightWithoutWay,
+    /// An effect's mode past `MAX_EFFECT_RENDER_MODE`.
+    NotARenderMode(u8),
+    /// An effect's interval outside `EFFECT_INTERVAL_SECS` or not a number.
+    NotAnEffectInterval(EffectInterval),
     /// The map would hold more than `MAX_PLACED_TILES_PER_MAP` tiles.
     TooManyTiles(u8),
     /// The number as the caller gave it, 0 included; also an id removed earlier in the same batch.
@@ -538,6 +639,13 @@ impl fmt::Display for PlacedError {
                 textures tex_aux_ec.uddp holds (the TerrainTexture.uop entries the tileart's lights name)"),
             PlacedError::NotALightSpriteScale(scale) => write!(f, "light scale {} is outside {}..={}", scale.get(),
                 LIGHT_SPRITE_SCALE_RANGE.start(), LIGHT_SPRITE_SCALE_RANGE.end()),
+            PlacedError::EffectWithoutForm => write!(f, "an effect needs `effect`, an animated item, or `parteffect`, \
+                a particle effect"),
+            PlacedError::FlightWithoutItem => write!(f, "a flight needs `effect`, the animated item that flies"),
+            PlacedError::FlightWithoutWay => write!(f, "the flight ends where it starts"),
+            PlacedError::NotARenderMode(mode) => write!(f, "`mode` {mode} is not 0 to {MAX_EFFECT_RENDER_MODE}"),
+            PlacedError::NotAnEffectInterval(every) => write!(f, "`every` {} is not {} to {} seconds", every.get(),
+                EFFECT_INTERVAL_SECS.start(), EFFECT_INTERVAL_SECS.end()),
             PlacedError::TooManyTiles(map) => write!(f, "map {map} would hold more than {MAX_PLACED_TILES_PER_MAP} \
                 placed tiles, the most a map holds (an item is one tile, a multi one per part)"),
             PlacedError::UnknownId(id) => write!(f, "no placed object has the id {id}"),
@@ -644,6 +752,7 @@ pub struct PlacedCounts {
     pub multis: usize,
     pub mobiles: usize,
     pub lights: usize,
+    pub effects: usize,
 }
 
 impl PlacedCounts {
@@ -653,6 +762,7 @@ impl PlacedCounts {
             PlacedKind::Multi { .. } => &mut self.multis,
             PlacedKind::Mobile { .. } => &mut self.mobiles,
             PlacedKind::Light { .. } => &mut self.lights,
+            PlacedKind::Effect(_) => &mut self.effects,
         }
     }
 }
@@ -1152,6 +1262,11 @@ pub(crate) mod tests {
         PlacedObject { kind, ..item(map_id, x, y, z, 0) }
     }
 
+    /// The effect `effect` on the map `map_id` at (`x`, `y`, `z`), unhued, from the control socket.
+    pub(crate) fn placed_effect(map_id: u8, x: u16, y: u16, z: i16, effect: PlacedEffect) -> PlacedObject {
+        PlacedObject { kind: PlacedKind::Effect(effect), ..item(map_id, x, y, z, 0) }
+    }
+
     /// The ids of the objects without tiles on the `cells` of the map `map_id`, as `tileless_in` gives them.
     fn tileless_ids(store: &PlacedObjects, map_id: u32, cells: AtlasCells) -> Vec<PlacedId> {
         store.tileless_in(map_id, cells).into_iter().map(|(id, _)| id).collect()
@@ -1440,7 +1555,7 @@ pub(crate) mod tests {
         assert!(east.iter().all(|tile| tile.shown(true)));
         assert_eq!(store.cell_tiles(0, 102, 199).copied().collect::<Vec<_>>(), [tile(102, 199, 30, WALL, false)]);
         assert_eq!((store.maps[0].tiles, store.counts()),
-            (4, PlacedCounts { items: 0, multis: 1, mobiles: 0, lights: 0 }));
+            (4, PlacedCounts { items: 0, multis: 1, mobiles: 0, lights: 0, effects: 0 }));
         // The wall's block north of the anchor's records the change.
         assert!(store.changed_after(0, 0, cell(102, 199)) && !store.changed_after(0, 0, cell(100, 210)));
         // A hidden multi's parts are all in the hidden hue; moved, its parts follow the anchor.
@@ -1514,7 +1629,7 @@ pub(crate) mod tests {
         let changes = vec![PlacedChange::Remove(kept), onto, there_and_back, house];
         assert!(store.apply(changes).is_ok());
         assert_eq!((store.maps[0].tiles, store.maps[usize::from(WIDE_MAP)].tiles), (MAX_PLACED_TILES_PER_MAP, 1));
-        assert_eq!(store.counts(), PlacedCounts { items: 1, multis: 1, mobiles: 0, lights: 0 });
+        assert_eq!(store.counts(), PlacedCounts { items: 1, multis: 1, mobiles: 0, lights: 0, effects: 0 });
     }
 
     /// A mobile is refused without a body, facing past north-west, held at a clip time that is not one, or where any
@@ -1570,7 +1685,7 @@ pub(crate) mod tests {
         assert!(tileless_ids(&store, 1, cell(9, 10)).is_empty(), "another map");
         assert!(store.changed_after(0, 1, cell(9, 10)) && !store.changed_after(0, 1, cell(100, 100)), "the chest's");
         assert_eq!((store.maps[0].tiles, store.counts()),
-            (1, PlacedCounts { items: 1, multis: 0, mobiles: 1, lights: 0 }));
+            (1, PlacedCounts { items: 1, multis: 0, mobiles: 1, lights: 0, effects: 0 }));
     }
 
     /// A move takes a mobile out of its block's index and last into its new one's, across maps too, recording neither
@@ -1677,9 +1792,88 @@ pub(crate) mod tests {
         assert_eq!(block_objects(&mut statics, &store, 0, (1, 1), true).filter(|object| object.z == 7).count(), 0);
         assert_eq!(store.tileless_in(0, cell(9, 10)), [(lamp, &light(0, 9, 10, 7, 2))]);
         assert_eq!((store.maps[0].tiles, store.counts()),
-            (0, PlacedCounts { items: 0, multis: 0, mobiles: 0, lights: 1 }));
+            (0, PlacedCounts { items: 0, multis: 0, mobiles: 0, lights: 1, effects: 0 }));
         assert!(!PlacedKind::Light { light_id: 2, intensity: LightIntensity::default(), texture: None, scale: None }
             .has_tiles());
+    }
+
+    /// An effect is refused with nothing to show, of an item past the tile data's, in a mode past the last one, at an
+    /// interval outside `EFFECT_INTERVAL_SECS`, or where any object is; one that flies, too, without an item, without a
+    /// way, or with an end off its map or out of its z band. The store is left as it was.
+    #[test]
+    fn place_refuses_an_effect_it_cannot_play() {
+        const FIRE: u16 = 0x19AB;
+        let mut store = store();
+        let before = state(&store);
+        let shown = |effect| placed_effect(0, 10, 10, 0, effect);
+        let fire = PlacedEffect { effect: FIRE, ..default() };
+        let every = |secs: f32| shown(PlacedEffect { every: Some(EffectInterval::new(secs)), ..fire });
+        let flying = |effect, to| {
+            let flight = Some(PlacedFlight { to, speed: 7, explode_parteffect: None });
+            shown(PlacedEffect { effect, flight, ..fire })
+        };
+        for (object, error, message) in [
+            (shown(PlacedEffect::default()), PlacedError::EffectWithoutForm,
+                "an effect needs `effect`, an animated item, or `parteffect`, a particle effect"),
+            (shown(PlacedEffect { effect: 0x4000, ..fire }),
+                PlacedError::UnknownGraphic { graphic: 0x4000, item_count: ITEM_COUNT },
+                "item 0x4000 is past tiledata's 0x4000 items"),
+            (shown(PlacedEffect { render_mode: 8, ..fire }), PlacedError::NotARenderMode(8), "`mode` 8 is not 0 to 7"),
+            (every(0.0), PlacedError::NotAnEffectInterval(EffectInterval::new(0.0)),
+                "`every` 0 is not 0.1 to 3600 seconds"),
+            (every(3601.0), PlacedError::NotAnEffectInterval(EffectInterval::new(3601.0)),
+                "`every` 3601 is not 0.1 to 3600 seconds"),
+            (placed_effect(0, 6144, 10, 0, fire), PlacedError::OutsideMap { x: 6144, y: 10, width: MAP_WIDTH,
+                height: MAP_HEIGHT }, "cell 6144,10 is outside the map's 6144x4096 cells"),
+            (flying(0, [1, 0, 0]), PlacedError::FlightWithoutItem,
+                "a flight needs `effect`, the animated item that flies"),
+            (flying(FIRE, [0; 3]), PlacedError::FlightWithoutWay, "the flight ends where it starts"),
+            (flying(FIRE, [-11, 2, 0]), PlacedError::OutsideMap { x: -1, y: 12, width: MAP_WIDTH, height: MAP_HEIGHT },
+                "cell -1,12 is outside the map's 6144x4096 cells"),
+            (flying(FIRE, [0, i32::MAX, 0]), PlacedError::OutsideMap { x: 10, y: i32::MAX, width: MAP_WIDTH,
+                height: MAP_HEIGHT }, "cell 10,2147483647 is outside the map's 6144x4096 cells"),
+            (flying(FIRE, [1, 0, 128]), PlacedError::ZOutsideBand { z: 128, map_id: 0,
+                band: MapZBounds::CLIENT_FILES }, "z 128 is outside map 0's -128..=127"),
+        ] {
+            assert_eq!(store.place(object), Err(error));
+            assert_eq!(error.to_string(), message);
+            assert_eq!(state(&store), before);
+        }
+        assert!(matches!(store.place(every(f32::NAN)), Err(PlacedError::NotAnEffectInterval(_))));
+        assert_eq!(state(&store), before);
+        // The bounds themselves; a flight straight up; a particle effect alone, of any number.
+        let last_mode = PlacedEffect { render_mode: MAX_EFFECT_RENDER_MODE, ..fire };
+        let particles = PlacedEffect { parteffect: u16::MAX, ..default() };
+        for object in [every(*EFFECT_INTERVAL_SECS.start()), every(*EFFECT_INTERVAL_SECS.end()), shown(last_mode),
+            flying(FIRE, [0, 0, 127]), shown(particles)] {
+            assert!(store.place(object).is_ok(), "{object:?}");
+        }
+    }
+
+    /// An effect has no tiles and no static reader reads it: the index of the objects without tiles holds it by its own
+    /// cell's block, no block of it is recorded, and the counts count it. A move takes its whole flight along, or is
+    /// refused where that would end off the map.
+    #[test]
+    fn an_effect_has_no_tiles_and_moves_with_its_flight() {
+        let mut store = store();
+        let flight = PlacedFlight { to: [8, 0, 5], speed: 7, explode_parteffect: Some(4019) };
+        let fireball = PlacedEffect { effect: 0x36D4, flight: Some(flight), ..default() };
+        let id = store.place(placed_effect(0, 9, 10, 7, fireball)).unwrap();
+        assert!(store.revision() == 1 && !store.changed_after(0, 0, cell(9, 10)), "no block read changed");
+        assert!(owners(&store, 0, 9, 10).is_empty() && store.tiles_in(0, cell(9, 10)).is_empty());
+        assert_eq!((tileless_ids(&store, 0, cell(9, 10)), tileless_ids(&store, 0, cell(17, 10))), (vec![id], vec![]));
+        assert_eq!((store.maps[0].tiles, store.counts()), (0, PlacedCounts { effects: 1, ..default() }));
+
+        store.move_to(id, 0, 100, 200, 0).unwrap();
+        assert_eq!((store.revision(), tileless_ids(&store, 0, cell(100, 200))), (2, vec![id]));
+        assert_eq!(store.get(id), Some(&placed_effect(0, 100, 200, 0, fireball)));
+        assert!(!store.changed_after(0, 1, cell(100, 200)));
+        assert_eq!(store.move_to(id, 0, 6136, 200, 0),
+            Err(PlacedError::OutsideMap { x: 6144, y: 200, width: MAP_WIDTH, height: MAP_HEIGHT }));
+        assert_eq!(store.move_to(id, 0, 100, 200, 123),
+            Err(PlacedError::ZOutsideBand { z: 128, map_id: 0, band: MapZBounds::CLIENT_FILES }));
+        store.remove(id).unwrap();
+        assert_eq!((store.len(), store.counts()), (0, PlacedCounts::default()));
     }
 
     /// The light collectors read the lights of some cells alone, with their objects' places and hues; a mobile among
@@ -1761,7 +1955,7 @@ pub(crate) mod tests {
             |object: &PlacedObject| object.source == PlacedSource::Control && !object.kind.has_tiles();
         assert_eq!(store.remove_matching(control_mobile), 2);
         assert_eq!((store.revision(), store.counts()),
-            (2, PlacedCounts { items: 1, multis: 0, mobiles: 1, lights: 0 }));
+            (2, PlacedCounts { items: 1, multis: 0, mobiles: 1, lights: 0, effects: 0 }));
         assert_eq!(tileless_ids(&store, 0, AtlasCells::new(UVec2::ZERO, UVec2::splat(63))), [ids[3]]);
     }
 

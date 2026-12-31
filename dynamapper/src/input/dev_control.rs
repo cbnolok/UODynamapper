@@ -8,7 +8,7 @@ mod placed;
 mod settings;
 use effects::{CastSpell, ControlEffects, EffectPlaces, PlayEffect};
 use input::{ControlInput, InputState, PointerButton, inject_control_input, focus_control_context};
-use placed::ControlPlaced;
+use placed::{ControlPlaced, PlaceEffect};
 use settings::{ControlSetting, ControlSettings};
 use crate::settings::{ClientTextureSource, LandTextureSource};
 use crate::render::terrain::{LCMesh, draw_mesh::{LandMeshHandles, PendingTextureBake, settled_land_mesh}};
@@ -87,6 +87,9 @@ enum ControlCommand {
     /// `map` (the player's when left out). The reply gives its placed `id`, which `move` and `remove` take.
     PlaceLight { light_id: u16, x: u16, y: u16, z: i16, #[serde(default)] hue: u16, intensity: Option<f32>,
         texture: Option<u16>, scale: Option<f32>, map: Option<u8> },
+    /// An effect placed (`world::placed`), as a scene file's `effects` row is: on the map `map` (the player's when left
+    /// out). The reply gives its placed `id`, which `move` and `remove` take.
+    PlaceEffect(PlaceEffect),
     /// The placed object `id`, of any kind and source, moved to the cell `x`, `y` and `z` of the map `map` (its own
     /// when left out): it goes on top of its cell's equals, even where it was.
     Move { id: u64, x: u16, y: u16, z: i16, map: Option<u8> },
@@ -104,7 +107,7 @@ enum ControlCommand {
     PlayEffect(PlayEffect),
     /// The effects of a spell, as one after the other they are played (`world::spells`).
     CastSpell(CastSpell),
-    /// The effect `id` taken away, or every requested one without an `id`; the reply says how many.
+    /// The requested effect `id` taken away, or every one without an `id`, but no placed one; the reply says how many.
     ClearEffects { id: Option<u64> },
 }
 
@@ -516,6 +519,10 @@ fn poll_control(
                     let kind = PlacedKind::Light { light_id, intensity, texture, scale };
                     placed::place(control_placed.objects(), placed::control_object(kind, (x, y, z, map), hue, 0))
                 }
+                ControlCommand::PlaceEffect(effect) => {
+                    let map = map_or_players(effect.map, &player_query, "place_effect")?;
+                    placed::place(control_placed.objects(), effect.object(map))
+                }
                 ControlCommand::Move { id, x, y, z, map } =>
                     placed::move_object(control_placed.objects(), id, (x, y, z, map)),
                 ControlCommand::Remove { id } => placed::remove(control_placed.objects(), id),
@@ -634,6 +641,11 @@ mod tests {
             r#"{"command":"place_light","light_id":1,"x":1,"y":2,"z":0,"flags":0}"#,
             r#"{"command":"place_light","light_id":1,"x":1,"y":2,"z":0,"intensity":"bright"}"#,
             r#"{"command":"place_light","light_id":1,"x":1,"y":2,"z":0,"texture":-1}"#,
+            r#"{"command":"place_effect","effect":1,"x":1,"y":2}"#,
+            r#"{"command":"place_effect","effect":1,"x":1,"y":2,"z":0,"speed":7}"#,
+            r#"{"command":"place_effect","effect":1,"x":1,"y":2,"z":0,"parteffect":70000}"#,
+            r#"{"command":"place_effect","effect":1,"x":1,"y":2,"z":0,"flight":{"x":3,"y":2,"z":0}}"#,
+            r#"{"command":"place_effect","effect":1,"x":1,"y":2,"z":0,"flight":{"x":3,"y":2,"z":0,"speed":7,"hue":2}}"#,
             r#"{"command":"move","id":4294967296,"x":1,"y":2}"#, r#"{"command":"move","x":1,"y":2,"z":0}"#,
             r#"{"command":"remove","id":-1}"#, r#"{"command":"remove","id":1,"all":true}"#,
             r#"{"command":"clear_placed","source":"scene"}"#, r#"{"command":"load_scene"}"#,
@@ -663,6 +675,11 @@ mod tests {
             r#""scale":1.5,"map":1}"#)).unwrap()
         else { panic!("place_light") };
         assert_eq!((hue, intensity, texture, scale, map), (33, Some(2.0), Some(25), Some(1.5), Some(1)));
+        for (value, map) in [(r#"{"command":"place_effect","effect":1,"x":1,"y":2,"z":0}"#, None),
+            (r#"{"command":"place_effect","parteffect":5005,"x":1,"y":2,"z":0,"every":5,"map":1}"#, Some(1))] {
+            assert!(matches!(serde_json::from_str::<ControlCommand>(value).unwrap(),
+                ControlCommand::PlaceEffect(effect) if effect.map == map), "{value}");
+        }
         assert!(matches!(serde_json::from_str::<ControlCommand>(
             r#"{"command":"move","id":4294967296,"x":1,"y":2,"z":3}"#).unwrap(),
             ControlCommand::Move { id: 4294967296, x: 1, y: 2, z: 3, map: None }));

@@ -1,6 +1,7 @@
-//! The effects played by request (`world::effect_request`): what each shows is loaded in the background, then its
-//! particles, or the pictures of its Classic form (`frames`), run here from their start to their end, on a cell, on a
-//! mobile or in flight. They are drawn with the effects of the map (`world`).
+//! The effects played by request (`world::effect_request`), and those the store of placed objects has (`mirror`): what
+//! each shows is loaded in the background, then its particles, or the pictures of its Classic form (`frames`), run here
+//! from their start to their end, on a cell, on a mobile or in flight. They are drawn with the effects of the map
+//! (`world`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,16 +35,18 @@ use crate::render::view::camera::PlayerCamera;
 use crate::world::caves::CavesRes;
 use crate::world::coords::{scale_bevy_units_to_uo_z, scale_uo_z_to_bevy_units};
 use crate::world::effect_request::{
-    EffectEnd, EffectKind, EffectObject, EffectRequest, EffectShow, EffectStyle, EntryRef, Flight, FrameForm,
-    resolve_request, screen_effect_units,
+    EffectEnd, EffectKind, EffectObject, EffectRequest, EffectShow, EffectStyle, EntryRef, Flight, FrameClock,
+    FrameForm, resolve_request, screen_effect_units,
 };
 use crate::world::maps::map_z_band;
-use crate::world::placed::PlacedObjectsRes;
+use crate::world::placed::{PlacedId, PlacedObjectsRes};
 use crate::world::player::Player;
 use crate::world::z_view::{ZViewCut, ZViewLimit};
 
-/// How many effects play at once: past it the oldest goes.
+/// How many requested effects play at once: past it the oldest goes.
 pub(crate) const MAX_ACTIVE_EFFECTS: usize = 64;
+/// The age at which a fixed effect stands still (`Hold::Still`): most show themselves by then.
+const STILL_AGE: Duration = Duration::from_millis(500);
 /// The first step of an effect held at its start, which shows nothing before it.
 const FIRST_STEP_MS: u32 = 1;
 
@@ -53,11 +56,36 @@ pub(crate) struct EffectHandle(pub u64);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PlayOptions {
-    /// Shows it at this age, still, until it is cleared. The delay and a flight count, and so does what follows the
-    /// flight. Equal requests give equal pictures.
-    pub hold: Option<Duration>,
+    /// Shows it still, until it is cleared. Equal requests give equal pictures.
+    pub hold: Option<Hold>,
     /// How long after it is loaded it starts.
     pub delay: Duration,
+    pub loop_end: LoopEnd,
+}
+
+/// The age at which an effect is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// This one. The delay and a flight count, and so does what follows the flight.
+    At(Duration),
+    /// A fixed effect at `STILL_AGE`, or at half its time when that is less; a flight halfway.
+    Still,
+}
+
+/// When a fixed effect that shows again and again what it shows ends, if its request has no duration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LoopEnd {
+    /// As its request says (`EffectRequest::frames_limit`, `EffectRequest::particles_limit`): particles that loop go on
+    /// until they are cleared, but for those of an item, which end with one pass of its frames, as these do.
+    #[default]
+    AsRequested,
+    /// Never. One that ends by itself ends as its request says, but one that shows nothing stays, so that it is not
+    /// started again and again.
+    Never,
+    /// As its request says, and what would go on until it is cleared after this time.
+    After(Duration),
+    /// The same after one pass of its frames.
+    OnePass,
 }
 
 /// The effects that play, or are to.
@@ -70,7 +98,17 @@ pub(crate) struct ActiveEffects {
     pub(super) drawn: Vec<DrawnPart>,
 }
 
+/// Who has an effect play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EffectOwner {
+    /// Who asked for it: a script, a spell, the Effects window.
+    Request,
+    /// The store of placed objects, for this one of its objects.
+    Placed(PlacedId),
+}
+
 struct ActiveEffect {
+    owner: EffectOwner,
     handle: EffectHandle,
     request: EffectRequest,
     options: PlayOptions,
@@ -95,38 +133,94 @@ struct StageScript {
     parts: Vec<(PreparedVariant, Vec2)>,
 }
 
+impl StageScript {
+    /// Changes its limits, which are those of its request, as `loop_end` says; `clock` is that of its frames.
+    fn end_loops(&mut self, loop_end: LoopEnd, clock: &FrameClock) {
+        let is_fixed = matches!(self.request.kind, EffectKind::AtCell | EffectKind::OnObject);
+        if !is_fixed || self.request.duration != 0 {
+            return;
+        }
+        match loop_end {
+            LoopEnd::AsRequested => {}
+            LoopEnd::Never => {
+                let particles_loop = self.parts.iter().any(|(prepared, _)| prepared.is_looping());
+                if particles_loop {
+                    self.particles_limit = None;
+                }
+                if (particles_loop || self.parts.is_empty()) && !clock.plays_once() {
+                    self.frames_limit = None;
+                }
+            }
+            LoopEnd::After(time) => self.particles_limit = self.particles_limit.or(Some(time)),
+            LoopEnd::OnePass => self.particles_limit = self.particles_limit.or(Some(clock.pass())),
+        }
+    }
+
+    fn shows_nothing(&self) -> bool {
+        self.frames.is_none() && self.parts.is_empty()
+    }
+}
+
 impl ActiveEffects {
     /// Plays `request` as soon as it is loaded.
     pub(crate) fn play(&mut self, request: EffectRequest, options: PlayOptions) -> EffectHandle {
-        if self.effects.len() == MAX_ACTIVE_EFFECTS {
-            self.effects.remove(0);
+        if self.len() == MAX_ACTIVE_EFFECTS
+            && let Some(oldest) = self.effects.iter().position(|effect| effect.owner == EffectOwner::Request)
+        {
+            self.effects.remove(oldest);
         }
+        self.start(EffectOwner::Request, request, options)
+    }
+
+    /// Plays `request` for the placed object `id` as soon as it is loaded. The caller keeps to its own limits.
+    pub(super) fn play_placed(&mut self, id: PlacedId, request: EffectRequest, options: PlayOptions) {
+        self.start(EffectOwner::Placed(id), request, options);
+    }
+
+    fn start(&mut self, owner: EffectOwner, request: EffectRequest, options: PlayOptions) -> EffectHandle {
         self.last_handle += 1;
         let handle = EffectHandle(self.last_handle);
         let state = EffectState::Waiting;
-        self.effects.push(ActiveEffect { handle, request, options, state });
+        self.effects.push(ActiveEffect { owner, handle, request, options, state });
         handle
     }
 
-    /// Takes the effect away at once; whether it was there.
+    /// Takes a requested effect away at once; whether it was there.
     pub(crate) fn remove(&mut self, handle: EffectHandle) -> bool {
-        let count = self.effects.len();
-        self.effects.retain(|effect| effect.handle != handle);
-        self.effects.len() < count
+        self.take_away(|effect| effect.owner == EffectOwner::Request && effect.handle == handle) > 0
     }
 
-    /// Takes all away; how many there were.
+    /// Takes all requested effects away; how many there were.
     pub(crate) fn clear(&mut self) -> usize {
-        std::mem::take(&mut self.effects).len()
+        self.take_away(|effect| effect.owner == EffectOwner::Request)
     }
 
+    /// Takes away at once what plays for the placed object `id`.
+    pub(super) fn remove_placed(&mut self, id: PlacedId) {
+        self.take_away(|effect| effect.owner == EffectOwner::Placed(id));
+    }
+
+    fn take_away(&mut self, goes: impl Fn(&ActiveEffect) -> bool) -> usize {
+        let count = self.effects.len();
+        self.effects.retain(|effect| !goes(effect));
+        count - self.effects.len()
+    }
+
+    /// How many requested effects there are.
     pub(super) fn len(&self) -> usize {
-        self.effects.len()
+        self.effects.iter().filter(|effect| effect.owner == EffectOwner::Request).count()
+    }
+
+    /// Whether the placed object `id` may start once more: fewer than `most` of its starts play, and none is still to
+    /// be loaded, so that those that waited do not all begin at once.
+    pub(super) fn placed_has_room(&self, id: PlacedId, most: usize) -> bool {
+        let starts = || self.effects.iter().filter(|effect| effect.owner == EffectOwner::Placed(id));
+        starts().count() < most && starts().all(ActiveEffect::is_loaded)
     }
 
     /// How many are not loaded yet.
     pub(super) fn waiting(&self) -> usize {
-        self.effects.iter().filter(|effect| !matches!(effect.state, EffectState::Playing(..))).count()
+        self.effects.iter().filter(|effect| !effect.is_loaded()).count()
     }
 
     /// Whether one that is not loaded yet may play particles of the effects package.
@@ -157,8 +251,9 @@ impl ActiveEffects {
             let seed = if effect.options.hold.is_some() { 0 } else { effect.handle.0 as u32 };
             match &mut effect.state {
                 EffectState::Waiting if may_start(&effect.request) => {
-                    let (request, package, frame_sources) = (effect.request, package.cloned(), frame_sources.clone());
-                    let job = move || load_script(&request, style, seed, package.as_deref(), &frame_sources);
+                    let (request, loop_end) = (effect.request, effect.options.loop_end);
+                    let (package, frame_sources) = (package.cloned(), frame_sources.clone());
+                    let job = move || load_script(&request, loop_end, style, seed, package.as_deref(), &frame_sources);
                     let task = background_pool().spawn(Priority::Visible, "requested effect", job);
                     effect.state = EffectState::Loading(style, task);
                 }
@@ -169,7 +264,8 @@ impl ActiveEffects {
                         TaskPoll::Ready(script) => script,
                         TaskPoll::Failed => Vec::new(),
                     };
-                    effect.state = EffectState::Playing(*style, Run::new(script, &effect.request, *style, seed));
+                    let run = Run::new(script, &effect.request, effect.options.loop_end, *style, seed);
+                    effect.state = EffectState::Playing(*style, run);
                 }
                 _ => {}
             }
@@ -199,6 +295,11 @@ impl ActiveEffects {
     ) {
         for effect in &mut self.effects {
             let EffectState::Playing(_, run) = &mut effect.state else { continue };
+            let EffectHandle(handle) = effect.handle;
+            let effect_id = match effect.owner {
+                EffectOwner::Request => EffectId::Requested(handle),
+                EffectOwner::Placed(id) => EffectId::Row(id, handle),
+            };
             for stage in run.stages.iter_mut().filter(|stage| !stage.is_hidden(z_view)) {
                 let copy = copy_of(stage);
                 let picture = stage.flatten_picture(view, frame);
@@ -209,7 +310,7 @@ impl ActiveEffects {
                 self.drawn.extend(picture.into_iter().chain(particles).map(|(anchor, span)| DrawnPart {
                     copy: EffectCopy { anchor: anchor.to_array(), ..copy },
                     span,
-                    effect: EffectId::Requested(effect.handle.0),
+                    effect: effect_id,
                 }));
             }
         }
@@ -217,6 +318,10 @@ impl ActiveEffects {
 }
 
 impl ActiveEffect {
+    fn is_loaded(&self) -> bool {
+        matches!(self.state, EffectState::Playing(..))
+    }
+
     /// Whether it goes on after the `steps`.
     fn step(&mut self, steps: &[u32], feet_of: &dyn Fn(EffectObject) -> Option<Vec3>) -> bool {
         let EffectState::Playing(_, run) = &mut self.state else { return true };
@@ -240,7 +345,12 @@ impl ActiveEffect {
             return;
         }
         run.stepped = true;
-        let Some(age) = self.options.hold.and_then(|hold| hold.checked_sub(self.options.delay)) else { return };
+        let age = match self.options.hold {
+            Some(Hold::At(age)) => age.checked_sub(self.options.delay),
+            Some(Hold::Still) => Some(run.still_age()),
+            None => None,
+        };
+        let Some(age) = age else { return };
         let age_ms = (age.as_millis() as u32).max(FIRST_STEP_MS);
         clock::steps(age_ms).for_each(|step_ms| run.step(step_ms));
     }
@@ -263,14 +373,37 @@ struct Run {
     stages: Vec<Stage>,
     /// It has been run to the age it is held at.
     stepped: bool,
+    /// It shows nothing and is never over (`LoopEnd::Never`).
+    stays: bool,
 }
 
 impl Run {
-    fn new(mut script: Vec<StageScript>, request: &EffectRequest, style: EffectStyle, seed: u32) -> Self {
+    fn new(
+        mut script: Vec<StageScript>,
+        request: &EffectRequest,
+        loop_end: LoopEnd,
+        style: EffectStyle,
+        seed: u32,
+    ) -> Self {
         script.reverse();
+        let stays = loop_end == LoopEnd::Never && script.iter().all(StageScript::shows_nothing);
         let (source, target) = (FollowedEnd::new(request.source), FollowedEnd::new(request.target));
         let (age, stages) = (Duration::ZERO, Vec::new());
-        Self { age, style, seed, to_come: script, source, target, stages, stepped: false }
+        Self { age, style, seed, to_come: script, source, target, stages, stepped: false, stays }
+    }
+
+    /// The age that `Hold::Still` means, of one that has not begun.
+    fn still_age(&self) -> Duration {
+        let Some(first) = self.to_come.last() else { return Duration::ZERO };
+        let (request, target) = (&first.request, self.target.aim());
+        if request.kind == EffectKind::Moving {
+            return Flight::new(request.speed, self.style, self.source.aim(), target).time_left(target) / 2;
+        }
+        // Of what it has: the limit of frames it does not have is that of one tick.
+        let frames_limit = first.frames_limit.filter(|_| first.frames.is_some());
+        let particles_limit = first.particles_limit.filter(|_| !first.parts.is_empty());
+        let shorter_limit = frames_limit.into_iter().chain(particles_limit).min();
+        shorter_limit.map_or(STILL_AGE, |limit| STILL_AGE.min(limit / 2))
     }
 
     /// Follows the objects it plays on.
@@ -308,7 +441,7 @@ impl Run {
     }
 
     fn is_over(&self) -> bool {
-        self.stages.is_empty() && self.to_come.is_empty()
+        self.stages.is_empty() && self.to_come.is_empty() && !self.stays
     }
 }
 
@@ -502,6 +635,7 @@ fn may_show_particles(request: &EffectRequest, style: EffectStyle) -> bool {
 /// Loads what the stages of `request` play in `style`; `seed` picks the pictures of a lightning.
 fn load_script(
     request: &EffectRequest,
+    loop_end: LoopEnd,
     style: EffectStyle,
     seed: u32,
     package: Option<&EffectsEcPackage>,
@@ -515,14 +649,12 @@ fn load_script(
             FrameForm::Item(item) => sources.item_frames(item, &request, style.frame_art),
             FrameForm::Lightning => sources.lightning(seed),
         });
-        let frames_pass = sources.clock(request.effect).pass();
-        StageScript {
-            request,
-            frames,
-            frames_limit: request.frames_limit(frames_pass),
-            particles_limit: particles.and_then(|entry| request.particles_limit(entry, frames_pass)),
-            parts,
-        }
+        let clock = sources.clock(request.effect);
+        let frames_limit = request.frames_limit(clock.pass());
+        let particles_limit = particles.and_then(|entry| request.particles_limit(entry, clock.pass()));
+        let mut script = StageScript { request, frames, frames_limit, particles_limit, parts };
+        script.end_loops(loop_end, &clock);
+        script
     };
     stages(request, style).map(load_stage).collect()
 }
@@ -577,7 +709,7 @@ impl EffectObjects<'_, '_> {
     }
 }
 
-/// Loads, moves and steps the requested effects, and adds their triangles to the frame that
+/// Loads, moves and steps the effects of both owners, and adds their triangles to the frame that
 /// `world::sys_update_effects` lays out next.
 pub(super) fn sys_update_requests(
     time: Res<Time>,
@@ -631,7 +763,7 @@ pub(super) fn sys_update_requests(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use effect_player::flatten::FlatFrame;
     use effect_player::test_package::{TestPackage, ids, open};
 
@@ -641,15 +773,15 @@ mod tests {
     use super::*;
     use crate::world::effect_request::{EFFECT_TICK, EffectDisplay, EffectFrameArt, LIGHTNING_TICKS};
 
-    const MAP: u8 = 0;
+    pub(in crate::render::effects) const MAP: u8 = 0;
     const PARTICLES: EffectStyle = EffectStyle::new(true, EffectDisplay::Particles, EffectFrameArt::Enhanced);
     const BOTH: EffectStyle = EffectStyle { display: EffectDisplay::Both, ..PARTICLES };
     const CLASSIC: EffectStyle = EffectStyle::new(false, EffectDisplay::Frames, EffectFrameArt::Classic);
     const PLAYER: EffectEnd = EffectEnd { object: Some(EffectObject::Player), x: 1410, y: 1690, z: 5 };
     const CELL: EffectEnd = EffectEnd { object: None, x: 1420, y: 1690, z: 0 };
     /// An item and a collection effect of the test package, which loop, the effect as packets call it.
-    const ITEM: u16 = ids::TILE as u16;
-    const EFFECT: u16 = ids::PLAIN as u16 + 1;
+    pub(in crate::render::effects) const ITEM: u16 = ids::TILE as u16;
+    pub(in crate::render::effects) const EFFECT: u16 = ids::PLAIN as u16 + 1;
     const STEP_MS: u32 = 16;
     /// By then the effect draws something.
     const FIRST_SPARK_MS: u64 = 400;
@@ -657,8 +789,8 @@ mod tests {
     const DRAIN_STEPS: usize = 2_000;
 
     /// The effects, the package they load from and where the player is.
-    struct Scene {
-        active: ActiveEffects,
+    pub(in crate::render::effects) struct Scene {
+        pub active: ActiveEffects,
         package: Arc<EffectsEcPackage>,
         textures: TextureLayers,
         style: EffectStyle,
@@ -666,7 +798,7 @@ mod tests {
     }
 
     impl Scene {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let (package, _) = open(TestPackage::standard());
             let textures = TextureLayers::load(&package).unwrap().0;
             let player = Some(PLAYER.cell_corner());
@@ -679,14 +811,14 @@ mod tests {
             handle
         }
 
-        fn load(&mut self) {
+        pub fn load(&mut self) {
             while self.active.waiting() > 0 {
                 self.active.load(self.style, |_| true, Some(&self.package), &FrameSources::default());
                 std::thread::yield_now();
             }
         }
 
-        fn step(&mut self, step_ms: u32) {
+        pub fn step(&mut self, step_ms: u32) {
             let player = self.player;
             self.active.step(&[step_ms], &|_| player);
         }
@@ -733,6 +865,15 @@ mod tests {
             }
         }
 
+        /// The ages of the starts of the placed object `id`, the oldest first, and whether each is held.
+        pub fn placed_ages(&self, id: PlacedId) -> Vec<(Duration, bool)> {
+            let starts = self.active.effects.iter().filter(|effect| effect.owner == EffectOwner::Placed(id));
+            starts.map(|effect| match &effect.state {
+                EffectState::Playing(_, run) => (run.age, effect.options.hold.is_some()),
+                _ => (Duration::ZERO, effect.options.hold.is_some()),
+            }).collect()
+        }
+
         /// Steps until all effects are over; how long that took.
         fn run_out(&mut self) -> Duration {
             for steps in 0..DRAIN_STEPS as u32 {
@@ -746,7 +887,7 @@ mod tests {
     }
 
     fn held(age_ms: u64) -> PlayOptions {
-        PlayOptions { hold: Some(Duration::from_millis(age_ms)), ..default() }
+        PlayOptions { hold: Some(Hold::At(Duration::from_millis(age_ms))), ..default() }
     }
 
     fn effect_on(end: EffectEnd) -> EffectRequest {
@@ -760,6 +901,127 @@ mod tests {
         assert_eq!(active.len(), MAX_ACTIVE_EFFECTS);
         assert!(!active.remove(handles[0]) && active.remove(handles[1]) && active.remove(handles[MAX_ACTIVE_EFFECTS]));
         assert_eq!((active.clear(), active.len()), (MAX_ACTIVE_EFFECTS - 2, 0));
+    }
+
+    /// The effects of the store have their own owner: neither the limit of the requested ones nor what takes these away
+    /// reaches them.
+    #[test]
+    fn requests_and_placed_effects_do_not_reach_each_other() {
+        let [id, other] = [1, 2].map(|raw| PlacedId::new(raw).unwrap());
+        let mut active = ActiveEffects::default();
+        [id, other, other].into_iter().for_each(|id| active.play_placed(id, effect_on(CELL), default()));
+        let handles: Vec<_> = (0..=MAX_ACTIVE_EFFECTS).map(|_| active.play(effect_on(CELL), default())).collect();
+        assert_eq!((active.len(), active.effects.len()), (MAX_ACTIVE_EFFECTS, MAX_ACTIVE_EFFECTS + 3));
+        assert!(!active.remove(handles[0]), "the oldest requested one went");
+        assert!(!active.remove(active.effects[0].handle));
+        assert_eq!((active.clear(), active.len(), active.waiting()), (MAX_ACTIVE_EFFECTS, 0, 3));
+        active.remove_placed(other);
+        assert_eq!(active.effects.iter().map(|effect| effect.owner).collect::<Vec<_>>(), [EffectOwner::Placed(id)]);
+    }
+
+    #[test]
+    fn a_placed_effect_starts_once_more_when_the_last_start_is_loaded() {
+        let id = PlacedId::new(1).unwrap();
+        let mut scene = Scene::new();
+        assert!(scene.active.placed_has_room(id, 1));
+        for starts in 1..=3 {
+            scene.active.play_placed(id, effect_on(CELL), default());
+            assert!(!scene.active.placed_has_room(id, 3), "it is not loaded");
+            scene.load();
+            assert_eq!(scene.active.placed_has_room(id, 3), starts < 3);
+        }
+        assert!(scene.active.placed_has_room(PlacedId::new(2).unwrap(), 1), "another object");
+    }
+
+    /// When the frames and the particles that loop stop, for each `LoopEnd`. Without a record the frames of an item
+    /// take a tick.
+    #[test]
+    fn a_loop_ends_as_it_is_told_unless_its_request_has_a_duration() {
+        const AFTER: Duration = Duration::from_secs(3);
+        const TICKS: u8 = 20;
+        let (pass, sent) = (Some(EFFECT_TICK), Some(EFFECT_TICK * u32::from(TICKS)));
+        let limits = |style, request, loop_end| {
+            let (package, _) = open(TestPackage::standard());
+            let script = load_script(&request, loop_end, style, 0, Some(&package), &FrameSources::default());
+            let last = script.last().unwrap();
+            (last.frames_limit, last.particles_limit)
+        };
+        let item = EffectRequest::fixed(MAP, ITEM, CELL);
+        let item_effect = EffectRequest { effect: ITEM, ..effect_on(CELL) };
+        let missing = EffectRequest { parteffect: u16::MAX, ..item };
+        let explosion = EffectRequest { explodes: true, explode_parteffect: EFFECT,
+            ..EffectRequest::moving(MAP, ITEM, 5, PLAYER, CELL) };
+        let [never, after, one_pass] = [LoopEnd::Never, LoopEnd::After(AFTER), LoopEnd::OnePass];
+        for (style, request, loop_end, frames, particles) in [
+            (PARTICLES, item, LoopEnd::AsRequested, pass, pass),
+            (PARTICLES, item, never, None, None),
+            (PARTICLES, item, after, pass, pass),
+            (PARTICLES, item, one_pass, pass, pass),
+            (BOTH, item_effect, LoopEnd::AsRequested, pass, None),
+            (BOTH, item_effect, never, None, None),
+            (BOTH, item_effect, after, pass, Some(AFTER)),
+            (BOTH, item_effect, one_pass, pass, pass),
+            // Its frames alone, in Classic art or as the package lacks the number.
+            (CLASSIC, item, never, None, None),
+            (PARTICLES, missing, never, None, None),
+            (BOTH, explosion, LoopEnd::AsRequested, pass, None),
+            (BOTH, explosion, after, pass, Some(AFTER)),
+            (BOTH, explosion, one_pass, pass, pass),
+        ] {
+            assert_eq!(limits(style, request, loop_end), (frames, particles), "{request:?}, {loop_end:?}");
+            let sent_too = EffectRequest { duration: TICKS, ..request };
+            if request.kind != EffectKind::Moving && particles.is_some() {
+                assert_eq!(limits(style, sent_too, loop_end), (sent, sent), "{request:?}, {loop_end:?}");
+            }
+        }
+
+        // Frames that end by themselves are not held at their last one.
+        let once = FrameClock::new(None, true);
+        let mut script =
+            StageScript { request: item, frames: None, frames_limit: pass, particles_limit: None, parts: Vec::new() };
+        script.end_loops(never, &once);
+        assert_eq!(script.frames_limit, pass);
+    }
+
+    #[test]
+    fn an_effect_without_end_stays_also_when_it_shows_nothing() {
+        let nothing = EffectRequest { parteffect: u16::MAX, ..EffectRequest::fixed(MAP, 0, CELL) };
+        for (request, shows) in [(EffectRequest::fixed(MAP, ITEM, CELL), true), (nothing, false)] {
+            let mut scene = Scene::new();
+            scene.play(request, PlayOptions { loop_end: LoopEnd::Never, ..default() });
+            (0..DRAIN_STEPS).for_each(|_| scene.step(STEP_MS));
+            assert_eq!((scene.active.len(), scene.draws()), (1, shows), "{request:?}");
+            scene.play(request, default());
+            scene.active.effects.remove(0);
+            scene.run_out();
+        }
+    }
+
+    /// A fixed effect at `STILL_AGE`, or at half its time; a flight halfway.
+    #[test]
+    fn a_still_effect_is_held_where_it_shows_itself() {
+        let still = PlayOptions { hold: Some(Hold::Still), loop_end: LoopEnd::Never, ..default() };
+        let brief = EffectRequest { duration: 4, ..effect_on(CELL) };
+        for (request, loop_end, age) in [
+            (effect_on(CELL), LoopEnd::Never, STILL_AGE),
+            // As one that ends by itself.
+            (effect_on(CELL), LoopEnd::AsRequested, STILL_AGE),
+            (brief, LoopEnd::Never, EFFECT_TICK * 2),
+        ] {
+            let mut scene = Scene::new();
+            scene.play(request, PlayOptions { loop_end, ..still });
+            (0..100).for_each(|_| scene.step(STEP_MS));
+            assert_eq!(scene.stages()[0].age, age, "{request:?}, {loop_end:?}");
+        }
+        let start = EffectEnd { x: CELL.x - 10, ..CELL };
+        for style in [PARTICLES, CLASSIC] {
+            let mut scene = Scene { style, ..Scene::new() };
+            scene.play(EffectRequest::moving(MAP, ITEM, 5, start, CELL), still);
+            (0..100).for_each(|_| scene.step(STEP_MS));
+            let [stage] = scene.stages() else { panic!("it flies") };
+            let flown = stage.position.distance(start.cell_corner()) / start.cell_corner().distance(CELL.cell_corner());
+            assert!(!stage.ended && (0.4..0.6).contains(&flown), "{style:?}: {flown}");
+        }
     }
 
     #[test]
@@ -964,7 +1226,7 @@ mod tests {
         // Whether a picture is drawn, and whether particles are.
         let shown = |age: Duration| {
             let mut scene = Scene { style: BOTH, ..Scene::new() };
-            scene.play_with_picture(request, PlayOptions { hold: Some(age), ..default() });
+            scene.play_with_picture(request, PlayOptions { hold: Some(Hold::At(age)), ..default() });
             scene.step(STEP_MS);
             let (_, parts) = scene.drawn(&ZViewCut::NONE);
             // The farthest part, over which the particles are drawn.

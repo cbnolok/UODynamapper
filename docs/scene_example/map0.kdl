@@ -34,3 +34,8 @@ lights {
         - 2 1 2 10                     // a lamp in the first house, at 1521,1622,17
     }
 }
+effects {
+    - 1410 1602 0 effect=0x19AB        // a fire, for as long as the scene is loaded
+    - 1412 1602 0 parteffect=5005 every=5  // a healing's particles, every 5 seconds
+    to 1410 1604 0 1418 1604 0 effect=0x36D4 speed=7 every=3 explode-parteffect=4019  // a fireball
+}

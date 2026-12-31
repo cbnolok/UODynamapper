@@ -56,6 +56,11 @@ impl PreparedVariant {
         Ok(Self { key, system })
     }
 
+    /// Whether it plays until it is stopped; the others end by themselves.
+    pub fn is_looping(&self) -> bool {
+        self.key.looping
+    }
+
     /// How many simulations its copies share: one when all would be alike. The falls run in step that way, as pieces of
     /// one water.
     pub fn seed_count(&self) -> u32 {

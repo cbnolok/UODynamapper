@@ -156,7 +156,9 @@ Builds, releases and platforms:
   clip time. Their hue is kept but not drawn yet. Lights (2026-12-24) are objects without tiles too, sharing that index,
   from a scene file's `lights` section or `place_light`: a light.mul id, a hue that tints it and an intensity, in every
   style. Classic draws the light.mul light as a lamp's; Enhanced, KR-like and UOD-Painterly draw a light sprite of the
-  row's texture and scale, or the light id's (`assets/runtime_specs/lights/LightIdSprites.kdl`).
+  row's texture and scale, or the light id's (`assets/runtime_specs/lights/LightIdSprites.kdl`). Effects (2026-12-31)
+  share that index too, from a scene file's `effects` section or `place_effect`: those near the view play as requested
+  effects do, again and again (`render::effects::mirror`).
 
   Left for lights: the server's light byte of an item (`Item.light`), which takes the place of tiledata's quality as
   ClassicUO's `Item.LightID` does, for the items the server phase places. With `enable_static_art_local_lights` on, a
@@ -519,8 +521,6 @@ and requested ones (see "Later"). These need a person at the GUI or in a running
   statics and placed items play the Enhanced Client's, and so do requested effects and spells
   ([Particle effects](dev_wiki/rendering/PARTICLE_EFFECTS.md)). Open:
   - the effects of mobiles and their equipment are not drawn;
-  - a scene file cannot name an effect, only an item that plays one: requested effects come from the Effects window
-    (F5) and the control channel alone;
   - the CPU takes more than its target: 0.5 to 0.8 ms a frame at zoom 1 against 0.3, and 1.6 ms at zoom 5 against 1.0,
     on the laptop at 2.0 GHz. Sprites that the GPU expands from one record each, or 4 simulations for each effect in
     place of 8, would take off a part; both have a price, which the page names. The GPU meets its targets.

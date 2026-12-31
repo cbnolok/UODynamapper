@@ -478,7 +478,7 @@ mod tests {
         let (mut scene, mut placed) = (SceneFolderRes::default(), store());
         let text = "items {\n    - 1 10 10 0\n}\nmultis {\n    - 0x64 20 20 0\n    - 0x64 30 20 0\n}\n";
         apply(&mut scene, &mut placed, text);
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 2, mobiles: 0, lights: 0 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 2, mobiles: 0, lights: 0, effects: 0 });
         let (before, revision) = (ids(&scene), placed.revision());
         apply(&mut scene, &mut placed, &text.replace("30 20 0", "30 20 0 0x21"));
         let after = ids(&scene);
@@ -490,7 +490,7 @@ mod tests {
         let hues = placed.cell_tiles(0, 31, 20).map(|tile| tile.hue).collect::<Vec<_>>();
         assert_eq!(hues, [0x21]);
         apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0, effects: 0 });
         assert_eq!(placed.cell_tiles(0, 21, 20).count(), 0);
     }
 
@@ -501,7 +501,7 @@ mod tests {
         let (mut scene, mut placed) = (SceneFolderRes::default(), store());
         let text = "items {\n    - 1 10 10 0\n}\nmobiles {\n    - 0x190 20 20 0\n    - 0x190 30 20 0 4 0xC8\n}\n";
         apply(&mut scene, &mut placed, text);
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 2, lights: 0 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 2, lights: 0, effects: 0 });
         let (before, revision) = (ids(&scene), placed.revision());
         apply(&mut scene, &mut placed, &text.replace("30 20 0 4", "30 20 0 6"));
         let after = ids(&scene);
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(facing(after[2].1), Some((6, 0xC8)));
         assert_eq!(placed.cell_tiles(0, 30, 20).count(), 0, "a mobile has no tiles");
         apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0, effects: 0 });
     }
 
     /// A light's row goes through the same diff, and the store indexes it without tiles: an intensity or a texture
@@ -525,7 +525,7 @@ mod tests {
         let (mut scene, mut placed) = (SceneFolderRes::default(), store());
         let text = "items {\n    - 1 10 10 0\n}\nlights {\n    - 2 20 20 0\n    - 29 30 20 0 0x21 2 texture=25\n}\n";
         apply(&mut scene, &mut placed, text);
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 2 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 2, effects: 0 });
         let edits = [text.replace("0x21 2 texture=25", "0x21 3 texture=25"), text.replace("texture=25", "texture=26")];
         for edited in edits {
             let (before, revision) = (ids(&scene), placed.revision());
@@ -544,7 +544,31 @@ mod tests {
         assert_eq!(ids(&scene)[..2], before[..2]);
         assert_eq!(placed.cell_tiles(0, 30, 20).count(), 0, "a light has no tiles");
         apply(&mut scene, &mut placed, "items {\n    - 1 10 10 0\n}\n");
-        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0 });
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0, effects: 0 });
+    }
+
+    /// An effect's row goes through the same diff, and the store indexes it without tiles: any of its fields edited
+    /// re-places that effect alone, and the others play on.
+    #[test]
+    fn an_edited_effects_row_replaces_that_effect_alone() {
+        let (mut scene, mut placed) = (SceneFolderRes::default(), store());
+        let text = "items {\n    - 1 10 10 0\n}\neffects {\n    - 20 20 0 effect=5\n    \
+            to 30 20 0 38 20 0 effect=6 speed=7 every=3 explode-parteffect=4019\n}\n";
+        apply(&mut scene, &mut placed, text);
+        assert_eq!(placed.counts(), PlacedCounts { items: 1, multis: 0, mobiles: 0, lights: 0, effects: 2 });
+        for (old, new) in [("effect=6", "effect=7"), ("speed=7", "speed=8"), ("every=3", "every=3.5"), ("4019", "4020"),
+            ("38 20 0", "38 21 0"), (" every=3", ""), ("speed=7", "speed=7 hue=0x21"), ("speed=7", "speed=7 mode=3")] {
+            let (before, revision) = (ids(&scene), placed.revision());
+            apply(&mut scene, &mut placed, &text.replace(old, new));
+            let after = ids(&scene);
+            assert_eq!(placed.revision(), revision + 1, "{old} to {new}");
+            assert_eq!(after[..2], before[..2], "the item and the other effect keep their ids");
+            assert!(after[2].1 != before[2].1 && placed.get(PlacedId::new(before[2].1).unwrap()).is_none());
+            apply(&mut scene, &mut placed, text);
+        }
+        assert_eq!(placed.cell_tiles(0, 30, 20).count(), 0, "an effect has no tiles");
+        scene.unload_map(0, &mut placed, None);
+        assert_eq!((placed.counts(), scene.maps[0].objects()), (PlacedCounts::default(), 0));
     }
 
     #[test]

@@ -10,7 +10,7 @@ Commands include `teleport`, `status`, `frame_times`, `capture` and app-only
 keyboard/pointer input (`key`, `text`, `pointer`, `click`, `scroll`, `reset_input`),
 and the typed runtime switches `preset`, `sources` and `set`, the `reload_land`
 check, the placed objects `place_item`, `place_multi`, `spawn_mobile`, `place_light`,
-`move`, `remove`, `clear_mobiles` and `clear_placed`, the requested effects
+`place_effect`, `move`, `remove`, `clear_mobiles` and `clear_placed`, the requested effects
 `play_effect`, `cast_spell` and `clear_effects` and the free camera's
 `free_camera_pose` (see below). There is no shell/code
 execution or generic settings setter. The owner-only socket refuses occupied
@@ -254,8 +254,9 @@ items' effects are prepared. Its other fields count the last frame: `anchors` th
 statics of the chunks in view that play one, `variants` and `simulations` those
 of them in the view, `copies`, `draws` and `triangles` what is drawn. `playing`
 follows `animate_static_items`. `requests` counts the requested effects (see
-below) and `requests_waiting` those of them that are not loaded yet, which
-`wait-ready` waits for as well.
+below), `placed` the placed ones that play near the view, and
+`requests_waiting` those of both that are not loaded yet, which `wait-ready`
+waits for as well.
 
 ## Test mobiles
 
@@ -335,6 +336,15 @@ messages:
   of the Enhanced light textures `tex_aux_ec.uddp` holds) and `scale` (0.25 to 8), which Enhanced, KR-like and
   UOD-Painterly draw in place of the light id's (`LightIdSprites.kdl`), and `map` (the player's when left out).
   Classic draws `light_id`. The reply is `{"ok":true,"id":N}`, the placed id `move` and `remove` take.
+- `{"command":"place_effect","effect":6571,"x":1430,"y":1700,"z":0}`: places an effect on that cell and z, an object
+  without tiles, as a scene file's `effects` row does ([docs/scene_files.md](../scene_files.md)): it plays again and
+  again while it is near the view. `effect` is the animated item, `parteffect` the particle effect in a packet's
+  numbering; one of the two is needed. Optional `hue` (the hue drawn, 0 for none, unlike `play_effect`'s),
+  `duration` (ticks of 50 ms, 0 for none given), `render_mode` (0 to 7), `every` (the seconds from one start to the
+  next, 0.1 to 3600; without it the effect starts again when it is over) and `map` (the player's when left out). With
+  `"flight":{"x":1438,"y":1700,"z":0,"speed":7}` the item flies there, and with `"explode_parteffect":4019` in it an
+  explosion follows, 0 for the explosion's own particles; `parteffect` and `duration` change nothing for a flight.
+  The reply is `{"ok":true,"id":N}`, the placed id `move` and `remove` take; a move takes the flight's end along.
 - `{"command":"clear_placed"}`: removes every object the control channel placed, its mobiles too, in one change. The
   reply is `{"ok":true,"removed":N}`.
 - `{"command":"load_scene","path":"/abs/scene"}`: loads a scene folder at once, in place of the one loaded
@@ -350,14 +360,14 @@ A change that cannot be drawn changes nothing and replies `{"ok":false,"error":"
 map not open or without statics, a cell outside the map, a z outside the map's band (`z 128 is outside map 0's
 -128..=127`), a graphic past tiledata's items, a multi `multis.uddp` lacks (or no `multis.uddp`), a multi's part outside
 the map or its band, a light `world_lights.uddp` lacks (or no `world_lights.uddp`), an intensity, texture or scale
-outside its range, more than 2,097,152 placed tiles on the map (`MAX_PLACED_TILES_PER_MAP`: an item is one tile, a
-multi one per part, every source's together, a scene's included), an unknown id. Of equal tiles on one cell and z, the
-one placed or moved last draws on top.
+outside its range, an effect with nothing to show or a value outside its range, more than 2,097,152 placed tiles on the
+map (`MAX_PLACED_TILES_PER_MAP`: an item is one tile, a multi one per part, every source's together, a scene's
+included), an unknown id. Of equal tiles on one cell and z, the one placed or moved last draws on top.
 
-`status.placed` gives `objects`, how many are placed, `items`, `multis`, `mobiles` and `lights`, how many of each kind,
-and `revision`, which each change moves on, a scene file's save included. `status.scene` gives `folder`, the folder
-loaded (null for none), `errors`, each map file's, and `maps`, each map file with its `objects` and `base`, or its
-`error`, as `load_scene` replies; a refused `load_scene` says why in its reply alone.
+`status.placed` gives `objects`, how many are placed, `items`, `multis`, `mobiles`, `lights` and `effects`, how many of
+each kind, and `revision`, which each change moves on, a scene file's save included. `status.scene` gives `folder`, the
+folder loaded (null for none), `errors`, each map file's, and `maps`, each map file with its `objects` and `base`, or
+its `error`, as `load_scene` replies; a refused `load_scene` says why in its reply alone.
 A change of an item or a multi shows once the chunks reading its cells are built again:
 until then they draw as they were, so a moved object can show in both places, or in neither, for a few frames. After a
 change, wait for its revision to show in `status.placed`, then for `control.py wait-ready`, which waits for those
@@ -367,7 +377,9 @@ A mobile's change shows from the next frame's mirror; wait for `status.mobiles` 
 place, move or removal marks no block in the map's change log, so no static chunk, light scan or cache is built again;
 only the store's revision moves. A light's change marks its block there, as an item's does: the light scans read the
 block again from the next frame, and the static chunks reading it are built again, so wait for `control.py wait-ready`
-as after an item's.
+as after an item's. An effect's change marks no block, as a mobile's: it shows from the next frame, once it is loaded.
+Wait for `status.effects.placed`, how many play near the view, then for `wait-ready`. The effects move, so two captures
+are equal only with `animate_static_items` off, which holds each at one age.
 
 ## Requested effects
 
@@ -390,7 +402,7 @@ Effects played once, as a server asks for them with the packets 0x70, 0xC0 and 0
   hands of the caster first. Optional `source`, the caster (the player when left out), and `target` (the caster). The
   reply is `{"ok":true,"name":"Fireball","ids":[N,N]}`, one id for each effect.
 - `{"command":"clear_effects","id":N}`: takes the effect `id` away at once, or every requested one without an `id`. The
-  reply is `{"ok":true,"removed":N}`.
+  placed effects stay. The reply is `{"ok":true,"removed":N}`.
 
 With `hold_secs` (0 to 60) `play_effect` and `cast_spell` show the effect as it is at that age, still, until it is
 cleared; equal requests give equal pictures. A flight, what follows it and a spell's delay count in the age: hold a

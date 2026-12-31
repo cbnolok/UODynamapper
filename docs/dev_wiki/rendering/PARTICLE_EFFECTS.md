@@ -21,13 +21,15 @@ Code: `dynamapper/src/render/effects/` and `dynamapper/assets/shaders/world/effe
 
 ## What is drawn, and when
 
-There are two kinds of effects, drawn by the same pass:
+There are three kinds of effects, drawn by the same pass:
 
 - **Effects of items.** A static of the map, or a placed item, whose tile record names an effect plays it for as long as
   it stands there. Only effects that never end are played so: 250 items have one; they play 169
   different variants of effects (`items.rs`), each with up to 8 simulations.
 - **Requested effects.** One effect that is asked for, as a server does for a spell or an explosion: on a mobile, on a
   cell, in flight from one to the other, or a lightning (`requests.rs`). It has a start and an end.
+- **Placed effects.** The `effects` rows of a [scene file](../../scene_files.md) and what `place_effect` places. They
+  play as requested effects do, again and again, while they are near the view (`mirror.rs`).
 
 The Classic art shows frames: pictures that follow each other. The styles with Enhanced art draw what two settings of
 `world_rendering.toml` and of the Options dialog say:
@@ -171,17 +173,19 @@ Effects run on the time of the frames, in whole milliseconds and in steps of at 
 stall 100 ms are caught up and the rest is dropped.
 
 `world_rendering.animate_static_items` off ("Animate Them" in the Preferences) holds the effects of the items still. An
-app started with it off always shows them at the same moment, so that two captures are equal. Requested effects have
-their own clock, which this setting does not stop. The control channel can hold one at an age (`hold_secs`).
+app started with it off always shows them at the same moment, so that two captures are equal. A placed effect is then
+held at half a second, or halfway when it is shorter or flies (`Hold::Still`). Requested effects have their own clock,
+which this setting does not stop. The control channel can hold one at an age (`hold_secs`).
 
 ## Requested effects and spells
 
 An `EffectRequest` (`dynamapper/src/world/effect_request.rs`) has the fields of the packets 0x70, 0xC0 and 0xC7, by
 which a server asks for an effect; what the packets call the item is its `effect`, and their effect its `parteffect`.
-Dynamapper reads no packets yet. Three things ask for effects today:
+Dynamapper reads no packets yet. Four things ask for effects today:
 
 - the Effects window (**F5**), which plays spells, effects and particle effects;
-- the control channel: `play_effect`, `cast_spell`, `clear_effects`;
+- the control channel: `play_effect`, `cast_spell`, `clear_effects`, and `place_effect`;
+- the scene files, with their `effects` rows;
 - the fixtures of the visual harness and the plans of the scripted capture, through the control channel.
 
 Good to know when working with them:
@@ -200,6 +204,25 @@ Good to know when working with them:
   and shot (arrows, bolts, a rock, a sword, a hammer), of no spell. Half transparent texels stay so.
 - The hue of a request is the one drawn, as every other hue here. The packets number it one lower, and so do
   `Spells.kdl` and `play_effect`, which take a packet's numbers.
+
+### Placed effects
+
+A placed effect is an object of the one store that also holds the placed items, multis, mobiles and lights
+(`world/placed.rs`, `PlacedKind::Effect`). It has no tiles, and its change marks no block, so no chunk is built again
+for it. `EffectRequest::of_placed` makes a request of it, and `mirror.rs` starts that request:
+
+- **Which play:** those whose cell lies on the land chunks in view or on the ring of chunks around them, a flight by the
+  cell it starts from; at most 64, the nearest to the middle of the view (`MAX_PLACED_EFFECTS`). They do not count
+  among the 64 requested ones.
+- **When they start:** at once, then at each `every`. A start that is not over plays on beside the next, but there are
+  never more than four of one object (`MAX_STARTS_OF_ONE_ROW`), and none starts while the one before is still loaded.
+  Without `every` the next start comes when the last is over.
+- **When what loops ends** (`LoopEnd`): with a duration, after it; with `every`, when the next one starts; in the
+  explosion after a flight, after one pass of its frames; else never.
+- **When they go:** at once, with the particles in the air, when the object is changed or removed, the view leaves it or
+  the map changes. The others play on.
+
+### Spells
 
 No client file says what a spell looks like: the servers choose it. Ours are in a table,
 `dynamapper/assets/runtime_specs/effects/Spells.kdl`, which is read at startup. Its comments explain the rows and where
