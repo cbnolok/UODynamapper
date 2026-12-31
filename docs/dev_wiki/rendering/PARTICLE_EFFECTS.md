@@ -240,7 +240,8 @@ figures are ms a frame with `effect_display` on `particles` less those on `frame
 | many kinds at once, zoom 5 (map 5 at 1111,1078) | 849 | 1.6 | 1.2 | 0.13 to 0.14 | 0.3 to 0.4 |
 | open field without effects | 0 | none | none | none | none |
 
-- With `frames` and nothing requested or placed near the view there is no cost: nothing is loaded, and the pass returns at once.
+- With `frames` and nothing requested or placed near the view there is no cost: nothing is loaded, and the pass returns
+  at once.
 - One looping requested effect takes 0.1 ms of CPU, twenty 0.2 to 0.3 ms. Twenty Flame Strikes at once take 0.35 to
   0.46 ms of CPU and 0.32 ms of GPU.
 - Forty effects of a scene file in view at zoom 1, of ten kinds, against the same place without them; here the CPU's
