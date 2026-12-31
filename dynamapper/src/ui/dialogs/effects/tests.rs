@@ -1,8 +1,9 @@
 use super::*;
 use crate::input::InjectedPointer;
 use crate::input::cursor_controls::{CursorBehavior, CursorControlsPlugin, CursorMode};
-use crate::render::picking::terrain_cursor::{TerrainCursor, TerrainCursorHit};
 use crate::render::mobiles::clips::MobileClips;
+use crate::render::picking::hovered_mobile::tests::show_mobile;
+use crate::render::picking::terrain_cursor::{TerrainCursor, TerrainCursorHit};
 use crate::render::scene::RecomputeVisibleChunksEvent;
 use crate::world::maps::{MapPlaneMetadata, WorldGeoData};
 use crate::world::placed::tests::{mobile, store_of_map};
@@ -10,6 +11,7 @@ use bevy::state::app::StatesPlugin;
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContext, PrimaryEguiContext};
 use effect_player::test_package::{TestPackage, ids, open};
+use std::path::PathBuf;
 
 const MAP: u8 = 0;
 const MAP_CELLS: u32 = 64;
@@ -88,6 +90,65 @@ fn a_row_turns_into_what_it_plays() {
 }
 
 #[test]
+fn the_choice_is_named_whatever_the_list_shows() {
+    let mut state = EffectsDialogState { spells: spell_rows(&spells()), ..state_with(Tab::Spells) };
+    assert_eq!(state.chosen(), None);
+    state.choose(18);
+    state.search = "dispel".to_owned();
+    assert_eq!(state.chosen().unwrap(), "18  Fireball  (Magery)");
+
+    // The other two tabs play the same fields.
+    state.tab = Tab::Effects;
+    assert_eq!(state.chosen(), None);
+    state.choose(5517);
+    assert_eq!(state.chosen().unwrap(), "Effect 5517");
+    state.tab = Tab::Items;
+    assert_eq!(state.chosen().unwrap(), "Effect 5517");
+    let (package, _) = open(TestPackage::standard());
+    state.package = PackageState::Ready(PackageRows::of(Arc::into_inner(package).unwrap(), None));
+    state.choose(ids::TILE as u16);
+    state.tab = Tab::Effects;
+    let item = &state.package.rows().unwrap().items[0].text;
+    assert_eq!(state.chosen().unwrap(), format!("Item {item}"));
+    state.fields.effect = 5517;
+    assert_eq!(state.chosen().unwrap(), format!("Item {item}; Effect 5517"));
+    state.fields.kind = EffectKind::Lightning;
+    assert_eq!(state.chosen().unwrap(), "Lightning");
+}
+
+#[test]
+fn an_item_is_typed_with_or_without_its_prefix() {
+    for text in ["0x36D4", "0X36d4", "36D4", " 36d4 "] {
+        assert_eq!(parse_item(text), Some(f64::from(0x36D4)), "{text}");
+    }
+    for text in ["zz", "0x", ""] {
+        assert_eq!(parse_item(text), None, "{text}");
+    }
+}
+
+#[test]
+fn the_window_says_why_the_package_plays_nothing() {
+    let load = |path: Option<PathBuf>| {
+        let path = EffectsEcPathRes(path);
+        let mut package = PackageState::default();
+        while package.is_loading() {
+            assert_eq!(package.trouble(&EffectAssetsState::NotAsked), Some(READING_PACKAGE));
+            package.load(Some(&path), None);
+            std::thread::yield_now();
+        }
+        package
+    };
+    assert_eq!(load(None).trouble(&EffectAssetsState::Missing), Some(NO_PACKAGE));
+    let another_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    assert_eq!(load(Some(another_file)).trouble(&EffectAssetsState::NotAsked), Some(PACKAGE_FAILED));
+    // The rows read well, the textures do not.
+    let (package, _) = open(TestPackage::standard());
+    let ready = PackageState::Ready(PackageRows::of(Arc::into_inner(package).unwrap(), None));
+    assert_eq!(ready.trouble(&EffectAssetsState::NotAsked), None);
+    assert_eq!(ready.trouble(&EffectAssetsState::Failed), Some(PACKAGE_FAILED));
+}
+
+#[test]
 fn an_effect_is_aimed_as_its_kind_says() {
     let fields = |kind| EffectRequest { kind, ..EffectRequest::fixed(9, 0x36D4, EffectEnd::default()) };
     let ends = |kind, target| {
@@ -154,6 +215,19 @@ fn an_effect_that_loops_goes_before_it_plays_again() {
     let played = state.requests(&spells(), PLAYER, &PlacedObjects::default());
     state.play(&played, &mut active);
     assert_eq!(state.played.handles.len(), 2);
+
+    // A flight ends, but not the loop its explosion leaves; one that flies back leaves none.
+    let explode_effect = ids::PLAIN as u16 + 1;
+    let flight = EffectRequest::moving(MAP, 1, 5, ON_PLAYER, AT_CLICKED);
+    let flight = EffectRequest { explodes: true, explode_effect, ..flight };
+    let ends = EffectRequest { returns: true, ..flight };
+    for (request, playing) in [(flight, 1), (ends, 2)] {
+        state.played.take_away(&mut active);
+        for _ in 0..2 {
+            state.play(&[(Duration::ZERO, request)], &mut active);
+        }
+        assert_eq!(state.played.handles.len(), playing, "{request:?}");
+    }
 }
 
 #[test]
@@ -199,7 +273,6 @@ fn another_map_leaves_nothing_behind() {
 
 /// The app with the two systems that take a click, the pointer over `CLICKED` in teleport mode.
 fn app_with_pointer() -> App {
-    let pointer = Vec2::new(300.0, 200.0);
     let mut world = WorldGeoData::default();
     world.maps.insert(MAP.into(), MapPlaneMetadata { id: MAP.into(), width: MAP_CELLS, height: MAP_CELLS });
     let mut app = App::new();
@@ -209,11 +282,6 @@ fn app_with_pointer() -> App {
         .add_plugins(EffectsDialogPlugin { registered_by: "test" })
         .insert_resource(CursorBehavior { mode: CursorMode::Teleport })
         .insert_resource(crate::settings::bundled_settings())
-        .insert_resource(InjectedPointer(Some(pointer)))
-        .insert_resource(TerrainCursor {
-            hit: Some(TerrainCursorHit { logical: CLICKED, graphic: 3, world_position: Vec3::ZERO }),
-            pointer: Some(pointer),
-        })
         .insert_resource(world)
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<MobileClips>()
@@ -221,7 +289,23 @@ fn app_with_pointer() -> App {
         .add_message::<RecomputeVisibleChunksEvent>();
     app.world_mut().spawn((Window::default(), PrimaryWindow));
     app.world_mut().spawn((Player { current_pos: Some(PLAYER), prev_rendered_pos: None }, Transform::default()));
+    point_at(&mut app, Vec2::new(300.0, 200.0));
     app
+}
+
+/// Moves the pointer there, where `CLICKED` is then.
+fn point_at(app: &mut App, pointer: Vec2) {
+    let hit = Some(TerrainCursorHit { logical: CLICKED, graphic: 3, world_position: Vec3::ZERO });
+    app.insert_resource(InjectedPointer(Some(pointer)))
+        .insert_resource(TerrainCursor { hit, pointer: Some(pointer) });
+}
+
+fn target(app: &App) -> Target {
+    app.world().resource::<EffectsDialogState>().target
+}
+
+fn wait_for_click(app: &mut App, target: Target) {
+    app.insert_resource(EffectsDialogState { target, ..state_with(Tab::Spells) });
 }
 
 /// Clicks, and gives the cell the player is on afterwards.
@@ -237,43 +321,64 @@ fn click(app: &mut App) -> UOVec4 {
 #[test]
 fn the_click_that_sets_the_target_does_nothing_else() {
     let mut app = app_with_pointer();
-    let state = |app: &App| app.world().resource::<EffectsDialogState>().target;
-    *app.world_mut().resource_mut::<EffectsDialogState>() =
-        EffectsDialogState { target: Target::Cell(None), ..state_with(Tab::Spells) };
+    wait_for_click(&mut app, Target::Cell(None));
     assert!(click(&mut app) == PLAYER, "the click moved the player");
-    assert!(state(&app) == Target::Cell(Some(CLICKED)));
+    assert!(target(&app) == Target::Cell(Some(CLICKED)));
     // The next click is the world's again.
     assert!(click(&mut app) == CLICKED);
-    assert!(state(&app) == Target::Cell(Some(CLICKED)));
+    assert!(target(&app) == Target::Cell(Some(CLICKED)));
 }
 
-/// Also when the pointer was elsewhere in the last frame, which is all that egui has seen of it.
+/// Not by the pointer over it, which crosses other mobiles on its way to the window.
+#[test]
+fn a_mobile_is_the_target_once_it_is_clicked() {
+    let mut app = app_with_pointer();
+    let mut placed = store_of_map(MAP_CELLS, 1);
+    let id = placed.place(mobile(MAP, 12, 13, 1, 400)).unwrap();
+    wait_for_click(&mut app, Target::Mobile(None));
+    let on_mobile = show_mobile(app.world_mut(), id);
+    point_at(&mut app, on_mobile);
+    app.update();
+    assert!(target(&app) == Target::Mobile(None));
+    // A click beside it does nothing at all.
+    point_at(&mut app, Vec2::ZERO);
+    assert!(click(&mut app) == PLAYER && target(&app) == Target::Mobile(None));
+    point_at(&mut app, on_mobile);
+    assert!(click(&mut app) == PLAYER && target(&app) == Target::Mobile(Some(id)));
+    assert!(click(&mut app) == CLICKED && target(&app) == Target::Mobile(Some(id)));
+}
+
+/// Also when the pointer was elsewhere in the last frame, which is all that egui has seen of it, and when the UI scale
+/// makes the dialog larger than its points.
 #[test]
 fn a_click_on_a_dialog_is_none_on_the_world() {
-    let mut app = app_with_pointer();
-    app.world_mut().resource_mut::<EffectsDialogState>().target = Target::Cell(None);
-    app.world_mut().resource_mut::<EffectsDialogState>().open = true;
-    let mut context = EguiContext::default();
-    let at = app.world().resource::<InjectedPointer>().0.unwrap();
-    // The first time egui only measures.
-    for _ in 0..2 {
-        let _ = context.get_mut().run_ui(egui::RawInput::default(), |ui| {
-            let dialog = egui::Area::new(egui::Id::new("dialog")).fixed_pos([at.x - 1.0, at.y - 1.0]);
-            dialog.show(ui.ctx(), |ui| ui.label("Play"));
-        });
+    const CORNER: Vec2 = Vec2::new(200.0, 120.0);
+    const SCALE: f32 = 1.5;
+    for (scale, on_it, beside) in [(1.0, CORNER + 1.0, CORNER - 1.0), (SCALE, CORNER * SCALE + 1.0, CORNER + 1.0)] {
+        let mut app = app_with_pointer();
+        wait_for_click(&mut app, Target::Cell(None));
+        let mut context = EguiContext::default();
+        context.get_mut().set_zoom_factor(scale);
+        // The first time egui only measures.
+        for _ in 0..2 {
+            let _ = context.get_mut().run_ui(egui::RawInput::default(), |ui| {
+                let dialog = egui::Area::new(egui::Id::new("dialog")).fixed_pos(CORNER.to_array());
+                dialog.show(ui.ctx(), |ui| ui.label("Play"));
+            });
+        }
+        app.world_mut().spawn((context, PrimaryEguiContext));
+        point_at(&mut app, on_it);
+        assert!(click(&mut app) == PLAYER && target(&app) == Target::Cell(None), "scale {scale}");
+        point_at(&mut app, beside);
+        assert!(click(&mut app) == PLAYER && target(&app) == Target::Cell(Some(CLICKED)), "scale {scale}");
     }
-    let dialog = app.world_mut().spawn((context, PrimaryEguiContext)).id();
-    let target = |app: &App| app.world().resource::<EffectsDialogState>().target;
-    assert!(click(&mut app) == PLAYER && target(&app) == Target::Cell(None));
-    app.world_mut().despawn(dialog);
-    click(&mut app);
-    assert!(target(&app) == Target::Cell(Some(CLICKED)));
 }
 
 #[test]
 fn a_closed_window_takes_no_click() {
     let mut app = app_with_pointer();
-    app.world_mut().resource_mut::<EffectsDialogState>().target = Target::Cell(None);
+    wait_for_click(&mut app, Target::Cell(None));
+    app.world_mut().resource_mut::<EffectsDialogState>().set_open(false);
     assert!(click(&mut app) == CLICKED);
-    assert!(app.world().resource::<EffectsDialogState>().target == Target::Cell(None));
+    assert!(target(&app) == Target::Cell(None));
 }

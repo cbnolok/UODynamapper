@@ -299,6 +299,12 @@ pub struct MobileShownLayers {
 }
 
 impl MobileShownLayers {
+    /// The layer of the clip `key` alone.
+    #[cfg(test)]
+    pub(crate) fn of(key: ClipKey) -> Self {
+        Self { layers: vec![DrawnFrame { key, tie_level: 0, offset_px: (0.0, 0.0) }], ..default() }
+    }
+
     /// The cards of the layers, from the anchor of the mobile right along the plane of upright art and up, each as the
     /// first frame of its clip has it.
     pub(crate) fn cards(&self, clips: &MobileClips) -> impl Iterator<Item = StaticBillboardBounds> {

@@ -210,6 +210,9 @@ Older captures apply to their recorded package revisions.
 ### Baseline And Instrumentation
 
 - Add cache diagnostics for LRU hit rate, eviction reason, hysteresis counters, and queue backlog depth. The frame-time breakdown, the upload figures, the benchmark scenes and the traces are in (`dynamapper/src/diagnostics.rs`, the performance overlay, [`renderer-profiling`](../skills/renderer-profiling/SKILL.md)).
+- The ignored tests that read the installed packages take their folder from two variables. Those of the effects and the
+  spells use `UDD_PACKAGE_DIR`, as the other crates and the scripts do; the older ones of dynamapper
+  (`rg DYNAMAPPER_TEST_PACKAGES dynamapper/src`) should as well.
 
 ### EC Runtime: Open Correctness Gaps
 

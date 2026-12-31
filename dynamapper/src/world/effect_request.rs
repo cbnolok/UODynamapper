@@ -218,17 +218,19 @@ impl EffectRequest {
         }
     }
 
+    /// Whether an explosion follows its flight. One that flies back ends without.
+    pub fn ends_in_explosion(&self) -> bool {
+        self.kind == EffectKind::Moving && self.explodes && !self.returns
+    }
+
     /// The request to play where the flight of this one ends, if any: the flight back, which is the last, or the
     /// explosion.
     pub fn after_flight(&self, style: EffectStyle) -> Option<Self> {
-        if self.kind != EffectKind::Moving {
-            return None;
-        }
-        if self.returns {
+        if self.kind == EffectKind::Moving && self.returns {
             let (source, target) = (self.target, self.source);
             return Some(Self { source, target, returns: false, explodes: false, ..*self });
         }
-        if !self.explodes {
+        if !self.ends_in_explosion() {
             return None;
         }
         let on_cell = self.target.object.is_none();

@@ -177,6 +177,20 @@ impl MobileClips {
         }
     }
 
+    /// The clip of `key` alone, of one frame.
+    #[cfg(test)]
+    pub(crate) fn with_still(key: ClipKey, placement: FramePlacement) -> Self {
+        let rect = AtlasRect { format: AtlasFormat::Rgba8, layer: 0, x: 0, y: 0, width: 1, height: 1 };
+        let clip = Clip {
+            frames: vec![ClipFrame { rect, placement }],
+            mirrored: false,
+            frame_secs: CLASSIC_FRAME_SECS,
+            stored: 0,
+            texel_scale: 1,
+        };
+        Self { clips: HashMap::from([(key, ClipState::Resident(clip))]) }
+    }
+
     /// Whether the clip of `key` is decoding.
     pub fn loading(&self, key: ClipKey) -> bool {
         matches!(self.clips.get(&key), Some(ClipState::Decoding(_)))

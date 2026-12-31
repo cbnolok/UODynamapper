@@ -79,8 +79,17 @@ pub(crate) enum EffectAssetsState {
     NotAsked,
     Loading(Task<eyre::Result<(EffectAssets, EffectTextures)>>),
     Ready(EffectAssets),
-    /// There is no package, or it does not load.
+    /// There is no package.
     Missing,
+    /// There is one, but it did not load. The log says why.
+    Failed,
+}
+
+impl EffectAssetsState {
+    /// Whether no effect of the package will play.
+    pub fn plays_none(&self) -> bool {
+        matches!(self, Self::Missing | Self::Failed)
+    }
 }
 
 /// What the look of requested effects depends on; `None` until the art source is known.
@@ -150,12 +159,12 @@ pub(super) fn sys_load_effects(
             };
             console_logger::one(LogSev::Error, LogAbout::RenderWorldArt,
                 &format!("The particle effects are not drawn: {failure}"));
-            *state = EffectAssetsState::Missing;
+            *state = EffectAssetsState::Failed;
         }
         EffectAssetsState::Ready(EffectAssets { package, placed, .. }) if effects_wanted(&settings, &source_state) => {
             placed.load(package);
         }
-        EffectAssetsState::Ready(_) | EffectAssetsState::Missing => {}
+        EffectAssetsState::Ready(_) | EffectAssetsState::Missing | EffectAssetsState::Failed => {}
     }
 }
 

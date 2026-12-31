@@ -27,6 +27,8 @@ use preferences::PreferencesDialogPlugin;
 use teleport::TeleportPlugin;
 use world_scene::{WorldScenePlugin, WorldSceneUiState};
 
+const HEX_RADIX: u32 = 16;
+
 pub struct DialogsPlugin {
     pub registered_by: &'static str,
 }
@@ -97,6 +99,11 @@ fn sys_sync_egui_context_scale_factor(
         log_system_add_update::<DialogsPlugin>(fname!());
         ctx.set_zoom_factor(target_scale);
     }
+}
+
+/// The digits of a hexadecimal number written with its prefix, as in 0x36D4; `None` without one.
+fn hex_digits(text: &str) -> Option<&str> {
+    text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))
 }
 
 /// Standard helper to get the egui context for the primary UI camera.

@@ -53,20 +53,20 @@ fn card_in_window(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bevy::camera::{ComputedCameraValues, RenderTargetInfo, ScalingMode};
 
+    use crate::render::mobiles::clips::{AnimSource, ClipKey};
+    use crate::render::mobiles::placement::{FramePlacement, mobile_card_bounds};
     use crate::render::view::camera::{ORTHO_SIZE_FACTOR, ORTHO_WIDTH_SCALE_FACTOR};
 
     const WINDOW: UVec2 = UVec2::new(800, 600);
+    const FOCUS: Vec3 = Vec3::new(100.0, 0.0, 200.0);
+    const FRAME: FramePlacement = FramePlacement { width: 40.0, height: 60.0, anchor_x: 20.0, anchor_y: 50.0 };
 
-    /// At the usual zoom a card is as large on the screen as its frame, and stands on its cell; one of a mirrored
-    /// frame, whose x bounds come in reverse, as well.
-    #[test]
-    fn a_card_takes_the_pixels_of_its_frame() {
-        use crate::render::mobiles::placement::{FramePlacement, mobile_card_bounds};
-
+    /// The game's camera at the usual zoom, on `FOCUS`.
+    fn camera() -> (Camera, GlobalTransform) {
         let (width, height) =
             (WINDOW.as_vec2() / ORTHO_SIZE_FACTOR / Vec2::new(1.0, ORTHO_WIDTH_SCALE_FACTOR)).into();
         let mut projection = OrthographicProjection::default_3d();
@@ -78,15 +78,28 @@ mod tests {
             target_info: Some(RenderTargetInfo { physical_size: WINDOW, scale_factor: 1.0 }),
             ..default()
         };
-        let camera = Camera { computed, ..default() };
-        let focus = Vec3::new(100.0, 0.0, 200.0);
-        let camera_at = Transform::from_translation(focus + PlayerCamera::BASE_OFFSET_FROM_PLAYER)
-            .looking_at(focus, Vec3::Y);
+        let camera_at = Transform::from_translation(FOCUS + PlayerCamera::BASE_OFFSET_FROM_PLAYER)
+            .looking_at(FOCUS, Vec3::Y);
+        (Camera { computed, ..default() }, camera_at.into())
+    }
 
-        let frame = FramePlacement { width: 40.0, height: 60.0, anchor_x: 20.0, anchor_y: 50.0 };
+    /// Shows the mobile `id` alone, and gives where it is in the window.
+    pub(crate) fn show_mobile(world: &mut World, id: PlacedId) -> Vec2 {
+        let key = ClipKey { source: AnimSource::Classic, body: 400, action: 0, direction: 0 };
+        world.insert_resource(MobileClips::with_still(key, FRAME));
+        world.spawn((PlacedMobile(id), Transform::from_translation(FOCUS), MobileShownLayers::of(key)));
+        world.spawn((camera(), PlayerCamera));
+        WINDOW.as_vec2() / 2.0
+    }
+
+    /// At the usual zoom a card is as large on the screen as its frame, and stands on its cell; one of a mirrored
+    /// frame, whose x bounds come in reverse, as well.
+    #[test]
+    fn a_card_takes_the_pixels_of_its_frame() {
+        let (camera, camera_at) = camera();
         for mirrored in [false, true] {
-            let card = mobile_card_bounds(frame, mirrored, (0.0, 0.0), 1.0);
-            let rect = card_in_window(focus, card, &camera, &camera_at.into()).unwrap();
+            let card = mobile_card_bounds(FRAME, mirrored, (0.0, 0.0), 1.0);
+            let rect = card_in_window(FOCUS, card, &camera, &camera_at).unwrap();
             assert!((rect.size() - Vec2::new(40.0, 60.0)).abs().max_element() < 0.5, "{rect:?}");
             assert!((rect.center().x - WINDOW.x as f32 / 2.0).abs() < 0.5, "{rect:?}");
             assert!(rect.contains(WINDOW.as_vec2() / 2.0), "{rect:?}");

@@ -1765,8 +1765,8 @@ fn gump_paperdoll_layers_taking_off(
 
 fn parse_u32_field(text: &str) -> Result<u32, std::num::ParseIntError> {
     let text = text.trim();
-    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        u32::from_str_radix(hex, 16)
+    if let Some(hex) = dialogs::hex_digits(text) {
+        u32::from_str_radix(hex, dialogs::HEX_RADIX)
     } else {
         text.parse::<u32>()
     }

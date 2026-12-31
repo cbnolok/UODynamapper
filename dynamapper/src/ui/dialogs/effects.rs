@@ -1,6 +1,6 @@
 //! The Effects window: plays the spells of `Spells.kdl` (`world::spells`), the entries of the effects package and the
 //! items that have an effect there, as the control channel does (`ActiveEffects::play`). The player casts them; the
-//! target is the player, a cell that is clicked, or the placed mobile the pointer was over last.
+//! target is the player, or a cell or a placed mobile that is clicked.
 //!
 //! An effect goes on after the window closes, but none is repeated any more; those of another map are taken away by
 //! `render::effects::requests`, and the window forgets them, the target and the repeating with them.
@@ -69,11 +69,16 @@ const SEARCH_TIP: &str = "Rows that hold all these words: a part of a name, a nu
 const TARGET_PLAYER_TIP: &str = "The effects play on the player.";
 const TARGET_CELL_TIP: &str =
     "The next click on the land sets the cell. That click does nothing else, and Escape closes the window instead.";
-const TARGET_MOBILE_TIP: &str = "The placed mobile the pointer was over last.";
+const TARGET_MOBILE_TIP: &str = "The next click on a placed mobile sets it, also through a wall or a roof. That click \
+    does nothing else, and Escape closes the window instead.";
 const REPEAT_TIP: &str = "Play starts it. It ends when this is unchecked, with Clear, and when the window closes.";
 const CLEAR_TIP: &str = "Takes away what this window has played, and stops repeating.";
 const DURATION_TIP: &str = "In ticks of 50 ms. 0: the frames play once, and particles until they end by themselves.";
 const RENDER_MODE_TIP: &str = "How the frames of the item blend with the world, as the Classic Client numbers it.";
+
+const READING_PACKAGE: &str = "Reading the effects package...";
+const NO_PACKAGE: &str = "There is no effects package (effects_ec.uddp).";
+const PACKAGE_FAILED: &str = "The effects package (effects_ec.uddp) did not load; the log says why.";
 
 pub struct EffectsDialogPlugin {
     pub registered_by: &'static str,
@@ -88,7 +93,7 @@ impl Plugin for EffectsDialogPlugin {
             .add_observer(sys_effects_dialog_close)
             // After what a click does otherwise, which leaves this one alone (`waits_for_click`).
             .add_systems(Update, sys_pick_target.after(sys_teleport_on_click)
-                .run_if(in_state(AppState::InGame).and_then(picks_target)))
+                .run_if(in_state(AppState::InGame).and_then(waits_for_click)))
             .add_systems(EguiPrimaryContextPass, sys_render_effects_dialog.run_if(in_state(AppState::InGame)));
     }
 }
@@ -119,7 +124,7 @@ enum Target {
     Player,
     /// `None` until a cell is clicked.
     Cell(Option<UOVec4>),
-    /// The placed mobile the pointer was over last; `None` before the first.
+    /// `None` until a placed mobile is clicked.
     Mobile(Option<PlacedId>),
 }
 
@@ -216,8 +221,10 @@ enum PackageState {
     NotAsked,
     Loading(Task<eyre::Result<PackageRows>>),
     Ready(PackageRows),
-    /// There is no package, or it does not load.
+    /// There is no package.
     Missing,
+    /// There is one, but its tables cannot be read.
+    Failed,
 }
 
 impl PackageState {
@@ -238,12 +245,12 @@ impl PackageState {
                 TaskPoll::Ready(Err(error)) => {
                     console_logger::one(LogSev::Error, LogAbout::Renderer,
                         &format!("The Effects window lists no effects of the package: {error:#}"));
-                    Self::Missing
+                    Self::Failed
                 }
                 // The panic has been logged.
-                TaskPoll::Failed => Self::Missing,
+                TaskPoll::Failed => Self::Failed,
             },
-            Self::Ready(_) | Self::Missing => {}
+            Self::Ready(_) | Self::Missing | Self::Failed => {}
         }
     }
 
@@ -256,6 +263,16 @@ impl PackageState {
 
     fn is_loading(&self) -> bool {
         matches!(self, Self::NotAsked | Self::Loading(_))
+    }
+
+    /// Why rows are missing, or why none plays: its textures load apart from the rows, as `assets`.
+    fn trouble(&self, assets: &EffectAssetsState) -> Option<&'static str> {
+        match (self, assets) {
+            (Self::Failed, _) | (_, EffectAssetsState::Failed) => Some(PACKAGE_FAILED),
+            (Self::Missing, _) => Some(NO_PACKAGE),
+            (Self::NotAsked | Self::Loading(_), _) => Some(READING_PACKAGE),
+            (Self::Ready(_), _) => None,
+        }
     }
 }
 
@@ -381,6 +398,26 @@ impl EffectsDialogState {
         }
     }
 
+    /// The name of what Play plays, which the list need not show: another tab or a search can hide it, and the fields
+    /// take any number.
+    fn chosen(&self) -> Option<String> {
+        let text = |rows: &[Row], id: u16| rows.iter().find(|row| row.id == id).map(|row| row.text.clone());
+        if self.tab == Tab::Spells {
+            return text(&self.spells, self.spell?);
+        }
+        let EffectRequest { kind, item, effect, .. } = self.fields;
+        if kind == EffectKind::Lightning {
+            return Some("Lightning".to_owned());
+        }
+        let (items, effects) =
+            self.package.rows().map_or((&[][..], &[][..]), |rows| (&rows.items[..], &rows.effects[..]));
+        let item = (item != 0).then(|| text(items, item).unwrap_or_else(|| format!("{item:#06X}")));
+        let effect = (effect != 0).then(|| text(effects, effect).unwrap_or_else(|| effect.to_string()));
+        let names = [item.map(|item| format!("Item {item}")), effect.map(|effect| format!("Effect {effect}"))];
+        let names: Vec<String> = names.into_iter().flatten().collect();
+        (!names.is_empty()).then(|| names.join("; "))
+    }
+
     /// What Play plays, each with the time it waits: nothing without a choice and a target.
     fn requests(&self, spells: &Spells, player: UOVec4, placed: &PlacedObjects) -> Vec<(Duration, EffectRequest)> {
         let Some(target) = self.target.end(player, placed) else { return Vec::new() };
@@ -404,7 +441,11 @@ impl EffectsDialogState {
         let loops = |effect: u16| {
             self.package.rows().is_some_and(|package| package.effects.iter().any(|row| row.id == effect && row.loops))
         };
-        requests.iter().any(|(_, request)| request.duration == 0 && loops(request.effect))
+        requests.iter().any(|(_, request)| match request.kind {
+            // The flight itself ends, whatever it shows.
+            EffectKind::Moving => request.ends_in_explosion() && loops(request.explode_effect),
+            _ => request.duration == 0 && loops(request.effect),
+        })
     }
 
     fn play(&mut self, requests: &[(Duration, EffectRequest)], active: &mut ActiveEffects) {
@@ -434,22 +475,18 @@ fn aimed(fields: &EffectRequest, map_id: u8, caster: EffectEnd, target: EffectEn
 
 /// Whether the next click on the world is the window's, and does nothing else.
 pub(crate) fn waits_for_click(state: Res<EffectsDialogState>) -> bool {
-    state.open && state.target == Target::Cell(None)
+    state.open && matches!(state.target, Target::Cell(None) | Target::Mobile(None))
 }
 
-fn picks_target(state: Res<EffectsDialogState>) -> bool {
-    state.open && matches!(state.target, Target::Cell(None) | Target::Mobile(_))
-}
-
-/// Takes the cell that is clicked, or the mobile under the pointer.
+/// Takes the cell or the mobile that is clicked.
 fn sys_pick_target(
     mut state: ResMut<EffectsDialogState>,
     mut pointer: WorldPointer,
     mobiles: PlacedMobilesInView,
 ) {
     let picked = match state.target {
-        Target::Cell(_) => pointer.clicked_cell().map(|cell| Target::Cell(Some(cell))),
-        _ => pointer.position().and_then(|at| mobiles.at(at)).map(|id| Target::Mobile(Some(id))),
+        Target::Mobile(_) => pointer.clicked().and_then(|at| mobiles.at(at)).map(|id| Target::Mobile(Some(id))),
+        _ => pointer.clicked_cell().map(|cell| Target::Cell(Some(cell))),
     };
     if let Some(target) = picked {
         state.target = target;
@@ -506,14 +543,13 @@ fn sys_render_effects_dialog(
         .min_height(ctx.content_rect().height())
         .resizable([true, false])
         .show(ctx, |ui| egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-            pressed = lists(ui, state);
+            pressed = lists(ui, state, &assets);
             ui.separator();
             target_choice(ui, state, player, &placed.0);
             let requests = state.requests(&spells, player, &placed.0);
             pressed = pressed.or(play_buttons(ui, state, !requests.is_empty()));
             if let Some(style) = effect_style(&settings, &source_state) {
-                let draws_none = matches!(*assets, EffectAssetsState::Missing);
-                pressed = pressed.or(what_shows(ui, &state.package, draws_none, &requests, style));
+                pressed = pressed.or(what_shows(ui, state, &assets, &requests, style));
             }
             ui.collapsing("All fields", |ui| match state.tab {
                 Tab::Spells => fields_of_steps(ui, &requests),
@@ -540,7 +576,7 @@ fn sys_render_effects_dialog(
 }
 
 /// The tabs, the search and the rows it leaves, of which only those in view are laid out.
-fn lists(ui: &mut egui::Ui, state: &mut EffectsDialogState) -> Option<Pressed> {
+fn lists(ui: &mut egui::Ui, state: &mut EffectsDialogState, assets: &EffectAssetsState) -> Option<Pressed> {
     ui.horizontal_wrapped(|ui| {
         for (label, tab, tip) in TABS {
             ui.selectable_value(&mut state.tab, tab, label).on_hover_text(tip);
@@ -550,14 +586,13 @@ fn lists(ui: &mut egui::Ui, state: &mut EffectsDialogState) -> Option<Pressed> {
         ui.add(egui::TextEdit::singleline(&mut state.search).desired_width(SEARCH_WIDTH)).on_hover_text(SEARCH_TIP);
     });
 
-    let rows = rows_found(state.rows(), &state.search);
-    if state.tab != Tab::Spells && state.package.rows().is_none() {
-        ui.weak(match state.package.is_loading() {
-            true => "Reading the effects package...",
-            false => "There is no effects package (effects_ec.uddp).",
-        });
-        return None;
+    if state.tab != Tab::Spells {
+        if let Some(trouble) = state.package.trouble(assets) {
+            ui.weak(trouble);
+        }
+        state.package.rows()?;
     }
+    let rows = rows_found(state.rows(), &state.search);
     ui.weak(format!("{} of {}. A double click plays.", rows.len(), state.rows().len()));
 
     let mut clicked = None;
@@ -600,7 +635,7 @@ fn target_choice(ui: &mut egui::Ui, state: &mut EffectsDialogState, player: UOVe
             *target = Target::Cell(None);
         }
         let is_mobile = matches!(target, Target::Mobile(_));
-        if ui.selectable_label(is_mobile, "Hovered mobile").on_hover_text(TARGET_MOBILE_TIP).clicked() && !is_mobile {
+        if ui.selectable_label(is_mobile, "Next click on a mobile").on_hover_text(TARGET_MOBILE_TIP).clicked() {
             *target = Target::Mobile(None);
         }
     });
@@ -613,7 +648,8 @@ fn target_text(target: Target, player: UOVec4, placed: &PlacedObjects) -> String
         (Target::Cell(_), Some(EffectEnd { x, y, z, .. })) => format!("At {x}, {y}, {z}"),
         (Target::Cell(_), None) => "Click on the ground to set the target".to_owned(),
         (Target::Mobile(_), Some(EffectEnd { x, y, z, .. })) => format!("On the mobile at {x}, {y}, {z}"),
-        (Target::Mobile(_), None) => "Move the pointer over a placed mobile".to_owned(),
+        (Target::Mobile(None), None) => "Click on a placed mobile to set the target".to_owned(),
+        (Target::Mobile(Some(_)), None) => "The mobile is gone".to_owned(),
     }
 }
 
@@ -635,27 +671,33 @@ fn play_buttons(ui: &mut egui::Ui, state: &mut EffectsDialogState, can_play: boo
     pressed
 }
 
-/// A line for each of the `requests`, and what keeps particles from showing. With `draws_none` the package's
-/// particles cannot be drawn.
+/// The name of what Play plays, a line for each of its `requests`, and what keeps particles from showing.
 fn what_shows(
     ui: &mut egui::Ui,
-    package: &PackageState,
-    draws_none: bool,
+    state: &EffectsDialogState,
+    assets: &EffectAssetsState,
     requests: &[(Duration, EffectRequest)],
     style: EffectStyle,
 ) -> Option<Pressed> {
     ui.add_space(SECTION_SPACING);
-    if package.is_loading() {
-        ui.weak("Reading the effects package...");
+    if let Some(chosen) = state.chosen() {
+        ui.add(egui::Label::new(egui::RichText::new(chosen).strong()).truncate());
+    }
+    if state.package.is_loading() {
+        ui.weak(READING_PACKAGE);
         return None;
     }
-    let package = package.rows().filter(|_| !draws_none).map(|rows| &rows.package);
+    let package = state.package.rows().filter(|_| !assets.plays_none()).map(|rows| &rows.package);
     for (delay, request) in requests {
         ui.label(show_text(*delay, request, resolve_request(request, style, package)));
     }
     if !style.enhanced_art {
         ui.weak("Classic frames: the world is drawn with the Classic art");
         return None;
+    }
+    // The other tabs say it above their list.
+    if let Some(trouble) = state.package.trouble(assets).filter(|_| state.tab == Tab::Spells) {
+        ui.weak(trouble);
     }
     let with_particles = EffectStyle { sprites: false, ..style };
     let hides_particles = requests.iter().any(|(_, request)| {
@@ -717,6 +759,12 @@ fn fields_of_steps(ui: &mut egui::Ui, requests: &[(Duration, EffectRequest)]) {
     });
 }
 
+/// An item's number as it is typed, with or without the prefix that the field shows.
+fn parse_item(text: &str) -> Option<f64> {
+    let text = text.trim();
+    u32::from_str_radix(dialogs::hex_digits(text).unwrap_or(text), dialogs::HEX_RADIX).ok().map(f64::from)
+}
+
 fn edit_fields(ui: &mut egui::Ui, fields: &mut EffectRequest) {
     ui.horizontal_wrapped(|ui| {
         for (label, kind, tip) in KINDS {
@@ -725,7 +773,8 @@ fn edit_fields(ui: &mut egui::Ui, fields: &mut EffectRequest) {
     });
     egui::Grid::new("effects_fields").num_columns(4).show(ui, |ui| {
         ui.label("Item");
-        ui.add(egui::DragValue::new(&mut fields.item).hexadecimal(4, false, true).prefix("0x"));
+        ui.add(egui::DragValue::new(&mut fields.item).hexadecimal(4, false, true).prefix("0x")
+            .custom_parser(parse_item));
         ui.label("Effect");
         ui.add(egui::DragValue::new(&mut fields.effect));
         ui.end_row();

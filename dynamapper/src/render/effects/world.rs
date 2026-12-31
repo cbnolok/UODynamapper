@@ -175,7 +175,7 @@ pub(super) fn sys_update_effects(
     let playing = settings.world_rendering.animate_static_items;
     let loading = effects_wanted(&settings, &source_state)
         && source_state.effect_items_as_sprites()
-        && !matches!(*assets, EffectAssetsState::Missing);
+        && !assets.plays_none();
     *counts = EffectCounts {
         loading,
         playing,

@@ -609,7 +609,7 @@ pub(super) fn sys_update_requests(
         EffectAssetsState::Ready(assets) => Some(assets),
         _ => None,
     };
-    let package_known = ready.is_some() || matches!(*assets, EffectAssetsState::Missing);
+    let package_known = ready.is_some() || assets.plays_none();
     let may_start = |request: &EffectRequest| {
         scene.map_id == u32::from(map_id) && draw_ready.get() && (package_known || !may_show_particles(request, style))
     };

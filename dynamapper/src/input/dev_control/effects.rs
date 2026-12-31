@@ -225,8 +225,7 @@ impl ControlEffects<'_> {
         let style = effect_style(settings, &self.source_state)?;
         let package = match &*self.assets {
             EffectAssetsState::Ready(assets) => Some(&*assets.package),
-            EffectAssetsState::Missing => None,
-            _ if request.may_show_particles(style) => return None,
+            assets if !assets.plays_none() && request.may_show_particles(style) => return None,
             _ => None,
         };
         (resolve_request(request, style, package) == EffectShow::Nothing).then_some("it shows nothing in this style")

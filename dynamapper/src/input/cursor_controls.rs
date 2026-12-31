@@ -63,12 +63,15 @@ pub(crate) struct WorldPointer<'w, 's> {
 }
 
 impl WorldPointer<'_, '_> {
-    /// Where it is in the window; `None` over a dialog, or while it drags something of one.
-    pub(crate) fn position(&mut self) -> Option<Vec2> {
-        let position = effective_cursor_position(self.windows.single().ok()?, self.injected.as_deref())?;
+    /// Where in the window the world is clicked in this frame; `None` over a dialog, or while the pointer drags
+    /// something of one.
+    pub(crate) fn clicked(&mut self) -> Option<Vec2> {
+        let position = effective_cursor_position(self.windows.single().ok()?, self.injected.as_deref())
+            .filter(|_| self.mouse.just_pressed(MouseButton::Left))?;
         // `egui_wants_pointer_input` tells of the pointer of the last frame, which can have been elsewhere.
         let is_taken = self.egui_contexts.ctx_mut().is_ok_and(|ctx| {
-            let layer = ctx.layer_id_at(egui::pos2(position.x, position.y));
+            // egui counts in points, which the UI scale makes larger than the pixels of the window.
+            let layer = ctx.layer_id_at(egui::pos2(position.x, position.y) / ctx.zoom_factor());
             ctx.egui_is_using_pointer() || layer.is_some_and(|layer| layer.order != egui::Order::Background)
         });
         (!is_taken).then_some(position)
@@ -76,7 +79,7 @@ impl WorldPointer<'_, '_> {
 
     /// The cell of the land that is clicked in this frame.
     pub(crate) fn clicked_cell(&mut self) -> Option<UOVec4> {
-        let position = self.position().filter(|_| self.mouse.just_pressed(MouseButton::Left))?;
+        let position = self.clicked()?;
         Some(self.terrain.hit.filter(|_| self.terrain.pointer == Some(position))?.logical)
     }
 }
