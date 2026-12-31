@@ -341,7 +341,7 @@ the style.
   **Still liquid lies under the effects too, or the rock, the sand and the black floor of a dungeon show through
   them**: under those that are seen through as their pictures are, under those whose pictures are a whole tile of
   liquid (0x34D1, 0x3490, 0x34B5, the swamps and lavas of `EFFECTS_OVER_LIQUID`), and under the tops of the falls. The
-  rules are those of the pictures above, but for three:
+  rules are those of the pictures above, but for four:
 
   - Below a foot the next step of the fall counts only where the liquid runs on at the foot's height, over the top of
     that step. The painted walls hide the rock and the effects do not, so that still water on a ledge above the next
@@ -352,6 +352,11 @@ the style.
   - Under the top of a fall lies the water of the pool right before it, at most 3 z higher, at the pool's height but not
     above the top's own (`liquid_before_top_z`): in a canal and between two tiers the floor showed in a strip there
     (map 3 at 383,1943, map 2 at 577,454). A top that a longer fall begins with has none: rock belongs behind it.
+  - Over the top of a low fall, 5 z high, the pool behind it runs on, at its own height and under the effect
+    (`liquid_over_top`): the drops begin 20 pixels past the edge of that pool, and the ground showed in a strip there
+    (map 2 at 577,454, map 1 at 1320,531). None where the pool has a wall to its edge, over which the drops fall (the
+    basin of a statue, map 1 at 3701,2216), or lies more than 7 z over the top, on a cliff (map 5 at 317,1701). The
+    drops of the higher tops begin at the edge, and water there would lie over the rock beside them.
 
   A wall is added to complete a fall only over a gap of 2 z or more where the effects play (`PLAYED_WALL_GAP_Z`), over
   1 z where the pictures show (`wall_up_to_next_piece`). The drops of two walls over each other are brighter, in a band
@@ -361,11 +366,12 @@ the style.
   Source: the EC client ([study](../../client_research/README.md)), user decision (2026-12-23); the still liquid:
   Dynamapper (2026-12-31). Code: `EffectItems` (`effects/items.rs`), `sys_update_effects` (`effects/world.rs`),
   `wants_stand_in`, `liquid_under_effect` (`art/static_source.rs`), `emit_effect_anchor`, `effect_place`,
-  `seen_through_to`, `still_liquid_under` (`art/statics_collect.rs`), `effect_view_z`
+  `seen_through_to`, `still_liquid_under`, `liquid_over_top` (`art/statics_collect.rs`), `effect_view_z`
   (`sh/effects/particle_effects.wesl`). Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`,
   `the_hue_of_an_item_picks_its_effect_or_leaves_it_its_picture`, `an_anchor_goes_with_its_static`,
   `classic_art_draws_no_effects`, `an_effect_lies_over_the_slope_of_its_cell`,
-  `still_liquid_lies_under_what_is_seen_through_where_none_is_drawn`, `an_effect_is_drawn_at_every_depth`,
+  `still_liquid_lies_under_what_is_seen_through_where_none_is_drawn`,
+  `the_pool_behind_a_low_fall_runs_on_over_its_top`, `an_effect_is_drawn_at_every_depth`,
   `the_effects_in_view_are_drawn_from_the_farthest_on`, `an_effect_lies_over_its_item_and_under_the_row_in_front`;
   fixtures `effects-*`.
 
@@ -568,7 +574,7 @@ tables (`TileMetaPackageRes::for_world_analyses`) whatever the art source. No vi
 | Drops of a fall cut off in a hard line where they meet the ground or the pool (EC): they are longer than the cliff. | 2026-12-30 | what reaches below the ground lies on it and fades out over three rows of cells | `effect_ground_cover` (`sh/effects/particle_effects.wesl`) | Fixture `effects-waterfall` |
 | The jets of the fountains and other tall effects cut off in the air (EC): they reach the near plane of its camera. | 2026-12-30 | drawn whole | `effect_view_z` | Fixture `effects-fountain` |
 | Lines of foam across an open pool (EC): feet of falls placed in the liquid behind the slope of their cells. | 2026-12-30 | such a foot plays no effect | `effect_place` | Fixture `effects-waterfall-foot-on-slope` |
-| Bare rock, sand or black floor under ripples, whirlpools, swamp bubbles and the feet of falls in the pools of the dungeons (EC, by its data): the effects are seen through, and nothing lies under them. | 2026-12-31 | still liquid of the land lies there | `still_liquid_under` | Fixtures `effects-swamp-pool`, `effects-lava-cave`, `effects-pool-ripples`, `effects-fall-between-tiers` |
+| Bare rock, sand or black floor under ripples, whirlpools, swamp bubbles and the feet of falls in the pools of the dungeons (EC, by its data): the effects are seen through, and nothing lies under them. | 2026-12-31 | still liquid of the land lies there | `still_liquid_under`, `liquid_over_top` | Fixtures `effects-swamp-pool`, `effects-lava-cave`, `effects-pool-ripples`, `effects-fall-between-tiers`, `effects-fall-over-tiers` |
 | No waterfall where the map dyes one in a hue that its effect has no case for (EC, map 1 at 6333,470): the client shows nothing. | 2026-12-31 | the painted picture stands there, dyed | `EffectItems::parts` (`effects/items.rs`) | Fixture `effects-hues-of-a-fall` |
 | Holes in two lava falls (EC): two pieces name effect files that no client has. | 2026-12-30 | they play the effects of the pieces beside them | `LAVA_WITHOUT_EFFECT` (`effects/items.rs`) | Test `placed_items_that_draw` |
 | CC client's coloured lights read their colour table before its start at a negative light.mul value, brightening the pixels the white lights darken. | 2026-11-16 (857e4c1f) | negative values darken, whatever the colour | `lighting/static_lights.rs` | Test `a_light_texture_signs_its_darkening_pixels_whatever_the_hue` |

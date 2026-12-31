@@ -105,6 +105,12 @@ const SUNK_FOOT_Z: i32 = 8;
 const FALL_STEP_REACH_Z: i32 = 13;
 /// How high the stirred water before a fall stands over the pieces of that fall at most, in z: its own height.
 const STIRRED_WATER_HEIGHT_Z: i32 = 3;
+/// How high the top of a low fall is, in z. Its drops begin a little past the edge of the pool behind it, those of a
+/// higher top at that edge.
+const LOW_TOP_HEIGHT_Z: i32 = 5;
+/// How far over a low top the pool lies at most whose edge it hangs on, in z. A top farther down is a ledge of a cliff,
+/// with rock between it and the pool (map 5 at 317,1701).
+const LOW_TOP_REACH_Z: i32 = LOW_TOP_HEIGHT_Z + 2;
 /// How far the land blends one ground into another, in cells: a mask between the centres of two cells, spread by one
 /// cell more (land/coverage.wesl).
 const LAND_BLEND_REACH: UVec2 = UVec2::splat(2);
@@ -922,10 +928,14 @@ pub(super) fn build_static_chunk(
             for (render_tile, owner) in ordered {
                 let block_statics = || tiles.iter().map(|tile| static_cell_tile(gx, gy, *tile));
                 let nearby_statics = || block_statics().chain(statics_beside.iter().copied());
-                // Before any static is left out for the liquid it lies on: its effect plays over that liquid.
-                emit_effect_anchor(render_tile, frame, resources, surface_resolution_cache, &mut build);
+                let nearby_tiles = || nearby_statics().chain(block_placed.iter().map(|tile| placed_render_tile(tile)));
                 // Few statics are a piece of a fall or a tile of liquid: the others need not be asked for their liquid.
                 let piece = Some(render_tile).filter(|tile| is_fall_piece_or_liquid_tile(tile.graphic));
+                let liquid_over_top = piece.and_then(|piece| liquid_over_top(piece, nearby_tiles, frame, resources,
+                    surface_resolution_cache, &mut build));
+                // Before any static is left out for the liquid it lies on: its effect plays over that liquid.
+                emit_effect_anchor(render_tile, liquid_over_top, frame, resources, surface_resolution_cache,
+                    &mut build);
                 // The liquid below shows instead of a map static of liquid (`lies_on_drawn_liquid`), and that above
                 // instead of the foot of a fall just under it.
                 if owner.is_none()
@@ -938,16 +948,15 @@ pub(super) fn build_static_chunk(
                             is_sunk_foot(foot, frame, resources, surface_resolution_cache, &mut build))) {
                     continue;
                 }
-                let nearby_tiles = || nearby_statics().chain(block_placed.iter().map(|tile| placed_render_tile(tile)));
                 let liquid = piece.and_then(|piece| still_liquid_under(piece, nearby_tiles, frame, resources,
                     surface_resolution_cache, &mut build));
                 let wall_top = piece.and_then(|piece| wall_up_to_next_piece(piece, nearby_tiles(), frame, resources,
                     surface_resolution_cache));
                 if let Some(wall_top) = wall_top {
-                    emit_effect_anchor(wall_top, frame, resources, surface_resolution_cache, &mut build);
+                    emit_effect_anchor(wall_top, None, frame, resources, surface_resolution_cache, &mut build);
                 }
                 let first_pick = build.pick_tiles.len();
-                for drawn in liquid.into_iter().chain([render_tile]).chain(wall_top) {
+                for drawn in liquid.into_iter().chain(liquid_over_top).chain([render_tile]).chain(wall_top) {
                     emit_static_render_tile_on_surfaces(
                         drawn,
                         owner,
@@ -1013,6 +1022,17 @@ fn chunk_placed_tiles(placed: &PlacedObjects, key: StaticChunkBatchKey, show_hid
         .filter(|tile| tile.shown(show_hidden_parts)).collect()
 }
 
+/// The cells of the drawn land the build of the chunk `key` may read: its own and those within `LAND_BLEND_REACH` of
+/// them. A tile of liquid reads as far as other land blends into its own (`is_amid_liquid_land`), and the effect of a
+/// fall's piece the corners of the cells beside it, up to two cells past its own (`effect_place`). A ground patch reads
+/// its neighbours' land (`apply_boundary_coverage`), a Classic dry diamond the cells east and south
+/// (`cc_static_uses_flat_geometry`).
+fn chunk_land_cells(key: StaticChunkBatchKey) -> AtlasCells {
+    let first = UVec2::new(key.gx, key.gy) * CHUNK_CELLS_DIM;
+    let last = (UVec2::new(key.gx, key.gy) + key.scale) * CHUNK_CELLS_DIM - UVec2::ONE;
+    AtlasCells::new(first.saturating_sub(LAND_BLEND_REACH), last + LAND_BLEND_REACH)
+}
+
 /// The build of the chunk `key` for the cache's `generation`, with copies of the cells of `tile_atlas` it reads, its
 /// placed tiles (`placed`) and the land of its map (`map_planes`).
 fn static_chunk_job(
@@ -1024,18 +1044,13 @@ fn static_chunk_job(
     placed: &PlacedObjects,
     map_planes: Option<&MapPlanesRes>,
 ) -> StaticChunkJob {
-    let (xs, ys) = (key.gx * CHUNK_CELLS_DIM..(key.gx + key.scale) * CHUNK_CELLS_DIM,
-        key.gy * CHUNK_CELLS_DIM..(key.gy + key.scale) * CHUNK_CELLS_DIM);
-    // Its cells and the cells around them: a ground patch reads its neighbours' land (`apply_boundary_coverage`), a
-    // Classic dry diamond the cells east and south (`cc_static_uses_flat_geometry`).
-    let cells = AtlasCells::new(UVec2::new(xs.start, ys.start).saturating_sub(UVec2::ONE), UVec2::new(xs.end, ys.end));
     StaticChunkJob {
         key,
         generation,
         land_revision: tile_atlas.content_revision,
         frame,
         shared: shared.clone(),
-        land: LandSnapshot::new(tile_atlas, cells),
+        land: LandSnapshot::new(tile_atlas, chunk_land_cells(key)),
         placed: chunk_placed_tiles(placed, key, frame.show_hidden_multi_parts),
         placed_revision: placed.revision(),
         own_land: PackageLand::opened(map_planes, key.map_id),
@@ -1293,32 +1308,75 @@ fn stands_in_liquid<Statics: Iterator<Item = StaticRenderTile>>(
 }
 
 /// The height of the pool that `tile`, the top of a fall that faces `way`, falls into without a wall, as in a canal or
-/// between two tiers (map 3 at 383,1943, map 2 at 577,454): of the drawn liquid on the cell ahead, or of the foot or
-/// the stirred water there, which stand in theirs, though not above `tile`, whose effect the liquid would hide. None
-/// where that pool lies lower: a longer fall begins there.
+/// between two tiers (map 3 at 383,1943, map 2 at 577,454), though not above `tile`. None where that pool lies lower: a
+/// longer fall begins there.
 fn liquid_before_top_z(
     tile: StaticRenderTile,
     way: IVec2,
-    mut statics: impl Iterator<Item = StaticRenderTile>,
+    statics: impl Iterator<Item = StaticRenderTile>,
     frame: StaticCollectFrameConfig,
     resources: StaticCollectResources<'_>,
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
     build: &mut StaticChunkBuildState,
 ) -> Option<i16> {
-    let ahead = StaticRenderTile {
-        world_x: tile.world_x + way.x as f32,
-        world_z: tile.world_z + way.y as f32,
-        ..tile
+    let heights = -DRAWN_LIQUID_REACH_Z..=STIRRED_WATER_HEIGHT_Z;
+    pool_z(tile, way, heights, statics, frame, resources, surface_resolution_cache, build).map(|z| z.min(tile.z))
+}
+
+/// The still liquid over the top of a low fall `tile` whose effect plays: the pool behind it runs on, at its own
+/// height, under the drops, which begin past its edge (`LOW_TOP_HEIGHT_Z`). Without it the ground of the cell lies bare
+/// in a strip across the whole fall (map 2 at 577,454, map 1 at 1320,531). None where the cell's own land or another
+/// static on it is that pool, or where the pool has a wall to its edge, over which the drops fall (map 1 at 3701,2216).
+fn liquid_over_top<Statics: Iterator<Item = StaticRenderTile>>(
+    tile: StaticRenderTile,
+    statics: impl Fn() -> Statics,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> Option<StaticRenderTile> {
+    use uocf::enhanced::tileart::TaeFlag;
+    let (graphic, SeenThrough::Crest(way)) = seen_through_to(tile, frame, resources, surface_resolution_cache)? else {
+        return None;
     };
-    let is_before_top = |z: i32| (-DRAWN_LIQUID_REACH_Z..=STIRRED_WATER_HEIGHT_Z).contains(&(z - i32::from(tile.z)));
-    let land_z = liquid_land_z(ahead, resources, build).filter(|&z| is_before_top(z));
-    land_z.map(|z| z as i16).or_else(|| statics
-        .find(|&other| (other.world_x, other.world_z) == (ahead.world_x, ahead.world_z)
-            && is_before_top(other.z.into())
+    let tilemeta = resources.tilemeta_package()?;
+    let meta = |tile: StaticRenderTile| tilemeta.item_tile(tile.graphic.into());
+    if i32::from(meta(tile)?.height) > LOW_TOP_HEIGHT_Z {
+        return None;
+    }
+    let heights = DRAWN_LIQUID_REACH_Z + 1..=LOW_TOP_REACH_Z;
+    let z = pool_z(tile, -way, heights, statics(), frame, resources, surface_resolution_cache, build)?;
+    let behind = (tile.world_x - way.x as f32, tile.world_z - way.y as f32);
+    let is_walled = statics().any(|other| (other.world_x, other.world_z) == behind && (tile.z..=z).contains(&other.z)
+        && meta(other).is_some_and(|meta| meta.flags & TaeFlag::Wall.bits() != 0));
+    let liquid = StaticRenderTile { graphic, z, ..tile };
+    (!is_walled && !lies_on_drawn_liquid(liquid, statics(), frame, resources, surface_resolution_cache, build))
+        .then_some(liquid)
+}
+
+/// The height of the pool on the cell `step` from that of `tile`, the highest within these `heights` over `tile`: of
+/// its drawn liquid, or of the foot or the stirred water of a fall there, which stand in theirs.
+fn pool_z(
+    tile: StaticRenderTile,
+    step: IVec2,
+    heights: std::ops::RangeInclusive<i32>,
+    statics: impl Iterator<Item = StaticRenderTile>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> Option<i16> {
+    let (world_x, world_z) = (tile.world_x + step.x as f32, tile.world_z + step.y as f32);
+    let is_within = |z: i32| heights.contains(&(z - i32::from(tile.z)));
+    let land_z = liquid_land_z(StaticRenderTile { world_x, world_z, ..tile }, resources, build);
+    statics
+        .filter(|&other| (other.world_x, other.world_z) == (world_x, world_z)
+            && is_within(other.z.into())
             && (liquid_under_stand_in(other.graphic).is_some() || lies_on_liquid_static(other, std::iter::once(other),
                 frame, resources, surface_resolution_cache)))
-        .map(|other| other.z))
-        .map(|z| z.min(tile.z))
+        .map(|other| other.z)
+        .chain(land_z.filter(|&z| is_within(z)).map(|z| z as i16))
+        .max()
 }
 
 /// The wall of a fall `tile` once more, on top of itself, where the next piece of the fall above it begins higher than
@@ -1584,9 +1642,11 @@ fn resolve_static_view<'a>(
 }
 
 /// Adds the anchor of the effect that `tile` plays, if it plays one (`EffectItems::draws`) that is seen there
-/// (`effect_place`). The Enhanced Client leaves the effect of a HoverOver item out with its picture.
+/// (`effect_place`). The effect of the top of a fall plays over the `liquid_over_top` too. The Enhanced Client leaves
+/// the effect of a HoverOver item out with its picture.
 fn emit_effect_anchor(
     tile: StaticRenderTile,
+    liquid_over_top: Option<StaticRenderTile>,
     frame: StaticCollectFrameConfig,
     resources: StaticCollectResources<'_>,
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
@@ -1602,6 +1662,8 @@ fn emit_effect_anchor(
         return;
     };
     let Some((priority_z, ground_z)) = effect_place(tile, view.tilemeta, resources, build) else { return };
+    let priority_z = liquid_over_top.map_or(priority_z, |liquid|
+        priority_z.max(resolve_priority_z_units(liquid.z, view.tilemeta)));
     let anchor = EffectAnchor {
         graphic: tile.graphic,
         hue: tile.hue,
@@ -4206,6 +4268,7 @@ pub(crate) mod tests {
     }
 
     const RIPPLES: u16 = 0x3213;
+    const LOW_CREST: u16 = 0x34ED;
     const CREST: u16 = 0x34F3;
     const WALL: u16 = 0x34F9;
     const FOOT: u16 = 0x34FF;
@@ -4218,8 +4281,8 @@ pub(crate) mod tests {
     /// Its picture is a whole tile of water.
     const WHIRLPOOL: u16 = 0x34B5;
     /// The items the tests of the stand-ins and of the effects place.
-    const EFFECT_ITEMS: [u16; 11] = [LAVA_FOOT, LAVA_FOOT_FACING_Y, RIPPLES, WHIRLPOOL, CREST, WALL, FOOT, STIRRED,
-        CREST_FACING_Y, FOOT_FACING_Y, STIRRED_FACING_Y];
+    const EFFECT_ITEMS: [u16; 12] = [LAVA_FOOT, LAVA_FOOT_FACING_Y, RIPPLES, WHIRLPOOL, LOW_CREST, CREST, WALL, FOOT,
+        STIRRED, CREST_FACING_Y, FOOT_FACING_Y, STIRRED_FACING_Y];
     const CREST_HEIGHT: i8 = 10;
     /// A piece of lava painted with a shore.
     const LAVA_SHORE: u16 = 0x1330;
@@ -4241,11 +4304,14 @@ pub(crate) mod tests {
         let classic_art = classic_art_package(&sprites.iter().map(|&(item, ..)| (item, SIZE)).collect::<Vec<_>>());
         let height = |tile_id: u32| match tile_id as u16 {
             BASIN_WALL => BASIN_WALL_HEIGHT,
+            LOW_CREST | CREST_FACING_Y => LOW_TOP_HEIGHT_Z as i8,
             CREST => CREST_HEIGHT,
             _ => 0,
         };
+        let wall = uocf::enhanced::tileart::TaeFlag::Wall.bits();
+        let flags = |tile_id: u32| if tile_id == u32::from(BASIN_WALL) { wall } else { 0 };
         let items = (0..=u32::from(STIRRED_FACING_Y)).map(|tile_id| udd_assets::tilemeta::TileMetaItemTile {
-            tile_id, height: height(tile_id), ..Zeroable::zeroed() }).collect::<Vec<_>>();
+            tile_id, height: height(tile_id), flags: flags(tile_id), ..Zeroable::zeroed() }).collect::<Vec<_>>();
         let tilemeta = animated_tilemeta_package(&items, None, &Default::default(), &EFFECT_ITEMS);
         let pages = ArtPageGeometry { page_sizes: [UVec2::splat(TEST_PAGE_SIZE); 2] };
         StaticBuildShared { tex_art_cc: Some(classic_art), tex_art_ec: Some(art), tex_land_ec: None,
@@ -4611,6 +4677,111 @@ pub(crate) mod tests {
         assert!(sunk(0, RISE_Y, -FALL_Z), "behind rising liquid");
         assert!(!sunk(DRY_XS.start, RISE_Y, -FALL_Z), "behind dry land");
         assert!(!sunk(0, RISE_Y, -FALL_Z - SUNK_FOOT_Z as i16 - 1), "far below rising liquid");
+    }
+
+    /// Enhanced land at z 0 on a square of `side` cells, liquid on those `is_liquid` takes.
+    fn land_with_liquid(side: u32, is_liquid: impl Fn(u32, u32) -> bool) -> TileAtlas {
+        use crate::render::assets::tile_atlas::{AtlasParams, LAND_SOURCE_EC_ATLAS, Rg16u};
+        const LAND_ID: u16 = 3;
+        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(side), max_layers: 1, world_pages_x: 1,
+            ..Default::default() }, 1);
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        atlas.cpu_mirror[layer as usize] = Some((0..side * side).map(|cell| {
+            let flags = if is_liquid(cell % side, cell / side) { TERRAIN_SHADER_FLAG_REVIEWED_LIQUID } else { 0 };
+            Rg16u::pack(LAND_ID, 0, LAND_SOURCE_EC_ATLAS as u16, false, flags)
+        }).collect());
+        atlas
+    }
+
+    /// The pool behind the top of a low fall runs on over it at its own height, under its effect, unless it lies too
+    /// far over or under that top, has a wall to its edge or is the cell's own land. The top has the still liquid of
+    /// the pool it falls into too.
+    #[test]
+    fn the_pool_behind_a_low_fall_runs_on_over_its_top() {
+        const DRY_X: u16 = 14;
+        const X: u16 = 20;
+        const Y: u16 = 9;
+        const TOP: i16 = LOW_TOP_HEIGHT_Z as i16;
+        const HIGHEST: i16 = LOW_TOP_REACH_Z as i16;
+        const LOWEST: i16 = DRAWN_LIQUID_REACH_Z as i16 + 1;
+        const BEHIND: [u16; 2] = [X - 1, Y];
+        let with_effects = StaticBuildShared { effect_items: Some(effects_of(&EFFECT_ITEMS)), ..stand_in_packages() };
+        let atlas = land_with_liquid(CHUNK_CELLS_DIM, |x, _| x < DRY_X.into());
+        let land = LandSnapshot::new(&atlas, AtlasCells::new(UVec2::ZERO, UVec2::splat(CHUNK_CELLS_DIM - 1)));
+        let mut store = crate::world::statics::tests::store_of_statics(&[]);
+        // The heights of the still liquid drawn for the first of the placed `tiles`, and the priority z of its effect
+        // over its own z.
+        let mut drawn = |tiles: &[(u16, [u16; 2], i16)], shared: &StaticBuildShared| {
+            let as_sprites = shared.effect_items.is_none();
+            let chunk = chunk_of_placed(tiles, ClientTextureSource::Ec, as_sprites, shared, &land, &mut store);
+            let liquids = chunk.sprite_instances.iter().zip(&chunk.sprite_pick_indices)
+                .filter(|&(instance, &index)| chunk.pick_tiles[index].owner == Some(owner_of(0))
+                    && instance.material_item_id != u32::from(tiles[0].0))
+                .map(|(_, &index)| chunk.pick_tiles[index].tile.z).collect::<Vec<_>>();
+            let (_, [x, y], z) = tiles[0];
+            let priority_z = chunk.effect_anchors.iter().find(|(anchor, _)| anchor.cell == [x, y])
+                .map(|(anchor, _)| anchor.priority_z - resolve_priority_z_units(z, None));
+            (liquids, priority_z)
+        };
+        // Of an item with a height, over its z.
+        const ITEM_PRIORITY_Z: i16 = 1;
+        for (tiles, liquids, place) in [
+            (&[(LOW_CREST, [X, Y], 0)][..], &[][..], "alone"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP)], &[TOP], "before stirred water"),
+            (&[(LOW_CREST, [X, Y], 0), (FOOT, BEHIND, TOP)], &[TOP], "before the foot of another fall"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP), (STIRRED, [X + 1, Y], 0)], &[0, TOP],
+                "between two pools"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, HIGHEST)], &[HIGHEST], "under a pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, HIGHEST + 1)], &[], "far under a pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, LOWEST)], &[LOWEST], "over a pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, LOWEST - 1)], &[], "far over a pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, LOWEST), (FOOT, BEHIND, TOP)], &[TOP], "before two pools"),
+            (&[(CREST, [X, Y], 0), (STIRRED, BEHIND, TOP)], &[], "high, before stirred water"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP), (BASIN_WALL, BEHIND, 0)], &[], "before a walled pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP), (BASIN_WALL, BEHIND, -1)], &[TOP], "over a wall"),
+            (&[(LOW_CREST, [X, Y], 0), (LOW_CREST, BEHIND, TOP)], &[], "under another top"),
+            (&[(CREST_FACING_Y, [X, Y], 0), (STIRRED_FACING_Y, [X, Y - 1], TOP)], &[TOP], "facing the other way"),
+            (&[(CREST_FACING_Y, [X, Y], 0), (STIRRED, BEHIND, TOP)], &[], "facing the other way, beside a pool"),
+            (&[(LOW_CREST, [DRY_X, Y], -TOP)], &[0], "before liquid land"),
+        ] {
+            let highest = liquids.iter().fold(tiles[0].2, |z, &liquid| z.max(liquid)) - tiles[0].2;
+            let expected = (liquids.to_vec(), Some(f32::from(highest + ITEM_PRIORITY_Z)));
+            assert_eq!(drawn(tiles, &with_effects), expected, "a fall's top {place}");
+        }
+        let (liquids, _) = drawn(&[(LOW_CREST, [DRY_X - 1, Y], -TOP)], &with_effects);
+        assert!(liquids.is_empty(), "in liquid land as high as its top");
+        let picture = drawn(&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP)], &stand_in_packages());
+        assert_eq!(picture, (vec![], None), "its picture covers the cell");
+    }
+
+    /// The copy of the land that a chunk is built from holds all that its statics read: those on its edges are drawn as
+    /// they are over the whole land.
+    #[test]
+    fn a_chunk_reads_no_land_outside_its_copy() {
+        const CHUNK: u32 = 1;
+        const FIRST: u16 = CHUNK_CELLS_DIM as u16;
+        const LAST: u16 = 2 * CHUNK_CELLS_DIM as u16 - 1;
+        const LAND_CELLS: u32 = 3 * CHUNK_CELLS_DIM;
+        let effect_items = Some(effects_of(&EFFECT_ITEMS));
+        let shared = Arc::new(StaticBuildShared { effect_items, ..stand_in_packages() });
+        let atlas = land_with_liquid(LAND_CELLS, |_, _| true);
+        let key = StaticChunkBatchKey { map_id: 0, gx: CHUNK, gy: CHUNK, scale: 1 };
+        let frame = frame_config(ClientTextureSource::Ec);
+        let copied = static_chunk_job(key, 0, frame, &shared, &atlas, &PlacedObjects::default(), None).land;
+        let whole = LandSnapshot::new(&atlas, AtlasCells::new(UVec2::ZERO, UVec2::splat(LAND_CELLS - 1)));
+        for graphic in [CREST, FOOT, RIPPLES] {
+            for [x, y] in [[FIRST, FIRST], [LAST, FIRST], [FIRST, LAST], [LAST, LAST]] {
+                let tile = PlacedTile { owner: owner_of(0), x, y, z: 0, graphic, hue: 0, part: None };
+                let [on_copy, on_whole] = [&copied, &whole].map(|land| build_static_chunk(key, frame, &shared, land,
+                    &[tile], PackageLand::default(), &mut crate::world::statics::tests::store_of_statics(&[]),
+                    &mut Default::default()));
+                let place = format!("{graphic:#x} at {x},{y}");
+                let read = on_copy.land_cells.unwrap();
+                let held = chunk_land_cells(key);
+                assert!(held.contains(read.min) && held.contains(read.max), "{place} reads {read:?} of {held:?}");
+                assert_eq!(on_copy.sprite_instances.len(), on_whole.sprite_instances.len(), "{place}");
+            }
+        }
     }
 
     /// Where the next piece of a fall stands a little higher over a wall than the wall reaches, in its cell or in the
