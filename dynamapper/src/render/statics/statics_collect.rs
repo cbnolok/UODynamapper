@@ -50,9 +50,9 @@ use super::static_placement::{
 use super::static_source::{
     KrStaticPackages, KrStaticSources, STILL_LAVA, SeenThrough, StaticArtSourceState, StaticLandStyle,
     StaticSurfaceLikeResolutionCache, StaticVisualKind, classic_static_visual_kind, drawn_tile_data, fall_of,
-    is_fall_piece_or_swamp_tile, land_grade_flag, liquid_under_stand_in, resolve_effective_art_source, shown_item,
-    stand_in_light, static_tile_renders_wet, static_visual_kind, static_visual_renders_wet,
-    surface_like_ground_material_payload, valid_texture_repetition, wants_stand_in,
+    is_fall_piece_or_liquid_tile, land_grade_flag, liquid_under_effect, liquid_under_stand_in,
+    resolve_effective_art_source, shown_item, stand_in_light, static_tile_renders_wet, static_visual_kind,
+    static_visual_renders_wet, surface_like_ground_material_payload, valid_texture_repetition, wants_stand_in,
 };
 use super::static_batches::{
     CLIENT_SHADOW_FLAG_CASTS, CLIENT_SHADOW_FLAG_WALL, GroundTileInstance, RenderStaticChunkBatches,
@@ -110,6 +110,11 @@ const STIRRED_WATER_HEIGHT_Z: i32 = 3;
 const LAND_BLEND_REACH: UVec2 = UVec2::splat(2);
 /// How far up the painted walls of a fall reach, in z, to the piece above (udd-conv `stand_in_repair`).
 const FALL_WALL_RISE_Z: i32 = 10;
+/// The least gap between a wall of a fall and the piece above it that another wall closes, in z: over a painted wall,
+/// and over one whose effect plays. Where the drops of two walls lie over each other the water is brighter, in a band
+/// across the whole fall: worse than the faint line of 1 z (map 0 at 6271,1783), better than the bare bar of 2 z.
+const PAINTED_WALL_GAP_Z: i32 = 1;
+const PLAYED_WALL_GAP_Z: i32 = 2;
 /// How far over a wall's foot the piece at the same z in the cell diagonally behind it begins on the screen, in z: that
 /// cell lies 44 pixels higher there, and a z is 4 pixels.
 const CELL_BEHIND_RISE_Z: i16 = 11;
@@ -887,7 +892,7 @@ pub(super) fn build_static_chunk(
             // (`joins_a_swamp_pool`). Their placed tiles are not read (`chunk_placed_cells`).
             let mut statics_beside = Vec::new();
             if statics_store.block_tiles(gx, gy).unwrap_or_default().iter().map(|tile| tile.graphic)
-                .chain(block_placed.iter().map(|tile| tile.graphic)).any(is_fall_piece_or_swamp_tile) {
+                .chain(block_placed.iter().map(|tile| tile.graphic)).any(is_fall_piece_or_liquid_tile) {
                 let (left, above) = (gx.checked_sub(1), gy.checked_sub(1));
                 let before = [(left, Some(gy)), (Some(gx), above), (left, above)];
                 let before = before.into_iter().filter_map(|(x, y)| x.zip(y));
@@ -919,8 +924,8 @@ pub(super) fn build_static_chunk(
                 let nearby_statics = || block_statics().chain(statics_beside.iter().copied());
                 // Before any static is left out for the liquid it lies on: its effect plays over that liquid.
                 emit_effect_anchor(render_tile, frame, resources, surface_resolution_cache, &mut build);
-                // Few statics are a piece of a fall or a tile of swamp: the others need not be asked for their liquid.
-                let piece = Some(render_tile).filter(|tile| is_fall_piece_or_swamp_tile(tile.graphic));
+                // Few statics are a piece of a fall or a tile of liquid: the others need not be asked for their liquid.
+                let piece = Some(render_tile).filter(|tile| is_fall_piece_or_liquid_tile(tile.graphic));
                 // The liquid below shows instead of a map static of liquid (`lies_on_drawn_liquid`), and that above
                 // instead of the foot of a fall just under it.
                 if owner.is_none()
@@ -938,6 +943,9 @@ pub(super) fn build_static_chunk(
                     surface_resolution_cache, &mut build));
                 let wall_top = piece.and_then(|piece| wall_up_to_next_piece(piece, nearby_tiles(), frame, resources,
                     surface_resolution_cache));
+                if let Some(wall_top) = wall_top {
+                    emit_effect_anchor(wall_top, frame, resources, surface_resolution_cache, &mut build);
+                }
                 let first_pick = build.pick_tiles.len();
                 for drawn in liquid.into_iter().chain([render_tile]).chain(wall_top) {
                     emit_static_render_tile_on_surfaces(
@@ -1167,11 +1175,33 @@ fn joins_a_swamp_pool(tile: StaticRenderTile, mut statics: impl Iterator<Item = 
         && (other.world_x - tile.world_x).abs() + (other.world_z - tile.world_z).abs() == 1.0)
 }
 
-/// The static of still liquid drawn under `tile`: that its painted stand-in, which is seen through, belongs on
-/// (`liquid_under_stand_in`). The ripples of a pool have it wherever the style draws no liquid. The foot of a fall and
-/// the stirred water before it have it unless the way ahead is open and dry (`stands_in_liquid`), and on liquid land
-/// that other land is blended into. `statics` gives those of the tile's block and, for a fall's pieces, of the blocks
-/// beside it.
+/// Whether `tile` plays its effect, in place of the picture that stands in for it.
+fn plays_effect(tile: StaticRenderTile, resources: StaticCollectResources<'_>) -> bool {
+    resources.effect_items.is_some_and(|effects| effects.draws(tile.graphic, tile.hue))
+}
+
+/// What `tile` is seen through to, and how, when it plays its effect or shows a painted picture in its place
+/// (`liquid_under_effect`, `liquid_under_stand_in`).
+fn seen_through_to(
+    tile: StaticRenderTile,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> Option<(u16, SeenThrough)> {
+    if plays_effect(tile, resources) {
+        return liquid_under_effect(tile.graphic);
+    }
+    liquid_under_stand_in(tile.graphic).filter(|_|
+        matches!(collected_visual_kind(frame, tile, resources, surface_resolution_cache),
+            Some(StaticVisualKind::EffectStandIn { .. })))
+}
+
+/// The static of still liquid drawn under `tile`: that which it is seen through to (`seen_through_to`). The ripples of
+/// a pool have it wherever the style draws no liquid. The foot of a fall and the stirred water before it have it unless
+/// the way ahead is open and dry (`stands_in_liquid`), and on liquid land that other land is blended into; their
+/// effects have none over a pool up to `STIRRED_WATER_HEIGHT_Z` below them. The top of a fall has that of the pool it
+/// falls into (`liquid_before_top_z`). `statics` gives those of the tile's block and, for a fall's pieces, of the
+/// blocks beside it.
 fn still_liquid_under<Statics: Iterator<Item = StaticRenderTile>>(
     tile: StaticRenderTile,
     statics: impl Fn() -> Statics,
@@ -1180,26 +1210,33 @@ fn still_liquid_under<Statics: Iterator<Item = StaticRenderTile>>(
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
     build: &mut StaticChunkBuildState,
 ) -> Option<StaticRenderTile> {
-    let (liquid, kind) = liquid_under_stand_in(tile.graphic)?;
-    let drawn = collected_visual_kind(frame, tile, resources, surface_resolution_cache);
-    if !matches!(drawn, Some(StaticVisualKind::EffectStandIn { .. }))
-        || lies_on_liquid_static(tile, statics(), frame, resources, surface_resolution_cache) {
+    let (liquid, kind) = seen_through_to(tile, frame, resources, surface_resolution_cache)?;
+    if lies_on_liquid_static(tile, statics(), frame, resources, surface_resolution_cache) {
         return None;
     }
     let is_on_liquid_land = lies_on_liquid_land(tile, resources, build);
     // Still liquid takes the dye of the tile, which the land's liquid has not: it would show on it as a strip of
     // another colour (map 1 at 6332,468).
     let is_dyed_on_liquid_land = tile.hue != 0 && liquid_land_z(tile, resources, build).is_some();
-    let needs_liquid = match kind {
-        SeenThrough::Ripples => !is_on_liquid_land,
-        _ if is_dyed_on_liquid_land => false,
+    // The foam and the last drops of a fall lie on a pool a little below its foot. Still liquid at the height of the
+    // foot would hide those drops and the rocks there, and end over the shore in a hard corner (map 5 at 506,1776).
+    let sunk = StaticRenderTile { z: tile.z - (STIRRED_WATER_HEIGHT_Z - DRAWN_LIQUID_REACH_Z) as i16, ..tile };
+    let z = match kind {
+        SeenThrough::Ripples | SeenThrough::Crest(_) if is_on_liquid_land => None,
+        SeenThrough::Ripples => Some(tile.z),
+        SeenThrough::Crest(way) =>
+            liquid_before_top_z(tile, way, statics(), frame, resources, surface_resolution_cache, build),
+        _ if is_dyed_on_liquid_land => None,
         // The rock blended into the land is a dark hole in the foam of a waterfall's foot. In that of a lava fall it
         // glows, and still lava would end in a hard corner on the rock beside it (map 2 at 862,509).
-        _ if is_on_liquid_land => liquid != STILL_LAVA && !is_amid_liquid_land(tile, resources, build),
+        _ if is_on_liquid_land =>
+            (liquid != STILL_LAVA && !is_amid_liquid_land(tile, resources, build)).then_some(tile.z),
+        _ if plays_effect(tile, resources)
+            && lies_on_drawn_liquid(sunk, statics(), frame, resources, surface_resolution_cache, build) => None,
         SeenThrough::Foot(way) | SeenThrough::StirredWater(way) =>
-            stands_in_liquid(tile, way, statics, frame, resources, surface_resolution_cache, build),
+            stands_in_liquid(tile, way, statics, frame, resources, surface_resolution_cache, build).then_some(tile.z),
     };
-    needs_liquid.then_some(StaticRenderTile { graphic: liquid, ..tile })
+    z.map(|z| StaticRenderTile { graphic: liquid, z, ..tile })
 }
 
 /// Whether `tile`, the foot of a fall that faces `way` or the stirred water before it, stands in its liquid: it does
@@ -1208,7 +1245,9 @@ fn still_liquid_under<Statics: Iterator<Item = StaticRenderTile>>(
 /// step of the fall begins, ahead or down from the tile's own cell; and water stays where something stands ahead that
 /// holds it in, as the wall of a basin does. Before a lava foot that is a boulder and no basin: still lava showed there
 /// at night as a dark patch in the bright foot (map 2 at 972,489). Stirred water is itself the water ahead of the fall
-/// behind it.
+/// behind it. The next step of a fall whose effects play counts only where the liquid runs on at its height, over the
+/// top of the step (map 2 at 1762,39) or in the step's own pool: the rock shows through those effects, and still water
+/// above the next step would end in a hard corner on the cliff (map 5 at 939,483).
 fn stands_in_liquid<Statics: Iterator<Item = StaticRenderTile>>(
     tile: StaticRenderTile,
     way: IVec2,
@@ -1227,11 +1266,16 @@ fn stands_in_liquid<Statics: Iterator<Item = StaticRenderTile>>(
         (other.world_x, other.world_z) == (cell.world_x, cell.world_z);
     let is_piece_within = |other: &StaticRenderTile, down_to: i32| fall_of(other.graphic).is_some()
         && (-DRAWN_LIQUID_REACH_Z..=down_to).contains(&(i32::from(tile.z) - i32::from(other.z)));
-    let is_next_step = |other: &StaticRenderTile| is_piece_within(other, FALL_STEP_REACH_Z);
     let tilemeta = resources.tilemeta_package();
-    let rises = |other: &StaticRenderTile| {
-        let height = tilemeta.and_then(|meta| meta.item_tile(other.graphic.into())).map_or(0, |meta| meta.height);
-        other.z <= tile.z && other.z + i16::from(height) > tile.z
+    let top_z = |other: &StaticRenderTile| other.z
+        + tilemeta.and_then(|meta| meta.item_tile(other.graphic.into())).map_or(0, |meta| i16::from(meta.height));
+    let rises = |other: &StaticRenderTile| other.z <= tile.z && top_z(other) > tile.z;
+    let plays = plays_effect(tile, resources);
+    let is_next_step = |other: &StaticRenderTile| if plays {
+        let liquid_z = if liquid_under_stand_in(other.graphic).is_some() { other.z } else { top_z(other) };
+        fall_of(other.graphic).is_some() && is_at_height_of(tile, liquid_z.into())
+    } else {
+        is_piece_within(other, FALL_STEP_REACH_Z)
     };
     let is_lava = |other: &StaticRenderTile|
         FLAT_LAVA_PIECES.contains(&other.graphic) && is_at_height_of(tile, other.z.into());
@@ -1248,11 +1292,40 @@ fn stands_in_liquid<Statics: Iterator<Item = StaticRenderTile>>(
             lies_on_drawn_liquid(cell, statics(), frame, resources, surface_resolution_cache, build))
 }
 
+/// The height of the pool that `tile`, the top of a fall that faces `way`, falls into without a wall, as in a canal or
+/// between two tiers (map 3 at 383,1943, map 2 at 577,454): of the drawn liquid on the cell ahead, or of the foot or
+/// the stirred water there, which stand in theirs, though not above `tile`, whose effect the liquid would hide. None
+/// where that pool lies lower: a longer fall begins there.
+fn liquid_before_top_z(
+    tile: StaticRenderTile,
+    way: IVec2,
+    mut statics: impl Iterator<Item = StaticRenderTile>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> Option<i16> {
+    let ahead = StaticRenderTile {
+        world_x: tile.world_x + way.x as f32,
+        world_z: tile.world_z + way.y as f32,
+        ..tile
+    };
+    let is_before_top = |z: i32| (-DRAWN_LIQUID_REACH_Z..=STIRRED_WATER_HEIGHT_Z).contains(&(z - i32::from(tile.z)));
+    let land_z = liquid_land_z(ahead, resources, build).filter(|&z| is_before_top(z));
+    land_z.map(|z| z as i16).or_else(|| statics
+        .find(|&other| (other.world_x, other.world_z) == (ahead.world_x, ahead.world_z)
+            && is_before_top(other.z.into())
+            && (liquid_under_stand_in(other.graphic).is_some() || lies_on_liquid_static(other, std::iter::once(other),
+                frame, resources, surface_resolution_cache)))
+        .map(|other| other.z))
+        .map(|z| z.min(tile.z))
+}
+
 /// The wall of a fall `tile` once more, on top of itself, where the next piece of the fall above it begins higher than
 /// the wall reaches, in its cell or, on the screen, in the cell behind it: the walls are painted for steps of
 /// `FALL_WALL_RISE_Z`, and the maps have some a little higher, across which a dark line showed (map 5 at 929,469, map 0
 /// at 6271,1783). It ends right under that piece, so that where nothing stands above a wall, no water rises over the
-/// rock.
+/// rock. A wall whose effect plays has one more too, over a higher gap (`PLAYED_WALL_GAP_Z`).
 fn wall_up_to_next_piece(
     tile: StaticRenderTile,
     statics: impl Iterator<Item = StaticRenderTile>,
@@ -1271,15 +1344,21 @@ fn wall_up_to_next_piece(
             None
         }
     }).min()?;
-    let is_stand_in = matches!(collected_visual_kind(frame, tile, resources, surface_resolution_cache),
-        Some(StaticVisualKind::EffectStandIn { .. }));
-    let is_short = (FALL_WALL_RISE_Z + 1..=FALL_STEP_REACH_Z).contains(&(i32::from(next_z) - i32::from(tile.z)));
-    (is_stand_in && is_short).then(|| StaticRenderTile { z: next_z - FALL_WALL_RISE_Z as i16, ..tile })
+    let least_gap = if plays_effect(tile, resources) {
+        PLAYED_WALL_GAP_Z
+    } else {
+        matches!(collected_visual_kind(frame, tile, resources, surface_resolution_cache),
+            Some(StaticVisualKind::EffectStandIn { .. })).then_some(PAINTED_WALL_GAP_Z)?
+    };
+    let is_short = (FALL_WALL_RISE_Z + least_gap..=FALL_STEP_REACH_Z)
+        .contains(&(i32::from(next_z) - i32::from(tile.z)));
+    is_short.then(|| StaticRenderTile { z: next_z - FALL_WALL_RISE_Z as i16, ..tile })
 }
 
-/// Whether `tile` is drawn as the foot of a fall, or the water before it, on a cell whose liquid land hides it: its
-/// four corners all lie just above it, so that only the spikes of its spray would stand out of that liquid, or it rises
-/// from the foot so steeply that it faces away from the viewer, and the foot lies behind it (map 5 at 903,535).
+/// Whether `tile` is the foot of a fall, or the water before it, on a cell whose liquid land hides it: its four corners
+/// all lie just above it, so that only the spikes of its painted spray would stand out of that liquid, or it rises from
+/// the foot so steeply that it faces away from the viewer, and the foot lies behind it (map 5 at 903,535). Of a foot
+/// that plays its effect the still liquid is left out so; for the effect itself see `effect_place`.
 fn is_sunk_foot(
     tile: StaticRenderTile,
     frame: StaticCollectFrameConfig,
@@ -1288,11 +1367,8 @@ fn is_sunk_foot(
     build: &mut StaticChunkBuildState,
 ) -> bool {
     if liquid_under_stand_in(tile.graphic).is_none()
-        || !matches!(collected_visual_kind(frame, tile, resources, surface_resolution_cache),
-            Some(StaticVisualKind::EffectStandIn { .. })) {
-        return false;
-    }
-    if liquid_land_z(tile, resources, build).is_none() {
+        || seen_through_to(tile, frame, resources, surface_resolution_cache).is_none()
+        || liquid_land_z(tile, resources, build).is_none() {
         return false;
     }
     let Some(corners) = land_corners_z(cell_of(tile), resources, build) else { return false };
@@ -1516,7 +1592,7 @@ fn emit_effect_anchor(
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
     build: &mut StaticChunkBuildState,
 ) {
-    if !resources.effect_items.is_some_and(|effects| effects.draws(tile.graphic, tile.hue)) {
+    if !plays_effect(tile, resources) {
         return;
     }
     let visual_kind = collected_visual_kind(frame, tile, resources, surface_resolution_cache);
@@ -3721,6 +3797,7 @@ pub(crate) mod tests {
         let enhanced = StaticCollectFrameConfig { effect_items_as_sprites: true,
             ..frame_config(ClientTextureSource::Ec) };
         assert_eq!(liquid_tiles(enhanced, resources), EFFECT_LIQUID_TILES);
+        assert!(EFFECT_LIQUID_TILES.into_iter().all(|item| liquid_under_effect(item).is_some()));
         let over_kr_land: Vec<u16> = EFFECT_LIQUID_TILES.into_iter().filter(|&item| item != LAVA).collect();
         assert_eq!(liquid_tiles(StaticCollectFrameConfig { land_style: StaticLandStyle::KingdomReborn, ..enhanced },
             StaticCollectResources { kingdom_reborn: Some(kr), ..resources }), over_kr_land);
@@ -4138,9 +4215,12 @@ pub(crate) mod tests {
     const STIRRED_FACING_Y: u16 = 0x3523;
     const LAVA_FOOT: u16 = 0x1A3B;
     const LAVA_FOOT_FACING_Y: u16 = 0x1A69;
-    /// The items the tests of the stand-ins place, each with a painted stand-in.
-    const EFFECT_ITEMS: [u16; 10] = [LAVA_FOOT, LAVA_FOOT_FACING_Y, RIPPLES, CREST, WALL, FOOT, STIRRED,
+    /// Its picture is a whole tile of water.
+    const WHIRLPOOL: u16 = 0x34B5;
+    /// The items the tests of the stand-ins and of the effects place.
+    const EFFECT_ITEMS: [u16; 11] = [LAVA_FOOT, LAVA_FOOT_FACING_Y, RIPPLES, WHIRLPOOL, CREST, WALL, FOOT, STIRRED,
         CREST_FACING_Y, FOOT_FACING_Y, STIRRED_FACING_Y];
+    const CREST_HEIGHT: i8 = 10;
     /// A piece of lava painted with a shore.
     const LAVA_SHORE: u16 = 0x1330;
     /// The wall of a basin and its height.
@@ -4148,7 +4228,7 @@ pub(crate) mod tests {
     const BASIN_WALL_HEIGHT: i8 = 3;
 
     fn still_liquid_of(item: u16) -> u16 {
-        liquid_under_stand_in(item).expect("it is seen through").0
+        liquid_under_effect(item).expect("it is seen through").0
     }
 
     /// The packages of `EFFECT_ITEMS` and of the still liquids under them.
@@ -4159,7 +4239,11 @@ pub(crate) mod tests {
         sprites.extend([RIPPLES, FOOT, LAVA_FOOT].map(still_liquid_of).map(|item| (item, item.into(), SIZE)));
         let art = enhanced_art_package(&sprites, &EFFECT_ITEMS.map(|item| (item, SIZE, [0; 2])));
         let classic_art = classic_art_package(&sprites.iter().map(|&(item, ..)| (item, SIZE)).collect::<Vec<_>>());
-        let height = |tile_id: u32| if tile_id == u32::from(BASIN_WALL) { BASIN_WALL_HEIGHT } else { 0 };
+        let height = |tile_id: u32| match tile_id as u16 {
+            BASIN_WALL => BASIN_WALL_HEIGHT,
+            CREST => CREST_HEIGHT,
+            _ => 0,
+        };
         let items = (0..=u32::from(STIRRED_FACING_Y)).map(|tile_id| udd_assets::tilemeta::TileMetaItemTile {
             tile_id, height: height(tile_id), ..Zeroable::zeroed() }).collect::<Vec<_>>();
         let tilemeta = animated_tilemeta_package(&items, None, &Default::default(), &EFFECT_ITEMS);
@@ -4177,7 +4261,7 @@ pub(crate) mod tests {
     }
 
     /// An item that an effect shows gives up its painted stand-in for an effect that draws something lasting, and only
-    /// for that: not when dyed, as the effects are drawn in their own colours, nor in dot mode.
+    /// for that: not in dot mode.
     #[test]
     fn an_item_keeps_its_picture_unless_its_effect_lasts() {
         let shared = StaticBuildShared { effect_items: Some(effects_of(&[CREST])), ..stand_in_packages() };
@@ -4189,7 +4273,6 @@ pub(crate) mod tests {
             matches!(kind, Some(StaticVisualKind::EffectStandIn { .. }))
         };
         assert!(!shown(CREST, 0, frame, &shared));
-        assert!(shown(CREST, 1, frame, &shared), "dyed");
         assert!(shown(WALL, 0, frame, &shared), "its effect draws nothing that lasts");
         let sprites = StaticCollectFrameConfig { effect_items_as_sprites: true, ..frame };
         assert!(shown(CREST, 0, sprites, &stand_in_packages()), "as in dot mode");
@@ -4363,19 +4446,14 @@ pub(crate) mod tests {
         PlacedId::new(index as u64 + 1).unwrap()
     }
 
-    /// A chunk asks no other static for the liquid under it.
+    /// Under a picture that stands in for an effect and is seen through, and under the effect itself, still liquid is
+    /// drawn where the style draws none on the cell, and is picked as that item; not under an item that shows neither,
+    /// nor in Classic art. Liquid land near other land has some of that land in it. The foot of a fall and stirred
+    /// water with no fall behind it have none where the way ahead is open and dry, nor has the foot of a lava fall
+    /// before a rise; just under liquid land a foot is not drawn. Under the effect of a foot there is none over the
+    /// next step of the fall, and under that of a top there is the pool it falls into.
     #[test]
-    fn each_stand_in_over_liquid_is_a_piece_of_a_fall_or_a_swamp_tile() {
-        assert!((0..=u16::MAX).filter(|&item| liquid_under_stand_in(item).is_some()).all(is_fall_piece_or_swamp_tile));
-    }
-
-    /// Under a picture that stands in for an effect and is seen through, still liquid is drawn where the style draws
-    /// none on the cell, and is picked as that item; not with the setting off, nor in Classic art. Liquid land near
-    /// other land has some of that land in it. The foot of a fall and stirred water with no fall behind it have
-    /// none where the way ahead is open and dry, nor has the foot of a lava fall before a rise; just under liquid land
-    /// a foot is not drawn.
-    #[test]
-    fn still_liquid_lies_under_a_stand_in_where_none_is_drawn() {
+    fn still_liquid_lies_under_what_is_seen_through_where_none_is_drawn() {
         use crate::render::assets::tile_atlas::{AtlasParams, LAND_SOURCE_EC_ATLAS, Rg16u};
         use uocf::classic::maps::statics::StaticTile;
         const LAND_ID: u16 = 3;
@@ -4388,6 +4466,7 @@ pub(crate) mod tests {
         /// Between this row and the next it rises, so that it faces away from the viewer.
         const RISE_Y: u16 = 50;
         let shared = stand_in_packages();
+        let with_effects = StaticBuildShared { effect_items: Some(effects_of(&EFFECT_ITEMS)), ..stand_in_packages() };
         let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(PAGE_CELLS), max_layers: 1,
             world_pages_x: 1, ..Default::default() }, 1);
         let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
@@ -4409,8 +4488,8 @@ pub(crate) mod tests {
         let mut store = crate::world::statics::tests::store_of_statics(&[BLOCK_START - 1, BLOCK_END + 1].map(|x|
             StaticTile { graphic: CREST, x_offset: x as u8, y_offset: CREST_Y as u8, z: -10, hue: 0 }));
         // The items drawn for the first of the placed `tiles`, each with the item it is picked as.
-        let mut drawn = |tiles: &[(u16, [u16; 2], i16)], source, effect_items_as_sprites| {
-            let chunk = chunk_of_placed(tiles, source, effect_items_as_sprites, &shared, &land, &mut store);
+        let mut drawn = |tiles: &[(u16, [u16; 2], i16)], source, effect_items_as_sprites, shared: &StaticBuildShared| {
+            let chunk = chunk_of_placed(tiles, source, effect_items_as_sprites, shared, &land, &mut store);
             chunk.sprite_instances.iter().zip(&chunk.sprite_pick_indices)
                 .map(|(instance, &index)| (instance.material_item_id, &chunk.pick_tiles[index]))
                 .filter(|(_, pick)| pick.owner == Some(owner_of(0)))
@@ -4420,8 +4499,8 @@ pub(crate) mod tests {
         const Y: u16 = 9;
         let near_dry_x = DRY_XS.start - LAND_BLEND_REACH.x as u16;
         let [amid_liquid, near_dry_land, on_dry_land] = [9, near_dry_x, 25].map(|x| [x, Y]);
-        assert_eq!(drawn(&[(RIPPLES, on_dry_land, 0)], ClientTextureSource::Ec, false).len(), 1);
-        assert_eq!(drawn(&[(RIPPLES, on_dry_land, 0)], ClientTextureSource::Cc, true).len(), 1);
+        assert_eq!(drawn(&[(RIPPLES, on_dry_land, 0)], ClientTextureSource::Ec, false, &shared).len(), 1);
+        assert_eq!(drawn(&[(RIPPLES, on_dry_land, 0)], ClientTextureSource::Cc, true, &shared).len(), 1);
 
         const X: u16 = 20;
         for (tiles, has_liquid, place) in [
@@ -4463,7 +4542,45 @@ pub(crate) mod tests {
         ] {
             let item = tiles[0].0;
             let expected = if has_liquid { pool(item) } else { vec![(item.into(), item)] };
-            assert_eq!(drawn(tiles, ClientTextureSource::Ec, true), expected, "{item:#x} {place}");
+            assert_eq!(drawn(tiles, ClientTextureSource::Ec, true, &shared), expected, "{item:#x} {place}");
+        }
+
+        const LOWEST: i16 = -(DRAWN_LIQUID_REACH_Z as i16);
+        const HIGHEST: i16 = STIRRED_WATER_HEIGHT_Z as i16;
+        let after_near = [near_dry_x + 1, Y];
+        for (tiles, has_liquid, place) in [
+            (&[(RIPPLES, on_dry_land, 0)][..], true, "on dry land"),
+            (&[(RIPPLES, amid_liquid, 0)], false, "on liquid land"),
+            (&[(WHIRLPOOL, on_dry_land, 0)], true, "on dry land"),
+            (&[(WHIRLPOOL, amid_liquid, 0)], false, "on liquid land"),
+            (&[(STIRRED, [X, Y], 0), (FOOT, [X - 1, Y], 0)], true, "before a foot"),
+            (&[(FOOT, near_dry_land, 0)], true, "on liquid land near other land"),
+            (&[(FOOT, near_dry_land, HIGHEST), (STIRRED, after_near, HIGHEST)], false, "just over liquid land"),
+            (&[(FOOT, near_dry_land, HIGHEST + 1), (STIRRED, after_near, HIGHEST + 1)], true, "over liquid land"),
+            (&[(FOOT, [X, Y], 0)], false, "alone"),
+            (&[(FOOT, [X, Y], 0), (STIRRED, [X + 1, Y], 0)], true, "with water ahead"),
+            (&[(FOOT, [X, Y], 0), (BASIN_WALL, [X + 1, Y], 0)], true, "before the wall of a basin"),
+            (&[(FOOT, [X, Y], CREST_HEIGHT.into()), (CREST, [X + 1, Y], 0)], true, "at the top of the next crest"),
+            (&[(FOOT, [X, Y], 12), (CREST, [X + 1, Y], 0)], false, "over the next crest"),
+            (&[(FOOT, [X, Y], 12), (WALL, [X, Y], 0)], false, "over the next wall in its cell"),
+            (&[(CREST, [X, Y], 0)], false, "alone"),
+            (&[(CREST, [X, Y], 0), (WALL, [X + 1, Y], 0)], false, "before the wall of a longer fall"),
+            (&[(CREST, [X, Y], 0), (STIRRED, [X + 1, Y], 0)], true, "before stirred water"),
+            (&[(CREST, [X, Y], 0), (STIRRED, [X, Y + 1], 0)], false, "beside stirred water"),
+            (&[(CREST, [DRY_XS.end - 1, Y], 0)], true, "before liquid land"),
+            (&[(CREST, amid_liquid, 0)], false, "on liquid land"),
+        ] {
+            let item = tiles[0].0;
+            let expected = if has_liquid { pool(item) } else { vec![(item.into(), item)] };
+            assert_eq!(drawn(tiles, ClientTextureSource::Ec, false, &with_effects), expected, "{item:#x} {place}");
+        }
+        // The water under a top is that of the pool it falls into.
+        for (z, expected) in [(LOWEST - 1, None), (LOWEST, Some(LOWEST)), (HIGHEST, Some(0)), (HIGHEST + 1, None)] {
+            let crest = StaticRenderTile { graphic: CREST, world_x: X.into(), world_z: Y.into(), z: 0, hue: 0 };
+            let pool = StaticRenderTile { graphic: STIRRED, world_x: crest.world_x + 1.0, z, ..crest };
+            let liquid = still_liquid_under(crest, || std::iter::once(pool), frame_config(ClientTextureSource::Ec),
+                shared_resources(&with_effects, &land), &mut Default::default(), &mut Default::default());
+            assert_eq!(liquid.map(|liquid| liquid.z), expected, "a pool at {z}");
         }
 
         let resources = shared_resources(&shared, &land);
@@ -4539,6 +4656,16 @@ pub(crate) mod tests {
         }
         assert_eq!(drawn([CORNER + 1; 2], &[], ClientTextureSource::Ec), [0, CELL_BEHIND_RISE_Z - RISE],
             "before a wall in another block");
+
+        let with_effects = StaticBuildShared { effect_items: Some(effects_of(&[WALL])), ..stand_in_packages() };
+        for (crest_z, expected) in [(RISE + 1, &[0_i16][..]), (RISE + 2, &[0, 2]), (REACH + 1, &[0])] {
+            let chunk = chunk_of_placed(&[(WALL, CELL, 0), (CREST, CELL, crest_z)], ClientTextureSource::Ec, false,
+                &with_effects, &land, &mut store);
+            let played: Vec<_> = chunk.effect_anchors.iter().filter(|(anchor, _)| anchor.graphic == WALL
+                && anchor.cell == CELL).map(|(anchor, _)| anchor.base_world_y).collect();
+            let expected: Vec<_> = expected.iter().map(|&z| f32::from(z) * UO_Z_TO_WORLD_SCALE).collect();
+            assert_eq!(played, expected, "the effect under a crest at {crest_z}");
+        }
     }
 
     /// A whole tile of swamp of the map drawn from its own Enhanced picture is left out on drawn liquid at its height,

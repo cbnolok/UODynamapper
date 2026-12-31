@@ -62,6 +62,8 @@ pub mod ids {
     pub const COLLECTION_COUNT: usize = 5;
     /// The MESH script (attach mode 2) and spark.
     pub const TILE: u32 = 0x1234;
+    /// PropertyFlag by hue: default sound, case 0 spark, case `CASE_HUE` spark twice.
+    pub const DYED_TILE: u32 = 0x1235;
     pub const SEQUENCE: u32 = 100;
     pub const ACTION: u16 = 2;
     pub const FRAME: u16 = 3;
@@ -171,7 +173,11 @@ impl TestPackage {
             })
             .collect();
         let (list_first, list_count) = tables.list(&[meshy, spark]);
-        let tileart = [TileArtRecord { tile_id: ids::TILE, list_first, list_count }];
+        let tile = TileArtRecord { tile_id: ids::TILE, list_first, list_count };
+        let cases = tables.branches(&[(0, vec![spark]), (CASE_HUE, vec![spark, spark])]);
+        let dyed = tables.node(EFFECT_TYPE_PROPERTY_FLAG, NODE_FLAG_PROPERTY_MODE, &flag_params, cases);
+        let (list_first, list_count) = tables.list(&[dyed]);
+        let tileart = [tile, TileArtRecord { tile_id: ids::DYED_TILE, list_first, list_count }];
         let (list_first, list_count) = tables.list(&[smoke]);
         let frames = [SequenceFrameRecord {
             sequence_id: ids::SEQUENCE,

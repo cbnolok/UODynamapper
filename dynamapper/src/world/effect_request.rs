@@ -459,7 +459,7 @@ mod tests {
 
     /// An item with an effect in the test package, and one without.
     const EFFECT_ITEM: u16 = ids::TILE as u16;
-    const PLAIN_ITEM: u16 = EFFECT_ITEM + 1;
+    const PLAIN_ITEM: u16 = EFFECT_ITEM - 1;
     /// A collection effect of the test package as packets call it, and one it lacks.
     const EFFECT: u16 = ids::PLAIN as u16 + 1;
     const MISSING_EFFECT: u16 = 5048;

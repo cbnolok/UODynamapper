@@ -317,31 +317,55 @@ the style.
   `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
   `canonical_items_an_effect_alone_shows_take_sprites`, `canonical_effect_items_are_picked_as_the_sprites_they_show`,
   `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`,
-  `still_liquid_lies_under_a_stand_in_where_none_is_drawn`, `a_wall_reaches_up_to_the_piece_above_it`,
+  `still_liquid_lies_under_what_is_seen_through_where_none_is_drawn`, `a_wall_reaches_up_to_the_piece_above_it`,
   `canonical_still_liquid_is_that_of_the_land_and_lies_under_the_foot`; in `udd-conv`
   `a_real_client_paints_its_lava_waterfalls_and_swamps`, `neighbouring_tiles_of_a_fall_join` and the other tests of
   `stand_in_repair.rs`.
 - **With `world_rendering.effect_items_as_sprites` off, the map's statics and placed items play the Enhanced Client's
   effects**, in the styles with EC art; Classic art never does. An item plays those of its tileart record that loop, by
   the simulator `lib/ec-effects/particle-sim`: 250 items on 2026-12-30. It has its own picture beside them, as in the
-  client, and no sprite in place of the effect. An item keeps its sprite, and plays nothing, when it has a hue (those
-  effects are not drawn yet) or when none of its effects ever shows anything (the flames of the wall torches, which
-  draw nothing in the client either: their frames are in the item's picture). An effect stands at its item's base, is
-  ordered as an upright picture there, and is hidden by what stands in front of it. What reaches below the ground there
-  lies on the ground, as the feet of a mobile do, and fades out over three rows of cells (`effect_ground_cover`): the
-  drops of a fall are longer than its cliff, and the client's ground cuts them off with a hard edge. The piece of a
+  client, and no sprite in place of the effect. The hue of an item picks the case of an effect that has any: a waterfall
+  is blood with 32 and 33, swamp with 52 and 152, acid with 355; the bubbles 0x090D are red with 237. An effect without
+  cases, such as a fire, plays in its own colours whatever the hue, as in the client. An item keeps its sprite, and
+  plays nothing, when its effect has no case for its hue (map 1 at 6333,470) or when none of its effects ever shows
+  anything (the flames of the wall torches, which draw nothing in the client either: their frames are in the item's
+  picture). An effect stands at its item's base, is ordered as an upright picture there, and is hidden by what stands in
+  front of it. What reaches below the ground there lies on the ground, as the feet of a mobile do, and fades out over
+  three rows of cells (`effect_ground_cover`): the drops of a fall are longer than its cliff (section 8). The piece of a
   fall lies over the cliff of its own cell and those beside it, and a foot of a fall that is placed in liquid behind the
-  slope of its cell shows none, where the client strews foam across the open pool (`effect_place`). Two pieces of the
-  lava falls whose effect files are missing play those of their neighbours (`LAVA_WITHOUT_EFFECT`). The client's
-  camera cuts off what comes too near to it, as the jet of the fountains: a fault, and ours are whole. The night
-  darkens it, the fog covers it, and outside the player's cave it is darkened as what stands there (section 4). It casts
-  no shadow. With `animate_static_items` off, all stand still at one moment of their play. From zoom
-  `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn. Source: the EC client
-  ([study](../../client_research/README.md)), user decision (2026-12-23). Code: `EffectItems`
-  (`effects/items.rs`), `sys_update_effects` (`effects/world.rs`), `wants_stand_in` (`art/static_source.rs`),
-  `emit_effect_anchor`, `effect_place` (`art/statics_collect.rs`), `effect_view_z` (`sh/effects/particle_effects.wesl`).
-  Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`, `an_anchor_goes_with_its_static`,
-  `classic_art_draws_no_effects`, `an_effect_lies_over_the_slope_of_its_cell`, `an_effect_is_drawn_at_every_depth`,
+  slope of its cell shows none (`effect_place`). Two pieces of the lava falls whose effect files are missing play those
+  of their neighbours (`LAVA_WITHOUT_EFFECT`). The night darkens it, the fog covers it, and outside the player's cave it
+  is darkened as what stands there (section 4). It casts no shadow. With `animate_static_items` off, all stand still at
+  one moment of their play. From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn.
+
+  **Still liquid lies under the effects too, or the rock, the sand and the black floor of a dungeon show through
+  them**: under those that are seen through as their pictures are, under those whose pictures are a whole tile of
+  liquid (0x34D1, 0x3490, 0x34B5, the swamps and lavas of `EFFECTS_OVER_LIQUID`), and under the tops of the falls. The
+  rules are those of the pictures above, but for three:
+
+  - Below a foot the next step of the fall counts only where the liquid runs on at the foot's height, over the top of
+    that step. The painted walls hide the rock and the effects do not, so that still water on a ledge above the next
+    step would end on the cliff in a hard corner (map 5 at 939,483).
+  - Over a pool up to 3 z below it a foot has no still liquid of its own. On that pool lie the last drops of the fall
+    and the rocks, which still liquid at the foot's height would hide, and it would end over the shore in a hard corner
+    (map 5 at 506,1776). On maps 0 and 2 to 5 the feet of 34 falls stand 2 or 3 z above their land.
+  - Under the top of a fall lies the water of the pool right before it, at most 3 z higher, at the pool's height but not
+    above the top's own (`liquid_before_top_z`): in a canal and between two tiers the floor showed in a strip there
+    (map 3 at 383,1943, map 2 at 577,454). A top that a longer fall begins with has none: rock belongs behind it.
+
+  A wall is added to complete a fall only over a gap of 2 z or more where the effects play (`PLAYED_WALL_GAP_Z`), over
+  1 z where the pictures show (`wall_up_to_next_piece`). The drops of two walls over each other are brighter, in a band
+  across the whole fall, which is worse than the faint line that 1 z leaves (map 0 at 6271,1783). 2 z leave the rock
+  bare in a dark bar (map 5 at 929,469).
+
+  Source: the EC client ([study](../../client_research/README.md)), user decision (2026-12-23); the still liquid:
+  Dynamapper (2026-12-31). Code: `EffectItems` (`effects/items.rs`), `sys_update_effects` (`effects/world.rs`),
+  `wants_stand_in`, `liquid_under_effect` (`art/static_source.rs`), `emit_effect_anchor`, `effect_place`,
+  `seen_through_to`, `still_liquid_under` (`art/statics_collect.rs`), `effect_view_z`
+  (`sh/effects/particle_effects.wesl`). Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`,
+  `the_hue_of_an_item_picks_its_effect_or_leaves_it_its_picture`, `an_anchor_goes_with_its_static`,
+  `classic_art_draws_no_effects`, `an_effect_lies_over_the_slope_of_its_cell`,
+  `still_liquid_lies_under_what_is_seen_through_where_none_is_drawn`, `an_effect_is_drawn_at_every_depth`,
   `the_effects_in_view_are_drawn_from_the_farthest_on`, `an_effect_lies_over_its_item_and_under_the_row_in_front`;
   fixtures `effects-*`.
 
@@ -541,6 +565,12 @@ tables (`TileMetaPackageRes::for_world_analyses`) whatever the art source. No vi
 | KR and EC lights shown off their item: the tileart's default offsets ((−5, −4) on 378 items) throw the glow 4.78 tiles or more away. | user, 2026-11-14 | centre on items, on by default | `client_light_sprite_centred` | Fixture `britain-candelabra-light-centring` |
 | Lights through floors and roofs: the clients draw light sprites with no depth test, and their bands keep a light under a floor just above it in its band. | user, 2026-11-14 | `uod` light cover by default; `clients` also applies `floor_covers_light` | `lighting/light_scene.rs`, `floor_covers_light` | Fixtures `britain-windows-light-cover`, `keep-z50-zview-lights` |
 | Particles through floors (KR). | user, 2026-11-14 | an effect is hidden by what stands or lies in front of it, as its item is | `effects/pass.rs`, `sh/effects/particle_effects.wesl` | Test `a_nearer_depth_hides_the_effects` |
+| Drops of a fall cut off in a hard line where they meet the ground or the pool (EC): they are longer than the cliff. | 2026-12-30 | what reaches below the ground lies on it and fades out over three rows of cells | `effect_ground_cover` (`sh/effects/particle_effects.wesl`) | Fixture `effects-waterfall` |
+| The jets of the fountains and other tall effects cut off in the air (EC): they reach the near plane of its camera. | 2026-12-30 | drawn whole | `effect_view_z` | Fixture `effects-fountain` |
+| Lines of foam across an open pool (EC): feet of falls placed in the liquid behind the slope of their cells. | 2026-12-30 | such a foot plays no effect | `effect_place` | Fixture `effects-waterfall-foot-on-slope` |
+| Bare rock, sand or black floor under ripples, whirlpools, swamp bubbles and the feet of falls in the pools of the dungeons (EC, by its data): the effects are seen through, and nothing lies under them. | 2026-12-31 | still liquid of the land lies there | `still_liquid_under` | Fixtures `effects-swamp-pool`, `effects-lava-cave`, `effects-pool-ripples`, `effects-fall-between-tiers` |
+| No waterfall where the map dyes one in a hue that its effect has no case for (EC, map 1 at 6333,470): the client shows nothing. | 2026-12-31 | the painted picture stands there, dyed | `EffectItems::parts` (`effects/items.rs`) | Fixture `effects-hues-of-a-fall` |
+| Holes in two lava falls (EC): two pieces name effect files that no client has. | 2026-12-30 | they play the effects of the pieces beside them | `LAVA_WITHOUT_EFFECT` (`effects/items.rs`) | Test `placed_items_that_draw` |
 | CC client's coloured lights read their colour table before its start at a negative light.mul value, brightening the pixels the white lights darken. | 2026-11-16 (857e4c1f) | negative values darken, whatever the colour | `lighting/static_lights.rs` | Test `a_light_texture_signs_its_darkening_pixels_whatever_the_hue` |
 | KR counts each object's height layer from its own cell's land, dropping whole walls of a building on uneven land. | user (44e4212a) | layers counted from the player's cell; roofs keep KR's own count | `kr_layer_cut_z` | Test `kr_layers_count_from_the_players_cell`; fixture `britain-house-z30-zview-kr-rule` |
 | EC tileart data: copied legacy windows that cut 215 statuettes; Surface dropped from lava and swamp pieces; the ankh's light missing. | user, 2026-11-17 (70e54459, 8e214282) | KR's windows adopted; `TilemetaOverrides.kdl` | `adopt_kr_world_windows`, overrides | Section 2 and 7 guards |
