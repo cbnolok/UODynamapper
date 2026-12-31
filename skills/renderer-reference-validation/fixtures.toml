@@ -33,6 +33,9 @@
 #               afresh for every capture; the art source picks their frames ("cc" Classic, "ec" Enhanced)
 #   items       optional; up to 16 items placed on the view's map after the teleport, each
 #               { graphic, x, y, z, hue = <0 none> } (hue optional), for a case that no place of the maps shows
+#   placed_effects  optional; up to 16 effects placed as a scene file's rows are, each a place_effect of the control
+#               channel without "command", "map" and "every": { x, y, z, effect, parteffect, hue, duration,
+#               render_mode, flight = { x, y, z, speed, explode_parteffect } }. Each stands still, at one age
 #   effects     optional; up to 16 requested effects held at an age, each a play_effect or a cast_spell of the
 #               control channel without "command": { kind, target, hold_secs, source, effect, parteffect, ... } or
 #               { spell, hold_secs, source, target }: "effect" is the animated item, "parteffect" the particle effect.
@@ -2037,6 +2040,32 @@ effects = [
     { kind = "on", target = { mobile = 4 }, parteffect = 5052, hold_secs = 0.9 },
 ]
 settings = { world_rendering = { effect_display = "particles", show_only_player_floor = false } }
+
+[[fixture]]
+name = "effects-scene-rows"
+guards = """Placed effects, as a scene file's rows place them, in an open field (map 1), by day and at night, from \
+left to right: a fire, the particles of a healing alone (none in Classic), a flame strike with its own particles over \
+its frames, a hued one, one added to the ground, sparkles that last 32 ticks; above them a fireball halfway on its \
+flight and a magic arrow. They stand still while the items' animation is off."""
+tier = "quick"
+tags = ["effects", "placed-effects", "night"]
+map = 1
+x = 2111
+y = 790
+z = 0
+styles = ["classic", "enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+placed_effects = [
+    { x = 2101, y = 800, z = 0, effect = 0x19AB },
+    { x = 2104, y = 797, z = 0, parteffect = 5030 },
+    { x = 2107, y = 794, z = 0, effect = 0x3709, parteffect = 5052 },
+    { x = 2110, y = 791, z = 0, effect = 0x3709, hue = 1153 },
+    { x = 2113, y = 788, z = 0, effect = 0x3709, hue = 1153, render_mode = 2 },
+    { x = 2116, y = 785, z = 0, effect = 0x376A, duration = 32 },
+    { x = 2103, y = 787, z = 0, effect = 0x36D4, flight = { x = 2108, y = 782, z = 0, speed = 5, explode_parteffect = 4019 } },
+    { x = 2107, y = 787, z = 0, effect = 0x36E4, flight = { x = 2112, y = 780, z = 0, speed = 5 } },
+]
+settings = { world_rendering = { effect_display = "both" } }
 
 [[fixture]]
 name = "effects-requested-frames-beside-particles"
