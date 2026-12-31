@@ -379,13 +379,16 @@ pub(crate) fn shown_item(graphic: u16, art_source: Option<ClientTextureSource>) 
 const STILL_WATER: u16 = 0x3494;
 pub(super) const STILL_LAVA: u16 = 0x12EE;
 const STILL_SWAMP: u16 = 0x326A;
-/// A stand-in that is seen through.
+/// What is seen through to the ground of its cell: an effect, or the painted picture that stands in for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SeenThrough {
     /// The foot of a waterfall or of a lava fall, which faces this way, by cell.
     Foot(IVec2),
     /// The stirred water before a waterfall that faces this way, by cell.
     StirredWater(IVec2),
+    /// The top of a waterfall or of a lava fall that faces this way, by cell.
+    Crest(IVec2),
+    /// The ripples, bubbles or whirl on a pool.
     Ripples,
 }
 
@@ -400,10 +403,36 @@ const STAND_INS_OVER_LIQUID: &[(std::ops::RangeInclusive<u16>, u16, SeenThrough)
     (0x3213..=0x3213, STILL_SWAMP, SeenThrough::Ripples),
 ];
 
+/// The further items whose effects are seen through, and the still liquid they belong on. The pictures that stand in
+/// for them cover their cell: whole tiles of liquid (`is_effect_liquid_tile`), and the tops of the falls.
+const EFFECTS_OVER_LIQUID: &[(std::ops::RangeInclusive<u16>, u16, SeenThrough)] = &[
+    (0x34ED..=0x34F8, STILL_WATER, SeenThrough::Crest(IVec2::X)),
+    (0x350B..=0x3516, STILL_WATER, SeenThrough::Crest(IVec2::Y)),
+    (0x1A19..=0x1A1D, STILL_LAVA, SeenThrough::Crest(IVec2::X)),
+    (0x1A47..=0x1A4B, STILL_LAVA, SeenThrough::Crest(IVec2::Y)),
+    (0x34D1..=0x34D1, STILL_WATER, SeenThrough::Ripples),
+    // The whirlpools.
+    (0x3490..=0x3490, STILL_WATER, SeenThrough::Ripples),
+    (0x34B5..=0x34B5, STILL_WATER, SeenThrough::Ripples),
+    (0x320D..=0x320D, STILL_SWAMP, SeenThrough::Ripples),
+    (0x321A..=0x321A, STILL_SWAMP, SeenThrough::Ripples),
+    (0x3220..=0x3220, STILL_SWAMP, SeenThrough::Ripples),
+    (0x3226..=0x3226, STILL_SWAMP, SeenThrough::Ripples),
+    (0x2B5C..=0x2B5C, STILL_LAVA, SeenThrough::Ripples),
+    (0x343B..=0x343B, STILL_LAVA, SeenThrough::Ripples),
+    (0x3447..=0x3447, STILL_LAVA, SeenThrough::Ripples),
+];
+
 /// The static of still liquid the stand-in of `graphic` belongs on, where nothing below it draws that liquid, as on
 /// the tiers of a fall and in the pools of the dungeons; and what the stand-in is.
 pub(super) fn liquid_under_stand_in(graphic: u16) -> Option<(u16, SeenThrough)> {
     STAND_INS_OVER_LIQUID.iter().find(|(items, ..)| items.contains(&graphic)).map(|&(_, liquid, kind)| (liquid, kind))
+}
+
+/// As `liquid_under_stand_in`, for the effect of `graphic` itself.
+pub(super) fn liquid_under_effect(graphic: u16) -> Option<(u16, SeenThrough)> {
+    liquid_under_stand_in(graphic).or_else(|| EFFECTS_OVER_LIQUID.iter()
+        .find(|(items, ..)| items.contains(&graphic)).map(|&(_, liquid, kind)| (liquid, kind)))
 }
 
 /// A fall that faces one way: its pieces, the crests, the walls, the feet and the water before them, and the walls
@@ -426,10 +455,10 @@ pub(super) fn fall_of(graphic: u16) -> Option<&'static Fall> {
     FALLS.iter().find(|fall| fall.pieces.contains(&graphic))
 }
 
-/// Whether `graphic` is a piece of a fall or a tile of swamp, as every stand-in with still liquid under it is
-/// (`liquid_under_stand_in`).
-pub(super) fn is_fall_piece_or_swamp_tile(graphic: u16) -> bool {
-    fall_of(graphic).is_some() || SWAMP_TILES.contains(&graphic)
+/// Whether `graphic` is a piece of a fall, a tile of swamp or another item with still liquid under its effect
+/// (`liquid_under_effect`).
+pub(super) fn is_fall_piece_or_liquid_tile(graphic: u16) -> bool {
+    fall_of(graphic).is_some() || SWAMP_TILES.contains(&graphic) || liquid_under_effect(graphic).is_some()
 }
 
 /// Whether the Enhanced Client shows the item `graphic` by an effect alone: its Enhanced art is blank

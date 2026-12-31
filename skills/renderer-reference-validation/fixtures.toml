@@ -1719,7 +1719,8 @@ settings = { world_rendering = { effect_items_as_sprites = false } }
 [[fixture]]
 name = "effects-waterfall"
 guards = """A waterfall into a pool (map 5): the pieces joined to one fall before the cliff, its drops faded out in \
-the pool and not cut at its edge, the foam whole over the line between its two rows, the rocks before it."""
+the pool and not cut at its edge, the foam whole over the line between its two rows, the rocks before it. The feet \
+stand 2 z over the pool: no still water of their own, which ended in a hard corner on the shore."""
 tier = "quick"
 tags = ["effects", "night"]
 map = 5
@@ -1780,6 +1781,89 @@ x = 1369
 y = 1651
 z = 30
 zoom = 0.6
+styles = ["enhanced"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-lava-cave"
+guards = """Pools of lava that the map makes of tiles shown by an effect alone, in a cave (map 1), and the fall into \
+them: still lava under the bubbles and the foot of the fall, not the black floor."""
+tier = "quick"
+tags = ["effects", "caves", "night"]
+map = 1
+x = 6668
+y = 119
+z = 10
+styles = ["enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-swamp-pool"
+guards = """The swamp in the basins of a dungeon (Ilshenar), of tiles shown by an effect alone: still swamp under the \
+bubbles, not the black floor."""
+tier = "full"
+tags = ["effects"]
+map = 2
+x = 2122
+y = 98
+z = -32
+styles = ["enhanced", "kr", "painterly"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-pool-ripples"
+guards = """A pool of ripples alone in a paved court (map 1), by day and at night: still water under them, not the \
+pavement."""
+tier = "full"
+tags = ["effects", "night"]
+map = 1
+x = 5276
+y = 127
+z = 20
+styles = ["enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-fall-between-tiers"
+guards = """A fall in tiers between two rocks (Ilshenar): still water under its feet and under the tops that fall into \
+the next pool, at the height of that pool, so that no ground shows in a strip across the fall and no water lies over \
+its effects; none on the ledges of the longer falls beside it."""
+tier = "full"
+tags = ["effects"]
+map = 2
+x = 577
+y = 454
+z = 1
+zoom = 0.6
+styles = ["enhanced"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-canal"
+guards = """A canal through a house that falls a step (map 3), its roof taken off by the player's floor view: still \
+water under the fall, the foot and the whirlpools, without a dark line between the cells."""
+tier = "full"
+tags = ["effects", "z-view"]
+map = 3
+x = 384
+y = 1946
+z = 0
+zoom = 0.6
+styles = ["enhanced"]
+settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = true } }
+
+[[fixture]]
+name = "effects-fall-down-a-cliff"
+guards = """Falls down a cliff in many steps (map 5): the rock shows through their feet on the ledges, without a dark \
+diamond of still water, and a wall more closes the gaps of 2 z and 3 z between two steps."""
+tier = "full"
+tags = ["effects"]
+map = 5
+x = 945
+y = 482
+z = 0
 styles = ["enhanced"]
 settings = { world_rendering = { effect_items_as_sprites = false } }
 

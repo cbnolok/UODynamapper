@@ -560,8 +560,9 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
                 ui.add_enabled(draft.world_rendering.enable_statics,
                     egui::Checkbox::new(&mut draft.world_rendering.animate_static_items, "Animate Them"))
                     .on_hover_text(
-                        "Torches, fountains and the other animated items play their frames, as in the clients. \
-                         Off, each shows its own still picture.",
+                        "Torches, fountains and the other animated items play their frames, and the particle effects \
+                         move, as in the clients. Off, each item shows its own still picture, and the effects stand \
+                         still.",
                     );
                 ui.add_enabled(draft.world_rendering.enable_statics,
                     egui::Checkbox::new(&mut draft.world_rendering.effect_items_as_sprites,
@@ -570,9 +571,9 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
                         "Fires, waterfalls, lava falls and the other items the Enhanced Client draws only as a \
                          particle effect show a picture, which moves with \"Animate Them\": one made from unused art \
                          of that client for waterfalls, lava falls, swamp ripples and bubbles, for the others their \
-                         Classic art. Off, the particle effects of fires, braziers, smoke and sparkles play; an item \
-                         whose effect cannot be drawn yet, such as a waterfall, keeps its picture. Classic art always \
-                         shows pictures.",
+                         Classic art. Off, their particle effects play, and those of braziers, fountains, smoke and \
+                         the like beside their pictures; an item whose effect shows nothing that lasts keeps its \
+                         picture. Classic art always shows pictures.",
                     );
             });
             ui.checkbox(&mut draft.world_rendering.enable_static_lights, "Render Static Light Decals");
