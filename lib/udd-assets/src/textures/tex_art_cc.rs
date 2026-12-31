@@ -140,7 +140,7 @@ impl TexArtCcSlotRecord {
     }
 }
 
-/// The words of the grey mask of an art of `width` x `height` texels: rows of whole words, the top row first.
+/// The words of the grey mask of an image of `width` x `height` texels: rows of whole words, the top row first.
 pub fn grey_mask_words(width: u16, height: u16) -> u32 {
     u32::from(width).div_ceil(GREY_MASK_WORD_TEXELS) * u32::from(height)
 }

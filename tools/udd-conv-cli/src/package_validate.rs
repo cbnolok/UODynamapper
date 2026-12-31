@@ -37,6 +37,7 @@ use rayon::prelude::*;
 use udd_assets::gumps::gump_image_hash;
 use udd_assets::kr_delta::KrDeltaPackage;
 use udd_assets::map_metadata::{decode_map_package_metadata, read_statics_package_metadata};
+use udd_assets::mobile_anim_cc::{FRAME_HUE_ALL, FRAME_HUE_MASKED, FRAME_HUE_NONE};
 use udd_assets::multis::MULTI_PART_MAX_REACH;
 use udd_assets::tex_aux_ec::{tex_aux_ec_terrain_texture_key, TexAuxEcPackage};
 use udd_assets::tilemeta::TileMetaOverridesRecord;
@@ -957,10 +958,11 @@ fn run_package_reader(kind: PackageKind, package: &UddpReader) -> eyre::Result<S
         PackageKind::MobileAnimCc => {
             let reader = MobileAnimCcPackage::from_uddp_package(package.clone())?;
             format!(
-                "pages={}, animations={}, frames={}",
+                "pages={}, animations={}, frames={}, frame grey modes: {}",
                 reader.pages().len(),
                 reader.animations().len(),
-                reader.frames().len()
+                reader.frames().len(),
+                frame_grey_mode_summary(&reader)?
             )
         }
         PackageKind::MobileAnimEc => {
@@ -985,6 +987,26 @@ fn run_package_reader(kind: PackageKind, package: &UddpReader) -> eyre::Result<S
         PackageKind::Statics(map_id) => check_statics_package(package, map_id)?,
     };
     Ok(summary)
+}
+
+/// Reads every page's grey masks of a `mobile_anim_cc` package and counts its frames by mode. A package packed before
+/// the masks has none; one with the masks of some pages only is broken.
+pub(crate) fn frame_grey_mode_summary(reader: &MobileAnimCcPackage) -> eyre::Result<String> {
+    let mut modes = BTreeMap::<u8, usize>::new();
+    let mut pages_without = 0;
+    for page in reader.pages() {
+        match reader.read_page_grey_masks(page.page_index)? {
+            Some(masks) => masks.iter().for_each(|mask| *modes.entry(mask.mode).or_default() += 1),
+            None => pages_without += 1,
+        }
+    }
+    if pages_without == reader.pages().len() {
+        return Ok("not stored".into());
+    }
+    eyre::ensure!(pages_without == 0, "{pages_without} of {} pages have no grey masks", reader.pages().len());
+    let [none, all, masked] = [FRAME_HUE_NONE, FRAME_HUE_ALL, FRAME_HUE_MASKED]
+        .map(|mode| modes.get(&mode).copied().unwrap_or_default());
+    Ok(format!("none={none}, all={all}, masked={masked}"))
 }
 
 /// Reads every frame and hue mask of a `paperdoll_ec` package, which checks their sizes against the manifest.

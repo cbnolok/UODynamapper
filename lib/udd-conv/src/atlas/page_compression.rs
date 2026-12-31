@@ -93,6 +93,16 @@ pub const fn mobile_anim_page_compression(compression: CompressionFlag, pixel_fo
     }
 }
 
+/// The builder codec of the grey masks beside mobile animation pages coded as `compression`: plain Zstd at the pages'
+/// level, and the package's metadata codec when they take none.
+pub const fn mobile_anim_grey_mask_compression(compression: CompressionFlag) -> CompressionFlag {
+    match compression {
+        CompressionFlag::ZstdNoDictLevel(level) | CompressionFlag::Bc7FieldsZstdLevel(level) =>
+            CompressionFlag::ZstdNoDictLevel(level),
+        _ => CompressionFlag::ZstdNoDict,
+    }
+}
+
 /// Rows of pixels in each independently compressed strip of an atlas page: 16 strips on a 2048-row page. A multiple of
 /// 8, so a strip holds whole block rows of BC7 and of 4x4 and 8x8 ASTC, and a decoded strip can be uploaded to its own
 /// rows of a block-compressed texture.
@@ -163,16 +173,19 @@ mod tests {
     fn mobile_pages_split_only_bc7_blocks() {
         const LEVEL: i32 = 12;
         assert_eq!(MOBILE_ANIM_PAGE_COMPRESSION, CompressionFlag::Bc7FieldsZstdLevel(MOBILE_ANIM_PAGE_ZSTD_LEVEL));
-        for (coding, bc7, rgba) in [
-            (MobileAnimPageCoding::Zstd, CompressionFlag::ZstdNoDictLevel(LEVEL), CompressionFlag::ZstdNoDictLevel(LEVEL)),
+        for (coding, bc7, rgba, masks) in [
+            (MobileAnimPageCoding::Zstd, CompressionFlag::ZstdNoDictLevel(LEVEL),
+                CompressionFlag::ZstdNoDictLevel(LEVEL), CompressionFlag::ZstdNoDictLevel(LEVEL)),
             (MobileAnimPageCoding::FieldsZstd, CompressionFlag::Bc7FieldsZstdLevel(LEVEL),
-                CompressionFlag::ZstdNoDictLevel(LEVEL)),
-            (MobileAnimPageCoding::FieldsLz4Hc, CompressionFlag::Bc7FieldsLz4Hc, CompressionFlag::Lz4Hc),
+                CompressionFlag::ZstdNoDictLevel(LEVEL), CompressionFlag::ZstdNoDictLevel(LEVEL)),
+            (MobileAnimPageCoding::FieldsLz4Hc, CompressionFlag::Bc7FieldsLz4Hc, CompressionFlag::Lz4Hc,
+                CompressionFlag::ZstdNoDict),
         ] {
             let compression = coding.apply(CompressionFlag::ZstdNoDictLevel(LEVEL));
             assert_eq!(compression, bc7, "{coding:?}");
             assert_eq!(mobile_anim_page_compression(compression, PagePixelFormat::Bc7), bc7, "{coding:?}");
             assert_eq!(mobile_anim_page_compression(compression, PagePixelFormat::Rgba8888), rgba, "{coding:?}");
+            assert_eq!(mobile_anim_grey_mask_compression(compression), masks, "{coding:?}");
             // A page without a Zstd pass stays without one.
             assert_eq!(coding.apply(CompressionFlag::None), CompressionFlag::None, "{coding:?}");
         }

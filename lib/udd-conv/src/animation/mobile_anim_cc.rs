@@ -44,7 +44,7 @@ use crate::bc7::{
 };
 use crate::bc7_lossy::{condition_page, Bc7LossyLevel, ClipNeighbours, PageClips, MOBILE_ANIM_BC7_LOSSY_LEVEL};
 use crate::bc7::condition::Placement;
-use crate::page_compression::mobile_anim_page_compression;
+use crate::page_compression::{mobile_anim_grey_mask_compression, mobile_anim_page_compression};
 use crate::package_progress::{
     build_and_write_package_with_control, check_cancelled, AssetProgressReporter, AssetTaskProgress,
     AssetTaskProgressStage,
@@ -52,11 +52,13 @@ use crate::package_progress::{
 use crate::rgba_bounds::{count_nonzero_alpha, nonzero_alpha_bounds, RgbaBounds};
 use crate::prefix_search::{longest_fitting_prefix, LazyPrefix};
 use crate::source_paths::{find_first_dir_matching, source_path_label};
+use crate::tex_art_cc::{is_grey_texel, is_opaque_texel, pack_grey_mask};
 use crate::upscale::{apply_upscale_passes_owned, UpscaleFilter, UpscalePass};
 use crate::upscale_profile::{UpscaleImageType, UpscaleProfile, UpscaleTarget};
 use crate::{extrude_rgba_rect_edges, resolve_packing_axis, AtlasPackingMode};
 use udd_assets::mobile_anim_cc::{
-    page_entry_path, MobileAnimCcAnimationRecord, MobileAnimCcFrameRecord, MobileAnimCcPageRecord,
+    encode_grey_masks, grey_mask_entry_path, page_entry_path, FrameGreyMask, MobileAnimCcAnimationRecord,
+    MobileAnimCcFrameRecord, MobileAnimCcPageRecord, FRAME_HUE_ALL, FRAME_HUE_MASKED, FRAME_HUE_NONE,
     ANIMATION_MANIFEST_ENTRY_PATH, MOBILE_ANIM_CC_FLAG_UOP_SOURCE, BODY_TABLE_ENTRY_PATH, FRAME_MANIFEST_ENTRY_PATH,
     MISSING_PAGE_FRAME_INDEX, MISSING_PAGE_INDEX, PAGE_MANIFEST_ENTRY_PATH,
     ANIMATION_MANIFEST_MAGIC, FRAME_MANIFEST_MAGIC,
@@ -227,6 +229,8 @@ struct PlannedMobileAnimFrame {
 pub struct BuiltMobileAnimPage {
     pub record: MobileAnimCcPageRecord,
     pub pixels: Vec<u8>,
+    /// The page's `grey_mask_entry_path` entry.
+    pub grey_masks: Vec<u8>,
     /// The page's frames and their clip neighbours, for the BC7 lossy conditioning; `None` leaves the page as encoded.
     pub clips: Option<PageClips>,
 }
@@ -855,6 +859,18 @@ fn encode_and_add_mobile_anim_page_chunk(
     } else {
         0
     };
+    for page in pages.iter_mut() {
+        package.add_owned_file(AddOwnedFileRequest {
+            data_type: DataType::Metadata as u8,
+            compression: mobile_anim_grey_mask_compression(options.compression),
+            width: 0,
+            height: 0,
+            virtual_path: Some(grey_mask_entry_path(page.record.page_index)),
+            path_hash64: None,
+            id: None,
+            data: std::mem::take(&mut page.grey_masks),
+        })?;
+    }
     if options.pixel_format != PagePixelFormat::Bc7 {
         for page in pages.drain(..) {
             package.add_owned_file(AddOwnedFileRequest {
@@ -1386,8 +1402,15 @@ fn decode_planned_animation_source_shared(
     }
 }
 
+/// A decoded source: its frames as the atlas takes them, and the grey masks of the client's own.
+#[derive(Clone)]
+struct DecodedPageSource {
+    frames: Arc<Vec<AnimFrame>>,
+    grey_masks: Arc<Vec<FrameGreyMask>>,
+}
+
 /// The decoded sources of one atlas page's frames.
-type PlannedPageSources = HashMap<PlannedAnimationSource, Arc<Vec<AnimFrame>>>;
+type PlannedPageSources = HashMap<PlannedAnimationSource, DecodedPageSource>;
 
 /// The Classic AnimationFrame packages the planned frames read, opened lazily.
 fn load_planned_animationframe_packages(
@@ -1424,7 +1447,7 @@ fn decode_planned_page_sources(
         }
         match previous_page_sources.get(&frame.source) {
             Some(decoded) => {
-                page_sources.insert(frame.source.clone(), Arc::clone(decoded));
+                page_sources.insert(frame.source.clone(), decoded.clone());
             }
             None => {
                 if missing_seen.insert(&frame.source) {
@@ -1436,28 +1459,62 @@ fn decode_planned_page_sources(
     let decoded = missing
         .par_iter()
         .map(|&(source, filter)| {
-            decode_filtered_source(source, filter, anim_map, animationframe_packages).map(Arc::new)
+            decode_filtered_source(source, filter, anim_map, animationframe_packages)
         })
         .collect::<eyre::Result<Vec<_>>>()?;
-    for ((source, _), frames) in missing.into_iter().zip(decoded) {
-        page_sources.insert(source.clone(), frames);
+    for ((source, _), decoded) in missing.into_iter().zip(decoded) {
+        page_sources.insert(source.clone(), decoded);
     }
     Ok(page_sources)
 }
 
-/// Decodes a planned source and applies its frames' cleanup filter: the stage before any upscale and the atlas blit.
+/// Decodes a planned source, takes its frames' grey masks and applies their cleanup filter: the stage before any
+/// upscale and the atlas blit.
 fn decode_filtered_source(
     source: &PlannedAnimationSource,
     filter: FrameFilter,
     anim_map: &AnimMap,
     animationframe_packages: &HashMap<Arc<PathBuf>, UopPackage>,
-) -> eyre::Result<Vec<AnimFrame>> {
+) -> eyre::Result<DecodedPageSource> {
     let mut frames = decode_planned_animation_source_shared(source, anim_map, animationframe_packages)?;
+    let grey_masks = frames.iter().map(|frame| frame_grey_mask([frame.width, frame.height], &frame.data)).collect();
     for frame in &mut frames {
         // Classic frames carry no hue mask: every texel is of one class.
         apply_frame_filter(filter, usize::from(frame.width), usize::from(frame.height), &mut frame.data, &[])?;
     }
-    Ok(frames)
+    Ok(DecodedPageSource { frames: Arc::new(frames), grey_masks: Arc::new(grey_masks) })
+}
+
+/// Which opaque texels of a decoded frame are grey.
+fn frame_grey_mask(size: [u16; 2], rgba: &[u8]) -> FrameGreyMask {
+    let texels = rgba.as_chunks::<4>().0;
+    let opaque = texels.iter().filter(|&&texel| is_opaque_texel(texel)).count();
+    let grey = texels.iter().filter(|&&texel| is_grey_texel(texel)).count();
+    let width = usize::from(size[0]);
+    let (mode, words) = match grey {
+        0 => (FRAME_HUE_NONE, Vec::new()),
+        _ if grey == opaque => (FRAME_HUE_ALL, Vec::new()),
+        _ => (FRAME_HUE_MASKED, pack_grey_mask(size, size, |x, y| is_grey_texel(texels[y * width + x]))),
+    };
+    FrameGreyMask { mode, width: size[0], words }
+}
+
+/// The grey mask of `frame` as its page stores it: that of the client's frame, cropped and upscaled as the frame is.
+/// The crop leaves out no opaque texel, so the mode holds.
+fn stored_frame_grey_mask(frame: &PlannedMobileAnimFrame, page_sources: &PlannedPageSources)
+    -> eyre::Result<FrameGreyMask> {
+    let source = page_sources
+        .get(&frame.source)
+        .and_then(|source| source.grey_masks.get(usize::from(frame.source_frame_index)))
+        .context("planned mobile animation source was not decoded for its page")?;
+    let words = if source.mode == FRAME_HUE_MASKED {
+        pack_grey_mask([frame.source_width, frame.source_height], [frame.width, frame.height], |x, y| {
+            source.is_grey(frame.source_left + x as u16, frame.source_top + y as u16)
+        })
+    } else {
+        Vec::new()
+    };
+    Ok(FrameGreyMask { mode: source.mode, width: frame.width, words })
 }
 
 fn page_source_frames(
@@ -1466,7 +1523,7 @@ fn page_source_frames(
 ) -> eyre::Result<Arc<Vec<AnimFrame>>> {
     page_sources
         .get(source)
-        .cloned()
+        .map(|source| Arc::clone(&source.frames))
         .context("planned mobile animation source was not decoded for its page")
 }
 
@@ -2423,6 +2480,7 @@ fn build_page(
     let mut used_height = 0u32;
     let mut page_frame_index = 0u16;
     let mut filled_pixel_count = 0u64;
+    let mut grey_masks = Vec::new();
 
     let page_frames = decoded_page_frames_with_axes(frames, page_size, options)?;
 
@@ -2445,6 +2503,7 @@ fn build_page(
                 frame.height as u32,
                 &frame.rgba,
             )?;
+            grey_masks.push(frame_grey_mask([frame.width, frame.height], &frame.rgba));
             extrude_rgba_rect_edges(
                 pixels,
                 page_size.width,
@@ -2493,6 +2552,7 @@ fn build_page(
                 pixel_format: options.pixel_format,
             },
             pixels,
+            grey_masks: encode_grey_masks(&grey_masks),
             clips: None,
         },
         leftovers,
@@ -2577,6 +2637,7 @@ fn build_planned_page(
     let page_frames = planned_page_frames_with_axes(frames, page_size, options)?;
     let page_frame_capacity = page_frames.len();
     let mut planned_extrusions = Vec::with_capacity(page_frame_capacity);
+    let mut placed_frames = Vec::with_capacity(page_frame_capacity);
     let mut pending_blits = if upscale_active {
         Vec::with_capacity(page_frame_capacity)
     } else {
@@ -2669,11 +2730,16 @@ fn build_planned_page(
             record.x = inner_x as u16;
             record.y = inner_y as u16;
             page_frame_index += 1;
+            placed_frames.push(frame);
         } else {
             leftovers.push(frame);
         }
     }
 
+    let grey_masks = placed_frames
+        .par_iter()
+        .map(|frame| stored_frame_grey_mask(frame, &page_sources))
+        .collect::<eyre::Result<Vec<_>>>()?;
     let mut pixels = vec![0u8; used_width as usize * used_height as usize * 4];
     if upscale_active {
         let prepared_blits = pending_blits
@@ -2795,6 +2861,7 @@ fn build_planned_page(
                 pixel_format: options.pixel_format,
             },
             pixels,
+            grey_masks: encode_grey_masks(&grey_masks),
             clips: None,
         },
         leftovers,
@@ -3328,6 +3395,7 @@ mod tests {
                     pixel_format: PagePixelFormat::Bc7,
                 },
                 pixels: parallel_test_pixels(page_index),
+                grey_masks: Vec::new(),
                 clips: None,
             })
             .collect();
@@ -3938,12 +4006,14 @@ mod tests {
         }];
         let mut builder = UddpBuilder::new(LookupMode::VirtualPathHash);
         let page_path = page_entry_path(0, PagePixelFormat::Rgba8888);
+        let grey_mask_path = grey_mask_entry_path(0);
         for (path, data, data_type) in [
             (PAGE_MANIFEST_ENTRY_PATH, serialize_page_manifest(&pages, &options).unwrap(), DataType::Metadata),
             (ANIMATION_MANIFEST_ENTRY_PATH, serialize_animation_manifest(&animations).unwrap(), DataType::Metadata),
             (FRAME_MANIFEST_ENTRY_PATH, serialize_frame_manifest(&frame_records).unwrap(), DataType::Metadata),
             (BODY_TABLE_ENTRY_PATH, body_table_of(&animations), DataType::Metadata),
             (page_path.as_str(), pages[0].pixels.clone(), DataType::Texture),
+            (grey_mask_path.as_str(), pages[0].grey_masks.clone(), DataType::Metadata),
         ] {
             builder.add_file(AddFileRequest { data_type: data_type as u8, compression: CompressionFlag::None,
                 width: 0, height: 0, virtual_path: Some(path), path_hash64: None, id: None, data: &data }).unwrap();
@@ -3994,6 +4064,7 @@ mod tests {
         assert_eq!(summary.frames, 0);
         let package = MobileAnimCcPackage::load(&path).unwrap();
         assert!(package.upscaled_frames().is_none());
+        assert!(package.read_page_grey_masks(0).unwrap().is_some(), "both rewrites keep the grey masks");
         assert!(!package.has_upscaled_clip(1, 2, direction));
         drop(package);
         std::fs::remove_dir_all(dir).unwrap();
@@ -4079,6 +4150,7 @@ mod tests {
             package.read_page_bytes(0).unwrap().len(),
             page.used_width as usize * page.used_height as usize * 4
         );
+        assert_eq!(package.read_page_grey_masks(0).unwrap().expect("the page has its masks").len(), 1);
     }
 
     #[test]

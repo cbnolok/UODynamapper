@@ -22,6 +22,8 @@ use udd_container::{
     UddpReader,
 };
 
+use crate::package_validate::frame_grey_mode_summary;
+
 fn lookup_mode_name(mode: LookupMode) -> &'static str {
     match mode {
         LookupMode::VirtualPathHash => "VirtualPathHash",
@@ -193,6 +195,9 @@ fn print_known_package_summary(package: &UddpReader) -> eyre::Result<bool> {
             package.bodies().len(),
             package.move_action_sets().len()
         );
+        // Damaged masks don't keep the rest of the package from being shown; `tool validate` refuses them.
+        let grey_modes = frame_grey_mode_summary(&package).unwrap_or_else(|error| format!("{error:#}"));
+        info!("Frame grey modes: {grey_modes}");
         return Ok(true);
     }
 

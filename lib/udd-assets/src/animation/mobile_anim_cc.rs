@@ -17,7 +17,8 @@ use crate::animation::mobile_strides::{
     STRIDE_FACING_COUNT,
 };
 use crate::animation::mobile_upscaled::{record_index, UpscaledFrameTable};
-use crate::tex_art_cc::{AtlasPackingMode, PagePixelFormat};
+use crate::tex_art_cc::{grey_mask_words, AtlasPackingMode, PagePixelFormat, GREY_MASK_WORD_TEXELS};
+pub use crate::animation::mobile_anim_ec::{FRAME_HUE_ALL, FRAME_HUE_MASKED, FRAME_HUE_NONE};
 pub use crate::animation::move_actions::{
     GROUP_MOUNTED, GROUP_PEACE, GROUP_WAR, MOVE_ACTION_GROUPS, MOVE_ACTION_GROUP_COUNT, MOVE_ACTION_MOVEMENTS,
     MOVE_ACTION_MOVEMENT_COUNT, MOVE_RUN, MOVE_STAND, MOVE_WALK, NO_MOVE_ACTION,
@@ -116,6 +117,36 @@ pub struct MobileAnimCcFrameRecord {
     pub height: u16,
     pub center_x: i16,
     pub center_y: i16,
+}
+
+/// Which opaque texels of a stored frame are grey ([`MobileAnimCcPackage::read_page_grey_masks`]): red, green and blue
+/// equal in the 5 bits the client stores. They are the texels a partial hue takes. BC7 pages, the cleanup filter and
+/// the upscalers keep no exact greys, so the packer tests the client's own frame, before all three.
+///
+/// How to draw with it: for a grey texel take v, the rounded mean of the red, green and blue the page decodes to.
+/// Without a hue the texel is (v, v, v), with one it is entry min(31, (v + 4) >> 3) of the hue. A texel of a frame's 2x
+/// canvas ([`crate::animation::mobile_upscaled`]) is grey where the 1x texel it lies over is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameGreyMask {
+    /// [`FRAME_HUE_NONE`] without a grey texel, [`FRAME_HUE_ALL`] when every opaque texel is grey, else
+    /// [`FRAME_HUE_MASKED`].
+    pub mode: u8,
+    /// Texels of a row.
+    pub width: u16,
+    /// The [`grey_mask_words`] of a [`FRAME_HUE_MASKED`] frame, empty for the others.
+    pub words: Vec<u32>,
+}
+
+impl FrameGreyMask {
+    /// Whether the opaque texel (`x`, `y`) of the frame is grey.
+    pub fn is_grey(&self, x: u16, y: u16) -> bool {
+        if self.mode != FRAME_HUE_MASKED {
+            return self.mode == FRAME_HUE_ALL;
+        }
+        let row_start = grey_mask_words(self.width, y) as usize;
+        let [word, bit] = [u32::from(x) / GREY_MASK_WORD_TEXELS, u32::from(x) % GREY_MASK_WORD_TEXELS];
+        self.words[row_start + word as usize] >> bit & 1 != 0
+    }
 }
 
 /// Body record flag: the client draws the body's frames from `AnimationFrame*.uop`, not from an `anim*.mul` file.
@@ -441,6 +472,38 @@ impl MobileAnimCcPackage {
             page.used_width,
             page.used_height,
         )
+    }
+
+    /// The grey masks of a page's frames, by `page_frame_index`; `None` from a package packed before they were stored.
+    pub fn read_page_grey_masks(&self, page_index: u32) -> eyre::Result<Option<Vec<FrameGreyMask>>> {
+        let path = grey_mask_entry_path(page_index);
+        if self.package.find_by_path_hash(udd_container::xxh64_virtual_path(&path)).is_none() {
+            return Ok(None);
+        }
+        let bytes = read_path_entry(&self.package, &path).wrap_err_with(|| format!("unpack {path}"))?;
+        let mut frames: Vec<_> = self.frames.iter().filter(|frame| frame.page_index == page_index).collect();
+        frames.sort_unstable_by_key(|frame| frame.page_frame_index);
+        // An entry too short for its modes counts as none of them: the length check below refuses it.
+        let modes = bytes.get(..frames.len()).unwrap_or_default();
+        let known = |mode| matches!(mode, FRAME_HUE_NONE | FRAME_HUE_ALL | FRAME_HUE_MASKED);
+        if let Some(mode) = modes.iter().find(|&&mode| !known(mode)) {
+            eyre::bail!("{path} holds a frame of the unknown grey mode {mode}");
+        }
+        let mask_words = |frame: &MobileAnimCcFrameRecord, mode| {
+            if mode == FRAME_HUE_MASKED { grey_mask_words(frame.width, frame.height) as usize } else { 0 }
+        };
+        let words_start = frames.len().next_multiple_of(GREY_MASK_WORD_BYTES);
+        let words: usize = frames.iter().zip(modes).map(|(frame, &mode)| mask_words(frame, mode)).sum();
+        let expected = words_start + words * GREY_MASK_WORD_BYTES;
+        if bytes.len() != expected {
+            eyre::bail!("{path} holds {} bytes, its page's {} frames ask for {expected}", bytes.len(), frames.len());
+        }
+        let mut words = bytes[words_start..].as_chunks().0.iter().map(|word| u32::from_le_bytes(*word));
+        Ok(Some(frames.iter().zip(modes).map(|(frame, &mode)| FrameGreyMask {
+            mode,
+            width: frame.width,
+            words: words.by_ref().take(mask_words(frame, mode)).collect(),
+        }).collect()))
     }
 
     pub fn read_frame_rgba(&self, frame: &MobileAnimCcFrameRecord) -> eyre::Result<Vec<u8>> {
@@ -818,6 +881,23 @@ pub fn page_entry_path(page_index: u32, fmt: PagePixelFormat) -> String {
     format!("pages/{page_index:05}.{}", fmt.extension())
 }
 
+/// The grey masks of a page's frames ([`encode_grey_masks`]), an entry of every page.
+pub fn grey_mask_entry_path(page_index: u32) -> String {
+    format!("masks/{page_index:05}.bin")
+}
+
+/// Bytes of a grey mask word, to a multiple of which zeros pad the mode bytes before them.
+const GREY_MASK_WORD_BYTES: usize = size_of::<u32>();
+
+/// The `grey_mask_entry_path` entry of a page's frames, by `page_frame_index`: a mode byte each, zeros up to a whole
+/// word, then the words of the [`FRAME_HUE_MASKED`] ones, little-endian.
+pub fn encode_grey_masks(frames: &[FrameGreyMask]) -> Vec<u8> {
+    let mut bytes: Vec<u8> = frames.iter().map(|frame| frame.mode).collect();
+    bytes.resize(bytes.len().next_multiple_of(GREY_MASK_WORD_BYTES), 0);
+    bytes.extend(frames.iter().flat_map(|frame| &frame.words).flat_map(|word| word.to_le_bytes()));
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -977,6 +1057,12 @@ mod tests {
     /// A package of `animations` (no frames), with no pages, and `body_table` when given.
     fn package_with(animations: &[MobileAnimCcAnimationRecord], body_table: Option<&[u8]>)
         -> eyre::Result<MobileAnimCcPackage> {
+        package_with_entries(animations, &[], body_table.map(|table| (BODY_TABLE_ENTRY_PATH, table)).as_slice())
+    }
+
+    /// A package of `animations` and `frame_records`, with no page records, and `more` entries.
+    fn package_with_entries(animations: &[MobileAnimCcAnimationRecord], frame_records: &[MobileAnimCcFrameRecord],
+        more: &[(&str, &[u8])]) -> eyre::Result<MobileAnimCcPackage> {
         let mut pages = PAGE_MANIFEST_MAGIC.to_vec();
         pages.extend_from_slice(&MOBILE_ANIM_CC_METADATA_VERSION.to_le_bytes());
         for value in [8u32, 8, 4] {
@@ -995,14 +1081,25 @@ mod tests {
             animation_bytes.extend_from_slice(&animation.flags.to_le_bytes());
             animation_bytes.extend_from_slice(&animation.fps.to_le_bytes());
         }
-        let frames = manifest(FRAME_MANIFEST_MAGIC, 0);
+        let mut frames = manifest(FRAME_MANIFEST_MAGIC, frame_records.len());
+        for frame in frame_records {
+            frames.extend_from_slice(&frame.animation_index.to_le_bytes());
+            frames.extend_from_slice(&frame.frame_index.to_le_bytes());
+            frames.extend_from_slice(&frame.page_index.to_le_bytes());
+            for value in [frame.page_frame_index, frame.x, frame.y, frame.width, frame.height] {
+                frames.extend_from_slice(&value.to_le_bytes());
+            }
+            for value in [frame.center_x, frame.center_y] {
+                frames.extend_from_slice(&value.to_le_bytes());
+            }
+        }
         let mut builder = UddpBuilder::new(LookupMode::VirtualPathHash);
         let entries = [
             (PAGE_MANIFEST_ENTRY_PATH, pages.as_slice()),
             (ANIMATION_MANIFEST_ENTRY_PATH, animation_bytes.as_slice()),
             (FRAME_MANIFEST_ENTRY_PATH, frames.as_slice()),
         ];
-        for (path, data) in entries.into_iter().chain(body_table.map(|table| (BODY_TABLE_ENTRY_PATH, table))) {
+        for (path, data) in entries.iter().chain(more).copied() {
             builder.add_file(AddFileRequest {
                 data_type: DataType::Metadata as u8,
                 compression: CompressionFlag::ZstdNoDict,
@@ -1100,6 +1197,45 @@ mod tests {
         assert!(format!("{error:#}").contains("repack mobile_anim_cc.uddp"), "{error:#}");
         let unknown_set = body_table_bytes(&[MobileAnimCcBodyRecord { move_action_set: 0, ..body(1, 1, 0, 0) }], &[]);
         assert!(package_with(&[], Some(&unknown_set)).is_err());
+    }
+
+    #[test]
+    fn grey_masks_are_read_by_frame_and_checked() {
+        const PAGE: u32 = 1;
+        // One texel past a word.
+        const WIDE: u16 = GREY_MASK_WORD_TEXELS as u16 + 1;
+        let frame = |page_index, page_frame_index, width, height| MobileAnimCcFrameRecord { animation_index: 0,
+            frame_index: 0, page_index, page_frame_index, x: 0, y: 0, width, height, center_x: 0, center_y: 0 };
+        let frames = [frame(PAGE, 2, 4, 4), frame(0, 0, 8, 8), frame(PAGE, 0, 3, 3), frame(PAGE, 1, WIDE, 2)];
+        let table = body_table_bytes(&[], &[]);
+        let path = grey_mask_entry_path(PAGE);
+        let package = |masks: &[u8]| {
+            let entries = [(BODY_TABLE_ENTRY_PATH, table.as_slice()), (path.as_str(), masks)];
+            package_with_entries(&[], &frames, &entries).unwrap()
+        };
+        let masks = [
+            FrameGreyMask { mode: FRAME_HUE_NONE, width: 3, words: Vec::new() },
+            FrameGreyMask { mode: FRAME_HUE_MASKED, width: WIDE, words: vec![1, 0, 1 << 31, 1] },
+            FrameGreyMask { mode: FRAME_HUE_ALL, width: 4, words: Vec::new() },
+        ];
+        let entry = encode_grey_masks(&masks);
+        assert_eq!(entry[..5], [FRAME_HUE_NONE, FRAME_HUE_MASKED, FRAME_HUE_ALL, 0, 1], "the modes, a zero, the words");
+
+        let read = package(&entry).read_page_grey_masks(PAGE).unwrap().expect("the page's masks");
+        assert_eq!(read, masks);
+        let grey: Vec<_> = (0..2).flat_map(|y| (0..WIDE).map(move |x| (x, y)))
+            .filter(|&(x, y)| read[1].is_grey(x, y)).collect();
+        assert_eq!(grey, [(0, 0), (WIDE - 2, 1), (WIDE - 1, 1)]);
+        assert!(!read[0].is_grey(2, 2) && read[2].is_grey(3, 3));
+        assert_eq!(package(&entry).read_page_grey_masks(0).unwrap(), None, "a page without an entry");
+
+        let longer = [entry.as_slice(), &[0; GREY_MASK_WORD_BYTES]].concat();
+        let mut unknown_mode = entry.clone();
+        unknown_mode[0] = FRAME_HUE_MASKED + 1;
+        for bad in [&entry[..entry.len() - 1], &entry[..2], &longer, &unknown_mode] {
+            let error = format!("{:#}", package(bad).read_page_grey_masks(PAGE).unwrap_err());
+            assert!(error.starts_with(&path), "{error}");
+        }
     }
 
     #[test]

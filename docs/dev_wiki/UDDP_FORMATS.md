@@ -164,6 +164,7 @@ Every version is 1 today. The constants are next to the readers:
 | `tex_art_cc`, `tex_art_ec`, `tex_land_ec`, `tex_aux_ec` | BC7 | Zstd 19 | The GPU reads BC7 as it is, a quarter of the video memory of RGBA8888 |
 | `tex_land_cc` | RGBA8888 | Zstd 19 | BC7 would be larger on disk and visibly worse, so the packer refuses it |
 | Mobile animation pages | BC7 | Field split and Zstd 17 (codec 4) | About 8 % smaller than plain Zstd, and a clip joins only its own blocks |
+| Grey masks of `mobile_anim_cc` | Data | Zstd 17 | The level of its pages |
 | Single gumps, Classic | BC1 | Zstd 19 | Classic gumps have no soft alpha |
 | Single gumps, Enhanced | BC7; BC1 for those in Classic colours | Zstd 19 | BC7 keeps soft alpha |
 | Paperdoll gump pages, body gumps, `paperdoll_ec` frames | RGBA8888 | Zstd 19 (single body gumps too) | The clients hue exact greys, which block compression loses. No option changes it, and the validator refuses a lossy one |
@@ -491,7 +492,7 @@ Optional, off by default, and not recommended: Dynamapper makes the same 2x fram
 | Page record (8 bytes) | `u32 used_width`, `u32 used_height` |
 | Frame record (16 bytes) | `u32` index of the 1x frame record, `u32` page, `u16 x`, `u16 y`, `u16 width`, `u16 height` |
 
-Pages are `upscaled_pages/NNNNN.rgba8888` or `.bc7`. A 2x frame is the 1x frame with a transparent border of 2 texels on each side, doubled: `(width + 4) * 2` by `(height + 4) * 2`, with its anchor at `(anchor + 2) * 2`. It starts on a BC7 block and takes whole blocks. The 1x pages, records and strides do not change. A clip is drawn from packed frames only when all its frames have them.
+Pages are `upscaled_pages/NNNNN.rgba8888` or `.bc7`. A 2x frame is the 1x frame with a transparent border of 2 texels on each side, doubled: `(width + 4) * 2` by `(height + 4) * 2`, with its anchor at `(anchor + 2) * 2`. It starts on a BC7 block and takes whole blocks. The 1x pages, records, strides and grey masks do not change. A clip is drawn from packed frames only when all its frames have them.
 
 ### 3.3 `mobile_anim_cc.uddp`
 
@@ -503,6 +504,7 @@ Built from `anim*.mul`, `AnimationFrame*.uop`, `Body.def`, `Bodyconv.def`, `mobt
 | `metadata/animations.bin` | `MAAN` | 22 bytes, one per body, action and stored direction |
 | `metadata/frames.bin` | `MAFR` | 24 bytes: `u32 animation_index`, `u16 frame_index`, `u32 page_index`, `u16 page_frame_index`, `u16 x`, `u16 y`, `u16 width`, `u16 height`, `i16 center_x`, `i16 center_y` |
 | `metadata/bodies.bin` | `MABD` | 28 bytes, one per body the server can send |
+| `masks/NNNNN.bin` | none | The grey masks of page `NNNNN`, below |
 
 **Animation record**
 
@@ -534,6 +536,17 @@ Built from `anim*.mul`, `AnimationFrame*.uop`, `Body.def`, `Bodyconv.def`, `mobt
 | `u16` x 6 | `movement_actions` | Stand, walk and run, on foot and then mounted |
 
 `bodies.bin` has a 16-byte header: magic, version, body count, set count. The move action sets follow the bodies, 18 bytes each: `u16` actions for war, peace and mounted, each for stand, walk and run, 0xFFFF where the sequence has none. The rules behind them are in [classic_frames.md](../client_research/ghidra-classic-frames/results/classic_frames.md#movement-actions).
+
+**Grey masks.** A hue has 32 colours, and Classic picks one by the 5-bit red of a texel. A partial hue changes only the grey texels. BC7, the cleanup filter and upscaling do not keep exact greys, so the packer stores which texels are grey: opaque, with red, green and blue equal in the 5 bits the client stores. It looks at the client's own frame, before the filter and any upscale. Every page has an entry `masks/NNNNN.bin`:
+
+- First one byte per frame, in the order of `page_frame_index`: 0 when no opaque texel is grey, 1 when all are, 2 when the frame has a mask. Zeros fill up to a multiple of 4 bytes.
+- Then the masks of the frames with a 2, in the same order and laid out as those of [Classic art](#72-tex_art_ccuddp), at the size the page stores the frame.
+
+To draw a grey texel, take `v`, the rounded mean of the red, green and blue the page gives. Without a hue the texel is `(v, v, v)`; with one it is entry `min(31, (v + 4) >> 3)` of the hue. The other texels keep the page's colour under a partial hue; a full hue picks theirs by their red.
+
+In a frame upscaled by the packer, a texel has the bit of the client texel it lies over. Where the upscale widened the outline of a frame with a mask, that client texel is transparent, so the bit is 0. The [packed 2x frames](#32-packed-2x-frames) have no masks of their own: a texel there uses the bit of the 1x texel it lies over, and 0 in the border.
+
+A package without these entries is older than the masks and still reads. Dynamapper does not hue mobiles yet, so it does not read them.
 
 ### 3.4 `mobile_anim_ec.uddp`
 

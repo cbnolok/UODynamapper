@@ -5,11 +5,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use udd_assets::mobile_anim_cc::{FrameGreyMask, FRAME_HUE_ALL, FRAME_HUE_MASKED, FRAME_HUE_NONE};
 use udd_assets::MobileAnimCcPackage;
 use udd_conv::mobile_anim_cc::{
     animation_source_index, convert_anim_mul_to_mobile_anim_cc_uddp, MobileAnimCcAtlasOptions,
     MobileAnimCcBuildSummary,
 };
+use udd_conv::upscale::UpscaleFilter;
 use udd_conv::{CompressionFlag, PagePixelFormat};
 
 const PALETTE_ENTRIES: usize = 256;
@@ -113,11 +115,16 @@ fn temp_dir(test_name: &str) -> PathBuf {
 }
 
 fn convert(dir: &Path) -> (MobileAnimCcPackage, MobileAnimCcBuildSummary) {
+    convert_with(dir, MobileAnimCcAtlasOptions::default())
+}
+
+/// `options` with lossless pages.
+fn convert_with(dir: &Path, options: MobileAnimCcAtlasOptions) -> (MobileAnimCcPackage, MobileAnimCcBuildSummary) {
     let out_file = dir.join("mobile_anim_cc.uddp");
     let options = MobileAnimCcAtlasOptions {
         compression: CompressionFlag::None,
         pixel_format: PagePixelFormat::Rgba8888,
-        ..MobileAnimCcAtlasOptions::default()
+        ..options
     };
     let summary = convert_anim_mul_to_mobile_anim_cc_uddp(dir, &out_file, &options).expect("convert");
     (MobileAnimCcPackage::load(&out_file).expect("load package"), summary)
@@ -132,6 +139,20 @@ fn frame_0(package: &MobileAnimCcPackage, body: u16) -> (u16, u16, i16, i16, Vec
     let animation = package.animation(body, 0, 0).unwrap_or_else(|| panic!("body {body} lost"));
     let frame = package.animation_frames(animation)[0];
     (frame.width, frame.height, frame.center_x, frame.center_y, package.read_frame_rgba(&frame).unwrap())
+}
+
+/// The grey mask of a body's frame 0.
+fn grey_mask_0(package: &MobileAnimCcPackage, body: u16) -> FrameGreyMask {
+    let frame = package.animation_frames(package.animation(body, 0, 0).unwrap())[0];
+    let mut masks = package.read_page_grey_masks(frame.page_index).unwrap().expect("the page has its masks");
+    masks.swap_remove(usize::from(frame.page_frame_index))
+}
+
+/// The texels of a body's frame 0 its mask calls grey, in image order.
+fn grey_texels(package: &MobileAnimCcPackage, body: u16) -> Vec<(u16, u16)> {
+    let (width, height, ..) = frame_0(package, body);
+    let mask = grey_mask_0(package, body);
+    (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).filter(|&(x, y)| mask.is_grey(x, y)).collect()
 }
 
 /// Each opaque pixel's offset from the anchor, by the client's formula, in image order.
@@ -248,6 +269,75 @@ fn trimming_keeps_pixels_at_their_anchor_offsets() {
     let (package, _) = convert(&dir);
 
     assert_eq!(opaque_anchor_offsets(&frame_0(&package, BODY)), vec![(-1, 1), (1, 3)]);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn grey_masks_are_those_of_the_client_frames_before_the_filter_and_the_upscale() {
+    const COLOURED_BODY: u16 = 150;
+    const GREY_BODY: u16 = 151;
+    const MIXED_BODY: u16 = 152;
+    const WIDTH: u16 = 40;
+    const HEIGHT: u16 = 8;
+    /// The mixed frame's first opaque column, where its trim starts.
+    const LEFT: i32 = 2;
+    const GREY: u8 = 1;
+    /// Red and green are equal and blue is not, as a test that skips blue would miss.
+    const YELLOW: u8 = 2;
+    /// Trimmed, the mixed frame is wider than a mask word: a grey run across the word's end, and a texel alone in yellow.
+    const GREY_TEXELS: [(u16, u16); 5] = [(30, 0), (31, 0), (32, 0), (33, 0), (18, 3)];
+    let dir = temp_dir("custom_mul_grey_masks");
+    let mut palette = palette_with(GREY, 0x4210);
+    palette[usize::from(YELLOW)] = 0x7FE0;
+    let mut runs: Vec<_> = (0..i32::from(HEIGHT) - 1)
+        .map(|y| Run { x: LEFT, y, len: usize::from(WIDTH) - LEFT as usize, index: YELLOW })
+        .collect();
+    // Under the solid rows, one with a transparent gap.
+    runs.push(Run { x: LEFT, y: i32::from(HEIGHT) - 1, len: 1, index: YELLOW });
+    runs.push(Run { x: i32::from(WIDTH) - 1, y: i32::from(HEIGHT) - 1, len: 1, index: YELLOW });
+    runs.extend(GREY_TEXELS.map(|(x, y)| Run { x: i32::from(x) + LEFT, y: i32::from(y), len: 1, index: GREY }));
+    let mixed = Frame { center_x: 0, center_y: -(HEIGHT as i16), width: WIDTH, height: HEIGHT, runs };
+    write_client(
+        &dir,
+        &[],
+        &[
+            (slot(COLOURED_BODY, 0, 0), entry(&palette, &[solid_frame(3, 3, YELLOW)])),
+            (slot(GREY_BODY, 0, 0), entry(&palette, &[solid_frame(5, 2, GREY)])),
+            (slot(MIXED_BODY, 0, 0), entry(&palette, &[mixed])),
+        ],
+    );
+    let modes = |package: &MobileAnimCcPackage| {
+        [COLOURED_BODY, GREY_BODY, MIXED_BODY].map(|body| grey_mask_0(package, body).mode)
+    };
+    const MODES: [u8; 3] = [FRAME_HUE_NONE, FRAME_HUE_ALL, FRAME_HUE_MASKED];
+
+    let (package, _) = convert(&dir);
+    assert_eq!(modes(&package), MODES);
+    assert_eq!(frame_0(&package, MIXED_BODY).0, WIDTH - LEFT as u16);
+    assert_eq!(grey_texels(&package, MIXED_BODY), GREY_TEXELS);
+
+    // The median takes the grey texel alone in yellow for a speck.
+    let filters = dir.join("filters.kdl");
+    fs::write(&filters, "default package=\"cc\" filter=\"median\"\ndefault package=\"ec\" filter=\"none\"\n").unwrap();
+    let (filtered, _) =
+        convert_with(&dir, MobileAnimCcAtlasOptions { frame_filters_path: Some(filters), ..Default::default() });
+    assert_ne!(frame_0(&filtered, MIXED_BODY).4, frame_0(&package, MIXED_BODY).4, "the filter changes the frame");
+    assert_eq!(modes(&filtered), MODES);
+    assert_eq!(grey_texels(&filtered, MIXED_BODY), GREY_TEXELS);
+
+    let filter = UpscaleFilter::Xbrz2x;
+    let scale = filter.scale_factor() as u16;
+    let (upscaled, _) =
+        convert_with(&dir, MobileAnimCcAtlasOptions { upscale_passes: vec![filter.into()], ..Default::default() });
+    let (width, height, ..) = frame_0(&upscaled, MIXED_BODY);
+    assert_eq!((width, height), ((WIDTH - LEFT as u16) * scale, HEIGHT * scale));
+    assert_eq!(modes(&upscaled), MODES);
+    let expected: Vec<_> = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .filter(|&(x, y)| GREY_TEXELS.contains(&(x / scale, y / scale)))
+        .collect();
+    assert_eq!(grey_texels(&upscaled, MIXED_BODY), expected);
 
     fs::remove_dir_all(&dir).unwrap();
 }

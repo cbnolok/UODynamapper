@@ -907,27 +907,42 @@ fn takes_partial_hue(art_id: u32, tiledata: &TileData) -> bool {
 }
 
 /// The grey mask (`grey_mask_entry_path`) of a static upscaled to `size` from the decoded texels `rgba`, `source_size`
-/// of them: a texel has the bit of the source texel it lies over, as an upscaler blends the greys away. Empty where
-/// every opaque texel is grey, since a hue then takes them all.
+/// of them. Empty where every opaque texel is grey, since a hue then takes them all.
 fn static_grey_mask(rgba: &[u8], source_size: [u16; 2], size: [u16; 2]) -> Vec<u32> {
     let texels = rgba.as_chunks::<4>().0;
-    let opaque = |[.., alpha]: [u8; 4]| alpha != 0;
-    let grey = |[red, green, blue, _]: [u8; 4]| {
-        // The client compares the 5 bits its art stores.
-        const STORED_SHIFT: u32 = 3;
-        red >> STORED_SHIFT == green >> STORED_SHIFT && red >> STORED_SHIFT == blue >> STORED_SHIFT
-    };
-    if texels.iter().all(|&texel| !opaque(texel) || grey(texel)) {
+    if texels.iter().all(|&texel| !is_opaque_texel(texel) || is_grey_texel(texel)) {
         return Vec::new();
     }
+    let source_width = usize::from(source_size[0]);
+    pack_grey_mask(source_size, size, |x, y| is_grey_texel(texels[y * source_width + x]))
+}
+
+pub(crate) fn is_opaque_texel([.., alpha]: [u8; 4]) -> bool {
+    alpha != 0
+}
+
+/// Whether a decoded RGBA texel is one the client's partial hues take: opaque, its red, green and blue equal.
+pub(crate) fn is_grey_texel(texel: [u8; 4]) -> bool {
+    // The client compares the 5 bits its art stores.
+    const STORED_SHIFT: u32 = 3;
+    let [red, green, blue, _] = texel.map(|channel| channel >> STORED_SHIFT);
+    is_opaque_texel(texel) && red == green && red == blue
+}
+
+/// The mask words (`grey_mask_words`) of an image upscaled to `size` from `source_size`: a texel has the bit
+/// `source_grey` gives the source texel it lies over, as an upscaler blends the greys away. A texel the upscaler adds
+/// over a transparent one, widening the outline, so has none and keeps its colour.
+pub(crate) fn pack_grey_mask(source_size: [u16; 2], size: [u16; 2], source_grey: impl Fn(usize, usize) -> bool)
+    -> Vec<u32> {
     let [source_width, source_height] = source_size.map(usize::from);
     let [width, height] = size.map(usize::from);
     let mut mask = vec![0u32; grey_mask_words(size[0], size[1]) as usize];
     let word_texels = GREY_MASK_WORD_TEXELS as usize;
+    let source_columns: Vec<usize> = (0..width).map(|x| x * source_width / width).collect();
     for (y, row) in mask.chunks_exact_mut(width.div_ceil(word_texels)).enumerate() {
-        for x in 0..width {
-            let texel = texels[y * source_height / height * source_width + x * source_width / width];
-            row[x / word_texels] |= u32::from(opaque(texel) && grey(texel)) << (x % word_texels);
+        let source_y = y * source_height / height;
+        for (x, &source_x) in source_columns.iter().enumerate() {
+            row[x / word_texels] |= u32::from(source_grey(source_x, source_y)) << (x % word_texels);
         }
     }
     mask
