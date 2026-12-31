@@ -4,6 +4,9 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
@@ -26,6 +29,52 @@ class CounterTests(unittest.TestCase):
 
     def test_a_sample_without_a_whole_interval_has_no_counts(self):
         self.assertEqual(frame_profile.counts_a_frame(interval(4.0, '<not counted>') + interval(5.0, 10), 20.0), {})
+
+
+class PerfWrapperTests(unittest.TestCase):
+    # It tells its PID and its arguments, and works for a moment whenever it gets a line.
+    APP = """#!/bin/sh
+echo "$$ $*"
+while read -r _; do
+    i=0
+    while [ "$i" -lt 300000 ]; do i=$((i + 1)); done
+    echo done
+done
+"""
+    ENDED_SECONDS = 20
+
+    @unittest.skipUnless(shutil.which('perf'), 'the wrapper starts perf')
+    def test_the_app_has_the_pid_of_the_launch_and_perf_ends_with_it(self):
+        for perf_stat in (True, False):
+            with self.subTest(perf_stat=perf_stat), tempfile.TemporaryDirectory() as folder:
+                app, files = Path(folder) / 'app', Path(folder) / 'perf/launch'
+                app.write_text(self.APP)
+                app.chmod(0o755)
+                args = argparse.Namespace(perf=files.parent, perf_stat=perf_stat, app_binary=app,
+                                          perf_event=frame_profile.DEFAULT_PERF_EVENT)
+                wrapper = frame_profile.perf_wrapper(args, files.name)
+                launched = subprocess.Popen([wrapper, 'an argument'], text=True, stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                try:
+                    self.assertEqual(launched.stdout.readline(), f'{launched.pid} an argument\n')
+                    frame_profile.perf_control(files, 'enable')
+                    launched.stdin.write('\n')
+                    launched.stdin.flush()
+                    self.assertEqual(launched.stdout.readline(), 'done\n')
+                    frame_profile.perf_control(files, 'disable')
+                finally:
+                    launched.terminate()
+                    launched.wait(self.ENDED_SECONDS)
+                    # perf holds the output too: it is read to its end once perf has ended.
+                    launched.communicate(timeout=self.ENDED_SECONDS)
+                if perf_stat:
+                    lines = [line.split(',') for line in Path(f'{files}.stat').read_text().splitlines()]
+                    counts = [float(line[1]) for line in lines if 'instructions:u' in line and line[1][0] != '<']
+                    self.assertGreater(sum(counts), 0)
+                else:
+                    samples = subprocess.run(['perf', 'script', '-i', f'{files}.data', '-F', 'comm'], text=True,
+                                             capture_output=True, check=True).stdout
+                    self.assertEqual({line.strip() for line in samples.splitlines() if line.strip()}, {'app'})
 
 
 class ToggleTests(unittest.TestCase):
