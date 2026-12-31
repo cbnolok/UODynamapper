@@ -23,13 +23,14 @@ use bevy::render::render_resource::{
     },
     AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor,
     BlendOperation, BlendState, BufferUsages, CachedRenderPipelineId, Canonical, ColorTargetState, ColorWrites,
-    Extent3d, FilterMode, FragmentState, IndexFormat, LoadOp, MipmapFilterMode, Operations, Origin3d, PipelineCache,
-    RawBufferVec, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderStages, Specializer, SpecializerKey, StoreOp, TexelCopyTextureInfo,
-    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, Variants,
-    VertexFormat, VertexState, VertexStepMode,
+    DrawIndexedIndirectArgs, Extent3d, FilterMode, FragmentState, IndexFormat, LoadOp, MipmapFilterMode, Operations,
+    Origin3d, PipelineCache, RawBufferVec, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, Specializer, SpecializerKey,
+    StoreOp, TexelCopyTextureInfo, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, Variants, VertexFormat, VertexState, VertexStepMode,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::settings::WgpuFeatures;
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::{FallbackImage, TextureCache};
 use bevy::render::view::{ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
@@ -37,7 +38,7 @@ use bevy::render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSyst
 use bytemuck::NoUninit;
 use effect_player::flatten::{EffectBlend, EffectState, EffectVertex};
 
-use super::frame::{EffectCopy, EffectFrame, extract_effect_frame};
+use super::frame::{EffectCopy, EffectDraw, EffectFrame, extract_effect_frame};
 use super::textures::EffectTextures;
 use crate::prelude::*;
 use crate::render::lighting::client_night::LightBufferCamera;
@@ -311,6 +312,9 @@ struct EffectBuffers {
     states: RawBufferVec<EffectState>,
     copies: RawBufferVec<EffectCopy>,
     pictures: RawBufferVec<u32>,
+    /// Those of the draws (`EffectDraw::arguments`). It has no buffer where the GPU takes no first copy from one: each
+    /// draw is a command of its own there.
+    draws: RawBufferVec<DrawIndexedIndirectArgs>,
 }
 
 impl Default for EffectBuffers {
@@ -321,6 +325,7 @@ impl Default for EffectBuffers {
             states: RawBufferVec::new(BufferUsages::STORAGE),
             copies: RawBufferVec::new(BufferUsages::VERTEX),
             pictures: RawBufferVec::new(BufferUsages::STORAGE),
+            draws: RawBufferVec::new(BufferUsages::INDIRECT),
         }
     }
 }
@@ -341,6 +346,9 @@ fn prepare_effect_buffers(
     upload(&mut buffers.copies, &mut frame.copies, &device, &queue);
     // The pass binds this one also when it is empty.
     upload(&mut buffers.pictures, &mut frame.pictures, &device, &queue);
+    if device.features().contains(WgpuFeatures::INDIRECT_FIRST_INSTANCE) {
+        upload(&mut buffers.draws, &mut frame.draws.iter().map(EffectDraw::arguments).collect(), &device, &queue);
+    }
 }
 
 /// Swaps `values` with those of the buffer, without a copy, and writes them. The buffer grows by powers of two: effects
@@ -483,18 +491,22 @@ fn draw_effects(
         pass.set_vertex_buffer(0, *vertices.slice(..));
         pass.set_vertex_buffer(1, *copies.slice(..));
         pass.set_index_buffer(*indices.slice(..), IndexFormat::Uint32);
-        let mut blend = None;
-        for draw in &frame.draws {
-            if blend.replace(draw.blend) != Some(draw.blend) {
-                pass.set_pipeline(match draw.blend {
-                    EffectBlend::Over => over,
-                    EffectBlend::Multiply => multiply,
-                    EffectBlend::Screen => screen,
-                    EffectBlend::Subtract => subtract,
-                    EffectBlend::ReverseSubtract => reverse_subtract,
-                });
+        // Neighbours in the order with the same blending take one command, whatever triangles and copies they draw.
+        let mut arguments_offset = 0;
+        for draws in frame.draws.chunk_by(|a, b| a.blend == b.blend) {
+            pass.set_pipeline(match draws[0].blend {
+                EffectBlend::Over => over,
+                EffectBlend::Multiply => multiply,
+                EffectBlend::Screen => screen,
+                EffectBlend::Subtract => subtract,
+                EffectBlend::ReverseSubtract => reverse_subtract,
+            });
+            if let Some(arguments) = buffers.draws.buffer() {
+                pass.multi_draw_indexed_indirect(arguments, arguments_offset, draws.len() as u32);
+                arguments_offset += (draws.len() * size_of::<DrawIndexedIndirectArgs>()) as u64;
+            } else {
+                draws.iter().for_each(|draw| pass.draw_indexed(draw.indices.clone(), 0, draw.copies.clone()));
             }
-            pass.draw_indexed(draw.indices.clone(), 0, draw.copies.clone());
         }
         pass_span.end(&mut pass);
     }

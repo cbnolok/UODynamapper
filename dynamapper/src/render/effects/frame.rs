@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use bevy::prelude::*;
 use bevy::render::MainWorld;
+use bevy::render::render_resource::DrawIndexedIndirectArgs;
 use bytemuck::{Pod, Zeroable};
 use effect_player::flatten::{EffectBlend, FlatFrame};
 use effect_player::textures::TextureWord;
@@ -51,6 +52,19 @@ pub(crate) struct EffectDraw {
     pub indices: Range<u32>,
     /// In `EffectFrame::copies`.
     pub copies: Range<u32>,
+}
+
+impl EffectDraw {
+    /// It as a draw whose arguments the GPU reads from a buffer.
+    pub fn arguments(&self) -> DrawIndexedIndirectArgs {
+        DrawIndexedIndirectArgs {
+            index_count: self.indices.len() as u32,
+            instance_count: self.copies.len() as u32,
+            first_index: self.indices.start,
+            base_vertex: 0,
+            first_instance: self.copies.start,
+        }
+    }
 }
 
 /// Which Classic picture it is: equal ones have the same texels.
