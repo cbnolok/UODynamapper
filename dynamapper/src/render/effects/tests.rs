@@ -334,10 +334,13 @@ pub(super) fn test_cameras() -> Vec<TestCamera> {
 }
 
 impl TestCamera {
+    fn is_perspective(&self) -> bool {
+        self.clip_from_view.w_axis.w != 1.0
+    }
+
     /// Where the line of sight through `point` meets the height `world_y`.
     fn sight_at(&self, point: Vec3, world_y: f32) -> Vec3 {
-        let is_perspective = self.clip_from_view.w_axis.w != 1.0;
-        let sight = if is_perspective { self.world_from_view.w_axis.truncate() - point } else {
+        let sight = if self.is_perspective() { self.world_from_view.w_axis.truncate() - point } else {
             self.world_from_view.z_axis.truncate()
         };
         point + sight * ((world_y - point.y) / sight.y)
@@ -360,7 +363,8 @@ struct Art {
 
 /// The draw order of an effect in both cameras, near the middle of the view and at its edges: over everything of its
 /// item's priority z in its cell and what lies on the ground below it, under what stands in front, under a roof where
-/// it reaches past the ceiling, and in a cave over the land in front.
+/// it reaches past the ceiling, and in a cave over the land in front. In the camera that follows the player, the rows
+/// it sinks are those of the ground that covers it there.
 #[test]
 #[ignore = "requires a Vulkan adapter; run explicitly for changes to the particle effects or the draw order"]
 fn an_effect_lies_over_its_item_and_under_the_row_in_front() {
@@ -391,6 +395,8 @@ fn an_effect_lies_over_its_item_and_under_the_row_in_front() {
     /// A line of sight that meets the ground nearer to a cell's edge than this can round into either cell.
     const EDGE_REACH: f32 = 0.02;
     const CEILING_OVER_ITEM_Z: f32 = 20.0;
+    /// What the world coordinates of the map's far cells round.
+    const ROWS_TOLERANCE: f32 = 0.01;
 
     let cameras = test_cameras();
     let mut inputs: Vec<[f32; 4]> = Vec::new();
@@ -402,8 +408,9 @@ fn an_effect_lies_over_its_item_and_under_the_row_in_front() {
     }
     assert_eq!(inputs.len(), cameras.len() * VEC4S_PER_CAMERA);
 
-    // What the shader compares, and whether the effect is to be the nearer one.
-    let mut cases: Vec<(String, bool)> = Vec::new();
+    // What the shader compares, whether the effect is to be the nearer one, and how many rows before the plane of the
+    // item's art the ground lies that its pixel covers in the camera that follows the player.
+    let mut cases: Vec<(String, bool, Option<f32>)> = Vec::new();
     let base_y = scale_uo_z_to_bevy_units(ITEM_Z);
     let ceiling_z = ITEM_Z + CEILING_OVER_ITEM_Z;
     let ceiling_y = scale_uo_z_to_bevy_units(ceiling_z);
@@ -421,8 +428,11 @@ fn an_effect_lies_over_its_item_and_under_the_row_in_front() {
                     [ceiling_y, ceiling_z, 0.0, 0.0],
                     [art.anchor.x, art.anchor.y, art.priority_z, art.tie_level],
                 ]);
+                let ground_rows = (!camera.is_perspective())
+                    .then(|| row(camera.sight_at(pixel, base_y).xz() - own_anchor));
                 let cell = cell.as_ivec2();
-                cases.push((format!("{}, cell {cell}, pixel {pixel}, flags {flags}, {art:?}", camera.name), nearer));
+                let name = format!("{}, cell {cell}, pixel {pixel}, flags {flags}, {art:?}", camera.name);
+                cases.push((name, nearer, ground_rows));
             };
             for offset in PIXELS {
                 let pixel = own_anchor.extend(0.0).xzy() + right * offset.x + Vec3::Y * (base_y + offset.y);
@@ -469,7 +479,8 @@ fn an_effect_lies_over_its_item_and_under_the_row_in_front() {
     let source = format!(r#"
 import bevy_pbr::render::mesh_view_bindings::view;
 import package::shaders::world::art::depth::{{sprite_priority_view_z, view_z_depth}};
-import package::shaders::world::effects::particle_effects::{{EffectOrder, effect_card_view_z, effect_view_z}};
+import package::shaders::world::effects::particle_effects::{{EffectOrder, effect_card_view_z, effect_rows_sunk,
+    effect_view_z}};
 @group(0) @binding(0) var<storage, read> inputs: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>>;
 fn matrix_at(at: u32) -> mat4x4<f32> {{
@@ -485,10 +496,12 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
     view.clip_from_view = matrix_at(camera + 8u);
     let perspective_depth = inputs[camera + 12u].xy;
     let place = inputs[at + 2u];
-    let order = EffectOrder(effect_card_view_z(place), place.z, place.w, head.z, inputs[at + 3u].xy, u32(head.y));
+    let order = EffectOrder(effect_card_view_z(place), place.w, head.z, inputs[at + 3u].xy, u32(head.y));
+    let pixel = inputs[at + 1u].xyz;
     let art = inputs[at + 4u];
-    result[index.x] = vec4<f32>(view_z_depth(effect_view_z(inputs[at + 1u].xyz, order), perspective_depth),
-        view_z_depth(sprite_priority_view_z(art.xy, art.z, art.w), perspective_depth), 0.0, 0.0);
+    result[index.x] = vec4<f32>(view_z_depth(effect_view_z(pixel, order), perspective_depth),
+        view_z_depth(sprite_priority_view_z(art.xy, art.z, art.w), perspective_depth),
+        effect_rows_sunk(pixel.y, 0.0, place.w), 0.0);
 }}
 "#);
     let modules = [
@@ -502,6 +515,7 @@ struct View {
 var<private> view: View;
 "#, "embedded://bevy_pbr/render/mesh_view_bindings.wesl"),
         (DEPTH_WESL, "shaders/world/art/depth.wesl"),
+        (include_str!("../../../assets/shaders/world/uo_coords.wesl"), "shaders/world/uo_coords.wesl"),
         (include_str!("../../../assets/shaders/world/projection.wesl"), "shaders/world/projection.wesl"),
         (include_str!("../../../assets/shaders/world/srgb.wesl"), "shaders/world/srgb.wesl"),
         (include_str!("../../../assets/shaders/world/common_bindings.wesl"), "shaders/world/common_bindings.wesl"),
@@ -511,10 +525,13 @@ var<private> view: View;
     ];
     let depths = run_wesl_compute(&modules, &source, &inputs, cases.len(), cases.len());
     let mut wrong = Vec::new();
-    for ((case, nearer), [effect, art, ..]) in cases.iter().zip(depths) {
+    for ((case, nearer, ground_rows), [effect, art, rows_sunk, _]) in cases.iter().zip(depths) {
         // Reversed z: what lies nearer has the larger depth.
         if effect == art || (effect > art) != *nearer {
             wrong.push(format!("{case}: the effect at {effect}, the art at {art}"));
+        }
+        if ground_rows.is_some_and(|rows| (rows - rows_sunk).abs() > ROWS_TOLERANCE) {
+            wrong.push(format!("{case}: {rows_sunk} rows sunk for {ground_rows:?}"));
         }
     }
     println!("{} comparisons", cases.len());

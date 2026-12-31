@@ -19,7 +19,7 @@ use udd_assets::EffectsEcPackage;
 use udd_assets::effects_ec::{SYSTEM_KIND_CHAOS, SYSTEM_KIND_NIF, normalize_resource_name};
 
 use crate::clock::steps;
-use crate::flatten::{EffectBox, FlatFrame, FlatSpan, FlattenOptions};
+use crate::flatten::{EffectBox, FlatFrame, FlatSpan};
 use crate::resolve::VariantKey;
 use crate::textures::TextureLayers;
 
@@ -28,18 +28,11 @@ use crate::textures::TextureLayers;
 pub const WARM_UP_MS: u32 = 7_000;
 /// The simulations of a variant with random numbers, so that its copies differ.
 pub const MAX_SEEDS_PER_VARIANT: u32 = 8;
-/// The near and the far plane of the client's camera as depths of an effect in the middle of its screen: what lies
-/// outside them is not drawn. (UOSA.exe 4.0.102.3, 0x0046f870 and 0x004712f0: the camera stands 10 units off, its
-/// planes are 8 and 12 units before it, and the draw order moves an item of height 0 nearer by 0.13.)
-pub const CLIENT_DEPTH_CUT: [f32; 2] = [-1.87, 2.13];
 
 /// The seed of what a script draws once for all its simulations.
 const PREPARE_SEED: u32 = 1;
-/// What a variant draws, and how far it reaches, is measured at every one of so many updates.
+/// How far a variant reaches is measured at every one of so many updates.
 const UPDATES_PER_MEASUREMENT: usize = 8;
-/// A placed variant is cut at [`CLIENT_DEPTH_CUT`] when at least this share of its triangles lies between the planes.
-/// Of the others some simulations would show nothing and the rest a stray sprite.
-const MIN_SHARE_WITHIN_CUT: f32 = 0.1;
 
 /// A variant's compiled system, from which its simulations are made.
 pub struct PreparedVariant {
@@ -61,50 +54,6 @@ impl PreparedVariant {
             PreparedSystem::Nif(load_nif(package, key.system)?)
         };
         Ok(Self { key, system })
-    }
-
-    /// The share of its triangles that lies between two depths, over all its simulations up to the age of
-    /// [`WARM_UP_MS`]. 0 for a variant that draws nothing.
-    fn share_within(&self, depths: [f32; 2]) -> f32 {
-        let placement = moved_by([0.0; 2]);
-        let (mut flat, no_textures) = (FlatFrame::default(), TextureLayers::default());
-        let mut drawn_indices = |effect: &EffectInstance, depth_cut: Option<[f32; 2]>| {
-            flat.clear();
-            flat.append_effect(effect, &FlattenOptions { depth_cut, ..FlattenOptions::default() }, &no_textures);
-            flat.indices.len()
-        };
-        let (mut all, mut within) = (0, 0);
-        for seed in 0..self.seed_count() {
-            let mut effect = self.instance(seed);
-            for (update, step_ms) in steps(WARM_UP_MS).enumerate() {
-                effect.update(step_ms, &placement);
-                if effect.is_drained() {
-                    break;
-                }
-                if update % UPDATES_PER_MEASUREMENT == 0 {
-                    all += drawn_indices(&effect, None);
-                    within += drawn_indices(&effect, Some(depths));
-                }
-            }
-        }
-        within as f32 / all.max(1) as f32
-    }
-
-    /// The nearest and the farthest depth drawn of a placed effect: [`CLIENT_DEPTH_CUT`], or `None` for a variant that
-    /// is drawn whole, as the cut would leave next to nothing of it. The sparkles of the crystals are one: the client
-    /// shows them near the top of the screen, if at all. Measured here, over all its simulations.
-    pub fn depth_cut(&self) -> Option<[f32; 2]> {
-        (self.share_within(CLIENT_DEPTH_CUT) >= MIN_SHARE_WITHIN_CUT).then_some(CLIENT_DEPTH_CUT)
-    }
-
-    /// Whether it draws meshes, beside its sprites or without any.
-    pub fn has_meshes(&self) -> bool {
-        match &self.system {
-            PreparedSystem::Chaos { system, .. } => {
-                system.desc().sequences.iter().any(|sequence| sequence.particle_type == ChaosParticleType::Mesh)
-            }
-            PreparedSystem::Nif(effect) => !effect.desc().meshes.is_empty(),
-        }
     }
 
     /// How many simulations its copies share: one when all would be alike. The falls run in step that way, as pieces of
@@ -206,7 +155,6 @@ fn moved_by([right, up]: [f32; 2]) -> EffectPlacement {
 /// others have ended when they would be shown.
 pub struct LoopingVariant {
     seeds: Vec<EffectInstance>,
-    depth_cut: Option<[f32; 2]>,
     reach: Option<EffectBox>,
 }
 
@@ -216,7 +164,7 @@ impl LoopingVariant {
     pub fn warm_up(prepared: &PreparedVariant) -> Self {
         let (seed_count, cycle_ms) = (prepared.seed_count(), prepared.cycle_ms());
         let seeds = (0..seed_count).map(|seed| prepared.instance(seed)).collect();
-        let mut variant = Self { seeds, depth_cut: prepared.depth_cut(), reach: None };
+        let mut variant = Self { seeds, reach: None };
         let placement = moved_by([0.0; 2]);
         let (mut flat, no_textures) = (FlatFrame::default(), TextureLayers::default());
         for seed in 0..seed_count {
@@ -243,8 +191,7 @@ impl LoopingVariant {
 
     /// Adds what simulation `seed` draws at present; `None` when that is nothing. The reach grows with it.
     pub fn flatten(&mut self, seed: u32, textures: &TextureLayers, out: &mut FlatFrame) -> Option<FlatSpan> {
-        let options = FlattenOptions { depth_cut: self.depth_cut, ..FlattenOptions::default() };
-        let span = out.append_effect(&self.seeds[seed as usize], &options, textures)?;
+        let span = out.append_effect(&self.seeds[seed as usize], [0.0; 2], textures)?;
         self.reach = Some(self.reach.map_or(span.bounds, |reach| reach.union(span.bounds)));
         Some(span)
     }
@@ -265,9 +212,7 @@ pub fn seed_of_cell(x: u16, y: u16, seeds: u32) -> u32 {
     (hash ^ (hash >> 16)) % seeds
 }
 
-/// An effect with a simulation of its own, from its start. It is drawn whole, whatever [`CLIENT_DEPTH_CUT`] leaves of
-/// it: the cut takes all of the client's own Greater Heal and Stone Wall, the smoke of its Flame Strike and most of the
-/// ring of its Heal, which nobody can have meant.
+/// An effect with a simulation of its own, from its start.
 pub struct OneShot {
     effect: EffectInstance,
     /// Right and up from its start, in effect units; `None` before the first step, which places the effect.
@@ -305,8 +250,7 @@ impl OneShot {
     /// [`Self::step`] and when it is over. The simulation of a NIF would draw its last picture then.
     pub fn flatten(&self, textures: &TextureLayers, out: &mut FlatFrame) -> Option<FlatSpan> {
         let origin = self.position.filter(|_| !self.is_over())?;
-        let options = FlattenOptions { origin, ..FlattenOptions::default() };
-        out.append_effect(&self.effect, &options, textures)
+        out.append_effect(&self.effect, origin, textures)
     }
 
     /// Nothing is left to draw, now or later.
@@ -441,34 +385,20 @@ mod tests {
         assert!(reach.min[0] < -1.0 && reach.max[0] > 1.0 && reach.min[0] > -1.6 && reach.max[0] < 1.6, "{reach:?}");
     }
 
-    /// Sparks that stay where they are born, at `depth`.
-    fn sparks_at_depth(depth: &str) -> PreparedVariant {
-        scripted(&format!(
-            "particlesystem \"far\" 1\n{{\neventsequence \"a\"\n{{\ntype = point\ntexture = \"spark.tga\"\n\
-             lifetime = 1\nemitRate = 40\nnumParticles = 64\nchaosLocation = XYZ(0, {depth}, 0)\n\
-             initial scale = 1\n}}\n}}\n"
-        ))
-    }
-
+    /// What lies before the near plane of the client's camera is drawn too.
     #[test]
-    fn a_variant_mostly_outside_the_planes_is_drawn_whole() {
-        // At one depth, and evenly over a stretch: half of it between the planes, and a thirtieth.
-        for (depth, is_cut) in [("0", true), ("-5", false), ("random(-3.74, 0)", true), ("random(-56, 0)", false)] {
-            let variant = sparks_at_depth(depth);
-            assert_eq!(variant.depth_cut(), is_cut.then_some(CLIENT_DEPTH_CUT), "sparks at the depth {depth}");
-            assert!(LoopingVariant::warm_up(&variant).reach().is_some());
-        }
-    }
-
-    #[test]
-    fn a_one_shot_is_not_cut_at_the_planes() {
-        let variant = sparks_at_depth("random(-3.74, 0)");
-        assert!(variant.depth_cut().is_some(), "half of the sparks lie before the near plane");
-        let mut shot = OneShot::start(&variant, 0, None);
-        play(&mut shot, 500, [0.0; 2]);
-        let mut whole = FlatFrame::default();
-        whole.append_effect(&shot.effect, &FlattenOptions::default(), &TextureLayers::default());
-        assert_eq!(flat(&shot).0.indices, whole.indices);
+    fn an_effect_is_drawn_at_every_depth() {
+        let sparks_at = |depth: &str| {
+            let script = format!(
+                "particlesystem \"far\" 1\n{{\neventsequence \"a\"\n{{\ntype = point\ntexture = \"spark.tga\"\n\
+                 lifetime = 1\nemitRate = 40\nnumParticles = 64\nchaosLocation = XYZ(0, {depth}, 0)\n\
+                 initial scale = 1\n}}\n}}\n"
+            );
+            let (mut shared, mut flat) = (LoopingVariant::warm_up(&scripted(&script)), FlatFrame::default());
+            shared.flatten(0, &TextureLayers::default(), &mut flat).unwrap();
+            flat.vertices.len()
+        };
+        assert_eq!(sparks_at("0"), sparks_at("-5"));
     }
 
     #[test]

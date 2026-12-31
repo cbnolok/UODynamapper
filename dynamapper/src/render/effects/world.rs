@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use bevy::math::DVec3;
+use bevy::math::{DVec3, FloatOrd};
 use bevy::prelude::*;
 use effect_player::clock::EffectClock;
 use effect_player::flatten::{EffectBox, FlatSpan};
@@ -40,9 +40,11 @@ pub(crate) struct EffectAnchor {
     pub cell: [u16; 2],
     /// The world height of its base.
     pub base_world_y: f32,
-    /// The x and z that Enhanced upright art there is ordered at, and its priority z.
+    /// The x and z that Enhanced upright art there is ordered at.
     pub depth_anchor: [f32; 2],
+    /// Its priority z and the world height of the ground there (`effect_place` in render/statics/statics_collect.rs).
     pub priority_z: f32,
+    pub ground_world_y: f32,
     /// `static_batches::cave_instance_flags`.
     pub cave_flags: u32,
 }
@@ -90,8 +92,9 @@ pub(super) struct DrawnPart {
 /// Which effect a part belongs to. Those of a row are drawn in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum EffectId {
-    /// That of the item on a cell.
-    Placed([u16; 2]),
+    /// That of the item on a cell whose base is at a world height: the items of a cell whose slope they lie on go
+    /// upwards.
+    Placed([u16; 2], FloatOrd),
     /// `requests::EffectHandle`.
     Requested(u64),
 }
@@ -239,12 +242,12 @@ pub(super) fn fill_frame(
         copy: EffectCopy {
             anchor: position.to_array(),
             flags: anchor.cave_flags,
-            place: [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z, anchor.base_world_y],
+            place: [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z, anchor.ground_world_y],
             ceiling: [0.0; 2],
             cave_lift_z,
         },
         span: spans[&(*variant, *seed)].clone()?,
-        effect: EffectId::Placed(anchor.cell),
+        effect: EffectId::Placed(anchor.cell, FloatOrd(anchor.base_world_y)),
     }));
     lay_out(frame, counts, placed.chain(requested), view);
 }

@@ -700,10 +700,12 @@ const DETAIL_MODULATE_SCALE: f32 = 2.0;
 /// sample ([`EnvironmentMap`]).
 /// - the texture colour: `tex = dark × base × 2·detail` (missing maps count as 1; `HandleBaseMap`,
 ///   `HandleDarkMap`, `HandleDetailMap`), then each decal blends it toward its texel by the texel alpha
-///   (`HandleDecalMap`); no map contributes alpha but the base map;
+///   (`HandleDecalMap`);
+/// - the texture alpha is the base map's. Without a base map we take the detail map's, which is the picture then; the
+///   client takes 1 (`HandleDetailMap`), and shows a black square around every star of `00014154_sparkle.nif`;
 /// - apply mode `MODULATE` (and `DECAL`, which the material treats as `MODULATE`,
-///   `NiStandardMaterialDescriptor.cpp:863-872`): `rgb = Kd.rgb × tex`, `a = Kd.a × base.a`;
-///   `REPLACE`: `rgb = tex`, `a = base.a` (`HandleColorAccumulation`, `NiStandardMaterial.cpp:3224`);
+///   `NiStandardMaterialDescriptor.cpp:863-872`): `rgb = Kd.rgb × tex`, `a = Kd.a × tex.a`;
+///   `REPLACE`: `rgb = tex`, `a = tex.a` (`HandleColorAccumulation`, `NiStandardMaterial.cpp:3224`);
 /// - the environment map, times the gloss map's colour when there is one, adds to the colour (`HandleEnvMap`
 ///   `:4374`, `HandleGlossMap` `:4308`), then the glow map's colour adds (`HandleGlowMap` `:4344`), both in the
 ///   same pass (`HandlePostLightTextureApplication` `:5099`);
@@ -724,18 +726,19 @@ pub fn combine_textures(
     if let Some(dark) = sample(TextureSlot::Dark) {
         tex = std::array::from_fn(|k| tex[k] * dark[k]);
     }
-    if let Some(detail) = sample(TextureSlot::Detail) {
+    let detail = sample(TextureSlot::Detail);
+    if let Some(detail) = detail {
         tex = std::array::from_fn(|k| tex[k] * DETAIL_MODULATE_SCALE * detail[k]);
     }
     for (_, decal) in samples.iter().filter(|(slot, _)| matches!(slot, TextureSlot::Decal(_))) {
         let a = decal[ALPHA_CHANNEL];
         tex = std::array::from_fn(|k| tex[k] + (decal[k] - tex[k]) * a);
     }
-    let base_alpha = base.map_or(1.0, |texel| texel[ALPHA_CHANNEL]);
+    let tex_alpha = base.or(detail).map_or(1.0, |texel| texel[ALPHA_CHANNEL]);
     let (mut color, alpha) = match mode {
-        TextureApplyMode::Replace => (tex, base_alpha),
+        TextureApplyMode::Replace => (tex, tex_alpha),
         TextureApplyMode::Modulate | TextureApplyMode::Decal => {
-            (std::array::from_fn(|k| kd[k] * tex[k]), kd[ALPHA_CHANNEL] * base_alpha)
+            (std::array::from_fn(|k| kd[k] * tex[k]), kd[ALPHA_CHANNEL] * tex_alpha)
         }
     };
     if let Some(env) = env {
@@ -977,9 +980,9 @@ mod tests {
         let texel = [0.5, 1.0, 0.5, 0.5];
         // Base map alone: Kd x base, alpha Kd.a x base.a.
         assert!(close(modulate(color, &[(TextureSlot::Base, texel)]), [0.25, 0.25, 0.5, 0.25]));
-        // Detail: 2 x texel on the colour, never on the alpha (even without a base map), nothing clamped.
+        // Detail: 2 x texel on the colour, nothing clamped; its alpha counts without a base map only.
         let detail = [0.75, 0.75, 0.75, 0.25];
-        assert!(close(modulate(color, &[(TextureSlot::Detail, detail)]), [0.75, 0.375, 1.5, 0.5]));
+        assert!(close(modulate(color, &[(TextureSlot::Detail, detail)]), [0.75, 0.375, 1.5, 0.125]));
         let both = modulate(color, &[(TextureSlot::Base, [1.0; 4]), (TextureSlot::Detail, [0.25; 4])]);
         assert!(close(both, [0.25, 0.125, 0.5, 0.5]));
         // Dark modulates the colour only.

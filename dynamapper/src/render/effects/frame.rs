@@ -23,8 +23,8 @@ pub(crate) struct EffectCopy {
     pub anchor: [f32; 3],
     /// `EFFECT_COPY_HAS_CEILING`, and the statics' `STATIC_FLAG_CAVE` and `STATIC_FLAG_CAVE_OUTSIDE`.
     pub flags: u32,
-    /// The x and z that upright art there is ordered at, its priority z, and the world height of its base: the pixels
-    /// below it lie on the ground.
+    /// The x and z that upright art there is ordered at, its priority z, and the world height of the ground there: the
+    /// pixels below it lie on the ground.
     pub place: [f32; 4],
     /// The world height and the z of the ceiling over the effect: the pixels above that height go under it. The height
     /// is that of the plane the effect is drawn in, `world::CELL_TO_UPRIGHT_PLANE` above the ceiling's own.

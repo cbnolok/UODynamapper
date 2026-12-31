@@ -55,9 +55,10 @@ const MULTIPLY_SHADER_DEF: &str = "EFFECT_MULTIPLY";
 pub(super) const FRAME_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 const LAYER_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
-/// The formats of `EffectVertex`'s fields, its four pairs of texture coordinates two by two, and of `EffectCopy`'s.
+/// The formats of `EffectVertex`'s fields, its position with the rows and its four pairs of texture coordinates two by
+/// two, and of `EffectCopy`'s.
 const VERTEX_FORMATS: [VertexFormat; 5] = [
-    VertexFormat::Float32x2,
+    VertexFormat::Float32x3,
     VertexFormat::Uint32,
     VertexFormat::Float32x4,
     VertexFormat::Float32x4,

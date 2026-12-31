@@ -23,12 +23,18 @@ pub const MAX_EFFECT_STAGES: usize = 4;
 /// The height of an effect unit in the renderer's world. To the right, along the plane of upright art, a unit is 1.
 pub const EFFECT_UNIT_WORLD_Y: f32 = FRAC_1_SQRT_2;
 
-/// A vertex, an element of a vertex buffer: position at byte 0, state 8, uvs 12, color 44.
+/// How much nearer to the client's camera a row of cells lies than the row behind it, in effect units.
+const CLIENT_ROW_DEPTH: f32 = 0.0354;
+
+/// A vertex, an element of a vertex buffer: position at byte 0, rows_nearer 8, state 12, uvs 16, color 48.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct EffectVertex {
     /// Right along the plane of upright art and up in the renderer's world, from the anchor of the effect.
     pub position: [f32; 2],
+    /// How many rows of cells it lies nearer to the client's camera than the anchor of the effect. That client hides it
+    /// under the ground of the rows from there on.
+    pub rows_nearer: f32,
     /// Index in [`FlatFrame::states`].
     pub state: u32,
     /// The texture coordinates of each stage of the state, its transform applied.
@@ -48,7 +54,7 @@ pub struct EffectState {
     pub _padding: [u32; 3],
 }
 
-const _: () = assert!(size_of::<EffectVertex>() == 60 && size_of::<EffectState>() == 32);
+const _: () = assert!(size_of::<EffectVertex>() == 64 && size_of::<EffectState>() == 32);
 
 const OUTPUT_MASK: u32 = 0b1111;
 const ALPHA_TEST_BIT: u32 = 1 << 4;
@@ -223,15 +229,6 @@ pub struct FlatSpan {
     pub depth: f32,
 }
 
-/// Which part of a frame is drawn, and from where.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct FlattenOptions {
-    /// The nearest and the farthest depth drawn, by the middle of each sprite and triangle; `None` draws all.
-    pub depth_cut: Option<[f32; 2]>,
-    /// What the positions are relative to: right and up on the client's view, in effect units.
-    pub origin: [f32; 2],
-}
-
 /// The frames of all simulations to draw. Kept from frame to frame, it keeps its room.
 #[derive(Debug, Default)]
 pub struct FlatFrame {
@@ -243,7 +240,6 @@ pub struct FlatFrame {
     /// Room for the work on one frame.
     rendered: RenderFrame,
     order: Vec<Drawable>,
-    vertex_depths: Vec<f32>,
 }
 
 impl FlatFrame {
@@ -259,24 +255,29 @@ impl FlatFrame {
     pub fn append_effect(
         &mut self,
         effect: &EffectInstance,
-        options: &FlattenOptions,
+        origin: [f32; 2],
         textures: &TextureLayers,
     ) -> Option<FlatSpan> {
         let mut frame = std::mem::take(&mut self.rendered);
         frame.clear();
         effect.render(&mut frame);
-        let span = self.append(&frame, options, textures);
+        let span = self.append(&frame, origin, textures);
         self.rendered = frame;
         span
     }
 
-    /// Adds the frame of a simulation in the client's draw order, in runs of its own. `None` when nothing of it can be
-    /// seen, whatever its textures hold: hidden faces, sprites without alpha or without an area, and all that lies
-    /// outside the depth cut is left out.
+    /// Adds the frame of a simulation in the client's draw order, in runs of its own. The positions are relative to
+    /// `origin`, right and up on the client's view in effect units. `None` when nothing of it can be seen, whatever its
+    /// textures hold: hidden faces and sprites without alpha or without an area are left out.
+    ///
+    /// What lies before the near plane of the client's camera is drawn all the same. The client loses the jet of a
+    /// fountain there, half of a field of poison and all of some sparkles and of its Greater Heal, more or less of them
+    /// by their place on the screen: a fault. (UOSA.exe 4.0.102.3, 0x0046f870 and 0x004712f0: the plane lies 1.87 units
+    /// before an effect in the middle of the screen.)
     pub fn append(
         &mut self,
         frame: &RenderFrame,
-        options: &FlattenOptions,
+        origin: [f32; 2],
         textures: &TextureLayers,
     ) -> Option<FlatSpan> {
         let camera = default_camera();
@@ -284,7 +285,7 @@ impl FlatFrame {
         frame.draw_order(camera.direction, &mut order);
         let first_run = self.runs.len();
         let (mut drawn, mut depth) = (0, 0.0);
-        let mut appender = Appender { flat: self, camera, options, textures, bounds: EffectBox::EMPTY };
+        let mut appender = Appender { flat: self, camera, origin, textures, bounds: EffectBox::EMPTY };
         for &drawable in &order {
             let first_index = appender.flat.indices.len();
             let blend = match drawable {
@@ -328,7 +329,7 @@ impl FlatFrame {
 struct Appender<'a> {
     flat: &'a mut FlatFrame,
     camera: CameraFrame,
-    options: &'a FlattenOptions,
+    origin: [f32; 2],
     textures: &'a TextureLayers,
     /// Around the triangles added.
     bounds: EffectBox,
@@ -351,11 +352,9 @@ impl Appender<'_> {
         let state = self.flat.add_state(EffectState::new(output, drops_alpha_0(draw.alpha_test), words));
 
         let first = self.flat.vertices.len();
-        self.flat.vertex_depths.clear();
         for vertex in (0..vertex_count).map(mesh_vertices(draw, &CLIENT_EFFECT_LIGHTING)) {
-            let position = self.position(vertex.position);
-            self.flat.vertex_depths.push(vertex.position.dot(self.camera.direction));
-            self.flat.vertices.push(EffectVertex { position, state, uvs: Zeroable::zeroed(), color: vertex.color });
+            let flat_vertex = self.vertex(vertex.position, state, Zeroable::zeroed(), vertex.color);
+            self.flat.vertices.push(flat_vertex);
         }
         let vertices = &mut self.flat.vertices[first..];
         let mut stage_count = 0;
@@ -372,9 +371,8 @@ impl Appender<'_> {
         let first_index = self.flat.indices.len();
         for triangle in draw.triangles() {
             let corners = triangle.map(|index| self.flat.vertices[first + index].position);
-            let depth = triangle.iter().map(|&index| self.flat.vertex_depths[index]).sum::<f32>();
             let area = doubled_area(corners);
-            if area == 0.0 || !draw.cull.draws(area > 0.0) || !self.is_kept(depth / TRIANGLE_VERTICES as f32) {
+            if area == 0.0 || !draw.cull.draws(area > 0.0) {
                 continue;
             }
             corners.into_iter().for_each(|corner| self.bounds.include(corner));
@@ -423,31 +421,30 @@ impl Appender<'_> {
         transforms: &[UvTransform; MAX_EFFECT_STAGES],
         output: EffectOutput,
     ) {
-        let corners = quad.map(|vertex| self.position(vertex.position));
+        let corners = quad.map(|vertex| {
+            let uvs = transforms.map(|transform| transform.apply(vertex.uv));
+            self.vertex(vertex.position, state, uvs, color)
+        });
+        let [a, b, c, _] = corners.map(|corner| corner.position);
         let [_, _, _, alpha] = color;
-        // The middle of a parallelogram is that of its diagonal; a triangle is half of it.
-        let middle = (quad[0].position + quad[2].position) * 0.5;
-        let seen = !(output.needs_alpha() && alpha <= 0.0) && doubled_area([corners[0], corners[1], corners[2]]) != 0.0;
-        if !seen || !self.is_kept(middle.dot(self.camera.direction)) {
+        if output.needs_alpha() && alpha <= 0.0 || doubled_area([a, b, c]) == 0.0 {
             return;
         }
         let first = self.flat.vertices.len() as u32;
-        for (vertex, position) in quad.iter().zip(corners) {
-            self.bounds.include(position);
-            let uvs = transforms.map(|transform| transform.apply(vertex.uv));
-            self.flat.vertices.push(EffectVertex { position, state, uvs, color });
-        }
+        corners.iter().for_each(|corner| self.bounds.include(corner.position));
+        self.flat.vertices.extend(corners);
         self.flat.indices.extend(QUAD_INDICES.map(|corner| first + corner));
     }
 
-    /// Right and up from the origin, up in the renderer's height.
-    fn position(&self, point: Vec3) -> [f32; 2] {
-        let [right, up] = self.options.origin;
-        [point.dot(self.camera.right) - right, (point.dot(self.camera.up) - up) * EFFECT_UNIT_WORLD_Y]
-    }
-
-    fn is_kept(&self, depth: f32) -> bool {
-        self.options.depth_cut.is_none_or(|[near, far]| (near..=far).contains(&depth))
+    fn vertex(&self, point: Vec3, state: u32, uvs: [[f32; 2]; MAX_EFFECT_STAGES], color: [f32; 4]) -> EffectVertex {
+        let [right, up] = self.origin;
+        EffectVertex {
+            position: [point.dot(self.camera.right) - right, (point.dot(self.camera.up) - up) * EFFECT_UNIT_WORLD_Y],
+            rows_nearer: -point.dot(self.camera.direction) / CLIENT_ROW_DEPTH,
+            state,
+            uvs,
+            color,
+        }
     }
 
     /// The client draws a texture white that it does not find.
@@ -586,9 +583,9 @@ mod tests {
         }
     }
 
-    fn flattened(frame: &RenderFrame, options: &FlattenOptions) -> (FlatFrame, Option<FlatSpan>) {
+    fn flattened(frame: &RenderFrame, origin: [f32; 2]) -> (FlatFrame, Option<FlatSpan>) {
         let mut flat = FlatFrame::default();
-        let span = flat.append(frame, options, &textures());
+        let span = flat.append(frame, origin, &textures());
         (flat, span)
     }
 
@@ -602,6 +599,7 @@ mod tests {
         assert_eq!(flat.len(), expected.len());
         for (vertex, expected) in flat.iter().zip(expected) {
             assert_eq!(vertex.position, [expected.position.x, expected.position.z * EFFECT_UNIT_WORLD_Y]);
+            assert_eq!(vertex.rows_nearer, -expected.position.y / CLIENT_ROW_DEPTH);
             assert_eq!(vertex.color, expected.color);
         }
     }
@@ -619,7 +617,7 @@ mod tests {
             stage(TextureSlot::Detail, SPARK, SCROLLED),
         ];
         frame.batch_states.push(BatchState { batch: 1, order: 1, textures: stages, ..BatchState::default() });
-        let (flat, span) = flattened(&frame, &FlattenOptions::default());
+        let (flat, span) = flattened(&frame, [0.0; 2]);
 
         let quad = |kind, sprite| {
             let quad = expand_sprite(kind, sprite, &default_camera());
@@ -675,7 +673,7 @@ mod tests {
         expand_mesh_env_uvs(&draw, default_camera().position, &mut uvs[2]);
 
         let frame = RenderFrame { mesh_draws: vec![draw], ..RenderFrame::default() };
-        let (flat, span) = flattened(&frame, &FlattenOptions::default());
+        let (flat, span) = flattened(&frame, [0.0; 2]);
         let corners = corners(&flat);
         assert_same(&corners, &expected);
         for (stage, uvs) in uvs.iter().enumerate() {
@@ -697,52 +695,47 @@ mod tests {
         }
         let multiply = BlendState { src: BlendFactor::Zero, dst: BlendFactor::SrcColor };
         push_batch(&mut frame, SpriteKind::Billboard, multiply, &[sprite(Vec3::ZERO)]);
-        let (mut flat, span) = flattened(&frame, &FlattenOptions::default());
+        let (mut flat, span) = flattened(&frame, [0.0; 2]);
         let run = |blend, indices| EffectRun { blend, indices };
         assert_eq!(flat.runs, [run(EffectBlend::Over, 0..18), run(EffectBlend::Multiply, 18..24)]);
         assert_eq!(span.unwrap().runs, 0..2);
 
         // What is drawn elsewhere has its own runs.
         frame.batches.truncate(1);
-        let next = flat.append(&frame, &FlattenOptions::default(), &textures()).unwrap();
+        let next = flat.append(&frame, [0.0; 2], &textures()).unwrap();
         assert_eq!((next.runs, &flat.runs[2]), (2..3, &run(EffectBlend::Over, 24..30)));
         assert_eq!(flat.vertices.len(), 20);
         flat.clear();
-        assert!(flat.append(&frame, &FlattenOptions::default(), &textures()).is_some_and(|span| span.runs == (0..1)));
+        assert!(flat.append(&frame, [0.0; 2], &textures()).is_some_and(|span| span.runs == (0..1)));
     }
 
     #[test]
     fn what_cannot_be_seen_is_left_out() {
-        let cut = FlattenOptions { depth_cut: Some([-1.0, 1.0]), ..FlattenOptions::default() };
-        let near = sprite(Vec3::Y * -2.0);
         let clear = SpriteInstance { color: [1.0, 1.0, 1.0, 0.0], ..sprite(Vec3::ZERO) };
         let without_area = SpriteInstance { size: 0.0, ..sprite(Vec3::ZERO) };
         let with = |sprites: &[SpriteInstance]| {
             let mut frame = RenderFrame::default();
             push_batch(&mut frame, SpriteKind::Billboard, ALPHA, sprites);
-            flattened(&frame, &cut)
+            flattened(&frame, [0.0; 2])
         };
-        assert_eq!(with(&[near, clear, without_area]).1, None);
-        assert_eq!(with(&[near, sprite(Vec3::ZERO), clear]).0.vertices.len(), 4);
+        assert_eq!(with(&[clear, without_area]).1, None);
+        assert_eq!(with(&[sprite(Vec3::ZERO), clear]).0.vertices.len(), 4);
 
-        let with = |cull, translation| {
-            let mesh = MeshDraw { cull, translation, ..mesh() };
-            let frame = RenderFrame { mesh_draws: vec![mesh], ..Default::default() };
-            let (flat, span) = flattened(&frame, &cut);
+        let with = |cull| {
+            let frame = RenderFrame { mesh_draws: vec![MeshDraw { cull, ..mesh() }], ..Default::default() };
+            let (flat, span) = flattened(&frame, [0.0; 2]);
             assert_eq!(flat.vertices.is_empty(), span.is_none());
             flat.indices.len()
         };
-        let sides = [CullMode::Back, CullMode::Front, CullMode::None].map(|cull| with(cull, Vec3::ZERO));
+        let sides = [CullMode::Back, CullMode::Front, CullMode::None].map(with);
         assert!(sides == [6, 0, 6] || sides == [0, 6, 6], "one of the faces shows: {sides:?}");
-        assert_eq!(with(CullMode::None, Vec3::Y * 2.0), 0);
     }
 
     #[test]
     fn positions_are_relative_to_the_origin() {
         let mut frame = RenderFrame::default();
         push_batch(&mut frame, SpriteKind::Billboard, ALPHA, &[sprite(Vec3::new(5.0, 0.0, 3.0))]);
-        let options = FlattenOptions { origin: [5.0, 3.0], ..FlattenOptions::default() };
-        let bounds = flattened(&frame, &options).1.unwrap().bounds;
+        let bounds = flattened(&frame, [5.0, 3.0]).1.unwrap().bounds;
         let half = 0.75;
         assert_eq!((bounds.min[0], bounds.max[0]), (-half, half));
         assert_eq!((bounds.min[1], bounds.max[1]), (-half * EFFECT_UNIT_WORLD_Y, half * EFFECT_UNIT_WORLD_Y));

@@ -22,7 +22,7 @@ const STEP_MS: u32 = 16;
 fn sparks_at(x: u16, y: u16, priority_z: f32) -> EffectAnchor {
     let depth_anchor = [f32::from(x), f32::from(y)];
     EffectAnchor { graphic: SPARKS, hue: 0, cell: [x, y], base_world_y: TEST_FOCUS.y, depth_anchor, priority_z,
-        cave_flags: 0 }
+        ground_world_y: TEST_FOCUS.y, cave_flags: 0 }
 }
 
 pub(super) fn view_of(camera: &TestCamera) -> EffectView {
@@ -49,22 +49,26 @@ fn drawn(anchors: &[EffectAnchor], assets: &mut EffectAssets, view: &EffectView)
     (frame, counts)
 }
 
-/// The farther row comes first whatever stands on it, then the lower of a row, in both cameras; and an effect out of
-/// the view is not drawn.
+/// The farther row comes first whatever stands on it, then the lower of a row, in both cameras; the items of a cell
+/// that lie on its slope go upwards; and an effect out of the view is not drawn.
 #[test]
 fn the_effects_in_view_are_drawn_from_the_farthest_on() {
     const TOP_Z: f32 = 127.0;
     let mut assets = test_assets();
     let [x, y] = [TEST_FOCUS.x as u16, TEST_FOCUS.z as u16];
-    let order = [sparks_at(x, y - 1, TOP_Z), sparks_at(x, y, -TOP_Z), sparks_at(x - 1, y + 1, 0.0),
-        sparks_at(x + 1, y, -TOP_Z)];
+    let foot = sparks_at(x, y, -TOP_Z);
+    let crest = EffectAnchor { base_world_y: foot.base_world_y + 1.0, ..foot };
+    let order = [sparks_at(x, y - 1, TOP_Z), foot, crest, sparks_at(x - 1, y + 1, 0.0), sparks_at(x + 1, y, -TOP_Z)];
     let out_of_view = sparks_at(x, y + (TEST_WINDOW.y * TEST_ZOOMS[TEST_ZOOMS.len() - 1]) as u16, 0.0);
     for camera in test_cameras() {
         let view = view_of(&camera);
-        let shuffled = [out_of_view, order[2], order[0], order[3], order[1]];
+        let shuffled = [out_of_view, order[2], order[4], order[0], order[3], order[1]];
         let (frame, counts) = drawn(&shuffled, &mut assets, &view);
-        let places: Vec<_> = frame.copies.iter().map(|copy| [copy.place[0], copy.place[1], copy.place[2]]).collect();
-        let expected = order.map(|anchor| [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z]);
+        let height = |anchor: f32| (anchor - frame.copies[0].anchor[1]).round();
+        let places: Vec<_> = frame.copies.iter()
+            .map(|copy| [copy.place[0], copy.place[1], copy.place[2], height(copy.anchor[1])]).collect();
+        let expected = order.map(|anchor| [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z,
+            anchor.base_world_y - order[0].base_world_y]);
         assert_eq!(places, expected, "{}", camera.name);
         assert_eq!((counts.variants, counts.copies), (1, order.len()), "{}", camera.name);
         let area = frame.area.expect("something is drawn").as_rect();

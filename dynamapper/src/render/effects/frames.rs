@@ -41,6 +41,9 @@ const RENDER_MODE_MASK: u8 = 0b1111;
 /// The least alpha of a texel that is drawn. The clients' pictures have no half transparent texels, but an upscaled
 /// package may.
 const OPAQUE_ALPHA: u8 = 128;
+/// `EffectVertex::rows_nearer` of the pictures, more than one reaches below its anchor: the Classic client draws them
+/// whole over the ground before them, so none of a picture fades into it (particle_effects.wesl `effect_ground_cover`).
+const PICTURE_ROWS_NEARER: f32 = 1_000.0;
 const RGBA_BYTES: usize = 4;
 
 /// Where the pictures come from, and what orders and hues them.
@@ -293,6 +296,7 @@ impl EffectFrames {
         flat.states.push(EffectState::new(output, true, [(StageRole::Base, texture)].into_iter()));
         flat.vertices.extend(corners.iter().zip(CORNER_UVS).map(|(corner, uv)| EffectVertex {
             position: corner.to_array(),
+            rows_nearer: PICTURE_ROWS_NEARER,
             state,
             uvs: array::from_fn::<_, MAX_EFFECT_STAGES, _>(|_| uv),
             color,
