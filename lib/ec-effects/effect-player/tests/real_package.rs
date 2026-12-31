@@ -1,8 +1,8 @@
-//! Checks on the packed client effects (ignored: they need `effects_ec.uddp` in [`TEST_PACKAGE_DIR`]). Run with
-//! `cargo test -p effect-player --features test-package --test real_package -- --ignored --nocapture`.
+//! Checks on the packed client effects (ignored: they need `effects_ec.uddp`). Set `UDD_PACKAGE_DIR` to its folder and
+//! run `cargo test -p effect-player --features test-package --test real_package -- --ignored --nocapture`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::PathBuf;
 
 use effect_player::clock::steps;
 use effect_player::flatten::{EffectOutput, EffectVertex, FlatFrame, MAX_EFFECT_STAGES};
@@ -17,19 +17,18 @@ use particle_sim::render::{AlphaTest, BlendState, TextureStage};
 use particle_sim::{EffectPlacement, RenderFrame, Vec3};
 use udd_assets::EffectsEcPackage;
 use udd_assets::effects_ec::{
-    RGBA8_BYTES_PER_PIXEL, SYSTEM_KIND_CHAOS, mip_extent, normalize_resource_name, texture_level_len,
+    EFFECTS_EC_PACKAGE_FILE_NAME, RGBA8_BYTES_PER_PIXEL, SYSTEM_KIND_CHAOS, mip_extent, normalize_resource_name,
+    texture_level_len,
 };
 
-const TEST_PACKAGE_DIR: &str = "/home/claudio/test/uddp";
-const PACKAGE: &str = "effects_ec.uddp";
-
 fn package() -> EffectsEcPackage {
-    EffectsEcPackage::load(Path::new(TEST_PACKAGE_DIR).join(PACKAGE)).expect("the package opens")
+    let folder = PathBuf::from(std::env::var_os("UDD_PACKAGE_DIR").expect("set UDD_PACKAGE_DIR"));
+    EffectsEcPackage::load(folder.join(EFFECTS_EC_PACKAGE_FILE_NAME)).expect("the package opens")
 }
 
 /// Every texel of every level of a layer is the texel of its texture that wrapping brings there.
 #[test]
-#[ignore]
+#[ignore = "requires UDD_PACKAGE_DIR with effects_ec.uddp"]
 fn every_layer_holds_its_texture_repeated() {
     let package = package();
     let (layers, uploads) = TextureLayers::load(&package).unwrap();
@@ -79,7 +78,7 @@ fn every_layer_holds_its_texture_repeated() {
 
 /// Every entry plays with every hue its cases name, down to parts whose system can be read.
 #[test]
-#[ignore]
+#[ignore = "requires UDD_PACKAGE_DIR with effects_ec.uddp"]
 fn every_entry_resolves() {
     let package = package();
     let (lists, hues) = lists_and_hues(&package);
@@ -124,7 +123,7 @@ const UPDATES_PER_FRAME: usize = 5;
 /// blend. Those with the loop flag never end, and the warm-up is as long as their particles live; the others end. No
 /// simulation of a variant that draws stays invisible. Which variants draw nothing is printed.
 #[test]
-#[ignore]
+#[ignore = "requires UDD_PACKAGE_DIR with effects_ec.uddp"]
 fn all_variants_load_warm_up_and_flatten() {
     let package = package();
     let (textures, _) = TextureLayers::load(&package).unwrap();
@@ -316,7 +315,7 @@ const COMPARED_EDGE_PIXELS: usize = 8;
 /// makes of the simulator's own frame: the triangles, their order, their coordinates, textures and blending are the
 /// same.
 #[test]
-#[ignore]
+#[ignore = "requires UDD_PACKAGE_DIR with effects_ec.uddp"]
 fn a_flat_frame_draws_as_the_rasterizer() {
     let package = package();
     let (textures, uploads) = TextureLayers::load(&package).unwrap();

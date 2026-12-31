@@ -1828,8 +1828,9 @@ settings = { world_rendering = { effect_items_as_sprites = false } }
 [[fixture]]
 name = "effects-fall-between-tiers"
 guards = """A fall in tiers between two rocks (Ilshenar): still water under its feet and under the tops that fall into \
-the next pool, at the height of that pool, so that no ground shows in a strip across the fall and no water lies over \
-its effects; none on the ledges of the longer falls beside it."""
+the next pool, at the height of that pool, and the water of the pool above running on over those tops, under their \
+effects, so that no ground shows in a strip across the fall and no water lies over its effects; none on the ledges of \
+the longer falls beside it."""
 tier = "full"
 tags = ["effects"]
 map = 2
@@ -1838,6 +1839,20 @@ y = 454
 z = 1
 zoom = 0.6
 styles = ["enhanced"]
+settings = { world_rendering = { effect_items_as_sprites = false } }
+
+[[fixture]]
+name = "effects-fall-over-tiers"
+guards = """The waterfall over the tiers of a rock (map 1, as `waterfall-tiers`) with its effects: the water of the \
+upper pool runs on to the edge of the low tier, without a strip of bare rock across the fall, and stays within the \
+rocks beside it."""
+tier = "full"
+tags = ["effects"]
+map = 1
+x = 1319
+y = 534
+z = 0
+styles = ["enhanced", "kr", "painterly"]
 settings = { world_rendering = { effect_items_as_sprites = false } }
 
 [[fixture]]

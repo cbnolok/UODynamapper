@@ -155,9 +155,10 @@ fn try_variant(package: &EffectsEcPackage, key: VariantKey, variants: &mut Vec<L
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::PathBuf;
 
     use effect_player::test_package::{CASE_HUE, TestPackage, ids, open};
+    use udd_assets::effects_ec::EFFECTS_EC_PACKAGE_FILE_NAME;
 
     use super::*;
 
@@ -206,10 +207,11 @@ mod tests {
 
     /// The items of the client that play an effect.
     #[test]
-    #[ignore = "requires the installed package; run explicitly for changes to the particle effects"]
+    #[ignore = "requires UDD_PACKAGE_DIR with effects_ec.uddp"]
     fn placed_items_that_draw() {
-        const PACKAGE: &str = "/home/claudio/test/uddp/effects_ec.uddp";
-        let (items, variants) = load_items(&EffectsEcPackage::load(Path::new(PACKAGE)).unwrap());
+        let folder = PathBuf::from(std::env::var_os("UDD_PACKAGE_DIR").expect("set UDD_PACKAGE_DIR"));
+        let package = EffectsEcPackage::load(folder.join(EFFECTS_EC_PACKAGE_FILE_NAME)).unwrap();
+        let (items, variants) = load_items(&package);
         assert_eq!((items.len(), variants.len()), (250, 169));
         for (graphic, like) in LAVA_WITHOUT_EFFECT {
             assert_eq!(items.parts(graphic, 0), items.parts(like, 0));
