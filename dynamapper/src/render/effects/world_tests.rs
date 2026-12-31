@@ -1,7 +1,7 @@
 //! The effects of the statics in view, from their anchors to the draws.
 
 use bevy::prelude::*;
-use effect_player::flatten::EffectBlend;
+use effect_player::flatten::{EffectBlend, EffectVertex, FlatFrame};
 use effect_player::test_package::{TestPackage, ids, open};
 use effect_player::textures::TextureLayers;
 use effect_player::variant::seed_of_cell;
@@ -51,10 +51,25 @@ fn assets_of(package: TestPackage) -> TestAssets {
 }
 
 fn drawn(anchors: &[EffectAnchor], assets: &mut TestAssets, view: &EffectView) -> (EffectFrame, EffectCounts) {
+    drawn_after(&[STEP_MS], anchors, assets, view)
+}
+
+fn drawn_after(
+    steps: &[u32],
+    anchors: &[EffectAnchor],
+    assets: &mut TestAssets,
+    view: &EffectView,
+) -> (EffectFrame, EffectCounts) {
     let (mut frame, mut counts) = default();
-    fill_frame(&mut frame, &mut counts, anchors, Vec::new(), &assets.textures, &mut assets.placed, view, &[STEP_MS],
-        0.0);
+    fill_frame(&mut frame, &mut counts, anchors, Vec::new(), &assets.textures, &mut assets.placed, view, steps, 0.0);
     (frame, counts)
+}
+
+/// Items on cells that show the simulation `seed` of the sparks: those of a row, from the cell `from` on.
+fn sparks_of(seed: u32, assets: &TestAssets, from: [u16; 2]) -> impl Iterator<Item = EffectAnchor> + use<> {
+    let seeds = assets.placed.variants[0].seed_count();
+    (0..=from[0]).map(move |step| (from[0] - step, from[1] + step))
+        .filter(move |&(x, y)| seed_of_cell(x, y, seeds) == seed).map(|(x, y)| sparks_at(x, y, 0.0))
 }
 
 /// The farther row comes first whatever stands on it, then the lower of a row, in both cameras; the items of a cell
@@ -107,21 +122,48 @@ fn an_effect_stands_in_the_plane_of_its_items_art() {
 #[test]
 fn copies_of_one_simulation_share_its_triangles() {
     let mut assets = test_assets();
-    let seeds = assets.placed.variants[0].seed_count();
     let camera = &test_cameras()[1];
-    let [x, y] = [TEST_FOCUS.x as u16, TEST_FOCUS.z as u16];
-    // The cells of a row, by the simulation that plays there.
-    let row = |seed: u32| (0..).map(move |step| (x - step, y + step))
-        .filter(move |&(x, y)| seed_of_cell(x, y, seeds) == seed).map(|(x, y)| sparks_at(x, y, 0.0));
-    let alike: Vec<_> = row(0).take(2).collect();
+    let focus = [TEST_FOCUS.x as u16, TEST_FOCUS.z as u16];
+    let alike: Vec<_> = sparks_of(0, &assets, focus).take(2).collect();
     let (frame, counts) = drawn(&alike, &mut assets, &view_of(camera));
     assert_eq!((counts.simulations, counts.copies, counts.draws), (1, 2, 1));
     assert_eq!((frame.draws[0].copies.clone(), frame.flat.runs.len()), (0..2, 1));
     // One of another simulation, of a priority z between theirs.
-    let between = sparks_at(row(1).next().unwrap().cell[0], row(1).next().unwrap().cell[1], 1.0);
+    let between = EffectAnchor { priority_z: 1.0, ..sparks_of(1, &assets, focus).next().unwrap() };
     let above = EffectAnchor { priority_z: 2.0, ..alike[1] };
     let (_, counts) = drawn(&[alike[0], between, above], &mut assets, &view_of(camera));
     assert_eq!((counts.simulations, counts.copies, counts.draws), (2, 3, 3));
+}
+
+/// Time passes for a simulation once a frame, however many copies in view show it, and not at all while none does.
+#[test]
+fn a_simulation_moves_only_while_it_is_seen() {
+    const UNSEEN_FRAMES: usize = 3;
+    let (mut assets, mut by_hand) = (test_assets(), test_assets());
+    let view = view_of(&test_cameras()[1]);
+    let focus = [TEST_FOCUS.x as u16, TEST_FOCUS.z as u16];
+    let copies: Vec<_> = sparks_of(0, &assets, focus).take(2).collect();
+    let another = sparks_of(1, &assets, focus).next().unwrap();
+    let far_off = sparks_of(0, &assets, [focus[0], 0]).next().unwrap();
+
+    let mut vertices_by_hand = |steps: &[u32]| -> Vec<EffectVertex> {
+        let (variant, mut flat) = (&mut by_hand.placed.variants[0], FlatFrame::default());
+        steps.iter().for_each(|&step_ms| variant.step(0, step_ms));
+        variant.flatten(0, &by_hand.textures, &mut flat).expect("it draws something");
+        flat.vertices
+    };
+    let (still, moved) = (vertices_by_hand(&[]), vertices_by_hand(&[STEP_MS]));
+    assert!(still != moved);
+    let (frame, counts) = drawn(&copies, &mut assets, &view);
+    assert_eq!(counts.copies, copies.len());
+    assert!(frame.flat.vertices == moved, "two copies in view, one step");
+
+    for _ in 0..UNSEEN_FRAMES {
+        let (_, counts) = drawn(&[another, far_off], &mut assets, &view);
+        assert_eq!((counts.simulations, counts.copies), (1, 1));
+    }
+    let (frame, _) = drawn_after(&[], &copies, &mut assets, &view);
+    assert!(frame.flat.vertices == moved, "one step in view, none out of it");
 }
 
 /// Light that is screened covers the ground outside the player's cave, so a copy there does not join the draw of one in
@@ -139,7 +181,7 @@ fn screened_light_covers_the_ground_outside_the_cave() {
     assert_eq!(draws, [(EffectBlend::Screen, 0..2), (EffectBlend::Over, 2..4)]);
 }
 
-/// No static plays anything: the frame stays empty, and the simulations rest.
+/// No static plays anything: the frame stays empty.
 #[test]
 fn without_an_anchor_in_view_nothing_is_done() {
     let mut assets = test_assets();
