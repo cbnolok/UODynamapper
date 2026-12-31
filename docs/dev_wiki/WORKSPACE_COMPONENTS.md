@@ -97,7 +97,7 @@ glTF 2.0 binary (`.glb`) export of the Enhanced Client effects: Gamebryo NIF sce
 
 ### `lib/ec-effects/effect-player/`
 
-What the entries of `effects_ec.uddp` play, prepared for a renderer: which particle systems an entry reaches through its choices (hue, detail level, random, turns), the simulations that the copies of a placed effect share or that one play has, their frames as triangles with a few blend modes, and the package's textures as the layers of a few texture arrays. The effect inspector uses its rules, and Dynamapper's pass for the effects (`dynamapper/src/render/effects`) draws its triangles. It contains no engine or GPU code.
+What the entries of `effects_ec.uddp` play, prepared for a renderer: which particle systems an entry reaches through its choices (hue, detail level, random, turns), the simulations that the copies of a placed effect share or that one play has, their frames as triangles with a few blend modes, and the package's textures as the layers of a few texture arrays. The effect inspector uses its rules, and Dynamapper draws its triangles ([Particle effects](rendering/PARTICLE_EFFECTS.md)). It contains no engine or GPU code.
 
 ## Tools
 
@@ -122,5 +122,6 @@ Executable names sometimes differ from Cargo crate names. Command details are av
 - [Land textures and transitions](rendering/LAND_TEXTURES_AND_TRANSITIONS.md): terrain rendering guidance.
 - [Client night lighting, static shadows and sun](rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md): the KR and Enhanced clients' effects KR-like and Enhanced reproduce.
 - [Depth scale: Dynamapper and the KR client](rendering/DEPTH_SCALE_AND_KR_CLIENT.md): how statics, shadows and land are depth-sorted, against the KR client's rule.
+- [Particle effects](rendering/PARTICLE_EFFECTS.md): which effects of the Enhanced Client are drawn and when, their pass, blending, depth and clock, requested effects and spells, and what they cost.
 - [UDDP formats](UDDP_FORMATS.md): package schemas.
 - [Asset pipeline](ASSET_PIPELINE.md): conversion commands and package workflow notes.

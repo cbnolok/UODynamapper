@@ -7,7 +7,8 @@ tracing. The full list of known differences, with evidence and impact, is in
 The client research is in
 [`uosa_effects.md`](../client_research/ghidra-effects/results/uosa_effects.md) and
 [`uosa_chaos.md`](../client_research/ghidra-effects/results/uosa_chaos.md). Those docs
-mark each item **confirmed** or **probable**; this note does not repeat their addresses.
+mark each item **confirmed** or **probable**; this note does not repeat their addresses. How Dynamapper draws the
+effects is in [Particle effects](../dev_wiki/rendering/PARTICLE_EFFECTS.md).
 
 ## Verified against UOSA.exe and implemented
 

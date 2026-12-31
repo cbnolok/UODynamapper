@@ -1,0 +1,209 @@
+# Particle Effects
+
+The Enhanced Client draws fires, waterfalls, moongates, smoke and most spells as particle effects: sprites and small
+meshes that move, fade and add their light to the picture. Dynamapper plays the same effects over its world view, from
+the package `effects_ec.uddp`. This page tells what is drawn and when, how it gets into the frame, and what it costs.
+
+Other pages hold what this one builds on:
+
+- how an effect moves and looks: [`particle-sim`](../../../lib/ec-effects/particle-sim/README.md), the simulator, with
+  its known differences from the client;
+- which particle systems an entry of the package plays, the simulations that copies share, and their triangles:
+  [`effect-player`](../../../lib/ec-effects/effect-player/README.md);
+- the package: [`udd-assets`](../../../lib/udd-assets/README.md), section `effects_ec.uddp`;
+- which items play an effect in which style, and the liquid under them: [Render style rules](STYLE_RULES.md), sections 1
+  and 8;
+- the commands that play one from outside:
+  [the control channel](../../agent_notes/renderer_control_channel.md#requested-effects).
+
+Code: `dynamapper/src/render/effects/` and `dynamapper/assets/shaders/world/effects/particle_effects.wesl` with
+`particle_combine.wesl`. File names below without a folder are in the first.
+
+## What is drawn, and when
+
+There are two kinds of effects, drawn by the same pass:
+
+- **Effects of items.** A static of the map, or a placed item, whose tile record names an effect plays it for as long as
+  it stands there. Only effects that never end are played so: 250 items have one, with 169 different simulations
+  (`items.rs`).
+- **Requested effects.** One effect that is asked for, as a server does for a spell or an explosion: on a mobile, on a
+  cell, in flight from one to the other, or a lightning (`requests.rs`). It has a start and an end.
+
+What shows depends on the source of the art and on one setting, `world_rendering.effect_items_as_sprites`
+("Sprites Instead of Particle Effects" in the Preferences, on by default):
+
+| | An item with an effect | A requested effect |
+|---|---|---|
+| Classic art | its Classic picture and frames | the Classic frames of the request's item; a lightning's gumps |
+| Enhanced art, setting on | its own picture, or one that stands in for the effect | as with Classic art; without an item its particles |
+| Enhanced art, setting off | its effect, beside its own picture if it has one | its particles, in some cases over the item's frames |
+
+A request that names an item and no effect, and does not fly, shows the item's frames and particles together, as in the
+Enhanced Client.
+
+An item keeps its picture until the package is loaded and the pass can draw, and for good when its effect shows nothing
+that lasts or has no colour for the item's hue. No item's effect is drawn from `RADAR_DOT_MIN_ZOOM` (20) on, where
+statics are dots. Map exports show the pictures.
+
+## From an item to a triangle
+
+1. **Load** (`load.rs`). The package is read by a background job when an effect is first wanted. While the setting is on
+   and nothing is requested, it is not read at all. Its 239 textures (7.7 MB) go into six texture arrays
+   (`textures.rs`), so that no draw has to be split by texture. A second job readies the effects of the items: it runs
+   each for at least 7 seconds of its own time (`WARM_UP_MS`), so that no fountain starts empty. That takes about a
+   second.
+2. **Anchors** (`emit_effect_anchor` in `render/statics/statics_collect.rs`). When a chunk of statics is built, each
+   item that plays an effect leaves an anchor: its place, its draw order, its cave flags. So whatever hides the static,
+   such as a floor cut away or a cave, hides its effect without a rule of its own.
+3. **Simulations** (`world.rs`). Copies of an effect share up to 8 simulations (`MAX_SEEDS_PER_VARIANT`), or a single
+   one if nothing in it is random. The cell picks which, so an item always shows the same one. Only the simulations
+   that a copy in view shows are stepped, each once a frame. A requested effect has a simulation of its own.
+4. **Triangles.** `effect-player` turns each simulation into triangles, once, whatever the number of its copies. The
+   copies are sorted from the farthest to the nearest (`lay_out`), and the finished `EffectFrame` goes to the render
+   world (`frame.rs`).
+5. **The pass** (`pass.rs`) draws them.
+
+An effect stands in the plane in which upright art of its cell stands, not at the corner of the cell where the client
+places it (`CELL_TO_UPRIGHT_PLANE`). To the camera that follows the player the two look the same. In a turned or a
+perspective camera, a flame at that corner would stand beside its brazier.
+
+## The pass and its layer
+
+The pass runs after tonemapping and before the fog. The client blends on the 8-bit values of its picture. Our frame is
+an sRGB texture, which the GPU blends in linear light, and a field of fire looks plainly different there. So the pass
+does not draw into the frame:
+
+1. it copies the part of the frame that the effects touch into a layer that holds the same bytes but is not sRGB
+   (`Rgba8Unorm`);
+2. it draws all effects there;
+3. it copies the part back. Pixels that no effect touches keep their bytes.
+
+What follows from this place in the frame:
+
+- the fog lies over the effects, and the night darkens them, as the clients' night does;
+- grading, grunge and the tone of a style do not change them;
+- the frame's alpha is not written: the KR-like style keeps its shadows there, and they fall on the effects too;
+- both cameras of the window need `COPY_DST` among the uses of their picture (`shared_main_texture_usages` in
+  `render/view/camera.rs`). With different uses Bevy gives each camera a picture of its own, and the interface would
+  stand over nothing;
+- a frame of another format than `Rgba8UnormSrgb` gets no effects, and the log says so once.
+
+Outside the player's cave the ground is darkened, and light added on top of it would pile up to white. There an effect
+covers the ground as much as it is bright instead of adding to it, and takes the darker tone (`cave_outside_cover`).
+
+## Blending
+
+The effects of the client use a dozen pairs of blend factors, and the Classic client's frames have render modes. All of
+them are drawn with five blendings, chosen by `EffectBlend`, and a formula for what the shader puts out,
+`EffectOutput` (both in `effect-player/src/flatten.rs`). `out` is the shader's output, `d` the picture so far:
+
+| Blending | Result | Used for |
+|---|---|---|
+| Over | `out.rgb + d (1 - out.a)` | everything that covers or adds light; with `out.a` = 0 it only adds |
+| Multiply | `d out` | what darkens the picture; Classic render modes 1 and 8 to 15 |
+| Screen | `out + d (1 - out)` | light that adds less the brighter the picture is |
+| Subtract | `out - d` | Classic render mode 7 |
+| ReverseSubtract | `d - out` | Classic render mode 6 |
+
+As covering and adding are one blending, an effect that mixes them needs no change of pipeline, and neighbours in the
+draw order with one blending go to the GPU as one command. Two things are only near the clients: the blend of one mesh,
+`lich_howl.nif`, and the Classic render modes 3 to 5, which lack their last term.
+
+## What hides an effect
+
+The pass has no depth buffer of its own and writes no depth. The shader compares each pixel with the depth of the frame
+and leaves out what lies behind (`effect_view_z`). Dynamapper orders the world by rows of cells and height, not by
+distance ([Depth scale](DEPTH_SCALE_AND_KR_CLIENT.md)), and an effect takes part in that order through the functions of
+`art/depth.wesl` that order mobiles:
+
+- **Over the height of the ground** an effect stands where its item stands: over the item and what else is in that cell
+  at that height (`EFFECT_TIE_LEVEL`), behind what stands in the rows in front.
+- **Under the height of the ground** each pixel lies on the ground of the cell it is seen over, as the feet of a mobile
+  do. So a waterfall runs over the land before it, and a tree there still covers it. It fades out over three rows
+  (`EFFECT_SINK_ROWS`), where the client cuts it off in a hard line.
+- **Under a roof or an upper floor** the part of a requested effect that rises past it goes under what covers it.
+- **In the player's cave** it is lifted over the map with the cave.
+
+Blended surfaces write no depth, so they hide no effect. With MSAA the first sample of the depth counts, and the edge of
+something in front of an effect is not smoothed.
+
+## Time
+
+Effects run on the time of the frames, in whole milliseconds and in steps of at most 33 ms (`EffectClock`). Of a longer
+stall 100 ms are caught up and the rest is dropped.
+
+`world_rendering.animate_static_items` off ("Animate Them" in the Preferences) holds the effects of the items still. An
+app started with it off always shows them at the same moment, so that two captures are equal. Requested effects have
+their own clock, which this setting does not stop. The control channel can hold one at an age (`hold_secs`).
+
+## Requested effects and spells
+
+An `EffectRequest` (`dynamapper/src/world/effect_request.rs`) has the fields of the packets 0x70, 0xC0 and 0xC7, by
+which a server asks for an effect. Dynamapper reads no packets yet. Three things ask for effects today:
+
+- the Effects window (**F5**), which plays spells, effects and the effects of items;
+- the control channel: `play_effect`, `cast_spell`, `clear_effects`;
+- the fixtures of the visual harness and the plans of the scripted capture, through the control channel.
+
+Good to know when working with them:
+
+- The number of an effect is a packet's everywhere. The entry in the package is one lower: effect 5052 is entry 5051.
+- `resolve_request` alone decides what a request shows, from its fields, the art and the setting.
+- A duration counts ticks of 50 ms. Without one the frames play once, and particles end by themselves; those that loop
+  play until they are cleared.
+- A flight is followed by its explosion, or by the flight back. What follows plays also when the target is gone.
+- An effect on a mobile moves with it, and stops when the mobile goes.
+- At most 64 play at once (`MAX_ACTIVE_EFFECTS`). For one more the oldest goes.
+- The Classic form (`frames.rs`) draws the frames of the item with the same pass: hued, turned to the flight and blended
+  by the request's render mode, each texel a sharp square.
+
+No client file says what a spell looks like: the servers choose it. Ours are in a table,
+`dynamapper/assets/runtime_specs/effects/Spells.kdl`, which is read at startup. Its comments explain the rows and where
+the numbers come from.
+
+## What it costs
+
+Measured on 2026-12-31 on a laptop with a Radeon 880M, its CPU held at 2.0 GHz, at 1900x1000 in a release build. The
+figures are ms a frame with the setting off, so that the effects play, less those with it on, in Enhanced and
+UOD-Painterly.
+
+| View | Copies | CPU, all threads | of it the main thread | The pass on the GPU | The whole frame |
+|---|---:|---:|---:|---:|---:|
+| waterfalls, zoom 1 (map 5 at 1190,2675) | 312 | 0.7 to 0.8 | 0.4 to 0.5 | 0.30 to 0.32 | 0.2 to 0.3 |
+| the densest fires, zoom 1 (map 5 at 600,1850) | 39 | 0.5 to 0.6 | 0.3 | 0.07 | 0.2 |
+| many kinds at once, zoom 5 (map 5 at 1111,1078) | 849 | 1.6 | 1.2 | 0.13 to 0.14 | 0.3 to 0.4 |
+| open field without effects | 0 | none | none | none | none |
+
+- With the setting on and nothing requested there is no cost: nothing is loaded, and the pass returns at once.
+- One looping requested effect takes 0.1 ms of CPU, twenty 0.2 to 0.3 ms. Twenty Flame Strikes at once take 0.35 to
+  0.46 ms of CPU and 0.32 ms of GPU.
+- The frame grows by more than the pass, as the two copies of the picture run outside it.
+- The GPU meets its targets, 0.5 ms at zoom 1 and 1.0 ms at zoom 5. **The CPU does not meet its own**, 0.3 ms at zoom 1
+  and 1.0 ms at zoom 5. At zoom 5 making the triangles takes 0.57 ms and stepping the simulations 0.32 ms. At zoom 1
+  about half is the pass itself: its commands, copies and uploads.
+
+Three things would take more off, none of them built: sprites that the GPU expands from one record each, which is a
+second way through the shader; 4 simulations for each effect instead of 8, which changes the picture; and at most 60
+steps a second, which gains only above 60 frames a second.
+
+## What is left out
+
+- The effects of mobiles and of their equipment.
+- The hue of a thrown boomerang or glaive: these three systems alone take the hue of their object, and fly in their own
+  colours here. Every other effect does so in the client too, or has a system of its own for a hue.
+- The depth that a few meshes write among the parts of their own effect. At most 2.5% of such an effect's pixels change
+  by it.
+- The place of a spray behind its item: the systems named `..._downlong` are meant to go there and draw over it.
+- Picking: the pointer goes through an effect, and where an item has no other picture, what lies under it answers.
+- Sounds, screen fades and shakes.
+
+## Checking a change
+
+- `cargo test -p effect-player -p particle-sim` and `cargo test -p dynamapper effects`.
+- The ignored tests of `render::effects` run the pass itself and need a Vulkan adapter and the installed packages:
+  `UDD_PACKAGE_DIR=<folder> cargo test -p dynamapper render::effects -- --ignored`.
+  `the_pass_draws_as_the_rasterizer` compares nearly every effect of the package with the simulator's own pictures.
+- After a change of `Spells.kdl`: `cargo test -p dynamapper spells -- --include-ignored`, with `UDD_PACKAGE_DIR` too.
+- The fixtures `effects-*` of the [visual harness](../../../skills/renderer-reference-validation/SKILL.md) hold every
+  effect still. Those named `effects-requested-*` and `effects-classic-*` play requests.
+- After a change of a shader: [`directx12-shader-check`](../../../skills/directx12-shader-check/SKILL.md).

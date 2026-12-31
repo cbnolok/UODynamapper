@@ -336,7 +336,8 @@ the style.
   slope of its cell shows none (`effect_place`). Two pieces of the lava falls whose effect files are missing play those
   of their neighbours (`LAVA_WITHOUT_EFFECT`). The night darkens it, the fog covers it, and outside the player's cave it
   is darkened as what stands there (section 4). It casts no shadow. With `animate_static_items` off, all stand still at
-  one moment of their play. From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn.
+  one moment of their play. From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn. How the effects
+  get into the frame, and those that are asked for one by one: [Particle effects](PARTICLE_EFFECTS.md).
 
   **Still liquid lies under the effects too, or the rock, the sand and the black floor of a dungeon show through
   them**: under those that are seen through as their pictures are, under those whose pictures are a whole tile of
@@ -572,7 +573,9 @@ tables (`TileMetaPackageRes::for_world_analyses`) whatever the art source. No vi
 | Lights through floors and roofs: the clients draw light sprites with no depth test, and their bands keep a light under a floor just above it in its band. | user, 2026-11-14 | `uod` light cover by default; `clients` also applies `floor_covers_light` | `lighting/light_scene.rs`, `floor_covers_light` | Fixtures `britain-windows-light-cover`, `keep-z50-zview-lights` |
 | Particles through floors (KR). | user, 2026-11-14 | an effect is hidden by what stands or lies in front of it, as its item is | `effects/pass.rs`, `sh/effects/particle_effects.wesl` | Test `a_nearer_depth_hides_the_effects` |
 | Drops of a fall cut off in a hard line where they meet the ground or the pool (EC): they are longer than the cliff. | 2026-12-30 | what reaches below the ground lies on it and fades out over three rows of cells | `effect_ground_cover` (`sh/effects/particle_effects.wesl`) | Fixture `effects-waterfall` |
-| The jets of the fountains and other tall effects cut off in the air (EC): they reach the near plane of its camera. | 2026-12-30 | drawn whole | `effect_view_z` | Fixture `effects-fountain` |
+| The jets of the fountains cut off in the air, half of a poison field and some sparkles missing (EC): they lie before the near plane of its camera. | 2026-12-30 | drawn whole | `FlatFrame::append` (`effect-player`) | Test `an_effect_is_drawn_at_every_depth`; fixture `effects-fountain` |
+| Black squares around the stars, sparks and glows of eleven effects (EC): their layers have no base map, and only that gives a transparency. | 2026-12-25 | the transparency of their detail map counts | `combine_textures` (`particle-sim`, its README, difference 28) | Test `texture_stages_combine_like_the_standard_material` |
+| Flights pass over the heads of the people they are sent at (EC): it aims 15 z above their feet. | 2026-12-30 | aimed at 4 z, the chest; the Classic client aims at the middle of the picture too | `MOBILE_AIM_Z` (`world/effect_request.rs`) | Test `a_mobile_is_aimed_at_above_its_cell` |
 | Lines of foam across an open pool (EC): feet of falls placed in the liquid behind the slope of their cells. | 2026-12-30 | such a foot plays no effect | `effect_place` | Fixture `effects-waterfall-foot-on-slope` |
 | Bare rock, sand or black floor under ripples, whirlpools, swamp bubbles and the feet of falls in the pools of the dungeons (EC, by its data): the effects are seen through, and nothing lies under them. | 2026-12-31 | still liquid of the land lies there | `still_liquid_under`, `liquid_over_top` | Fixtures `effects-swamp-pool`, `effects-lava-cave`, `effects-pool-ripples`, `effects-fall-between-tiers`, `effects-fall-over-tiers` |
 | No waterfall where the map dyes one in a hue that its effect has no case for (EC, map 1 at 6333,470): the client shows nothing. | 2026-12-31 | the painted picture stands there, dyed | `EffectItems::parts` (`effects/items.rs`) | Fixture `effects-hues-of-a-fall` |

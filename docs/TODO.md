@@ -443,8 +443,8 @@ style, so the GPU items below now pay there.
 
 ### EC Effects: Manual Checks
 
-The packer, the reader, the simulator and the inspector's preview are done; Dynamapper draws the effects of placed items
-(see "Later"). These need a person at the GUI or in a running client:
+The packer, the reader, the simulator and the inspector's preview are done, and Dynamapper draws the effects of items
+and requested ones (see "Later"). These need a person at the GUI or in a running client:
 
 - Open an `effects_ec.uddp` in `uddp-inspector-gui` (Effects view) and check the overview, tables, texture
   view and preview on screen; nothing has been looked at outside headless tests.
@@ -515,15 +515,15 @@ The packer, the reader, the simulator and the inspector's preview are done; Dyna
 
 ### Effects, Sound
 
-- Draw the rest of the Enhanced Client's particle effects (`dynamapper/src/render/effects`). With
-  `world_rendering.effect_items_as_sprites` off (on by default), the map statics and placed items play theirs: fires,
-  smoke, sparkles, waterfalls, lava falls, moongates, whirlpools, fountains. Still missing: the effects of mobiles and
-  their equipment; scene file rows for the effects a server asks for, which the Effects window (F5) and the control
-  channel play (`play_effect`, `cast_spell`). The format they are stored in (`effects_ec.uddp`) stays (the user,
-  2026-12-23: keep it if it is the easiest for Bevy to read and draw). glTF holds none of the 139 placed variants
-  completely, and the best particle plugin at most 59.
-  [The study](agent_notes/proposals/2026-12-23-effects-storage-format.md) has the comparison and the phases of the
-  drawing. Still open, for its phase 5: what to show for the 7 variants that end.
+- Particle effects: with "Sprites Instead of Particle Effects" off (on by default) the map statics and placed items play
+  the Enhanced Client's, and so do requested effects and spells
+  ([Particle effects](dev_wiki/rendering/PARTICLE_EFFECTS.md)). Open:
+  - the effects of mobiles and their equipment are not drawn;
+  - a scene file cannot name an effect, only an item that plays one: requested effects come from the Effects window
+    (F5) and the control channel alone;
+  - the CPU takes more than its target: 0.5 to 0.8 ms a frame at zoom 1 against 0.3, and 1.6 ms at zoom 5 against 1.0,
+    on the laptop at 2.0 GHz. Sprites that the GPU expands from one record each, or 4 simulations for each effect in
+    place of 8, would take off a part; both have a price, which the page names. The GPU meets its targets.
 - Three spells play an effect that suits them less than the others', as the package has nothing better
   (`runtime_specs/effects/Spells.kdl`): Evil Omen (105) ends in a hard white disc, which is the client's own picture;
   Summon Fiend (608) and Dryad Allure (612) play around the feet.

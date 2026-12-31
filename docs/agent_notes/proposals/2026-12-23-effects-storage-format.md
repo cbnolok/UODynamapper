@@ -1,11 +1,14 @@
 # The storage format of the Enhanced Client's particle effects: keep it
 
-Status: **decided: the format stays**. Point 2 of section 8 (effects that end) is still open, for phase 5. The study
-changed no code. Question (the user, 2026-12-23): "We can leave particle effects support for later, we have to
-understand if we'd better change the format those are stored as." Answer to the proposal (the user, 2026-12-23): "i'd
-keep the format that's easier to read and render by bevy. if keeping the current one is best, do that". Section 4.1
-checks that against the formats Bevy and its plugins read. Figures are **measured** unless marked *calculated*,
-*inferred* or *unknown*.
+Status: **decided: the format stays**. The study changed no code. The drawing it was made for has been built since
+(2026-12-25 to 2026-12-31), in part differently from what sections 5.2 and 6 foresaw:
+[Particle effects](../../dev_wiki/rendering/PARTICLE_EFFECTS.md) describes it as it is, and the notes at the start of
+sections 5.2, 6, 7 and 8 say what took the place of their text.
+
+Question (the user, 2026-12-23): "We can leave particle effects support for later, we have to understand if we'd better
+change the format those are stored as." Answer to the proposal (the user, 2026-12-23): "i'd keep the format that's
+easier to read and render by bevy. if keeping the current one is best, do that". Section 4.1 checks that against the
+formats Bevy and its plugins read. Figures are **measured** unless marked *calculated*, *inferred* or *unknown*.
 
 ## 1. Answer
 
@@ -86,7 +89,8 @@ quieter machine. The first was up to 8 % slower for the placed variants and 30 %
   `00001010_smokepillar.nif` at 48 s), so use the flag.
 - The 7 s are for effects that stand on a tile. An effect played by a packet has to start at time zero.
 - Drawing nothing: 5 variants (3,243 placed effects): `torchflame.ems` twice, `torchflame02.ems`, `arrow.ems` and
-  `smoke02.ems` at scale 0.25. The rule reads only the simulator's output: blend state, sprite colour, and whether a glow
+  `smoke02.ems` at scale 0.25. (Corrected later: the last of them does not loop, and does draw at its start.) The rule
+  reads only the simulator's output: blend state, sprite colour, and whether a glow
   or colour-replacing map is on the batch. My first version forgot the glow maps and lost three visible sparkles.
 
 ### 3.3 Cost per frame with shared simulations (probe; the first investigation had calculated it)
@@ -240,6 +244,12 @@ package stay as they are. These texts say so, without a repack:
 
 ### 5.2 What the renderer builds at run time (for the later work)
 
+**Superseded.** The module `dynamapper/src/render/effects` exists, but the work that needs no engine is a crate of its
+own, [`effect-player`](../../../lib/ec-effects/effect-player/README.md): `VariantKey`, `LoopingVariant` and `OneShot`
+took the place of `EffectVariantKey` and `EffectSimulation`. Sprites and meshes both become plain triangles, with one
+instance record for each copy, instead of `EffectSpriteInstance`. The frame is stepped in the main world's update, not
+in a `Lane` job. The first plan was:
+
 In a new module `dynamapper/src/render/effects/`:
 
 - `EffectVariantKey { system: u32, scale_bits: u32, duration_bits: u32, looping: bool, hued: bool }`: what copies may share.
@@ -270,6 +280,12 @@ In a new module `dynamapper/src/render/effects/`:
 
 ## 6. The later rendering work
 
+**Superseded.** The work of all six phases is done, but the CPU takes longer than its target (`docs/TODO.md`, "Effects,
+Sound"). It went by another plan: one way of drawing for sprites and meshes, in a pass of its own instead of the main
+pass of phases 3 and 4, and requested effects and spells on top. What was built is in
+[Particle effects](../../dev_wiki/rendering/PARTICLE_EFFECTS.md), and what the items show in each style in
+[Render style rules](../../dev_wiki/rendering/STYLE_RULES.md), section 1. The first plan was:
+
 | Phase | Work | Check |
 |---|---|---|
 | 1. Load | `content.rs` opens the optional package; tile table; one `texture_2d_array` per size and format class | unit tests above; start-up time and memory before and after |
@@ -297,7 +313,20 @@ alone: the setting that turns effects on is off until phase 5 is done.
 placed effects use one, 3,318 of them visible (crystal sparkles 2,228, coals 999). Zoomed out they are sampled without mips and
 may shimmer (*inferred*). If they do, the packer can store a full chain: `mip_count` is already in the texture record.
 
-**Open for the rendering, not for the format:**
+**Open for the rendering, not for the format.** All of these points are settled since, and the list is kept for its
+figures:
+
+- depth, blending, destination alpha and night:
+  [Particle effects](../../dev_wiki/rendering/PARTICLE_EFFECTS.md). An effect stands in the order where its item stands,
+  is blended on 8-bit values in a layer of its own, and the night darkens it as the clients' night does;
+- the client's clipping and the black squares are faults of the client and not copied:
+  [Render style rules](../../dev_wiki/rendering/STYLE_RULES.md), section 8;
+- texture stages, the camera and the copies in step:
+  [`effect-player`](../../../lib/ec-effects/effect-player/README.md). A state has up to four stages; all effects are
+  seen from the client's own camera and drawn in the plane of upright art; each further seed is a part of its cycle
+  older.
+
+The first text was:
 
 - **Depth.** Effects reach far from their static: 6,866 placed effects reach more than 88 px (four rows) below it, and
   four falls up to 1,835 px at zoom 1. Dynamapper orders by row first (`art/depth.wesl`), so with its static's depth
@@ -329,12 +358,11 @@ may shimmer (*inferred*). If they do, the packer can store a full chain: `mip_co
 
 1. **The format**: decided, it stays (the user, 2026-12-23: keep the current one if it is the easiest for Bevy to read
    and draw; section 4.1 found that it is).
-2. **Effects that end**, still open (7 variants, 68 placed effects): the client plays them once and then shows nothing.
-   Recommended: draw none of them, and keep the Classic picture of the two items that have no other (0x11A6 gas trap, 9
-   placed; 0x3818 energy arrow, 28 placed). Needed by phase 5.
+2. **Effects that end** (7 variants, 68 placed effects): decided, none of them plays on a placed item, and their items
+   keep their picture (the user, 2026-12-31). The client plays them once and then shows nothing.
 
-Blending is a choice for later, from a clip in phase 3: in the main pass (recommended first, simplest), or exactly as the
-client in an 8-bit buffer of its own, which needs one more full-screen pass.
+Blending: built exactly as the client's, in an 8-bit layer of its own. In the main pass, the simpler way recommended
+here first, a field of fire looked plainly different.
 
 ## 9. How it was measured
 

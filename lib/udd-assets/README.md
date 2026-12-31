@@ -412,22 +412,25 @@ file).
 The package holds what a reader cannot work out. The rest is derived, on purpose: storing it would save less than 0.5 ms
 per effect in the median, and it would go wrong without a warning whenever the simulator is corrected. The format was
 compared with others and stays as it is
-([the study](../../docs/agent_notes/proposals/2026-12-23-effects-storage-format.md), sections 2 and 4). A reader has to
-work out for itself:
+([the study](../../docs/agent_notes/proposals/2026-12-23-effects-storage-format.md), sections 2 and 4).
 
-- **a running effect at first sight**: simulate about 7 s before the first frame, or a fountain starts empty. An effect
-  that a packet starts begins at zero instead;
-- **the extent on screen**, for culling: the box of the current frame. The box of the 7 s is only good as a loading
-  margin;
-- **whether it draws nothing**: from the frames of the 7 s;
-- **the size of the sprite buffer**: from the sprite count of each frame, which varies;
+[`effect-player`](../ec-effects/effect-player/README.md) does this work for Dynamapper, and the effect inspector uses its
+rules. What it works out, and what another reader would have to:
+
+- **which systems an entry plays**: a walk over its nodes, which can choose by the object's hue, by the detail level, at
+  random or in turns. A placed item leaves out what is for projectiles only (attach mode 2);
+- **a running effect at first sight**: about 7 s of simulation before the first frame, or a fountain starts empty. An
+  effect that a packet starts begins at zero instead;
+- **the extent on screen**, for culling: the box of the frames seen so far. A later frame of an effect with random
+  numbers can still leave the box of the 7 s;
+- **whether it draws nothing**: no triangle in any frame of the 7 s;
+- **the size of the buffers**: from each frame, as the number of sprites varies;
 - **whether all copies look the same**: a NIF without particle systems draws no random numbers;
-- **placed effects that never play**: nodes with attach mode 2 (projectiles only), nodes without a system, and systems
-  without a payload, found in one walk over the tiles at load;
-- **the texture arrays**: textures are stored one by one. Group them by size, format and mip count from `textures.bin`;
-- **the hue**, for the few hued cases: from the hue table, which is not in this package.
+- **the texture arrays**: the textures are stored one by one. `effect-player` lays them into six arrays, one for each
+  format and size of a layer, where a smaller texture repeats until it fills its layer.
 
-Whether an effect ends is stored: `NODE_FLAG_LOOPING` is clear.
+Whether an effect ends is stored: `NODE_FLAG_LOOPING` is clear. The colours of a hue are in the hue table
+(`hues.uddp`), not here; the nodes only say that a system takes the hue of its object.
 
 ### Compression and the packer report
 
