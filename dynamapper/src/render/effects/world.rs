@@ -106,7 +106,9 @@ pub(super) struct EffectView {
 }
 
 impl EffectView {
-    fn new(camera: &Camera, transform: &Transform) -> Option<Self> {
+    /// That of the player's camera, once it has a window.
+    pub fn of(cameras: &Query<(&Camera, &Transform), With<PlayerCamera>>) -> Option<Self> {
+        let (camera, transform) = cameras.single().ok()?;
         Some(Self {
             clip_from_world: camera.clip_from_view() * transform.to_matrix().inverse(),
             backward: transform.back().as_dvec3(),
@@ -115,7 +117,7 @@ impl EffectView {
     }
 
     /// The pixels in the view that the box `bounds` around `position` lies on, with the margin; `None` out of view.
-    fn pixels(&self, position: Vec3, bounds: EffectBox) -> Option<Rect> {
+    pub fn pixels(&self, position: Vec3, bounds: EffectBox) -> Option<Rect> {
         let mut covered = Rect::EMPTY;
         let mut corners_behind = 0;
         for x in [bounds.min[0], bounds.max[0]] {
@@ -180,9 +182,7 @@ pub(super) fn sys_update_effects(
     };
     // The clock goes on while there is nothing to play, so that the first step after is as long as its frame.
     let steps: Vec<u32> = if playing { clock.tick(time.delta()).collect() } else { Vec::new() };
-    let Some(view) = cameras.single().ok().and_then(|(camera, transform)| EffectView::new(camera, transform)) else {
-        return;
-    };
+    let Some(view) = EffectView::of(&cameras) else { return };
     let cave_lift_z = cave_lift_z(map_z_band(map_planes.as_deref(), scene.map_id));
     let requested = std::mem::take(&mut requested.drawn);
     match &mut *assets {

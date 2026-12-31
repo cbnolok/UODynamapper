@@ -1,11 +1,13 @@
 //! What the particle effects of a frame draw: filled in the main world, taken over whole by the render world.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use bevy::prelude::*;
 use bevy::render::MainWorld;
 use bytemuck::{Pod, Zeroable};
 use effect_player::flatten::{EffectBlend, FlatFrame};
+use effect_player::textures::TextureWord;
 
 use crate::render::statics::static_batches::STATIC_FLAG_CAVE_OUTSIDE;
 
@@ -51,6 +53,14 @@ pub(crate) struct EffectDraw {
     pub copies: Range<u32>,
 }
 
+/// Which Classic picture it is: equal ones have the same texels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PictureId {
+    /// The art of an item, in this hue.
+    Item { graphic: u16, hue: Option<u16> },
+    Gump(u32),
+}
+
 /// The effects of a frame. The two worlds swap theirs, so the vectors keep their room.
 #[derive(Resource, Default)]
 pub(crate) struct EffectFrame {
@@ -61,6 +71,8 @@ pub(crate) struct EffectFrame {
     /// The Classic pictures that `flat` draws (`TextureWord::picture`), one after the other: a word of the width and,
     /// from bit 16 on, the height, then the texels as RGBA8, red in the lowest byte.
     pub pictures: Vec<u32>,
+    /// What names each of them in the states of `flat`.
+    picture_words: HashMap<PictureId, TextureWord>,
     /// The pixels of the frame that the draws may touch; without them nothing is drawn, nor copied.
     pub area: Option<URect>,
     /// Effects are to be drawn soon: the pass gets ready, also without the textures of the package.
@@ -68,12 +80,24 @@ pub(crate) struct EffectFrame {
 }
 
 impl EffectFrame {
+    /// What names the picture `id` in a state. Its `texels` are copied only once, however many effects show it.
+    pub fn picture_word(&mut self, id: PictureId, size: UVec2, texels: &[u32]) -> TextureWord {
+        let pictures = &mut self.pictures;
+        *self.picture_words.entry(id).or_insert_with(|| {
+            let word = TextureWord::picture(pictures.len() as u32);
+            pictures.push(size.x | size.y << u16::BITS);
+            pictures.extend(texels);
+            word
+        })
+    }
+
     /// Empties it for the next frame.
     pub fn clear(&mut self) {
         self.flat.clear();
         self.copies.clear();
         self.draws.clear();
         self.pictures.clear();
+        self.picture_words.clear();
         self.area = None;
         self.wanted = false;
     }

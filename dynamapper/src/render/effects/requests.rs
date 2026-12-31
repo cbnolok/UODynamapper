@@ -8,7 +8,7 @@ use std::time::Duration;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use effect_player::clock::{self, EffectClock};
-use effect_player::flatten::FlatSpan;
+use effect_player::flatten::{EffectBox, FlatSpan};
 use effect_player::resolve::{EffectPart, ResolveContext, resolve};
 use effect_player::textures::TextureLayers;
 use effect_player::variant::{OneShot, PreparedVariant};
@@ -19,7 +19,7 @@ use super::frames::{EffectFrames, FrameSources, FrameSourcesParam, PicturePose};
 use super::items::part_offset;
 use super::load::{EffectAssetsState, effect_style};
 use super::pass::EffectsDrawReady;
-use super::world::{CELL_TO_UPRIGHT_PLANE, DrawnPart, EffectId, upright_offset};
+use super::world::{CELL_TO_UPRIGHT_PLANE, DrawnPart, EffectId, EffectView, upright_offset};
 use crate::app::background::{Priority, Task, TaskPoll, background_pool};
 use crate::content::MapPlanesRes;
 use crate::prelude::*;
@@ -30,6 +30,7 @@ use crate::render::scene::SceneStateData;
 use crate::render::statics::static_placement::apply_cc_static_world_anchor_translation;
 use crate::render::statics::static_source::StaticArtSourceState;
 use crate::render::terrain::mesh_material::cave_lift_z;
+use crate::render::view::camera::PlayerCamera;
 use crate::world::caves::CavesRes;
 use crate::world::coords::{scale_bevy_units_to_uo_z, scale_uo_z_to_bevy_units};
 use crate::world::effect_request::{
@@ -185,20 +186,21 @@ impl ActiveEffects {
         });
     }
 
-    /// Adds what the effects draw at present to `frame` and `drawn`, but for those `view` hides; `copy_of` orders the
-    /// copies of a stage (`Stage::copy`).
+    /// Adds what the effects draw at present to `frame` and `drawn`, but for those `z_view` hides and the pictures out
+    /// of the `view`; `copy_of` orders the copies of a stage (`Stage::copy`).
     fn draw(
         &mut self,
         textures: &TextureLayers,
         frame: &mut EffectFrame,
-        view: &ZViewCut,
+        view: &EffectView,
+        z_view: &ZViewCut,
         mut copy_of: impl FnMut(&mut Stage) -> EffectCopy,
     ) {
         for effect in &mut self.effects {
             let EffectState::Playing(_, run) = &mut effect.state else { continue };
-            for stage in run.stages.iter_mut().filter(|stage| !stage.is_hidden(view)) {
+            for stage in run.stages.iter_mut().filter(|stage| !stage.is_hidden(z_view)) {
                 let copy = copy_of(stage);
-                let picture = stage.flatten_picture(frame);
+                let picture = stage.flatten_picture(view, frame);
                 let particles = stage.shots.iter().filter_map(|(shot, offset)| {
                     let span = shot.flatten(textures, &mut frame.flat)?;
                     Some((stage.position + CELL_TO_UPRIGHT_PLANE + upright_offset(*offset), span))
@@ -287,9 +289,10 @@ impl Run {
         while let Some(stage) = self.stages.get_mut(index) {
             let ended = stage.step(step_ms, &self.source, &self.target);
             if ended && !self.to_come.is_empty() {
-                // What follows a flight starts where it ended. It takes this step too, so that no picture is without
-                // either.
+                // What follows a flight starts where it ended, also when the object there is gone by then. It takes
+                // this step too, so that no picture is without either.
                 std::mem::swap(&mut self.source, &mut self.target);
+                self.source.outlive_object();
                 self.begin_next();
             }
             index += 1;
@@ -310,29 +313,40 @@ impl Run {
 
 /// An end of an effect, and where its object was last seen.
 struct FollowedEnd {
-    end: EffectEnd,
+    /// `None` for a cell, and for what is left of an object that is gone (`outlive_object`).
+    object: Option<EffectObject>,
+    /// `EffectEnd::aim_height`, also when the object is gone.
+    aim_height: f32,
     /// The feet of the object, or the corner of the cell.
     feet: Vec3,
-    /// It had an object, which is no more.
+    /// It has an object, which is no more.
     gone: bool,
 }
 
 impl FollowedEnd {
     fn new(end: EffectEnd) -> Self {
-        Self { end, feet: end.cell_corner(), gone: false }
+        Self { object: end.object, aim_height: end.aim_height(), feet: end.cell_corner(), gone: false }
     }
 
     fn follow(&mut self, feet_of: &dyn Fn(EffectObject) -> Option<Vec3>) {
-        if let Some(object) = self.end.object {
+        if let Some(object) = self.object {
             let feet = feet_of(object);
             self.gone = feet.is_none();
             self.feet = feet.unwrap_or(self.feet);
         }
     }
 
+    /// Makes a place of it, where its object was last seen, if that is gone.
+    fn outlive_object(&mut self) {
+        if self.gone {
+            self.object = None;
+            self.gone = false;
+        }
+    }
+
     /// Where a flight starts or ends.
     fn aim(&self) -> Vec3 {
-        self.feet + Vec3::Y * self.end.aim_height()
+        self.feet + Vec3::Y * self.aim_height
     }
 }
 
@@ -400,7 +414,7 @@ impl Stage {
         self.position = flight.position();
         let (flown, left) = (self.position.distance(source.aim()), self.position.distance(target.aim()));
         let share = flown / (flown + left).max(f32::EPSILON);
-        self.feet = self.position - Vec3::Y * source.end.aim_height().lerp(target.end.aim_height(), share);
+        self.feet = self.position - Vec3::Y * source.aim_height.lerp(target.aim_height, share);
     }
 
     /// Whether it ended with this step, as its flight arrived or its object is gone.
@@ -432,8 +446,8 @@ impl Stage {
         self.frames.is_some() && !self.ended && self.time_limit.is_none_or(|limit| self.age < limit)
     }
 
-    /// Adds the picture it shows at present to `frame`; its triangles and their anchor.
-    fn flatten_picture(&self, frame: &mut EffectFrame) -> Option<(Vec3, FlatSpan)> {
+    /// Adds the picture it shows at present to `frame` if it is in the `view`; its triangles and their anchor.
+    fn flatten_picture(&self, view: &EffectView, frame: &mut EffectFrame) -> Option<(Vec3, FlatSpan)> {
         let frames = self.frames.as_ref().filter(|_| self.shows_pictures())?;
         let (anchor, pose) = match &self.flight {
             Some(flight) => {
@@ -445,7 +459,8 @@ impl Stage {
                 (Vec3::new(x, self.feet.y, z), PicturePose::Standing)
             }
         };
-        Some((anchor, frames.flatten(self.age, pose, frame)?))
+        let in_view = |bounds: EffectBox| view.pixels(anchor, bounds).is_some();
+        Some((anchor, frames.flatten(self.age, pose, in_view, frame)?))
     }
 
     /// Whether it stands on a floor that the view leaves out. The mobiles there are drawn, and what plays on them or
@@ -551,7 +566,10 @@ impl EffectObjects<'_, '_> {
             EffectObject::Placed(id) => {
                 let placed = self.placed.0.get(id).filter(|placed| placed.map_id == map_id)?;
                 let drawn = self.mirrored.iter().find(|(mobile, _)| mobile.0 == id);
-                Some(drawn.map_or_else(|| UOVec3::new(placed.x, placed.y, placed.z).to_vec3(), |(_, at)| at.translation))
+                Some(drawn.map_or_else(
+                    || UOVec3::new(placed.x, placed.y, placed.z).to_vec3(),
+                    |(_, at)| at.translation,
+                ))
             }
         }
     }
@@ -571,6 +589,7 @@ pub(super) fn sys_update_requests(
     assets: Res<EffectAssetsState>,
     draw_ready: Res<EffectsDrawReady>,
     objects: EffectObjects,
+    cameras: Query<(&Camera, &Transform), With<PlayerCamera>>,
     mut ceilings: CeilingFinder,
     mut active: ResMut<ActiveEffects>,
     mut frame: ResMut<EffectFrame>,
@@ -597,12 +616,13 @@ pub(super) fn sys_update_requests(
     active.load(style, may_start, ready.map(|assets| &assets.package), &frame_sources.get());
     active.step(&steps, &|object| objects.feet(map_id, object));
 
+    let Some(view) = EffectView::of(&cameras) else { return };
     // Without the package no particles play, which are all that needs textures.
     let no_textures = TextureLayers::default();
     let textures = ready.map_or(&no_textures, |assets| &assets.textures);
     let cave_lift_z = cave_lift_z(map_z_band(map_planes.as_deref(), map_id.into()));
     ceilings.begin_frame(active.effects.len());
-    active.draw(textures, &mut frame, &z_view.0, |stage| {
+    active.draw(textures, &mut frame, &view, &z_view.0, |stage| {
         ceilings.update(&mut stage.ceiling, stage.feet);
         stage.copy(&z_view.0, &caves, cave_lift_z)
     });
@@ -614,6 +634,8 @@ mod tests {
     use effect_player::test_package::{TestPackage, ids, open};
 
     use super::super::frames::tests::one_picture;
+    use super::super::tests::{TEST_FOCUS, TEST_WINDOW, TEST_ZOOMS, test_cameras};
+    use super::super::world_tests::view_of;
     use super::*;
     use crate::world::effect_request::{EFFECT_TICK, LIGHTNING_TICKS};
 
@@ -666,14 +688,35 @@ mod tests {
             self.active.step(&[step_ms], &|_| player);
         }
 
+        /// Plays `request`, which has one stage, with a picture for its frames, of which the test has no art.
+        fn play_with_picture(&mut self, request: EffectRequest, options: PlayOptions) {
+            self.play(request, options);
+            let effect = self.active.effects.last_mut().unwrap();
+            let EffectState::Playing(_, run) = &mut effect.state else { panic!("it is loaded") };
+            let [script] = &mut run.to_come[..] else { panic!("it has one stage") };
+            assert!(script.frames.is_some());
+            script.frames = Some(one_picture());
+        }
+
         /// The triangles drawn at present, and the parts.
-        fn drawn(&mut self, view: &ZViewCut) -> (FlatFrame, Vec<DrawnPart>) {
+        fn drawn(&mut self, z_view: &ZViewCut) -> (FlatFrame, Vec<DrawnPart>) {
+            let everything = EffectView {
+                // Every point is in the middle of the view.
+                clip_from_world: Mat4::from_diagonal(Vec4::W),
+                backward: Vec3::Z.as_dvec3(),
+                viewport: Rect::from_corners(Vec2::ZERO, TEST_WINDOW),
+            };
+            let (frame, parts) = self.drawn_in(&everything, z_view);
+            (frame.flat, parts)
+        }
+
+        fn drawn_in(&mut self, view: &EffectView, z_view: &ZViewCut) -> (EffectFrame, Vec<DrawnPart>) {
             let mut frame = EffectFrame::default();
             self.active.drawn.clear();
-            self.active.draw(&self.textures, &mut frame, view, |stage| {
-                stage.copy(view, &CavesRes::default(), 0.0)
+            self.active.draw(&self.textures, &mut frame, view, z_view, |stage| {
+                stage.copy(z_view, &CavesRes::default(), 0.0)
             });
-            (frame.flat, std::mem::take(&mut self.active.drawn))
+            (frame, std::mem::take(&mut self.active.drawn))
         }
 
         fn draws(&mut self) -> bool {
@@ -836,6 +879,35 @@ mod tests {
         assert!(exploded && scene.stages().len() == 1, "the last particles of the flight are gone");
     }
 
+    /// What follows a flight whose target is removed on the way plays where that was last seen.
+    #[test]
+    fn a_flight_outlives_its_target() {
+        let last_seen = PLAYER.cell_corner() + Vec3::X * 2.0;
+        let flight = EffectRequest::moving(MAP, ITEM, 5, CELL, PLAYER);
+        let play = |request: EffectRequest| {
+            let mut scene = Scene::new();
+            scene.play(request, default());
+            scene.player = Some(last_seen);
+            scene.step(STEP_MS);
+            scene.player = None;
+            while scene.stages().last().is_some_and(|stage| stage.request.source == CELL) {
+                scene.step(STEP_MS);
+            }
+            scene
+        };
+
+        let mut scene = play(EffectRequest { explodes: true, explode_effect: EFFECT, ..flight });
+        (0..DRAIN_STEPS).for_each(|_| scene.step(STEP_MS));
+        let [explosion] = scene.stages() else { panic!("the explosion loops, the flight is over") };
+        assert_eq!((explosion.feet, explosion.ended), (last_seen, false));
+        assert!(scene.draws());
+
+        let mut scene = play(EffectRequest { returns: true, ..flight });
+        let back = scene.stages().last().expect("it flies back");
+        assert_eq!(back.start, last_seen + Vec3::Y * PLAYER.aim_height());
+        scene.run_out();
+    }
+
     /// The ground under a flight lies as far below it as its ends have it.
     #[test]
     fn a_returning_flight_comes_back_and_is_over() {
@@ -889,11 +961,7 @@ mod tests {
         // Whether a picture is drawn, and whether particles are.
         let shown = |age: Duration| {
             let mut scene = Scene::new();
-            scene.play(request, PlayOptions { hold: Some(age), ..default() });
-            let EffectState::Playing(_, run) = &mut scene.active.effects[0].state else { panic!("it is loaded") };
-            let [script] = &mut run.to_come[..] else { panic!("an effect on a cell has one stage") };
-            assert!(script.frames.is_some() && !script.parts.is_empty());
-            script.frames = Some(one_picture());
+            scene.play_with_picture(request, PlayOptions { hold: Some(age), ..default() });
             scene.step(STEP_MS);
             let (_, parts) = scene.drawn(&ZViewCut::NONE);
             // The farthest part, over which the particles are drawn.
@@ -911,6 +979,22 @@ mod tests {
         let mut scene = Scene::new();
         scene.play(request, default());
         assert!(scene.run_out() > limit);
+    }
+
+    #[test]
+    fn a_picture_out_of_view_is_not_copied() {
+        let in_view = EffectEnd { object: None, x: TEST_FOCUS.x as u16, y: TEST_FOCUS.z as u16, z: 0 };
+        let farthest_view = (TEST_WINDOW.y * TEST_ZOOMS[TEST_ZOOMS.len() - 1]) as u16;
+        let out_of_view = EffectEnd { y: in_view.y + farthest_view, ..in_view };
+        for camera in test_cameras() {
+            for (end, shows) in [(in_view, true), (out_of_view, false)] {
+                let mut scene = Scene { style: CLASSIC, ..Scene::new() };
+                scene.play_with_picture(EffectRequest::fixed(MAP, ITEM, end), held(0));
+                scene.step(STEP_MS);
+                let (frame, parts) = scene.drawn_in(&view_of(&camera), &ZViewCut::NONE);
+                assert_eq!((parts.len() == 1, !frame.pictures.is_empty()), (shows, shows), "{}, {end:?}", camera.name);
+            }
+        }
     }
 
     #[test]

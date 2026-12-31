@@ -100,7 +100,7 @@ enum ControlCommand {
     /// The scene folder unloaded: its objects removed, every base back to `world`.
     UnloadScene {},
     /// An effect played on the player's map as a server asks for it (`world::effect_request`), or held still. The
-    /// reply gives its `id`, which `clear_effects` takes, and says in `note` what of it is not drawn yet.
+    /// reply gives its `id`, which `clear_effects` takes, and a `note` when it shows nothing in this style.
     PlayEffect(PlayEffect),
     /// The effects of a spell, as one after the other they are played (`world::spells`).
     CastSpell(CastSpell),

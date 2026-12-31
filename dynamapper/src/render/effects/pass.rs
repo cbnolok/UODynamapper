@@ -343,7 +343,8 @@ fn prepare_effect_buffers(
 }
 
 /// Swaps `values` with those of the buffer, without a copy, and writes them. The buffer grows by powers of two: effects
-/// that fill up slowly do not make a new one every frame.
+/// that fill up slowly do not make a new one every frame. Neither it nor the vectors shrink: they stay as large as the
+/// fullest frame needed, which has each Classic picture once.
 fn upload<T: NoUninit>(buffer: &mut RawBufferVec<T>, values: &mut Vec<T>, device: &RenderDevice, queue: &RenderQueue) {
     std::mem::swap(buffer.values_mut(), values);
     buffer.reserve(buffer.len().next_power_of_two(), device);

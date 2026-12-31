@@ -304,7 +304,7 @@ fn warn_of_missing_effect(effect: u16) {
     static WARNED: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
     if WARNED.lock().insert(effect) {
         console_logger::one(LogSev::Warn, LogAbout::Renderer,
-            &format!("Effect {effect} is not in the effects package: its item shows instead."));
+            &format!("Effect {effect} is not in the effects package: at most the item of its request shows."));
     }
 }
 

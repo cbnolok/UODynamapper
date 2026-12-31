@@ -1,7 +1,7 @@
 //! The Classic form of a requested effect: the frames of its item, or the gumps of a lightning, as the Classic client
 //! draws them. They are pixel art without half transparent pixels, hued here, blended as the request's render mode
-//! says, and turned to the flight. The texels of the pictures that show go to the GPU anew each frame
-//! (`EffectFrame::pictures`): few show at a time, and none stays.
+//! says, and turned to the flight. The texels of the pictures in view go to the GPU anew each frame
+//! (`EffectFrame::pictures`): few differ at a time, and none stays.
 
 use std::array;
 use std::hash::BuildHasher;
@@ -17,13 +17,12 @@ use color_eyre::eyre;
 use effect_player::flatten::{
     EffectBlend, EffectBox, EffectOutput, EffectRun, EffectState, EffectVertex, FlatSpan, MAX_EFFECT_STAGES, StageRole,
 };
-use effect_player::textures::TextureWord;
 use udd_assets::tex_art_cc::{GREY_MASK_WORD_TEXELS, TexArtCcPackage, TexArtCcSlotRecord};
 use udd_assets::{HuesPackage, TileMetaPackage};
 use uocf::enhanced::hues::{EcHueTableRef, ShadowPaletteStats};
 use uocf::enhanced::tileart::TaeFlag;
 
-use super::frame::EffectFrame;
+use super::frame::{EffectFrame, PictureId};
 use crate::content::gumps::ClassicGumpSource;
 use crate::content::{HuesPackageRes, TexArtCcPackageRes, TileMetaPackageRes};
 use crate::prelude::*;
@@ -89,6 +88,7 @@ pub(super) struct EffectFrames {
 /// A picture of the Classic client.
 #[derive(Clone, Debug, PartialEq)]
 struct Picture {
+    id: PictureId,
     /// In texels, of which an upscaled package has several to each pixel of the client's.
     size: UVec2,
     /// The top row first: `EffectFrame::pictures`.
@@ -162,7 +162,8 @@ impl FrameSources {
         }
         let corner = Vec2::new(slot.draw_offset_x.into(), -f32::from(slot.draw_offset_y));
         let place = Rect::from_corners(corner, corner + Vec2::new(slot.logical_width(), slot.logical_height()));
-        Some(Picture::new(UVec2::new(slot.width.into(), slot.height.into()), &rgba, place))
+        let id = PictureId::Item { graphic, hue };
+        Some(Picture::new(id, UVec2::new(slot.width.into(), slot.height.into()), &rgba, place))
     }
 }
 
@@ -171,7 +172,8 @@ fn gump_picture(gumps: &ClassicGumpSource, gump_id: u32) -> Option<Picture> {
     let gump = decoded.inspect_err(|error| warn_of_picture(&format!("gump {gump_id}"), error)).ok()?;
     let corner = Vec2::new(-((gump.logical_width / 2) as f32), LIGHTNING_FOOT_PX);
     let place = Rect::from_corners(corner, corner + UVec2::new(gump.logical_width, gump.logical_height).as_vec2());
-    Some(Picture::new(UVec2::new(gump.physical_width, gump.physical_height), &gump.canvas_rgba(), place))
+    let size = UVec2::new(gump.physical_width, gump.physical_height);
+    Some(Picture::new(PictureId::Gump(gump_id), size, &gump.canvas_rgba(), place))
 }
 
 fn lightning_gump(seed: u32, tick: u8) -> u32 {
@@ -197,12 +199,12 @@ fn hueable_texels(art: &TexArtCcPackage, slot: &TexArtCcSlotRecord) -> eyre::Res
 }
 
 impl Picture {
-    fn new(size: UVec2, rgba: &[u8], place: Rect) -> Self {
+    fn new(id: PictureId, size: UVec2, rgba: &[u8], place: Rect) -> Self {
         let texel = |&[red, green, blue, alpha]: &[u8; RGBA_BYTES]| match alpha {
             OPAQUE_ALPHA.. => u32::from_le_bytes([red, green, blue, u8::MAX]),
             _ => 0,
         };
-        Self { size, texels: rgba.as_chunks().0.iter().map(texel).collect(), place }
+        Self { id, size, texels: rgba.as_chunks().0.iter().map(texel).collect(), place }
     }
 
     /// Its corners as `pose` has them, on the plane of upright art from the anchor of the effect: right and up, in
@@ -257,21 +259,33 @@ impl PictureBlending {
 }
 
 impl EffectFrames {
-    /// Adds the picture that shows at `age` to `frame`, two triangles in a run of their own.
-    pub fn flatten(&self, age: Duration, pose: PicturePose, frame: &mut EffectFrame) -> Option<FlatSpan> {
+    /// Adds the picture that shows at `age` to `frame`, two triangles in a run of their own, unless `in_view` has none
+    /// of the box they lie in.
+    pub fn flatten(
+        &self,
+        age: Duration,
+        pose: PicturePose,
+        in_view: impl FnOnce(EffectBox) -> bool,
+        frame: &mut EffectFrame,
+    ) -> Option<FlatSpan> {
         const CORNER_UVS: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         const QUAD_INDICES: [u32; 6] = [0, 1, 2, 0, 2, 3];
 
         let picture = self.pictures.get(self.clock.frame(age))?.as_ref()?;
-        let texture = TextureWord::picture(frame.pictures.len() as u32);
-        frame.pictures.push(picture.size.x | picture.size.y << u16::BITS);
-        frame.pictures.extend(&picture.texels);
-
         let pose = match pose {
             PicturePose::Flying(_) if self.fixed_direction => PicturePose::Flying(Vec2::ZERO),
             pose => pose,
         };
         let corners = picture.corners(pose);
+        let bounds = EffectBox {
+            min: corners.into_iter().reduce(Vec2::min)?.to_array(),
+            max: corners.into_iter().reduce(Vec2::max)?.to_array(),
+        };
+        if !in_view(bounds) {
+            return None;
+        }
+
+        let texture = frame.picture_word(picture.id, picture.size, &picture.texels);
         let PictureBlending { blend, output, color } = self.blending;
         let flat = &mut frame.flat;
         let (state, first_vertex) = (flat.states.len() as u32, flat.vertices.len() as u32);
@@ -285,10 +299,6 @@ impl EffectFrames {
         }));
         flat.indices.extend(QUAD_INDICES.map(|corner| first_vertex + corner));
         flat.runs.push(EffectRun { blend, indices: first_index..flat.indices.len() as u32 });
-        let bounds = EffectBox {
-            min: corners.into_iter().reduce(Vec2::min)?.to_array(),
-            max: corners.into_iter().reduce(Vec2::max)?.to_array(),
-        };
         // The farthest part of its effect: its particles are drawn over it.
         Some(FlatSpan { runs: first_run..flat.runs.len(), bounds, depth: f32::INFINITY })
     }
@@ -297,6 +307,8 @@ impl EffectFrames {
 #[cfg(test)]
 pub(super) mod tests {
     use std::time::Instant;
+
+    use effect_player::textures::TextureWord;
 
     use super::super::pass::tests::blended;
     use super::*;
@@ -311,7 +323,7 @@ pub(super) mod tests {
     /// A picture of 3 x 2 texels, and how the item of such a picture is placed.
     fn picture() -> Picture {
         let rgba = [CLEAR, RED, RED, RED, CLEAR, CLEAR];
-        Picture::new(UVec2::new(3, 2), rgba.as_flattened(), Rect::new(-1.0, 0.0, 2.0, 2.0))
+        Picture::new(PictureId::Gump(1), UVec2::new(3, 2), rgba.as_flattened(), Rect::new(-1.0, 0.0, 2.0, 2.0))
     }
 
     fn frames(pictures: Vec<Option<Picture>>, render_mode: u8) -> EffectFrames {
@@ -368,7 +380,7 @@ pub(super) mod tests {
         let shown = |fixed_direction| {
             let frames = EffectFrames { fixed_direction, ..frames(vec![Some(picture.clone())], 0) };
             let mut frame = EffectFrame::default();
-            frames.flatten(Duration::ZERO, PicturePose::Flying(Vec2::Y), &mut frame).unwrap();
+            frames.flatten(Duration::ZERO, PicturePose::Flying(Vec2::Y), |_| true, &mut frame).unwrap();
             frame.flat.vertices.iter().map(|vertex| Vec2::from(vertex.position)).collect::<Vec<_>>()
         };
         assert_eq!(shown(true), unturned);
@@ -378,10 +390,10 @@ pub(super) mod tests {
     /// Each picture in the frame is a word of its size and its texels, which its state names.
     #[test]
     fn a_frame_holds_the_pictures_that_show() {
-        let small = Picture::new(UVec2::ONE, &RED, Rect::new(0.0, 0.0, 1.0, 1.0));
-        let frames = frames(vec![Some(picture()), None, Some(small.clone())], 2);
+        let small = Picture::new(PictureId::Gump(2), UVec2::ONE, &RED, Rect::new(0.0, 0.0, 1.0, 1.0));
+        let frames = frames(vec![Some(picture()), None, Some(small)], 2);
         let mut frame = EffectFrame::default();
-        let mut flatten = |ticks: u32| frames.flatten(EFFECT_TICK * ticks, PicturePose::Standing, &mut frame);
+        let mut flatten = |ticks| frames.flatten(EFFECT_TICK * ticks, PicturePose::Standing, |_| true, &mut frame);
         let spans = [flatten(0), flatten(1), flatten(2), flatten(5)].map(|span| span.map(|span| span.runs));
         assert_eq!(spans, [Some(0..1), None, Some(1..2), None], "a tick each, and none past the last");
 
@@ -396,6 +408,22 @@ pub(super) mod tests {
         let last = frame.flat.indices[6..].iter().map(|&index| frame.flat.vertices[index as usize]);
         let highest = last.map(|EffectVertex { position, .. }| position[1]).fold(0.0, f32::max);
         assert_eq!(highest, CC_WORLD_Y_PER_PIXEL, "the triangles are the second picture's");
+    }
+
+    /// Two effects that show the same picture share its texels, and one out of view adds nothing.
+    #[test]
+    fn a_picture_is_copied_once_and_only_in_view() {
+        let frames = one_picture();
+        let mut frame = EffectFrame::default();
+        let mut flatten = |in_view| frames.flatten(Duration::ZERO, PicturePose::Standing, |_| in_view, &mut frame);
+        assert_eq!([false, true, true].map(|in_view| flatten(in_view).is_some()), [false, true, true]);
+        assert_eq!(frame.pictures.len(), 1 + picture().texels.len());
+        assert_eq!(frame.flat.runs.len(), 2);
+        assert_eq!(frame.flat.states[0], frame.flat.states[1]);
+
+        frame.clear();
+        frames.flatten(Duration::ZERO, PicturePose::Standing, |_| true, &mut frame);
+        assert_eq!(frame.pictures.len(), 1 + picture().texels.len(), "the next frame has its own copy");
     }
 
     #[test]

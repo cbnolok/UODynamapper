@@ -25,7 +25,7 @@ fn sparks_at(x: u16, y: u16, priority_z: f32) -> EffectAnchor {
         cave_flags: 0 }
 }
 
-fn view_of(camera: &TestCamera) -> EffectView {
+pub(super) fn view_of(camera: &TestCamera) -> EffectView {
     EffectView {
         clip_from_world: camera.clip_from_view * camera.world_from_view.inverse(),
         backward: camera.world_from_view.z_axis.truncate().normalize().as_dvec3(),

@@ -394,9 +394,9 @@ With `hold_secs` (0 to 60) `play_effect` and `cast_spell` show the effect as it 
 cleared; equal requests give equal pictures. A flight, what follows it and a spell's delay count in the age: hold a
 fireball at several ages to see it on its way and exploding. An effect without it plays by its own clock, also while
 `animate_static_items` is off, and goes when its last particle is gone; one that loops goes after its `duration`, or
-stays until it is cleared or its object is removed. At most 64 play at once (`MAX_ACTIVE_EFFECTS`): the oldest goes for
-a new one. A teleport on the same map leaves them, one to another map takes them away. A change of style starts them
-over.
+stays until it is cleared or its object is removed. A flight whose target is removed ends where that last was, and
+explodes there. At most 64 play at once (`MAX_ACTIVE_EFFECTS`): the oldest goes for a new one. A teleport on the same
+map leaves them, one to another map takes them away. A change of style starts them over.
 
 The first effect that needs particles loads the package, which takes a moment; what it asks for starts when it is
 loaded. In Python the harness's fixtures and the scripted capture's plans take a list of `effects`.
