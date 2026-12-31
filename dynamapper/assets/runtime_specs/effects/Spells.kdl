@@ -132,7 +132,7 @@ spell 101 "Animate Dead" school="Necromancy" target="cell" { hands 9032; at 0x37
 spell 102 "Blood Oath" school="Necromancy" target="mobile" { hands 9032; on 0x374A effect=9919; }
 spell 103 "Corpse Skin" school="Necromancy" target="mobile" { hands 9032; on 0x375A effect=9913; }
 spell 104 "Curse Weapon" school="Necromancy" target="caster" { hands 9032; on 0x375A effect=9905; }
-// It ends in a white disc, as in the Enhanced Client: eight white rings that grow as one, added up.
+// It ends in a white disc, by the client's own file: eight white rings that grow as one, added up.
 spell 105 "Evil Omen" school="Necromancy" target="mobile" { hands 9032; on 0x374A effect=9912; }
 spell 106 "Horrific Beast" school="Necromancy" target="caster" { hands 9032; on 0x3728 effect=9918; }
 spell 107 "Lich Form" school="Necromancy" target="caster" { hands 9032; on 0x3728 effect=9904; }

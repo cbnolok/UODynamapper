@@ -116,34 +116,37 @@ def find_pid(socket, binary):
     raise RuntimeError(f'no process of {binary} with the control socket {socket}')
 
 
-def perf_control(directory, command):
+def perf_control(launch, command):
+    """Has the perf of a launch carry out `command`. `launch` is the path that its files begin with."""
     # Opened without waiting for a reader: perf that died with the app fails the launch instead of hanging the script.
-    with open(os.open(directory / 'ctl', os.O_WRONLY | os.O_NONBLOCK), 'w') as ctl:
+    with open(os.open(f'{launch}.ctl', os.O_WRONLY | os.O_NONBLOCK), 'w') as ctl:
         ctl.write(command + '\n')
-    with open(directory / 'ack') as ack:
+    with open(f'{launch}.ack') as ack:
         ack.readline()
 
 
 def perf_wrapper(args, name):
-    """A launcher script that runs the binary under perf, its counting off until perf_control enables it."""
-    d = args.perf.resolve()
-    d.mkdir(parents=True, exist_ok=True)
-    for fifo in ('ctl', 'ack'):
-        if not (d / fifo).exists():
-            os.mkfifo(d / fifo)
-    wrapper = d / f'{name}.sh'
-    control = f'--control fifo:{d}/ctl,{d}/ack'
+    """A launcher script that runs the binary with perf beside it, its counting off until perf_control enables it. The
+    binary takes the script's PID, by which the preview helper knows the window that goes to the unseen desktop. perf
+    ends with it."""
+    files = args.perf.resolve() / name
+    files.parent.mkdir(parents=True, exist_ok=True)
+    # Fifos of its own: the perf of the launch before may still write its file.
+    ctl, ack = Path(f'{files}.ctl'), Path(f'{files}.ack')
+    for fifo in (ctl, ack):
+        if not fifo.exists():
+            os.mkfifo(fifo)
+    control = f'--control fifo:{ctl},{ack}'
     if args.perf_stat:
-        # perf stat does not pass the harness's stop on to the app: the wrapper does.
-        wrapper.write_text(
-            f'#!/bin/sh\nLC_ALL=C perf stat -I {PERF_STAT_INTERVAL_MS} -x, -D -1 {control} '
-            f'-e {",".join(PERF_COUNTERS)} '
-            f'-o {d}/{name}.stat -- {args.app_binary} "$@" &\n'
-            'p=$!\ntrap \'pkill -TERM -P $p; kill -TERM $p\' TERM INT HUP\nwait $p\n')
+        perf = (f'LC_ALL=C perf stat -I {PERF_STAT_INTERVAL_MS} -x, -D -1 {control} -e {",".join(PERF_COUNTERS)} '
+                f'-o {files}.stat')
     else:
-        wrapper.write_text(
-            f'#!/bin/sh\nexec perf record -q -D -1 {control} -e {args.perf_event} --user-callchains '
-            f'--call-graph {PERF_CALL_GRAPH} -o {d}/{name}.data -- {args.app_binary} "$@"\n')
+        perf = (f'perf record -q -D -1 {control} -e {args.perf_event} --user-callchains '
+                f'--call-graph {PERF_CALL_GRAPH} -o {files}.data')
+    wrapper = Path(f'{files}.sh')
+    # perf answers the ping once it watches the process: it misses no thread of the binary, nor what it loads.
+    wrapper.write_text(f'#!/bin/sh\n{perf} -p $$ &\necho ping > {ctl}\nread -r _ < {ack}\n'
+                       f'exec {args.app_binary} "$@"\n')
     wrapper.chmod(0o755)
     return wrapper
 
@@ -261,8 +264,8 @@ class ProfileLaunch(gp.GpLaunch):
             x, y, z, map_id = self.request({'command': 'status'})['position']
             self.request({'command': 'key', 'key': WALK_KEY, 'state': 'press'})
             time.sleep(WALK_LEAD_SECONDS)
-        perf = self.args.perf and self.args.perf.resolve()
-        counts = perf / f'{self.id}.stat' if self.args.perf_stat else None
+        perf = self.args.perf and self.args.perf.resolve() / self.id
+        counts = Path(f'{perf}.stat') if self.args.perf_stat else None
         counts_begin = size_of(counts)
         if perf:
             perf_control(perf, 'enable')
