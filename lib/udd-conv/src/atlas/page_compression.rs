@@ -192,12 +192,12 @@ mod tests {
     }
 
     /// Every packer defaults to block-compressed textures with Zstd and no RDO where its package takes them; Classic
-    /// land, the gump atlas pages and the paperdoll frames stay lossless. The Kingdom Reborn material textures take
-    /// the Enhanced ones' encoding.
+    /// land, the Classic single gumps, the gump atlas pages and the paperdoll frames stay lossless. The Kingdom Reborn
+    /// material textures take the Enhanced ones' encoding.
     #[test]
     fn packers_default_to_block_compressed_textures_with_zstd() {
         use crate::bc7::NO_BC7_RDO_LAMBDA;
-        use crate::single_gumps::default_single_gump_compression;
+        use crate::single_gumps::{default_single_gump_compression, GumpPixelFormat};
         use crate::{cc_gumps, ec_gumps, effects_ec, mobile_anim_cc, mobile_anim_ec, paperdoll_ec};
         use crate::{kr_items, tex_art_cc, tex_art_ec, tex_aux_ec, tex_land_cc, tex_land_ec};
 
@@ -231,14 +231,14 @@ mod tests {
         }
         let gumps_cc = cc_gumps::CcGumpsOptions::default();
         let gumps_ec = ec_gumps::EcGumpsOptions::default();
-        for (package, single, compression, atlas, lossy) in [
+        for (package, single, compression, atlas, format) in [
             ("gumps_cc", gumps_cc.single_pixel_format, gumps_cc.compression, gumps_cc.atlas_compression,
-                cc_gumps::CC_LOSSY_SINGLE_GUMP_FORMAT),
+                GumpPixelFormat::Rgba8888),
             ("gumps_ec", gumps_ec.single_pixel_format, gumps_ec.compression, gumps_ec.atlas_compression,
                 ec_gumps::EC_LOSSY_SINGLE_GUMP_FORMAT),
         ] {
-            assert_eq!(single, lossy, "{package}");
-            assert_eq!(compression, default_single_gump_compression(lossy), "{package}");
+            assert_eq!(single, format, "{package}");
+            assert_eq!(compression, default_single_gump_compression(format), "{package}");
             assert_eq!(atlas, LOSSLESS_PAGE_COMPRESSION, "{package}");
         }
         assert!(effects_ec::EffectsEcPackOptions::default().bc7);

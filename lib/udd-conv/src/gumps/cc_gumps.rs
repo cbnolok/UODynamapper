@@ -34,13 +34,14 @@ pub struct CcGumpsBuildSummary {
     pub atlas_gump_count: u32,
 }
 
-/// The lossy format of Classic single gumps: Classic draws colour 0 as transparent, which is BC1's one bit of alpha.
+/// The lossy format of Classic single gumps, for a packer asked for one: Classic draws colour 0 as transparent, which is
+/// BC1's one bit of alpha.
 pub const CC_LOSSY_SINGLE_GUMP_FORMAT: GumpPixelFormat = GumpPixelFormat::Bc1;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct CcGumpsOptions {
-    /// How single gumps are stored: BC1 when packing lossy (the default), or lossless RGBA8888. Paperdoll gumps stay
-    /// lossless: Classic partial hue needs exact greys.
+    /// How single gumps are stored: lossless RGBA8888 (the default), or BC1 when packing lossy, which leaves the
+    /// paperdoll gumps lossless: Classic partial hue needs exact greys.
     pub single_pixel_format: GumpPixelFormat,
     /// The builder codec of single gumps.
     pub compression: CompressionFlag,
@@ -54,8 +55,8 @@ pub struct CcGumpsOptions {
 impl Default for CcGumpsOptions {
     fn default() -> Self {
         Self {
-            single_pixel_format: CC_LOSSY_SINGLE_GUMP_FORMAT,
-            compression: default_single_gump_compression(CC_LOSSY_SINGLE_GUMP_FORMAT),
+            single_pixel_format: GumpPixelFormat::Rgba8888,
+            compression: default_single_gump_compression(GumpPixelFormat::Rgba8888),
             atlas_compression: LOSSLESS_PAGE_COMPRESSION,
             paperdoll_upscale_passes: Vec::new(),
             single_upscale_passes: Vec::new(),

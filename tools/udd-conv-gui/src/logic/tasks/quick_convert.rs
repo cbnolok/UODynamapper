@@ -136,7 +136,7 @@ fn quick_settings(configured: &AppSettings, mode: QuickConvertMode) -> AppSettin
         upscale_tex_land_ec_128: UpscaleConfig::default(),
         upscale_tex_land_ec_256: UpscaleConfig::default(),
         upscale_tex_land_ec_512: UpscaleConfig::default(),
-        gumps_cc_bc1: true,
+        gumps_cc_bc1: false,
         gumps_ec_bc7: true,
         gumps_ec_sharing: if mode == QuickConvertMode::Everything { GumpsEcSharing::ShareWithGumpsCc } else { GumpsEcSharing::Standalone },
         effects_ec_bc7: true,
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(quick.upscale_tex_land_ec_128, UpscaleConfig::default());
         assert_eq!(quick.upscale_tex_land_ec_256, UpscaleConfig::default());
         assert_eq!(quick.upscale_tex_land_ec_512, UpscaleConfig::default());
-        assert!(quick.gumps_cc_bc1 && quick.gumps_ec_bc7 && quick.effects_ec_bc7);
+        assert!(!quick.gumps_cc_bc1 && quick.gumps_ec_bc7 && quick.effects_ec_bc7);
         assert!(quick.upscale_profile_path.is_none());
         assert!(!quick.include_verdata);
         assert_eq!(quick.measure_strides_mobile_anim_cc, StrideMeasurement::Off);

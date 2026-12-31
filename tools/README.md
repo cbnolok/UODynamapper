@@ -73,7 +73,7 @@ If you know UOFiddler, MulPatcher, LegacyMULConverter-N, UOETE, UOEMC, huesmul2u
 
 ## Build, inspect, and edit UDDP packages
 
-**Quick Convert** is the converter's opening page. Build packages from your configured Classic or Enhanced clients with BC1 or BC7 where supported, Zstd or adaptive LZ4, and no upscaling or filters. [Quick Convert guide](udd-conv-gui/README.md#quick-convert)
+**Quick Convert** is the converter's opening page. Build packages from your configured Classic or Enhanced clients with BC7 or BC1 textures, lossless Classic land and gumps, Zstd or adaptive LZ4, and no upscaling or filters. [Quick Convert guide](udd-conv-gui/README.md#quick-convert)
 
 - **Build runtime packages** with `udd-conv-gui` or `udd-cli pack`. Convert maps and statics, texture atlases, creature animations, user interface assets, and metadata. Choose compression and upscaling for supported assets. Enhanced packages can include Kingdom Reborn terrain and material sections. [Converter guide](udd-conv-gui/README.md) · [Asset pipeline](../docs/dev_wiki/ASSET_PIPELINE.md)
 - **Inspect converted data** with `uddp-inspector-gui`. Browse raw entries and virtual texture or material slots, inspect atlas pages and gumps, and preview packaged creature animations and effects. Export images as BMP, PNG, or WebP, or extract the bytes as stored in the package. [Inspector guide and screenshots](uddp-inspector-gui/README.md)

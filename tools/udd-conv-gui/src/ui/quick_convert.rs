@@ -11,7 +11,7 @@ impl UddConvApp {
     pub(crate) fn ui_quick_convert(&mut self, ui: &mut egui::Ui) {
         ui.label(page_heading("Quick Convert"));
         ui.label("Build Dynamapper's UDDP packages with the default conversion settings.");
-        ui.label("BC7 or BC1 where supported, with Zstd or adaptive LZ4. No upscaling or filters.");
+        ui.label("BC7 or BC1, lossless Classic land and gumps, with Zstd or adaptive LZ4. No upscaling or filters.");
         ui.add_space(ui.spacing().item_spacing.y);
 
         let is_busy = self.is_busy();

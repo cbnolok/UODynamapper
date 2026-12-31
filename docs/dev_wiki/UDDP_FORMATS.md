@@ -165,7 +165,7 @@ Every version is 1 today. The constants are next to the readers:
 | `tex_land_cc` | RGBA8888 | Zstd 19 | BC7 would be larger on disk and visibly worse, so the packer refuses it |
 | Mobile animation pages | BC7 | Field split and Zstd 17 (codec 4) | About 8 % smaller than plain Zstd, and a clip joins only its own blocks |
 | Grey masks of `mobile_anim_cc` | Data | Zstd 17 | The level of its pages |
-| Single gumps, Classic | BC1 | Zstd 19 | Classic gumps have no soft alpha |
+| Single gumps, Classic | RGBA8888 | Zstd 19 | BC1 loses the exact greys that hues need and shows on enlarged coloured buttons and icons |
 | Single gumps, Enhanced | BC7; BC1 for those in Classic colours | Zstd 19 | BC7 keeps soft alpha |
 | Paperdoll gump pages, body gumps, `paperdoll_ec` frames | RGBA8888 | Zstd 19 (single body gumps too) | The clients hue exact greys, which block compression loses. No option changes it, and the validator refuses a lossy one |
 | `effects_ec` textures | BC7; BC1 and BC3 sources as they are | Zstd 7 | |
@@ -186,8 +186,9 @@ Details and figures are in [atlas_page_compression.md](../agent_notes/atlas_page
 
 | Option | Effect |
 |---|---|
-| `--raw` | RGBA8888 instead of BC7 or BC1. Atlas pages are then stored uncompressed: add `--zstd=19` for lossless pages that are also compressed. Single gumps take Zstd 7. |
+| `--raw` | RGBA8888 instead of BC7 or BC1. Atlas pages are then stored uncompressed: add `--zstd=19` for lossless pages that are also compressed. Single gumps keep Zstd 19; the Classic ones are lossless without it too. |
 | `--bc7` | BC7 without a compression pass, unless `--zstd` is given too. Enhanced land and Enhanced gumps keep Zstd 19. |
+| `--bc1` | Classic single gumps as BC1 with Zstd 19: a smaller package with a small loss. |
 | `--bc7-rdo` | BC7 altered to compress better, a loss that cannot be undone. Off by default: at the default strength most packages do not get smaller. Like `--bc7`, it needs `--zstd` for the compression pass, except for Enhanced land. |
 | `--zstd=LEVEL` | Another Zstd level. A bare `--zstd` keeps the default level, but for art and auxiliary textures it means level 7 after `--raw`, `--bc7` or `--bc7-rdo`. |
 | `--stored` | Map and statics chunks uncompressed: the fastest to read, about 6.6 times (map) and 2.8 times (statics) as large |
@@ -865,7 +866,7 @@ The page holds only the visible part of a gump. `GumpImage::canvas_rgba` gives t
 | 0x08 | `u8` | `pixel_format` | 0 RGBA8888, 1 BC1, 2 BC7 with premultiplied colour |
 | 0x09 | bytes | pixels | None for a gump of 0 x 0 |
 
-One package can mix the formats. By default Classic gumps are BC1. Enhanced gumps are BC7, except those in Classic colours (alpha 0 or 255, and the low 3 bits of every opaque channel clear), which are BC1 too. The paperdoll body gumps 12 to 15, 665 and 666 stay RGBA8888, because the clients hue only their exact greys.
+One package can mix the formats. By default Classic gumps are RGBA8888; `pack-gumps --bc1` stores them as BC1. Enhanced gumps are BC7, except those in Classic colours (alpha 0 or 255, and the low 3 bits of every opaque channel clear), which are BC1. The paperdoll body gumps 12 to 15, 665 and 666 stay RGBA8888, because the clients hue only their exact greys.
 
 **Enhanced paperdoll gumps.** The Enhanced client ignores the alpha of these gumps. It skips the texels that have the colour of the first texel, and then the pure black ones. The packer applies that rule once and stores the result as alpha 255 or 0, so a reader only blends. Large dark glow areas, which the client draws as a patch, are left out.
 

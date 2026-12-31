@@ -412,7 +412,7 @@ impl Default for AppSettings {
             include_static_difs: false,
             map_edition: MapEdition::Standard,
             ec_mobile_anim_allow_missing_kdl: false,
-            gumps_cc_bc1: true,
+            gumps_cc_bc1: false,
             zstd_gumps_cc: None,
             upscale_gumps_cc_paperdoll: UpscaleFilter::None,
             upscale_gumps_cc_single: UpscaleFilter::None,
@@ -642,10 +642,10 @@ mod tests {
     }
 
     #[test]
-    fn app_settings_default_packs_gumps_lossy_and_shares_the_classic_twins() {
+    fn app_settings_default_packs_classic_gumps_lossless_and_enhanced_ones_lossy_sharing_the_classic_twins() {
         let settings = AppSettings::default();
 
-        assert!(settings.gumps_cc_bc1);
+        assert!(!settings.gumps_cc_bc1);
         assert!(settings.gumps_ec_bc7);
         assert_eq!(settings.zstd_gumps_cc, None);
         assert_eq!(settings.zstd_gumps_ec, None);
@@ -725,7 +725,7 @@ mod tests {
         const ZSTD_LEVEL: i32 = 12;
         const MAX_ID: u32 = 70_000;
         let mut settings = AppSettings::default();
-        settings.gumps_cc_bc1 = false;
+        settings.gumps_cc_bc1 = true;
         settings.gumps_ec_bc7 = false;
         settings.zstd_gumps_cc = Some(ZSTD_LEVEL);
         settings.zstd_gumps_ec = Some(ZSTD_LEVEL);

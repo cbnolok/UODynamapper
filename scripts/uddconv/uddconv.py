@@ -10,8 +10,8 @@ from pathlib import Path
 WORKSPACE_JUSTFILE = str(Path(__file__).resolve().parents[2] / "justfile")
 DEFAULT_ZSTD_VALUE = ""
 DEFAULT_ZSTD_ARGS = ["--zstd"]
-# No format flag: the packer's default, lossy single gumps (BC1 Classic, BC7 Enhanced) with Zstd 19 and lossless Zstd 19
-# atlas pages.
+# No format flag: the packers' defaults, lossless Classic and BC7 Enhanced single gumps and lossless atlas pages, all
+# with Zstd 19.
 DEFAULT_GUMP_ARGS: list[str] = []
 # The Classic gump package, which gumps_ec.uddp shares the Classic gumps with unless --no-gump-sharing.
 GUMPS_CC_FILE_NAME = "gumps_cc.uddp"

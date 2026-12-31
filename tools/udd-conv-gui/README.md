@@ -22,8 +22,9 @@ of [`udd-cli`](../udd-conv-cli/README.md) without a command line. Start `udd-con
 Dynamapper needs at least the tile metadata, one map and the Classic land, so the Classic Client folder is required to
 run it. The [asset pipeline](../../docs/dev_wiki/ASSET_PIPELINE.md#packages) lists what each package is for.
 
-Quick Convert uses fixed settings: compact texture formats, no upscaling, standard maps, no patch files. Settings on the
-other tabs do not change it, except the Kingdom Reborn folder and the choice between CPU and GPU.
+Quick Convert uses fixed settings: compact texture formats (Classic land and gumps are lossless), no upscaling, standard
+maps, no patch files. Settings on the other tabs do not change it, except the Kingdom Reborn folder and the choice
+between CPU and GPU.
 
 The window asks before it replaces existing packages. **Stop** ends the run; packages already finished stay. A stopped
 job leaves no half-written package.
@@ -67,7 +68,7 @@ Options found on several cards:
 
 | Option | Meaning |
 | --- | --- |
-| **Output Format** | **Raw+zstd** is lossless; **BC7** and **Supercompressed BC7+zstd** are smaller in video memory. For gumps it is called **Single Gumps**: RGBA8888, or BC1 (Classic) and BC7 (Enhanced). Classic Texmaps are always lossless |
+| **Output Format** | **Raw+zstd** is lossless; **BC7** and **Supercompressed BC7+zstd** are smaller in video memory. For gumps it is called **Single Gumps**: RGBA8888, which is lossless and the default for Classic, or BC1 (Classic) and BC7 (Enhanced, its default). Classic Texmaps are always lossless |
 | **Zstd Level** | Higher is smaller and slower to pack |
 | **BC7 Encode**, **BC7 RDO** | Device (Auto, CPU, GPU), and whether to give up some quality for a smaller file |
 | Upscale filter | One filter for each kind of picture. The Enhanced Land card enlarges textures of 64 and 128 pixels to 256 unless you choose **No Upscaling**; all other cards start with **No Upscaling**. On the art and land cards, the magnifier opens the **Upscale Preview**, with the original beside the result |

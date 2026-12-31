@@ -1,8 +1,12 @@
-//! The single (non-paperdoll) gumps of `gumps_cc` and `gumps_ec`, one entry each: RGBA8888 in a lossless pack; in a
-//! lossy one, the packers' default, BC1 for Classic gumps and BC7 for Enhanced ones (the user, 2026-11-06,
-//! `docs/agent_notes/uddp_anim_format_requirements.md` section 8). A lossy `gumps_ec` stores its gumps in the Classic
-//! colour space ([`is_in_classic_colour_space`]), the Classic gumps Interface.uop repeats, as BC1 too (the user,
-//! 2026-11-06).
+//! The single (non-paperdoll) gumps of `gumps_cc` and `gumps_ec`, one entry each: RGBA8888 in a lossless pack, BC1
+//! (Classic gumps) or BC7 (Enhanced ones) in a lossy one.
+//!
+//! `gumps_cc` is lossless by default (the user, 2026-12-31): BC1 shows on coloured buttons and icons drawn enlarged and
+//! doesn't keep the exact greys that hues need, and it saves only about 23 MB of disk and no video memory, since gumps
+//! are decoded on the CPU. `gumps_ec` is lossy by default (the user, 2026-11-06): BC7 keeps its soft alpha and shows no
+//! loss at 1x, for a package less than half the size. A lossy `gumps_ec` stores its gumps in the Classic colour space
+//! ([`is_in_classic_colour_space`]), the Classic gumps Interface.uop repeats, as BC1 (the user, 2026-11-06). The
+//! figures are in `docs/agent_notes/atlas_page_compression.md`.
 //!
 //! The payload layout is [`udd_assets::gumps::encode_single_gump_payload`]'s. BC1 keeps Classic's colour 0 as its
 //! punch-through transparent black, and turns alpha below one half transparent, so the writer counts the gumps whose
@@ -30,7 +34,10 @@ use uot_texture_codecs::bc7::ImageExtent;
 
 use crate::atlas::bc_encode_device::encode_bc1_on_device;
 use crate::gump_atlas::is_paperdoll_equipment_gump_id;
+use crate::page_compression::LOSSLESS_PAGE_ZSTD_LEVEL;
 
+/// The Zstd level of lossless single gumps unless the packer is asked for another: the lossless atlas pages' level.
+pub const LOSSLESS_SINGLE_GUMP_ZSTD_LEVEL: i32 = LOSSLESS_PAGE_ZSTD_LEVEL;
 /// The Zstd level of BC1 single gumps unless the packer is asked for another: the level of the measurements.
 pub const BC1_SINGLE_GUMP_ZSTD_LEVEL: i32 = 19;
 /// The Zstd level of BC7 single gumps unless the packer is asked for another: the level of the measurements.
@@ -154,7 +161,7 @@ pub fn is_in_classic_colour_space(rgba: &[u8]) -> bool {
 /// The builder codec of single gumps in `format` unless the packer is asked for another.
 pub const fn default_single_gump_compression(format: GumpPixelFormat) -> CompressionFlag {
     match format {
-        GumpPixelFormat::Rgba8888 => CompressionFlag::ZstdNoDict,
+        GumpPixelFormat::Rgba8888 => CompressionFlag::ZstdNoDictLevel(LOSSLESS_SINGLE_GUMP_ZSTD_LEVEL),
         GumpPixelFormat::Bc1 => CompressionFlag::ZstdNoDictLevel(BC1_SINGLE_GUMP_ZSTD_LEVEL),
         GumpPixelFormat::Bc7 => CompressionFlag::ZstdNoDictLevel(BC7_SINGLE_GUMP_ZSTD_LEVEL),
     }

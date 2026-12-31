@@ -121,7 +121,7 @@ const CHUNK_ZSTD_HELP: &str = "Zstd level of the chunks (--zstd=LEVEL). Chunks a
 const CHUNK_STORED_HELP: &str = "Store the chunks uncompressed: the fastest runtime read, for a package about 6.6x (map) or 2.8x (statics) larger.";
 const LAND_ZSTD_HELP: &str = "Zstd level of the land pages (--zstd=LEVEL), which are lossless RGBA8888 with Zstd 19 (Classic land stays lossless); with --raw, a file-level Zstd pass after that encoding. A bare --zstd keeps level 19.";
 const CLASSIC_LAND_BC7_HELP: &str = "Refused, with the reason: Classic land stays lossless.";
-const GUMP_ZSTD_HELP: &str = "Zstd level of the single gumps and of the atlas pages (--zstd=LEVEL). Without it single gumps use level 19 (7 with --raw) and atlas pages, lossless RGBA8888, level 19. A bare --zstd keeps these levels.";
+const GUMP_ZSTD_HELP: &str = "Zstd level of the single gumps and of the atlas pages (--zstd=LEVEL). Without it, or with a bare --zstd, both use level 19.";
 const ART_ZSTD_HELP: &str = "Zstd level of the atlas pages (--zstd=LEVEL), which without a format flag are BC7 (no RDO) with Zstd 19; with --raw, --bc7 or --bc7-rdo, a file-level Zstd pass after that encoding (none without --zstd). A bare --zstd keeps level 19 without a format flag, and is a level 7 pass after one. Lossless pages: --raw --zstd=19.";
 const TEX_AUX_ZSTD_HELP: &str = "Zstd level of the textures (--zstd=LEVEL), which without a format flag are BC7 (no RDO) with Zstd 19; with --raw, --bc7 or --bc7-rdo, a file-level Zstd pass after that encoding (none without --zstd). A bare --zstd keeps level 19 without a format flag, and is a level 7 pass after one. Lossless textures: --raw --zstd=19.";
 const MOBILE_ANIM_ZSTD_HELP: &str = "Zstd level of the atlas pages (--zstd=LEVEL), which without a format flag are BC7 (no RDO) in the BC7 field split with Zstd 17; with --raw, --bc7 or --bc7-rdo, a file-level pass after that encoding (none without --zstd), coded as --page-coding says. A bare --zstd is level 17.";
@@ -129,8 +129,9 @@ const MOBILE_ANIM_BC7_HELP: &str = "Write BC7 atlas pages without BC7 RDO and, w
 const MOBILE_ANIM_PAGE_CODING_HELP: &str = "How the pages' compression pass codes them (the 2x pages of --prescale too): fields-zstd (the default) splits each BC7 page into its blocks' fields, then Zstd, about 8 % smaller than plain Zstd 9, and Dynamapper joins only a clip's blocks; fields-lz4hc splits them, then LZ4 HC, which takes no --zstd level: about 5 % larger than plain Zstd 9 and 2.4 times as fast to decode; zstd compresses the blocks as they are. RGBA8888 pages (--raw) aren't split: fields-zstd writes them with plain Zstd, fields-lz4hc with plain LZ4 HC. --bc7 or --raw without --zstd take no pass to code.";
 const MOBILE_ANIM_BC7_LOSSY_HELP: &str = "How much the BC7 pages are conditioned after the encode (and --bc7-rdo), before the page coding, so they code smaller: lossless (the default) keeps the blocks as encoded; minimal gives decent compression and the best quality with minimal loss, the package about 9 % (Classic) and 8 % (Enhanced) smaller under fields-zstd at the default --bc7-quality; slight, a slight quality loss for about 13 % and 12 %; moderate, a moderate quality loss for about 21 % and 18 %. Every level keeps each texel's alpha, so silhouettes stay exact, and the pages decode as any BC7 page. The 2x pages of --prescale are not conditioned. RGBA8888 pages (--raw) take only lossless.";
 const MOBILE_ANIM_BC7_QUALITY_HELP: &str = "How hard the GPU encoder searches each BC7 block of the pages: fast (the default) washes the fewest blocks across a change of hue (the Enhanced hooves' orange to grey, which SPAN 2x shows as pale patches), a sixth to two fifths less than ultrafast, for about 14 % more bytes and two minutes more on the Enhanced pack; veryfast, up to a third less, for about 6 %; ultrafast, the CPU encoder's quality and the other packers' encode. The CPU encoder (--bc-encode-device cpu) has one search, about ultrafast's, and ignores it. The 2x pages of --prescale take ultrafast. RGBA8888 pages (--raw) are not encoded and refuse it.";
-const GUMP_RAW_HELP: &str = "Store the single gumps as lossless RGBA8888 instead of the lossy default, with Zstd 7 unless --zstd=LEVEL.";
-const GUMP_BC1_HELP: &str = "Store every single (non-paperdoll) Classic gump as BC1, the default: lossy, with one bit of alpha (colour 0 is its transparent texel), and Zstd 19 unless --zstd=LEVEL. Paperdoll gumps (50001-69999) stay lossless on their atlas pages, and the paperdoll body gumps (12-15, 665, 666) stay RGBA8888: Classic partial hue needs exact greys.";
+const CLASSIC_GUMP_RAW_HELP: &str = "Store the single gumps as lossless RGBA8888, the default, with Zstd 19 unless --zstd=LEVEL.";
+const ENHANCED_GUMP_RAW_HELP: &str = "Store the single gumps as lossless RGBA8888 instead of the lossy default, with Zstd 19 unless --zstd=LEVEL.";
+const GUMP_BC1_HELP: &str = "Store every single (non-paperdoll) Classic gump as BC1, for a smaller package: lossy, with one bit of alpha (colour 0 is its transparent texel), and Zstd 19 unless --zstd=LEVEL. Coloured buttons and icons show the loss when drawn enlarged. It saves most after an upscale filter that blends, but makes soft edges hard. Paperdoll gumps (50001-69999) stay lossless on their atlas pages, and the paperdoll body gumps (12-15, 665, 666) stay RGBA8888: Classic partial hue needs exact greys.";
 const GUMP_BC7_HELP: &str = "Store the single (non-paperdoll) Enhanced gumps lossy, the default, with Zstd 19 unless --zstd=LEVEL: the gumps in the Classic colour space (alpha 0 or 255, opaque channels on Classic's steps of 8: the Classic gumps Interface.uop repeats) as BC1, the others as BC7 of premultiplied colour, soft alpha kept. The test runs after any upscale pass, so an interpolating upscaler sends a gump to BC7. Paperdoll gumps (50001-69999) stay lossless on their atlas pages, and the paperdoll body gumps (12-15, 665, 666) stay RGBA8888: the Enhanced client hues exact greys only.";
 const GUMP_SHARE_WITH_HELP: &str = "Share with this gumps_cc.uddp: leave out each single gump it draws the same (the Classic gumps Interface.uop repeats; colour under fully clear texels aside, except on the paperdoll body gumps), and each paperdoll equipment gump it has at the same size, and list it, with a hash of the gumps_cc image, for Dynamapper to draw from the Classic source. The package then needs that gumps_cc.uddp, or the Classic client files, to show those gumps under Enhanced. Without it the package is standalone.";
 const OUTPUT_PATH_HELP: &str = "Output paths (--output, --art-output, --land-output, ...) and their default \
@@ -154,9 +155,9 @@ cpu, or gpu (failing without one). The GPU RDO has the CPU's price model and com
 blocks of its own.";
 
 const BC_ENCODE_DEVICE_HELP: &str = "Where the BC7 atlas pages (mobile animations, art, land, auxiliary textures) \
-and the BC1 single gumps (Classic ones, in gumps_cc and a lossy gumps_ec) are encoded: auto (both on the GPU when a \
-wgpu adapter is there, else the CPU, which also takes over when the GPU fails), cpu, or gpu (both on the GPU, failing \
-without one). The GPU encoders come to about the CPU's quality and size after Zstd, with blocks of their own, and \
+and the BC1 single gumps (Classic ones, with --bc1 in gumps_cc and in a lossy gumps_ec) are encoded: auto (both on the \
+GPU when a wgpu adapter is there, else the CPU, which also takes over when the GPU fails), cpu, or gpu (both on the GPU, \
+failing without one). The GPU encoders come to about the CPU's quality and size after Zstd, with blocks of their own, and \
 encode the BC7 pages two to three times as fast; \
 --bc7-rdo then runs on its own device. The other BC1 and BC7 images (Enhanced gumps, effects, radar) stay on the CPU.";
 
@@ -475,10 +476,10 @@ fn gump_atlas_compression(zstd: Option<Option<i32>>) -> CompressionFlag {
     zstd_compression(zstd.flatten().unwrap_or(LOSSLESS_PAGE_ZSTD_LEVEL))
 }
 
-/// The single gumps' pixel format: lossless RGBA8888 with `--raw`, the package's lossy format otherwise (`--bc1` for
-/// Classic and `--bc7` for Enhanced name it).
-fn single_gump_pixel_format(raw: bool, lossy_format: GumpPixelFormat) -> GumpPixelFormat {
-    if raw { GumpPixelFormat::Rgba8888 } else { lossy_format }
+/// The single gumps' pixel format: the package's lossy format, which Classic takes with `--bc1` and Enhanced unless
+/// `--raw`, or lossless RGBA8888.
+fn single_gump_pixel_format(lossy: bool, lossy_format: GumpPixelFormat) -> GumpPixelFormat {
+    if lossy { lossy_format } else { GumpPixelFormat::Rgba8888 }
 }
 
 /// The single gumps: Zstd at `--zstd=LEVEL`, or the package's default level for their format (a bare `--zstd` too).
@@ -1733,7 +1734,7 @@ enum Commands {
         classic_patches: ClassicPatchArgs,
         #[arg(long, default_value = GUMPS_CC_DEFAULT_OUTPUT)]
         output: PathBuf,
-        #[arg(long, conflicts_with = "bc1", help = GUMP_RAW_HELP)]
+        #[arg(long, conflicts_with = "bc1", help = CLASSIC_GUMP_RAW_HELP)]
         raw: bool,
         #[arg(long, help = GUMP_BC1_HELP)]
         bc1: bool,
@@ -1756,7 +1757,7 @@ enum Commands {
         output: PathBuf,
         #[arg(long, default_value_t = EC_GUMP_DEFAULT_MAX_ID, help = "Highest numeric gump id to probe when reading interface.uop.")]
         max_id: u32,
-        #[arg(long, conflicts_with = "bc7", help = GUMP_RAW_HELP)]
+        #[arg(long, conflicts_with = "bc7", help = ENHANCED_GUMP_RAW_HELP)]
         raw: bool,
         #[arg(long, help = GUMP_BC7_HELP)]
         bc7: bool,
@@ -2896,8 +2897,8 @@ where
             source_dirs: source_dir_args,
             classic_patches,
             output,
-            raw,
-            bc1: _,
+            raw: _,
+            bc1,
             zstd,
             uop,
             paperdoll_upscale_passes,
@@ -2907,7 +2908,7 @@ where
             let (client, paths) = collect_cc_gumps_source_dirs(&source_dir_args)?;
             let out_file = resolve_output_path(&output);
             let upscale_profile = load_optional_upscale_profile(upscale_profile)?;
-            let single_pixel_format = single_gump_pixel_format(raw, CC_LOSSY_SINGLE_GUMP_FORMAT);
+            let single_pixel_format = single_gump_pixel_format(bc1, CC_LOSSY_SINGLE_GUMP_FORMAT);
             let summary = (jobs.classic_gumps)(
                 &paths,
                 &out_file,
@@ -2954,7 +2955,7 @@ where
             let paths = collect_ec_source_dirs(&source_dir_args)?;
             let out_file = resolve_output_path(&output);
             let upscale_profile = load_optional_upscale_profile(upscale_profile)?;
-            let single_pixel_format = single_gump_pixel_format(raw, EC_LOSSY_SINGLE_GUMP_FORMAT);
+            let single_pixel_format = single_gump_pixel_format(!raw, EC_LOSSY_SINGLE_GUMP_FORMAT);
             let summary = (jobs.enhanced_gumps)(
                 &paths,
                 &out_file,
@@ -3689,34 +3690,45 @@ mod tests {
         );
     }
 
-    /// A bare `--zstd` keeps each package's own levels, as for map chunks: gump atlas pages and land pages 19, single
-    /// gumps the package default.
-    /// Classic single gumps default to BC1 and Enhanced ones to BC7 (those in the Classic colour space as BC1, by the
-    /// writer), each with Zstd 19 unless a level is given, as `--bc1` and `--bc7` name them; `--raw` stores them lossless
-    /// with Zstd 7, and neither command takes the other's lossy flag.
+    /// Classic single gumps default to lossless RGBA8888, as `--raw` names it, and Enhanced ones to BC7 (those in the
+    /// Classic colour space as BC1, by the writer), as `--bc7` names it; `--bc1` stores the Classic ones as BC1 and
+    /// `--raw` the Enhanced ones lossless. Each takes Zstd 19 unless a level is given, and neither command takes the
+    /// other's lossy flag.
     #[test]
-    fn lossy_flags_select_each_package_lossy_single_gumps() {
-        use udd_conv::single_gumps::{BC1_SINGLE_GUMP_ZSTD_LEVEL, BC7_SINGLE_GUMP_ZSTD_LEVEL};
-        const EXPLICIT_ZSTD_LEVEL: i32 = 5;
-        let parse = |args: &[&str]| match Cli::try_parse_from(args).expect("parse gump args").command {
-            Commands::PackGumps { raw, zstd, .. } => {
-                let format = single_gump_pixel_format(raw, CC_LOSSY_SINGLE_GUMP_FORMAT);
-                (format, single_gump_compression(zstd, format))
-            }
-            Commands::PackEcGumps { raw, zstd, .. } => {
-                let format = single_gump_pixel_format(raw, EC_LOSSY_SINGLE_GUMP_FORMAT);
-                (format, single_gump_compression(zstd, format))
-            }
-            _ => panic!("unexpected command parsed"),
+    fn format_flags_select_each_package_single_gumps() {
+        use std::cell::Cell;
+        use udd_conv::single_gumps::{
+            BC1_SINGLE_GUMP_ZSTD_LEVEL, BC7_SINGLE_GUMP_ZSTD_LEVEL, LOSSLESS_SINGLE_GUMP_ZSTD_LEVEL,
         };
-        for (command, flag, other_flag, format, level) in [
-            ("pack-gumps", "--bc1", "--bc7", GumpPixelFormat::Bc1, BC1_SINGLE_GUMP_ZSTD_LEVEL),
-            ("pack-ec-gumps", "--bc7", "--bc1", GumpPixelFormat::Bc7, BC7_SINGLE_GUMP_ZSTD_LEVEL),
+        const EXPLICIT_ZSTD_LEVEL: i32 = 5;
+        thread_local! {
+            static PACKED: Cell<Option<(GumpPixelFormat, CompressionFlag)>> = const { Cell::new(None) };
+        }
+        // Jobs that keep the options the command hands them, and pack nothing.
+        let jobs = PackJobs {
+            classic_gumps: |_, _, _, options, _| {
+                PACKED.set(Some((options.single_pixel_format, options.compression)));
+                eyre::bail!("not packed")
+            },
+            enhanced_gumps: |_, _, options, _| {
+                PACKED.set(Some((options.single_pixel_format, options.compression)));
+                eyre::bail!("not packed")
+            },
+            ..PackJobs::LOCAL
+        };
+        // Both commands read an --ecdir folder; the jobs above never open it.
+        let parse = |args: &[&str]| {
+            let _ = run_with_args_and_pack_jobs([args, &["--ecdir", "."]].concat(), jobs);
+            PACKED.take().expect("the command reaches its packer")
+        };
+        for (command, default_flag, flag, other_flag, format, level) in [
+            ("pack-gumps", "--raw", "--bc1", "--bc7", GumpPixelFormat::Bc1, BC1_SINGLE_GUMP_ZSTD_LEVEL),
+            ("pack-ec-gumps", "--bc7", "--bc7", "--bc1", GumpPixelFormat::Bc7, BC7_SINGLE_GUMP_ZSTD_LEVEL),
         ] {
-            assert_eq!(parse(&["uddpack", command]), (format, CompressionFlag::ZstdNoDictLevel(level)));
+            assert_eq!(parse(&["uddpack", command]), parse(&["uddpack", command, default_flag]));
             assert_eq!(
                 parse(&["uddpack", command, "--raw"]),
-                (GumpPixelFormat::Rgba8888, CompressionFlag::ZstdNoDict)
+                (GumpPixelFormat::Rgba8888, CompressionFlag::ZstdNoDictLevel(LOSSLESS_SINGLE_GUMP_ZSTD_LEVEL))
             );
             assert_eq!(parse(&["uddpack", command, flag]), (format, CompressionFlag::ZstdNoDictLevel(level)));
             assert_eq!(
@@ -3732,6 +3744,8 @@ mod tests {
         }
     }
 
+    /// A bare `--zstd` keeps each package's own levels, as for map chunks: gump atlas pages and land pages 19, single
+    /// gumps the package default.
     #[test]
     fn bare_zstd_keeps_the_gump_and_land_page_levels() {
         const EXPLICIT_ZSTD_LEVEL: i32 = 5;

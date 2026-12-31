@@ -60,7 +60,8 @@ size.
 | --- | --- | --- |
 | Classic and Enhanced art, Enhanced land, auxiliary textures | BC7, Zstd 19 | `--raw --zstd=19` |
 | Mobile animations | BC7 with split fields, Zstd 17 | `--raw --zstd=17` |
-| Single gumps | Classic ones BC1, Enhanced ones BC7; Zstd 19 | `--raw` |
+| Classic single gumps | lossless, Zstd 19; `--bc1` for a smaller package | - |
+| Enhanced single gumps | BC7, Zstd 19 | `--raw` |
 | Effects | BC7, Zstd 7 | `--raw` |
 | Classic land, paperdoll gumps, Enhanced paperdoll frames | always lossless, Zstd 19 | - |
 | Maps; statics | always lossless; Zstd 19; Zstd 7 | - |
@@ -71,7 +72,8 @@ BC1 and BC7 are texture formats a GPU reads directly; they lose a little quality
 | Option | Commands | Effect |
 | --- | --- | --- |
 | `--raw` | textures, animations, gumps, effects | Uncompressed RGBA pixels, lossless |
-| `--bc7`, `--bc1` | the same; `--bc1` for `pack-gumps` | The default texture format, spelled out |
+| `--bc7` | the same, except `pack-gumps` | The default texture format, spelled out |
+| `--bc1` | `pack-gumps` | Classic single gumps as BC1: about half the size, with a small loss. An upscale filter's soft edges become hard |
 | `--bc7-rdo` | art, Enhanced land, auxiliary textures, animations | BC7 that gives up some quality to compress better. `--bc7-rdo-lambda` (`0.05`) sets how much, `--bc7-rdo-lookback-blocks` (`64`, `128`, `256`) how far it searches |
 | `--zstd`, `--zstd=LEVEL` | every package | Zstd level |
 | `--stored` | maps, statics | No compression: maps about 6.6 times as large, statics 2.8 times |

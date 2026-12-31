@@ -34,7 +34,7 @@ pub const EC_GUMP_DEFAULT_MAX_ID: u32 = 99_999;
 pub const EC_LOSSY_SINGLE_GUMP_FORMAT: GumpPixelFormat = GumpPixelFormat::Bc7;
 /// The lossy format of the Enhanced single gumps in the Classic colour space
 /// ([`crate::single_gumps::is_in_classic_colour_space`]), the Classic gumps Interface.uop repeats (the user,
-/// 2026-11-06): BC1, as `gumps_cc` stores them, since they have no soft alpha for BC7 to keep.
+/// 2026-11-06): BC1, as a lossy `gumps_cc` stores them, since they have no soft alpha for BC7 to keep.
 pub const EC_CLASSIC_COLOUR_SPACE_SINGLE_GUMP_FORMAT: GumpPixelFormat = GumpPixelFormat::Bc1;
 
 /// The empty, zero-sized 32-bit RLE TGA used for unused Interface.uop gump slots.

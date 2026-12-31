@@ -111,7 +111,8 @@ Keep the old animation package at the output path when you repack: its measured 
 
 - **BC7 or lossless.** Art, Enhanced land and animations are packed as BC7: slightly lossy, with a quarter of the video
   memory. `--raw --zstd=19` keeps every pixel. Each package can have its own format
-  ([all defaults](UDDP_FORMATS.md#compression)). Classic land is always lossless.
+  ([all defaults](UDDP_FORMATS.md#compression)). Classic land is always lossless. Classic gumps are lossless unless you
+  pack them with `--bc1`, for a smaller package.
 - **Enhanced art is the KR art.** `tex_art_ec` holds the world art of `Texture.uop`. The official Enhanced Client draws
   it only for the few items flagged `UseNewArt`, and Classic-style art for the rest. Dynamapper draws it wherever a
   picture exists, then the Classic art, then the magenta "missing" picture. The client's own Classic-style copy

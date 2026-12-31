@@ -605,6 +605,7 @@ impl UddConvApp {
                     draw_gump_format_cell(
                         ui,
                         &mut settings.gumps_cc_bc1,
+                        GUMPS_CC_RGBA_TOOLTIP,
                         CC_LOSSY_SINGLE_GUMP_FORMAT,
                         GUMPS_CC_BC1_TOOLTIP,
                         EC_LOSSY_SINGLE_GUMP_FORMAT,
@@ -690,6 +691,7 @@ impl UddConvApp {
                     draw_gump_format_cell(
                         ui,
                         &mut settings.gumps_ec_bc7,
+                        GUMPS_EC_RGBA_TOOLTIP,
                         EC_LOSSY_SINGLE_GUMP_FORMAT,
                         GUMPS_EC_BC7_TOOLTIP,
                         CC_LOSSY_SINGLE_GUMP_FORMAT,
@@ -914,24 +916,26 @@ const SOURCE_NOTE_COLOUR: egui::Color32 = egui::Color32::from_rgb(100, 200, 255)
 
 const GUMPS_COMBINED_TOOLTIP: &str = "Packs gumps_cc.uddp, then gumps_ec.uddp, which shares with the new gumps_cc when \
 Share with gumps_cc is chosen.";
-const GUMPS_RGBA_TOOLTIP: &str = "Lossless RGBA8888: the default.";
 const GUMPS_CC_CLIENT_TOOLTIP: &str = "The client folder the Classic gumps come from: the Classic client (the \
 default), or the copy of the Classic gumps the Enhanced client ships (gumpartLegacyMUL.uop). Only the chosen folder is \
 read; Quick Convert always uses the Classic client.";
 const GUMPS_CC_SOURCE_TOOLTIP: &str = "The Classic gump files read first: gumpart.mul/gumpidx.mul (MUL) or \
 gumpartLegacyMUL.uop (UOP, pack-gumps --uop). The other one is the fallback. verdata.mul patches the MUL files only.";
-const GUMPS_CC_BC1_TOOLTIP: &str = "Every single (non-paperdoll) Classic gump as BC1 (pack-gumps --bc1): lossy, with \
-one bit of alpha, and Zstd 19 unless a level is set.";
+const GUMPS_CC_RGBA_TOOLTIP: &str = "Lossless RGBA8888: the default.";
+const GUMPS_CC_BC1_TOOLTIP: &str = "Every single (non-paperdoll) Classic gump as BC1 (pack-gumps --bc1), for a smaller \
+package: lossy, with one bit of alpha, which makes an upscale filter's soft edges hard, and Zstd 19 unless a level is \
+set.";
 const GUMPS_CC_BC7_REFUSAL: &str = "gumps_cc packs lossy as BC1 only (pack-gumps --bc1): Classic gumps have one bit \
 of alpha, which BC1 holds in half the size of BC7.";
-const GUMPS_EC_BC7_TOOLTIP: &str = "The single (non-paperdoll) Enhanced gumps lossy (pack-ec-gumps --bc7), with Zstd 19 \
-unless a level is set: the gumps in the Classic colour space (alpha 0 or 255, colours on Classic's steps of 8, as the \
-Classic gumps Interface.uop repeats) as BC1, the others as BC7, soft alpha kept. The test runs after any upscale pass, \
-the upscale profile's too, so an interpolating upscaler sends a gump to BC7.";
+const GUMPS_EC_RGBA_TOOLTIP: &str = "Lossless RGBA8888 (pack-ec-gumps --raw).";
+const GUMPS_EC_BC7_TOOLTIP: &str = "The single (non-paperdoll) Enhanced gumps lossy (pack-ec-gumps --bc7), the default, \
+with Zstd 19 unless a level is set: the gumps in the Classic colour space (alpha 0 or 255, colours on Classic's steps \
+of 8, as the Classic gumps Interface.uop repeats) as BC1, the others as BC7, soft alpha kept. The test runs after any \
+upscale pass, the upscale profile's too, so an interpolating upscaler sends a gump to BC7.";
 const GUMPS_EC_BC1_REFUSAL: &str = "Enhanced gumps pack lossy as BC7, which keeps soft alpha; with BC7 chosen, the \
 gumps in the Classic colour space become BC1 by themselves.";
-const GUMPS_ZSTD_TOOLTIP: &str = "Zstd level of the single gumps and the paperdoll atlas pages (--zstd=LEVEL). By \
-default the single gumps use 7 (19 when lossy) and the atlas pages, lossless, 19.";
+const GUMPS_ZSTD_TOOLTIP: &str = "Zstd level of the single gumps and the paperdoll atlas pages (--zstd=LEVEL). Default: \
+the packers' level, 19.";
 const GUMPS_PAPERDOLL_UPSCALE_TOOLTIP: &str = "Upscales the paperdoll equipment gumps on their atlas pages \
 (--paperdoll-upscale-pass). An upscale profile can set other passes per image type and gump id.";
 const GUMPS_SINGLE_UPSCALE_TOOLTIP: &str = "Upscales the other gumps (--single-upscale-pass). An upscale profile can \
@@ -1219,6 +1223,7 @@ fn draw_gump_note(ui: &mut egui::Ui, text: &str, colour: egui::Color32) {
 fn draw_gump_format_cell(
     ui: &mut egui::Ui,
     lossy: &mut bool,
+    lossless_tooltip: &str,
     lossy_format: GumpPixelFormat,
     lossy_tooltip: &str,
     refused_format: GumpPixelFormat,
@@ -1233,7 +1238,7 @@ fn draw_gump_format_cell(
                     ui.add_enabled(false, button).on_disabled_hover_text(refusal);
                     continue;
                 }
-                let tooltip = if format == lossy_format { lossy_tooltip } else { GUMPS_RGBA_TOOLTIP };
+                let tooltip = if format == lossy_format { lossy_tooltip } else { lossless_tooltip };
                 if ui.add(button).on_hover_text(tooltip).clicked() {
                     *lossy = format == lossy_format;
                 }

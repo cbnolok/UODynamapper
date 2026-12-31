@@ -1999,10 +1999,8 @@ mod tests {
         assert_eq!(bc7_rdo_lambda(&settings, TextureOptimization::Bc7Zstd), 0.0);
     }
 
-    /// The level `pack-gumps` and `pack-ec-gumps` give lossless single gumps without `--zstd=LEVEL`.
-    const LOSSLESS_SINGLE_GUMP_ZSTD: CompressionFlag = CompressionFlag::ZstdNoDict;
-    /// The level they give lossy single gumps and the atlas pages without `--zstd=LEVEL`.
-    const DEFAULT_LOSSY_AND_ATLAS_GUMP_ZSTD: CompressionFlag = CompressionFlag::ZstdNoDictLevel(19);
+    /// The level `pack-gumps` and `pack-ec-gumps` give the single gumps and the atlas pages without `--zstd=LEVEL`.
+    const DEFAULT_GUMP_ZSTD: CompressionFlag = CompressionFlag::ZstdNoDictLevel(19);
     const CHOSEN_GUMP_ZSTD_LEVEL: i32 = 12;
 
     #[test]
@@ -2010,9 +2008,9 @@ mod tests {
         let settings = AppSettings::default();
 
         let cc = cc_gumps_options(&settings, None);
-        assert_eq!(cc.single_pixel_format, GumpPixelFormat::Bc1);
-        assert_eq!(cc.compression, DEFAULT_LOSSY_AND_ATLAS_GUMP_ZSTD);
-        assert_eq!(cc.atlas_compression, DEFAULT_LOSSY_AND_ATLAS_GUMP_ZSTD);
+        assert_eq!(cc.single_pixel_format, GumpPixelFormat::Rgba8888);
+        assert_eq!(cc.compression, DEFAULT_GUMP_ZSTD);
+        assert_eq!(cc.atlas_compression, DEFAULT_GUMP_ZSTD);
         assert!(cc.paperdoll_upscale_passes.is_empty());
         assert!(cc.single_upscale_passes.is_empty());
         assert!(cc.upscale_profile.is_none());
@@ -2021,28 +2019,28 @@ mod tests {
         let ec = ec_gumps_options(&settings, None, None);
         assert_eq!(ec.max_id, udd_conv::ec_gumps::EC_GUMP_DEFAULT_MAX_ID);
         assert_eq!(ec.single_pixel_format, GumpPixelFormat::Bc7);
-        assert_eq!(ec.compression, DEFAULT_LOSSY_AND_ATLAS_GUMP_ZSTD);
-        assert_eq!(ec.atlas_compression, DEFAULT_LOSSY_AND_ATLAS_GUMP_ZSTD);
+        assert_eq!(ec.compression, DEFAULT_GUMP_ZSTD);
+        assert_eq!(ec.atlas_compression, DEFAULT_GUMP_ZSTD);
         assert!(ec.paperdoll_upscale_passes.is_empty());
         assert!(ec.single_upscale_passes.is_empty());
         assert_eq!(ec.share_with, None);
     }
 
     #[test]
-    fn lossless_gumps_take_rgba8888_at_the_cli_raw_level() {
+    fn the_other_gump_formats_match_the_cli_bc1_and_raw() {
         let mut settings = AppSettings::default();
-        settings.gumps_cc_bc1 = false;
+        settings.gumps_cc_bc1 = true;
         settings.gumps_ec_bc7 = false;
 
         let cc = cc_gumps_options(&settings, None);
-        assert_eq!(cc.single_pixel_format, GumpPixelFormat::Rgba8888);
-        assert_eq!(cc.compression, LOSSLESS_SINGLE_GUMP_ZSTD);
-        assert_eq!(cc.atlas_compression, DEFAULT_LOSSY_AND_ATLAS_GUMP_ZSTD);
+        assert_eq!(cc.single_pixel_format, GumpPixelFormat::Bc1);
+        assert_eq!(cc.compression, DEFAULT_GUMP_ZSTD);
+        assert_eq!(cc.atlas_compression, DEFAULT_GUMP_ZSTD);
 
         let ec = ec_gumps_options(&settings, None, None);
         assert_eq!(ec.single_pixel_format, GumpPixelFormat::Rgba8888);
-        assert_eq!(ec.compression, LOSSLESS_SINGLE_GUMP_ZSTD);
-        assert_eq!(ec.atlas_compression, DEFAULT_LOSSY_AND_ATLAS_GUMP_ZSTD);
+        assert_eq!(ec.compression, DEFAULT_GUMP_ZSTD);
+        assert_eq!(ec.atlas_compression, DEFAULT_GUMP_ZSTD);
     }
 
     #[test]
@@ -2349,7 +2347,7 @@ mod tests {
         PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")))
     }
 
-    /// The combined gumps job on the real clients, lossless and sharing: the Classic gumps, then the Enhanced gumps
+    /// The combined gumps job on the real clients with the default settings: the Classic gumps, then the Enhanced gumps
     /// leaving out the Classic twins.
     #[test]
     #[ignore = "needs UO_CC_CLIENT_DIR, UO_EC_CLIENT_DIR and UDD_CONV_GUI_GUMPS_OUTPUT_DIR"]
