@@ -17,6 +17,7 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::TextureUsages;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::settings::{RenderCreation, WgpuFeatures, WgpuSettings};
 use bevy::render::storage::ShaderBuffer;
 use bevy::render::{RenderApp, RenderPlugin};
 use bevy::tasks::tick_global_task_pools_on_main_thread;
@@ -77,6 +78,11 @@ struct Headless {
 impl Headless {
     /// The world is empty; its depth is `depth` everywhere.
     fn new(msaa: Msaa, depth: f32) -> Self {
+        Self::without_features(WgpuFeatures::empty(), msaa, depth)
+    }
+
+    /// On a GPU that lacks the features `lacking`.
+    fn without_features(lacking: WgpuFeatures, msaa: Msaa, depth: f32) -> Self {
         let package_dir = std::env::var_os(PACKAGE_DIR_ENV)
             .filter(|dir| !dir.is_empty())
             .expect("set UDD_PACKAGE_DIR to the directory containing effects_ec.uddp");
@@ -85,7 +91,12 @@ impl Headless {
             .unwrap_or_else(|error| panic!("cannot load {}: {error}", package_path.display()));
 
         let mut app = App::new();
-        let render = RenderPlugin { synchronous_pipeline_compilation: true, ..default() };
+        let settings = WgpuSettings { disabled_features: Some(lacking), ..default() };
+        let render = RenderPlugin {
+            render_creation: RenderCreation::Automatic(Box::new(settings)),
+            synchronous_pipeline_compilation: true,
+            ..default()
+        };
         app.add_plugins(windowless_plugins(&assets_folder(), render).disable::<PipelinedRenderingPlugin>())
             .add_plugins(EffectsPassPlugin { registered_by: "test" })
             // Bevy only logs an error of the GPU's, and stops drawing.
@@ -101,6 +112,7 @@ impl Headless {
         let layers = layer_textures(&package, &textures, &uploads);
         let world = app.world_mut();
         let (device, queue) = (world.resource::<RenderDevice>(), world.resource::<RenderQueue>());
+        assert!(!device.features().intersects(lacking));
         let arrays = EffectTextures::upload(device, queue, &textures, &uploads);
         world.insert_resource(arrays);
         let scene_frame = ShaderBuffer::from(vec![SceneFrame::default()]);
@@ -179,6 +191,17 @@ impl Headless {
     fn expected(&self, flat: &FlatFrame) -> Pixels {
         let view = client_view([0.0, 0.0], ORTHO_SIZE_FACTOR);
         picture_in_8_bits(flat, &view, &|name| self.layers.get(name))
+    }
+
+    /// Every variant of the package at a few ages, in the middle of its picture and as large as fits.
+    fn package_pictures(&self) -> Vec<(String, FlatFrame)> {
+        let mut pictures = Vec::new();
+        for_each_picture(&self.package, &self.textures, |name, _, flat, span| {
+            let view = view_of(span.bounds);
+            let center = Vec2::from(span.bounds.min).midpoint(Vec2::from(span.bounds.max));
+            pictures.push((name, placed(flat, center, view.pixels_per_unit)));
+        });
+        pictures
     }
 
     fn word(&self, texture: u32) -> TextureWord {
@@ -276,13 +299,24 @@ fn the_pass_draws_as_the_rasterizer() {
     const PIXELS_OFF: usize = 24;
 
     let mut headless = Headless::new(Msaa::Off, FAR_DEPTH);
-    let mut cases = Vec::new();
-    for_each_picture(&headless.package, &headless.textures, |name, _, flat, span| {
-        let view = view_of(span.bounds);
-        let center = Vec2::from(span.bounds.min).midpoint(Vec2::from(span.bounds.max));
-        cases.push((name, placed(flat, center, view.pixels_per_unit)));
-    });
+    let cases = headless.package_pictures();
     assert_drawn_alike(&mut headless, &cases, PIXELS_OFF);
+}
+
+/// A GPU that cannot take the first copy of a draw from a buffer gets every draw as a command of its own.
+#[test]
+#[ignore = "requires a Vulkan adapter and UDD_PACKAGE_DIR with effects_ec.uddp"]
+fn draws_that_are_commands_of_their_own_make_the_same_frame() {
+    let lacking = WgpuFeatures::INDIRECT_FIRST_INSTANCE;
+    let mut together = Headless::new(Msaa::Off, FAR_DEPTH);
+    let mut one_by_one = Headless::without_features(lacking, Msaa::Off, FAR_DEPTH);
+    let cases = together.package_pictures();
+    let step = cases.len().div_ceil(PICTURES_PER_FRAME);
+    let flats: Vec<FlatFrame> = cases.into_iter().step_by(step).map(|(_, flat)| flat).collect();
+    let frame = together.draw(&flats, whole_frame());
+    let (background, _) = background_and_square();
+    assert!(frame.iter().any(|&pixel| pixel != background));
+    assert!(frame == one_by_one.draw(&flats, whole_frame()), "the frames differ");
 }
 
 /// A square of `PICTURE_SIDE_PX` pixels less a margin, with the texture `word` from `uv.min` to `uv.max`.

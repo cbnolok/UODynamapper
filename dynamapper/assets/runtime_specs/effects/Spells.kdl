@@ -82,7 +82,7 @@ spell 32 "Recall" school="Magery" target="caster" { hands 9032; on 0x3728 effect
 // Fifth circle.
 spell 33 "Blade Spirits" school="Magery" target="cell" { hands 9032; at 0x3728 effect=5034; } // item ours
 // No effect of its own: that of Dispel, below, item ours.
-spell 34 "Dispel Field" school="Magery" target="cell" { hands 9032; at 0x3779 effect=5513; }
+spell 34 "Dispel Field" school="Magery" target="cell" { hands 9032; at 0x3779 effect=5042; }
 spell 35 "Incognito" school="Magery" target="caster" { hands 9032; on 0x3728 effect=5036; } // item ours
 spell 36 "Magic Reflection" school="Magery" target="caster" { hands 9032; on 0x373A effect=5037; }
 spell 37 "Mind Blast" school="Magery" target="mobile" { hands 9032; on 0x374A effect=5038; }
@@ -91,8 +91,7 @@ spell 39 "Poison Field" school="Magery" target="cell" { hands 9052; at 0x374A ef
 spell 40 "Summon Creature" school="Magery" target="caster" { hands 9032; on 0x3728 effect=5041; } // item ours
 
 // Sixth circle.
-// The effect of Mass Dispel, a cloud around the body, item ours. The spell's own, 5042, rises from well below the feet.
-spell 41 "Dispel" school="Magery" target="mobile" { hands 9032; on 0x3779 effect=5513; }
+spell 41 "Dispel" school="Magery" target="mobile" { hands 9032; on 0x3779 effect=5042; } // item ours
 // Sphere's item goes by a name alone, i_fx_ebolt: this is the one whose particles are named energybolt.
 // Its own hit, 4043, is a glow of six pixels that nobody sees: this is the violet burst a life tap ends in.
 spell 42 "Energy Bolt" school="Magery" target="mobile" { hands 9021; to 0x379F speed=5 explode-effect=9536; }

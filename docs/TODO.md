@@ -524,9 +524,9 @@ and requested ones (see "Later"). These need a person at the GUI or in a running
   - the CPU takes more than its target: 0.5 to 0.8 ms a frame at zoom 1 against 0.3, and 1.6 ms at zoom 5 against 1.0,
     on the laptop at 2.0 GHz. Sprites that the GPU expands from one record each, or 4 simulations for each effect in
     place of 8, would take off a part; both have a price, which the page names. The GPU meets its targets.
-- Three spells play an effect that suits them less than the others', as the package has nothing better
-  (`runtime_specs/effects/Spells.kdl`): Evil Omen (105) ends in a hard white disc, which is what the client's file
-  makes; Summon Fiend (608) and Dryad Allure (612) play around the feet.
+- Spells that play the effect named after them although it sits badly (`runtime_specs/effects/Spells.kdl`): Evil Omen
+  (105) ends in a hard white disc, which is what the client's file makes; the cloud of Dispel (41), which Dispel Field
+  (34) plays too, begins below the feet; Summon Fiend (608) and Dryad Allure (612) play around them.
 - Pack `effects_ec.uddp` again (`udd-cli pack pack-ec-effects`) where the installed one is older than 2026-12-31. In the
   older one, 173 of the 239 textures have texels that should be clear and are not, so swamp ripples (item 12819), lava
   bubbles (item 6773) and the flying pieces of some requested effects show squares around them. The edges of fires and
