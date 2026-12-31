@@ -2,7 +2,7 @@
 //! simulations are stepped, flattened and laid out, with the requested effects (`requests`), as the frame to draw
 //! (`EffectFrame`). All copies of an effect that show the same simulation share its triangles.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::math::{DVec3, FloatOrd};
 use bevy::prelude::*;
@@ -69,16 +69,6 @@ pub(crate) struct EffectCounts {
     pub copies: usize,
     pub draws: usize,
     pub triangles: usize,
-}
-
-/// A part of an effect whose place is in the view.
-struct CopyInView {
-    /// In `PlacedEffects::variants`.
-    variant: usize,
-    seed: u32,
-    /// The world position of the part's anchor.
-    position: Vec3,
-    anchor: EffectAnchor,
 }
 
 /// A part of an effect that draws something in this frame.
@@ -195,7 +185,7 @@ pub(super) fn sys_update_effects(
                 cave_lift_z);
         }
         // The triangles of a request are in the frame already.
-        _ => lay_out(&mut frame, &mut counts, requested.into_iter(), &view),
+        _ => lay_out(&mut frame, &mut counts, &requested, &view),
     }
 }
 
@@ -214,56 +204,50 @@ pub(super) fn fill_frame(
     cave_lift_z: f32,
 ) {
     let PlacedEffects { items, variants } = placed_effects;
-    let mut copies = Vec::new();
+    // What the copies in view show: each simulation is stepped and flattened once.
+    let mut spans: HashMap<(usize, u32), Option<FlatSpan>> = HashMap::new();
+    let mut parts = requested;
     for anchor in anchors {
         let [x, z] = anchor.cell;
         for part in items.parts(anchor.graphic, anchor.hue) {
-            let variant = &variants[part.variant];
+            let variant = &mut variants[part.variant];
             let corner = Vec3::new(x.into(), anchor.base_world_y, z.into());
             let position = corner + CELL_TO_UPRIGHT_PLANE + upright_offset(part.offset);
             if variant.reach().is_none_or(|reach| view.pixels(position, reach).is_none()) {
                 continue;
             }
             let seed = seed_of_cell(x, z, variant.seed_count());
-            copies.push(CopyInView { variant: part.variant, seed, position, anchor: *anchor });
+            let span = spans.entry((part.variant, seed)).or_insert_with(|| {
+                steps.iter().for_each(|&step_ms| variant.step(seed, step_ms));
+                variant.flatten(seed, textures, &mut frame.flat)
+            });
+            let Some(span) = span else { continue };
+            parts.push(DrawnPart {
+                copy: EffectCopy {
+                    anchor: position.to_array(),
+                    flags: anchor.cave_flags,
+                    place: [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z, anchor.ground_world_y],
+                    ceiling: [0.0; 2],
+                    cave_lift_z,
+                },
+                span: span.clone(),
+                effect: EffectId::Placed(anchor.cell, FloatOrd(anchor.base_world_y)),
+            });
         }
-    }
-
-    // What the copies show: each simulation stepped with its variant, and flattened once.
-    let mut spans: HashMap<(usize, u32), Option<FlatSpan>> = HashMap::new();
-    let mut stepped = vec![false; variants.len()];
-    for copy in &copies {
-        if !std::mem::replace(&mut stepped[copy.variant], true) {
-            steps.iter().for_each(|&step_ms| variants[copy.variant].step(step_ms));
-            counts.variants += 1;
-        }
-        spans.entry((copy.variant, copy.seed))
-            .or_insert_with(|| variants[copy.variant].flatten(copy.seed, textures, &mut frame.flat));
     }
     counts.simulations = spans.len();
-
-    let placed = copies.iter().filter_map(|CopyInView { variant, seed, position, anchor }| Some(DrawnPart {
-        copy: EffectCopy {
-            anchor: position.to_array(),
-            flags: anchor.cave_flags,
-            place: [anchor.depth_anchor[0], anchor.depth_anchor[1], anchor.priority_z, anchor.ground_world_y],
-            ceiling: [0.0; 2],
-            cave_lift_z,
-        },
-        span: spans[&(*variant, *seed)].clone()?,
-        effect: EffectId::Placed(anchor.cell, FloatOrd(anchor.base_world_y)),
-    }));
-    lay_out(frame, counts, placed.chain(requested), view);
+    counts.variants = spans.keys().map(|&(variant, _)| variant).collect::<HashSet<_>>().len();
+    lay_out(frame, counts, &parts, view);
 }
 
 /// Orders the `parts`, whose triangles `frame` holds, and fills the rest of it with those in the `view`.
 fn lay_out(
     frame: &mut EffectFrame,
     counts: &mut EffectCounts,
-    parts: impl Iterator<Item = DrawnPart>,
+    parts: &[DrawnPart],
     view: &EffectView,
 ) {
-    let mut drawn: Vec<(f64, DrawnPart)> = parts.map(|part| (view.nearness(&part.copy), part)).collect();
+    let mut drawn: Vec<(f64, &DrawnPart)> = parts.iter().map(|part| (view.nearness(&part.copy), part)).collect();
     // The farthest first. The effects of a row have no order of their own: by `EffectId` it is always the same one. The
     // parts of one effect go by their depth, as the client sorts them.
     drawn.sort_by(|(a_nearness, a), (b_nearness, b)| a_nearness.total_cmp(b_nearness)
@@ -276,12 +260,12 @@ fn lay_out(
         let Some(pixels) = view.pixels(copy.anchor.into(), span.bounds) else { continue };
         area = area.union(pixels);
         let index = frame.copies.len() as u32;
-        frame.copies.push(copy);
+        frame.copies.push(*copy);
         let runs = &frame.flat.runs[span.runs.clone()];
         // Neighbours in the order with the same triangles and blending are one draw. Those of several runs would mix:
         // every copy's first run would come before the second run of any.
         if let [run] = runs
-            && last.as_ref() == Some(&span.runs)
+            && last == Some(&span.runs)
             && let Some(draw) = frame.draws.last_mut()
             && draw.blend == copy.blend(run.blend)
         {
@@ -293,7 +277,7 @@ fn lay_out(
                 copies: index..index + 1,
             }));
         }
-        last = Some(span.runs);
+        last = Some(&span.runs);
     }
     frame.area = (!frame.copies.is_empty())
         .then(|| Rect::from_corners(area.min.floor(), area.max.ceil()).as_urect());

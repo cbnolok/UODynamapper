@@ -165,11 +165,10 @@ impl LoopingVariant {
         let (seed_count, cycle_ms) = (prepared.seed_count(), prepared.cycle_ms());
         let seeds = (0..seed_count).map(|seed| prepared.instance(seed)).collect();
         let mut variant = Self { seeds, reach: None };
-        let placement = moved_by([0.0; 2]);
         let (mut flat, no_textures) = (FlatFrame::default(), TextureLayers::default());
         for seed in 0..seed_count {
             for (update, step_ms) in steps(WARM_UP_MS + cycle_ms * seed / seed_count).enumerate() {
-                variant.seeds[seed as usize].update(step_ms, &placement);
+                variant.step(seed, step_ms);
                 if update % UPDATES_PER_MEASUREMENT == 0 {
                     flat.clear();
                     variant.flatten(seed, &no_textures, &mut flat);
@@ -184,9 +183,9 @@ impl LoopingVariant {
         self.seeds.len() as u32
     }
 
-    pub fn step(&mut self, step_ms: u32) {
-        let placement = moved_by([0.0; 2]);
-        self.seeds.iter_mut().for_each(|effect| effect.update(step_ms, &placement));
+    /// Time passes for simulation `seed` alone: one that no copy in view shows costs nothing.
+    pub fn step(&mut self, seed: u32, step_ms: u32) {
+        self.seeds[seed as usize].update(step_ms, &moved_by([0.0; 2]));
     }
 
     /// Adds what simulation `seed` draws at present; `None` when that is nothing. The reach grows with it.

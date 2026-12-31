@@ -177,7 +177,7 @@ fn all_variants_load_warm_up_and_flatten() {
         assert_eq!(shared.seed_count(), prepared.seed_count());
         assert_eq!(shared.reach().is_some(), is_drawn, "{name}: a reach is of something drawn");
         for (update, step_ms) in steps(SHOWN_MS).enumerate() {
-            shared.step(step_ms);
+            (0..shared.seed_count()).for_each(|seed| shared.step(seed, step_ms));
             if update % UPDATES_PER_FRAME != 0 {
                 continue;
             }
