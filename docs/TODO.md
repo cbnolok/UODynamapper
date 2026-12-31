@@ -104,8 +104,8 @@ What the user sees, or loses:
   texts and table headers call the Options window "Preferences". The editor's "copy as CLI" writes filter names that
   `udd-cli` refuses, such as `scalefx2x` for `scale-fx2x` (`tools/uocf-editor-gui/src/app.rs`). The dictionary builder
   opens with table names that TOML reads as nested tables, so its own default text is refused
-  (`tools/uop-dict-populator-gui/src/app.rs`). The converter's tooltips call lossless pages the default for gumps and
-  effects, and leave out that animations default to Zstd 17 (`tools/udd-conv-gui/src/ui/assets.rs`). F1 names the wrong
+  (`tools/uop-dict-populator-gui/src/app.rs`). The converter's tooltips call RGBA8 the default for
+  effects and leave out that animations default to Zstd 17 (`tools/udd-conv-gui/src/ui/assets.rs`). F1 names the wrong
   keybindings file and leaves out Ctrl+T, I and the zoom keys (`ui/dialogs/keybindings_help.rs`).
 - **The tools can write over a file the user meant to keep.** `uocf-cli facet patch-cell` accepts its source as the
   output (`tools/uocf-cli/src/facet.rs`; `patch-def` refuses). When the dictionary builder cannot load the chosen
@@ -352,13 +352,12 @@ Pictures:
 - The land page atlas never shrinks ([map_switch.md](agent_notes/map_switch.md#the-land-page-atlas)); growing it to the
   wanted pages plus a margin, instead of doubling, would save memory for more rebuilds. Its water pages always stay,
   since no statics build asks for its pages (at most 10 MiB).
-- **A decision for the user: which collections stay lossless, as the paperdolls do** (evaluated 2026-12-24,
-  [table](agent_notes/atlas_page_compression.md#lossless-or-blocks-collection-by-collection), and with a stored grey mask
-  [on 2026-12-30](agent_notes/atlas_page_compression.md#blocks-with-a-grey-mask-at-1x-and-2x)). Proposed: the single
-  gumps of `gumps_cc` lossless; all of `mobile_anim_cc` BC7 with a 1x grey mask, which the SPAN and RIFE frames need
-  whatever the pages' format is, in before mobiles are hued (BC1 with the mask would take about 530 instead of 929 MB, but
-  [flickers more and hardens blended outlines](agent_notes/atlas_page_compression.md#what-bc1-still-loses-with-the-mask));
-  `tex_art_cc` BC7 with its mask, but at the Fast profile, which needs a quality setting in the art packer.
+- **A decision for the user: `tex_art_cc` at the Fast BC7 profile** instead of UltraFast, about 49 instead of 44 MB, with
+  a third as many greys that miss their shade
+  ([figures](agent_notes/atlas_page_compression.md#lossless-or-blocks-collection-by-collection)). It needs a quality
+  setting in the art packer.
+- `GumpMap::max_id` (`lib/uocf/src/classic/ui/gump.rs`) stops at 0xFFFF for clients without `gumpidx.mul`, so eight
+  Classic equipment gumps (odd ids 69971 to 69985) never reach `gumps_cc`; `gumps_ec` keeps its own copies.
 - The BC1 encoder gives a block of one colour the nearest RGB565 colour, which tints flat greys purple
   (`lib/support/uot-gpu-compute/shaders/block_encode/bc1.wgsl`). Two end points mixed one to two would come within one
   level.
@@ -471,8 +470,10 @@ In part, left to validate with screenshots and tune per material family:
 ### Mobiles, Animation, Hues And Paperdoll
 
 - People have no clothes, hair, weapons or hue, and creatures no hue (`hue_id` is always 0). Hue stays a shader
-  parameter with a mask of the tintable pixels, never an atlas per hue. The order of mount, body, equipment, hair and
-  overlays must be deterministic; choose between one quad per layer and one composed quad by measurement.
+  parameter with a mask of the tintable pixels, never an atlas per hue. `mobile_anim_cc` stores [that
+  mask](agent_notes/atlas_page_compression.md#the-mask-in-mobile_anim_cc) and nothing reads it yet; SPAN 2x and RIFE
+  frames need it carried along. The order of mount, body, equipment, hair and overlays must be deterministic; choose
+  between one quad per layer and one composed quad by measurement.
 - An Enhanced sprite's hue mask is read at one point while its colour may be a mean over several texels
   (`apply_ec_sprite_hue`, art/hue.wesl), so an edge between hued and unhued art is dyed as one colour. Read, not looked
   for in a picture.

@@ -6,9 +6,9 @@ turned down. Today:
 | Pages | Stored as |
 |---|---|
 | Art, Enhanced land, auxiliary textures | BC7, no RDO, encoded on the GPU at UltraFast, Zstd 19 |
-| Mobile animations | BC7, no RDO, encoded on the GPU at Fast, split into fields, Zstd 17 ([`bc7_anim_supercompression.md`](bc7_anim_supercompression.md)) |
-| Single gumps | BC1 (Classic colour space) or BC7 (Enhanced), Zstd 19 |
-| Classic land, gump paperdoll atlas pages, paperdoll frames, atmosphere maps, light textures | lossless RGBA8888, Zstd 19 |
+| Mobile animations | BC7, no RDO, encoded on the GPU at Fast, split into fields, Zstd 17 ([`bc7_anim_supercompression.md`](bc7_anim_supercompression.md)); the Classic ones with a [grey mask](#the-mask-in-mobile_anim_cc) |
+| Enhanced single gumps | BC7, or BC1 for those in the Classic colour space, Zstd 19 |
+| Classic single gumps, Classic land, gump paperdoll atlas pages, paperdoll frames, atmosphere maps, light textures | lossless RGBA8888, Zstd 19 |
 
 BC7 is every packer's default where the package takes it (the user, 2026-11-22: "at this point in the converter I'd
 always default to block compressed textures"). The writer stores a page as one LZ4 HC block when that is at most 20 %
@@ -416,16 +416,18 @@ separates them: 8 still loses 7.5 % of the greys and takes 12.3 % of the others,
 
 Evaluated 2026-12-24, after the user kept the paperdolls lossless and asked whether other collections should follow, and
 again on 2026-12-30, when the user asked for blocks with a stored grey mask because of the upscaled sizes ([measured
-below](#blocks-with-a-grey-mask-at-1x-and-2x)). **The user decides; nothing here is built.** Sizes are whole packages at
-Zstd 19 (the mobiles at 17), lossy as packed by default, each pair from the same client files. VRAM is worked out from the
+below](#blocks-with-a-grey-mask-at-1x-and-2x)). **Decided and built 2026-12-31** ("Okay for your suggestions"): the single
+gumps of `gumps_cc` are lossless, and `mobile_anim_cc` stays BC7 with a stored grey mask. A slower BC7 profile for
+`tex_art_cc` is still the user's to decide; the other collections stay as they were. Sizes are whole packages at Zstd 19
+(the mobiles at 17), lossy as packed before that day, each pair from the same client files. VRAM is worked out from the
 code and the pages a view needs, not read from a card.
 
-| Collection | Disk, lossy → lossless | VRAM if lossless | What the blocks lose | Proposed |
+| Collection | Disk, lossy → lossless | VRAM if lossless | What the blocks lose | Choice |
 |---|---|---|---|---|
-| `gumps_cc`, single gumps (BC1) | 24.7 → 47.8 MB | none, decoded on the CPU | 28 % of the greys fail the client's 5-bit test; flat greys turn purple, small buttons and icons blur at 1x | lossless at 1x and after `mmpx`; blocks and a mask after a blending filter |
-| `mobile_anim_cc`, wearers and equipment (BC7) | 713.6 → about 738 MB (old BC7 settings, see below) | +32 MiB (a second atlas), +96 more under SPAN | 3.8 % of the wearers' greys and 24.8 % of the equipment's fail the 5-bit test: undyed blocks across a hued dress at 1x | BC7 and a grey mask, at every scale; before mobiles are hued |
-| `mobile_anim_cc`, creatures (BC7) | about +194 MB | in the same atlas | 33 % of their few greys (3.7 % of the texels) fail; not visible unhued | BC7, plus a grey mask (about 13 MB) when mobiles are hued |
-| `tex_art_cc` (BC7 and a grey mask) | 44.1 → 48.8 MB | +52 to 96 MiB in Britain, +120 on a tour of 12 towns, +324 for all of Britannia's graphics | which texels are grey is exact; the level moves by more than one of 32 steps on 1.6 % | BC7 at the Fast profile, about 49 MB |
+| `gumps_cc`, single gumps (BC1) | 24.7 → 47.8 MB | none, decoded on the CPU | 28 % of the greys fail the client's 5-bit test; flat greys turn purple, small buttons and icons blur at 1x | **lossless**, built; blocks and a mask after a blending filter are not |
+| `mobile_anim_cc`, wearers and equipment (BC7) | 713.6 → about 738 MB (old BC7 settings, see below) | +32 MiB (a second atlas), +96 more under SPAN | 3.8 % of the wearers' greys and 24.8 % of the equipment's fail the 5-bit test: undyed blocks across a hued dress at 1x | **BC7 and a grey mask**, at every scale, built |
+| `mobile_anim_cc`, creatures (BC7) | about +194 MB | in the same atlas | 33 % of their few greys (3.7 % of the texels) fail; not visible unhued | **BC7 and a grey mask**, built |
+| `tex_art_cc` (BC7 and a grey mask) | 44.1 → 48.8 MB | +52 to 96 MiB in Britain, +120 on a tour of 12 towns, +324 for all of Britannia's graphics | which texels are grey is exact; the level moves by more than one of 32 steps on 1.6 % | proposed: BC7 at the Fast profile, about 49 MB |
 | `gumps_ec`, sharing with `gumps_cc` (BC7) | 32.8 → 82.3 MB | none | 5.6 % of the greys fail; no loss seen at 1x | BC7 |
 | `tex_art_ec` (BC7) | 39.9 → 56.2 MB | +120 MiB on the same tour | nothing seen at 1x; the client's own art is DXT | BC7 |
 | `tex_land_ec` (BC7) | 10.9 → 21.6 MB | up to +96 MiB | nothing seen at 3x; the client's own land is DXT | BC7 |
@@ -433,7 +435,7 @@ code and the pages a view needs, not read from a card.
 | `mobile_anim_ec` (BC7 and a hue mask) | 2249 → about 3150 MB | +32 MiB, +96 more under SPAN | the mask is exact; no difference seen at 3x | BC7 |
 | `effects_ec` (BC7) | 3.8 → 7.4 MB | nothing draws them | noise in a few glow masks; uncompressed sources | BC7 until something draws them |
 
-**The rule behind the proposals:** lossless where a hue needs exact greys and the video memory it costs is nothing or
+**The rule behind the choices:** lossless where a hue needs exact greys and the video memory it costs is nothing or
 bounded; blocks where the GPU holds more pages the longer one plays, or where the client's own art is block-compressed.
 
 - **`tex_art_cc` differs from the wearers** because its atlas has no byte budget: it evicts only when it holds every page of
@@ -470,6 +472,19 @@ bounded; blocks where the GPU holds more pages the longer one plays, or where th
   `mobile_anim_ec` (scaled from a tenth of the bodies).
 - **The mobiles' BC7 sizes above are of a package at UltraFast with `minimal` conditioning.** Today's defaults (Fast, no
   conditioning) make it 898.5 MB instead of 713.6, and lose fewer greys: 2.4 % of the wearers', 16.4 % of the equipment's.
+
+### The mask in `mobile_anim_cc`
+
+Built 2026-12-31; the layout is in [UDDP_FORMATS.md](../dev_wiki/UDDP_FORMATS.md). Each page has one entry
+`masks/NNNNN.bin` beside it, so a package without masks still reads and the pages keep their bytes.
+
+- **Cost:** 44.1 MB of the whole package (898.5 → 942.7 MB, 4.9 %; 323 MB raw). Of 996,496 frames with a picture, 79.4 %
+  need a mask, 4.4 % are grey all over and 16.1 % have no grey. Packing it all takes 133 s with a GPU.
+- **Always 1x information:** the bits come from the client's frame before the cleanup filter, repeated under an upscale.
+  A texel an upscale adds outside the client's outline has bit 0: 2.3 % of the opaque texels of an `xbr2x` sample.
+  Whoever hues the mobiles may prefer to give those the bit of the nearest client texel.
+- **For the renderer, which reads none of it yet:** `read_page_grey_masks` goes through every frame record for one page,
+  so group the frames by page once. A masked texel takes the rounded mean of its three channels as the shade.
 
 ### Blocks with a grey mask, at 1x and 2x
 

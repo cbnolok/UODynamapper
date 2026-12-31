@@ -188,20 +188,20 @@ clients' files on body type and race.
 The `Wearable` flag alone is not enough: wearable tiles also point at 10 monster-sized bodies such as 735, and at the
 gargoyle bodies 666 and 667. No PartialHue tile of `tiledata.mul` reaches a body this rule calls a creature.
 
-**Decided on this rule, not built: Classic equipment and wearers lossless in every pack** (2026-11-05), so that block
-formats reach only creatures. Today a package has one pixel format, and `MobileAnimCcAtlasOptions::default` packs every
-body as BC7. Whether the BC7 default of 2026-11-22 was meant to override this decision is a question for the user, asked
-again on 2026-12-24 with [figures per class](atlas_page_compression.md#lossless-or-blocks-collection-by-collection).
+**Classic equipment and wearers are BC7 like the creatures, with a stored grey mask** (the user, 2026-12-31). That replaces
+the decision of 2026-11-05 to keep them lossless: the mask keeps which texels a partial hue takes, at every upscale, and a
+package keeps one pixel format ([figures](atlas_page_compression.md#lossless-or-blocks-collection-by-collection)).
 
 ### Exact greys and partial hue
 
 The Classic client hues only pixels whose three 5-bit channels match (`(c & 0x3FF) == c >> 5`,
 [traced](../client_research/ghidra-classic-frames/results/classic_frames.md)), with the red byte as the key. BC1 breaks
-that test on 30.60 % of Classic's grey pixels at 5 bits. So data that can take partial hue was to stay lossless:
+that test on 30.60 % of Classic's grey pixels at 5 bits. So `mobile_anim_cc` stores [which texels are
+grey](atlas_page_compression.md#the-mask-in-mobile_anim_cc) in every frame. Partial hue reaches a body in two ways:
 
 - by tile flag: 107 worn tiles with PartialHue reach 76 animation ids, and 12708 tiles that are not worn flag their art;
-- by the hue's 0x8000 bit, which a server can set on any body (ServUO's `RandomSkinHue` does). On a block-coded creature
-  it gets an approximate grey test, logged once; its tolerance is not set yet.
+- by the hue's 0x8000 bit, which a server can set on any body (ServUO's `RandomSkinHue` does), so creatures
+  have masks too.
 
 The Enhanced client has no such test on animations: hueability comes from the palette's flag, which `mobile_anim_ec`
 packs as a mask.
@@ -234,7 +234,10 @@ wear tile=5141 on=2100 body=2200 gump=72200
 
 ### Gumps
 
-- **Classic gumps take BC1 and Enhanced ones BC7** (2026-11-06), with no BC3 and no list of soft-alpha gumps: "I don't
+- **Classic single gumps are lossless** (the user, 2026-12-31): BC1 showed on coloured buttons and icons drawn enlarged
+  and lost greys that hues need; lossless costs 23 MB of disk and no video memory, since the CPU decodes them
+  ([measured](atlas_page_compression.md#what-bc1-still-loses-with-the-mask)). `--bc1` still packs them so.
+- **Enhanced gumps take BC7, or BC1 in Classic colours** (2026-11-06), with no BC3 and no list of soft-alpha gumps: "I don't
   like the idea of a manually curated list of gumps that have or do not have soft alpha, i'd rather use bc1 for cc or cc
   style ec fallbacks and bc7 for ec specific gumps (both paperdoll and not)". Classic treats black as transparent, which
   is BC1's one-bit alpha. 171 Enhanced gumps have soft alpha, and BC1 loses the shadows of eight of them (1900,
@@ -284,8 +287,7 @@ wear tile=5141 on=2100 body=2200 gump=72200
 | C: left out, `pack-ec-gumps --share-with`; `uddconv.py` does this unless `--no-gump-sharing` | 69.69 MB | 27.82 MB | yes |
 
 The lossless sizes are near today's packs at Zstd 7; at Zstd 19 the same client files give 39.45 MB for `gumps_cc` and
-77.07 for B. Whether single gumps should stay lossless too is [evaluated](atlas_page_compression.md#lossless-or-blocks-collection-by-collection);
-the user decides.
+77.07 for B. Today's pair, `gumps_cc` lossless and `gumps_ec` as C in BC7, is 47.8 + 32.8 MB for the patched clients.
 
 C leaves out 2212 gumps, not 2216: the body gumps 12–15 must match byte for byte, because the Enhanced paperdoll keys
 each layer on its first texel's colour whatever its alpha, and their transparent texels differ.

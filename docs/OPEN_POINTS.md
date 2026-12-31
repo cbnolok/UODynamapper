@@ -51,7 +51,7 @@ with flips in uodynamapper-scratch/round-1224/wings/clips (branch `worktree-wf_f
   ([Placed Objects](TODO.md#placed-objects-animated-statics-multis-items-and-mobiles)).
 - **KR-like water and the draw order:** a KR water texture darker than the reference shots, and the draw order's small
   gaps ([Visual Fidelity](TODO.md#visual-fidelity)).
-- **Lossless collections:** which collections stay lossless, as the paperdolls do
+- **Classic art:** whether `tex_art_cc` is packed at the slower Fast BC7 profile, 5 MB larger with closer greys
   ([Packages, Streaming And Uploads](TODO.md#packages-streaming-and-uploads)).
 - **Mobile outlines:** `mobile_outline_width` under SPAN 2x, `one_texel` or `follows_upscale`, and whether to bake the
   outline into the package, which needs a format flag ([Mobiles, Animation, Hues And
