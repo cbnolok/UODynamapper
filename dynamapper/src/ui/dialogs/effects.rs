@@ -28,7 +28,8 @@ use crate::render::statics::static_source::StaticArtSourceState;
 use crate::render::view::camera::UiCameraResource;
 use crate::ui::dialogs;
 use crate::world::effect_request::{
-    EFFECT_TICK, EffectEnd, EffectKind, EffectObject, EffectRequest, EffectShow, EffectStyle, resolve_request,
+    EFFECT_TICK, EffectDisplay, EffectEnd, EffectKind, EffectObject, EffectRequest, EffectShow, EffectStyle, FrameForm,
+    resolve_request,
 };
 use crate::world::placed::{PlacedId, PlacedObjects, PlacedObjectsRes};
 use crate::world::player::Player;
@@ -559,7 +560,7 @@ fn sys_render_effects_dialog(
 
     let due = state.played.is_due(time.delta(), state.interval());
     match pressed {
-        Some(Pressed::ShowParticles) => settings.world_rendering.effect_items_as_sprites = false,
+        Some(Pressed::ShowParticles) => settings.world_rendering.effect_display = EffectDisplay::Particles,
         Some(Pressed::Clear) => {
             state.played.take_away(&mut active);
             state.played.next_in = None;
@@ -699,15 +700,16 @@ fn what_shows(
     if let Some(trouble) = state.package.trouble(assets).filter(|_| state.tab == Tab::Spells) {
         ui.weak(trouble);
     }
-    let with_particles = EffectStyle { sprites: false, ..style };
+    let with_particles = EffectStyle { display: EffectDisplay::Particles, ..style };
     let hides_particles = requests.iter().any(|(_, request)| {
-        resolve_request(request, style, package) != resolve_request(request, with_particles, package)
+        let particles = |style| resolve_request(request, style, package).particles;
+        particles(style) != particles(with_particles)
     });
     let mut pressed = None;
     if hides_particles {
         ui.horizontal_wrapped(|ui| {
-            ui.weak("Classic frames: \"Sprites Instead of Particle Effects\" is on");
-            pressed = ui.button("Turn it off").clicked().then_some(Pressed::ShowParticles);
+            ui.weak("Frames alone: \"Show Effects As\" is \"Animation Frames\"");
+            pressed = ui.button("Show Particle Effects").clicked().then_some(Pressed::ShowParticles);
         });
     }
     pressed
@@ -716,12 +718,15 @@ fn what_shows(
 /// "After 1 s: particles flying to the mobile, then an explosion".
 fn show_text(delay: Duration, request: &EffectRequest, show: EffectShow) -> String {
     let when = if delay.is_zero() { "At once".to_owned() } else { format!("After {} s", delay.as_secs_f32()) };
-    let what = match show {
-        EffectShow::Nothing => "nothing".to_owned(),
-        EffectShow::LightningGumps => "the Classic lightning".to_owned(),
-        EffectShow::Shown { frames: None, .. } => "particles".to_owned(),
-        EffectShow::Shown { frames: Some(item), particles: None } => format!("the frames of item {item:#06X}"),
-        EffectShow::Shown { frames: Some(item), .. } => format!("particles over the frames of item {item:#06X}"),
+    let frames = show.frames.map(|form| match form {
+        FrameForm::Item(item) => format!("the frames of item {item:#06X}"),
+        FrameForm::Lightning => "the Classic lightning".to_owned(),
+    });
+    let what = match (frames, show.particles) {
+        (None, None) => "nothing".to_owned(),
+        (None, Some(_)) => "particles".to_owned(),
+        (Some(frames), None) => frames,
+        (Some(frames), Some(_)) => format!("particles over {frames}"),
     };
     let object = |end: EffectEnd| match end.object {
         Some(EffectObject::Player) => "the player",

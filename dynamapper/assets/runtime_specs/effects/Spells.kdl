@@ -18,10 +18,11 @@
 //   bolt
 //     A lightning on the target.
 //
-// The Classic art, and the setting "Sprites Instead of Particle Effects", show the frames of the item; item 0 has none.
-// Particles show in the Enhanced art: with an effect that effect alone, without one the item's own particles and its
-// frames. A flight always shows the item's own particles. A tick is 50 ms. Without a duration the frames play once; an
-// effect that never ends by itself needs one. The hue is one less than the hue drawn, 0 for none.
+// The Classic art shows the frames of the item; item 0 has none. With the Enhanced art the setting "Show Effects As"
+// chooses between those frames, the particles, and the particles over the frames. The particles are those of the
+// effect, or without one the item's own; a flight always has the item's own. An effect without an item shows its
+// particles whatever is chosen. A tick is 50 ms. Without a duration the frames play once; an effect that never ends by
+// itself needs one. The hue is one less than the hue drawn, 0 for none.
 //
 // Where the numbers come from:
 // - Ids, names and targets: abilities.csv in GameData.uop of the Enhanced Client. Of a spell that takes a click on

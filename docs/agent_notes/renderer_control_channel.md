@@ -173,7 +173,7 @@ files, so one preview can visit several styles, times and sources
 - `{"command":"set","key":K,"value":V}` for an allowlist with typed values:
   `hide_player`, `player_body`, `player_mount_body` (core, the player's drawn
   body and mount; 0 for none); `show_only_player_floor`, `caves`, `cave_surroundings`, `enable_statics`,
-  `animate_static_items`, `effect_items_as_sprites`, `enable_static_lights`, `show_hidden_multi_parts`, `mobile_in_between_frames` (`off`/`crossfade`/`rife_x2`/`rife_x4`), `mobile_upscale` (`off`/`balanced`/`always`, `span_x2` read as `balanced`; switching remakes the mobiles' frame atlases), `mobile_outline_width` (`one_texel`/`follows_upscale`: an outlined body's line on its 2x frames), `mobile_bc7_quality` (`ultra_fast`/`very_fast`: the GPU encode of the BC7 atlas's in-betweens and upscales; the new profile compiles on a thread of its own, frames already made keep theirs), `mobile_stop` (`half_step_later`/`at_once`), `mobile_walk_pace` (`client_timing`/`match_the_ground`)
+  `animate_static_items`, `effect_display` (`frames`/`particles`/`both`), `effect_frames` (`classic`/`enhanced`), `enable_static_lights`, `show_hidden_multi_parts`, `mobile_in_between_frames` (`off`/`crossfade`/`rife_x2`/`rife_x4`), `mobile_upscale` (`off`/`balanced`/`always`, `span_x2` read as `balanced`; switching remakes the mobiles' frame atlases), `mobile_outline_width` (`one_texel`/`follows_upscale`: an outlined body's line on its 2x frames), `mobile_bc7_quality` (`ultra_fast`/`very_fast`: the GPU encode of the BC7 atlas's in-betweens and upscales; the new profile compiles on a thread of its own, frames already made keep theirs), `mobile_stop` (`half_step_later`/`at_once`), `mobile_walk_pace` (`client_timing`/`match_the_ground`)
   (world_rendering);
   `cc_terrain_transitions`, `ec_terrain_transitions` (graphics);
   `light_cover`, `player_floor_rule`, `land_texture_variation`,
@@ -249,7 +249,7 @@ identical frames, as after a launch.
 
 It waits for the particle effects too: `status.effects` (`EffectCounts`,
 `render/effects/world.rs`) has `loading` true from the moment they are wanted
-(`effect_items_as_sprites` off, Enhanced art) until their package is read and the
+(`effect_display` not on `frames`, Enhanced art) until their package is read and the
 items' effects are prepared. Its other fields count the last frame: `anchors` the
 statics of the chunks in view that play one, `variants` and `simulations` those
 of them in the view, `copies`, `draws` and `triangles` what is drawn. `playing`
@@ -381,9 +381,10 @@ Effects played once, as a server asks for them with the packets 0x70, 0xC0 and 0
   50 ms), `explode` (1 explodes, 2 flies back), `hue`, `render_mode`, `effect` and `explode_effect`, and
   `fixed_direction` (false). The numbers are a packet's too: `effect` is one more than the entry of
   `effects_ec.uddp`. The reply is `{"ok":true,"id":N}`, with a `note` when it shows nothing. With Classic art, or
-  while `effect_items_as_sprites` is on, the frames of its `item` show, turned to where a `moving` one flies, or the
-  lightning's; with Enhanced art and that setting off the particles, for an `item` without an `effect` over its frames.
-  An `effect` without an `item` shows its particles with Enhanced art either way.
+  while `effect_display` is `frames`, the frames of its `item` show, turned to where a `moving` one flies, or the
+  lightning's; with Enhanced art and `particles` its particles, with `both` the particles over the frames. An `effect`
+  without an `item` shows its particles with Enhanced art whatever is set
+  ([every case](../dev_wiki/rendering/PARTICLE_EFFECTS.md#what-shows-for-a-request)).
 - `{"command":"cast_spell","spell":18,"target":{"id":N}}`: plays a spell of `runtime_specs/effects/Spells.kdl`, the
   hands of the caster first. Optional `source`, the caster (the player when left out), and `target` (the caster). The
   reply is `{"ok":true,"name":"Fireball","ids":[N,N]}`, one id for each effect.

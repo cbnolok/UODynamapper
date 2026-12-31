@@ -228,7 +228,7 @@ impl ControlEffects<'_> {
             assets if !assets.plays_none() && request.may_show_particles(style) => return None,
             _ => None,
         };
-        (resolve_request(request, style, package) == EffectShow::Nothing).then_some("it shows nothing in this style")
+        (resolve_request(request, style, package) == EffectShow::default()).then_some("it shows nothing in this style")
     }
 }
 

@@ -5,6 +5,7 @@
 use crate::settings::ClientTextureSource;
 use crate::render::assets::tile_atlas::{AtlasCells, TileAtlas};
 use crate::world::caves::CavesRes;
+use crate::world::effect_request::{EffectDisplay, EffectFrameArt};
 use crate::world::placed::PlacedObjects;
 use crate::world::z_view::ZViewCut;
 use crate::render::assets::art::{ArtPageGeometry, ArtPageKey, GroundArtPageAtlas, SpriteArtPageAtlas};
@@ -40,8 +41,9 @@ pub(super) struct StaticChunkCacheConfig {
     pub(super) art_source: Option<ClientTextureSource>,
     /// `StaticArtSourceState::land_style`: a change redraws the statics that continue the land from the other art.
     pub(super) land_style: StaticLandStyle,
-    /// `StaticCollectFrameConfig::effect_items_as_sprites`: a change redraws the items an effect alone shows.
-    pub(super) effect_items_as_sprites: bool,
+    /// `StaticCollectFrameConfig`'s: a change redraws the items that have an effect.
+    pub(super) effect_display: EffectDisplay,
+    pub(super) effect_frames: EffectFrameArt,
     // The art pages' atlas layers are not here: the chunks keep their pages, which assembling them binds to layers.
     /// The sprite and the ground atlases' pages, which the instances are placed on (`ArtPageGeometry`).
     pub(super) art_pages: (ArtPageGeometry, ArtPageGeometry),

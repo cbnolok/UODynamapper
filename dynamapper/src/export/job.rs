@@ -3,6 +3,7 @@
 
 use crate::settings::shader_presets::{CLASSIC_PRESET_GROUP, PAINTERLY_PRESET_GROUP};
 use crate::prelude::*;
+use crate::world::effect_request::{EffectDisplay, EffectFrameArt};
 use bevy::prelude::*;
 use color_eyre::eyre::{self, WrapErr};
 use serde::Deserialize;
@@ -120,7 +121,8 @@ pub fn apply_settings_overrides(settings: &mut Settings, job: &ExportJob) {
     settings.core.world.hide_player = true;
     settings.world_rendering.enable_statics = true;
     settings.world_rendering.animate_static_items = false;
-    settings.world_rendering.effect_items_as_sprites = true;
+    settings.world_rendering.effect_display = EffectDisplay::Frames;
+    settings.world_rendering.effect_frames = EffectFrameArt::Enhanced;
     settings.world_rendering.enable_static_lights = false;
     settings.world_rendering.enable_static_art_local_lights = false;
     settings.world_rendering.show_hidden_multi_parts = false;

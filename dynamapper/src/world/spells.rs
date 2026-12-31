@@ -236,7 +236,9 @@ pub fn spell_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::effect_request::{EffectKind, EffectObject, EffectShow, EffectStyle, EntryRef, resolve_request};
+    use crate::world::effect_request::{
+        EffectDisplay, EffectFrameArt, EffectKind, EffectObject, EffectStyle, EntryRef, resolve_request,
+    };
     use crate::render::statics::static_source::CLASSIC_STATIC_ART_ID_OFFSET;
     use effect_player::flatten::{EffectBox, FlatFrame};
     use effect_player::resolve::{EffectPart, ResolveContext, resolve};
@@ -252,7 +254,7 @@ mod tests {
     const MAP: u8 = 1;
     const CASTER: EffectEnd = EffectEnd { object: Some(EffectObject::Player), x: 1420, y: 1690, z: 0 };
     const CELL: EffectEnd = EffectEnd { object: None, x: 1426, y: 1690, z: 0 };
-    const PARTICLES: EffectStyle = EffectStyle { enhanced_art: true, sprites: false };
+    const PARTICLES: EffectStyle = EffectStyle::new(true, EffectDisplay::Particles, EffectFrameArt::Enhanced);
 
     fn decode(text: &str) -> Spells {
         Spells::decode(FILE, text).unwrap_or_else(|error| panic!("{error:#}"))
@@ -378,8 +380,7 @@ mod tests {
             for (_, request) in spell_requests(spell, MAP, CASTER, CELL) {
                 let explosion = request.after_flight(PARTICLES);
                 for request in std::iter::once(request).chain(explosion) {
-                    let show = resolve_request(&request, PARTICLES, Some(&effects));
-                    let particles = if let EffectShow::Shown { particles, .. } = show { particles } else { None };
+                    let particles = resolve_request(&request, PARTICLES, Some(&effects)).particles;
                     let roots = match particles {
                         Some(EntryRef::Collection(id)) => effects.collection_roots(id),
                         Some(EntryRef::Item(item)) => effects.tileart_roots(item.into()),

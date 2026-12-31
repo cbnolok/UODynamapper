@@ -29,26 +29,62 @@ There are two kinds of effects, drawn by the same pass:
 - **Requested effects.** One effect that is asked for, as a server does for a spell or an explosion: on a mobile, on a
   cell, in flight from one to the other, or a lightning (`requests.rs`). It has a start and an end.
 
-What shows depends on the source of the art and on one setting, `world_rendering.effect_items_as_sprites`
-("Sprites Instead of Particle Effects" in the Preferences, on by default):
+The Classic art shows frames: pictures that follow each other. The styles with Enhanced art draw what two settings of
+`world_rendering.toml` and of the Options dialog say:
 
-| | An item with an effect | A requested effect |
-|---|---|---|
-| Classic art | its Classic picture and frames | the Classic frames of the request's item; a lightning's gumps |
-| Enhanced art, setting on | its own picture, or one that stands in for the effect | as with Classic art; without an item its particles |
-| Enhanced art, setting off | its effect, beside its own picture if it has one | its particles, in some cases over the item's frames |
+- `effect_display` ("Show Effects As"): `frames`, the default; `particles`, where an effect without particles still
+  shows its frames; `both`, the particles over the frames.
+- `effect_frames` ("Effect Frames"), which pictures those frames are: `enhanced`, the default, the painted ones of the
+  Enhanced Client where it has them, else the Classic ones; `classic`, always the Classic ones.
 
-A request that names an item and no effect, and does not fly, shows the item's frames and particles together, as in the
-Enhanced Client.
+`EffectStyle::new` puts the art and the two settings together, and `EffectDisplay` alone says what a value shows.
 
-An item keeps its picture until the package is loaded and the pass can draw, and for good when its effect shows nothing
-that lasts or has no colour for the item's hue. No item's effect is drawn from `RADAR_DOT_MIN_ZOOM` (20) on, where
-statics are dots. Map exports show the pictures.
+### What shows for an item
+
+| The item | `frames` | `particles` | `both` |
+|---|---|---|---|
+| shown by an effect alone (fires, falls, fields, moongates) | its frames | its effect | its effect over its frames |
+| with an effect beside its picture (braziers, torches, fountains) | its picture | its picture and its effect | the same |
+| whose effect ends, shows nothing, or lacks the item's hue | its frames | its frames | its frames |
+
+With `effect_frames` on `classic`, an item whose upright Enhanced picture is animated beside its effect has the Classic
+picture under `frames` and `both`, so that no painted flame burns beside Classic fires. A still picture beside an effect
+(rocks, crystals) and a surface (swamp, lava) stay Enhanced. The code is `effect_picture` and `static_visual_kind` in
+`render/statics/static_source.rs`.
+
+### What shows for a request
+
+"Frames" are those of the item that the request names, "effect" the number that it names of the package:
+
+| The request | `frames` | `particles` | `both` |
+|---|---|---|---|
+| in one place, no effect, an item with an effect of its own | frames | the item's particles | both |
+| in one place, no effect, an item without one | frames | frames | frames |
+| in one place, an effect of the package | frames | that effect | both |
+| in one place, an effect that the package lacks | frames | frames | frames |
+| in one place, effect 9501 ("nothing") | frames | nothing | frames |
+| in one place, effect 9502 ("the item alone") | frames | frames | frames |
+| in one place, no item, an effect of the package | that effect | that effect | that effect |
+| in one place, no item, any other effect | nothing | nothing | nothing |
+| in flight, an item with an effect of its own | frames | the item's particles | both |
+| in flight, an item without one, or with effect 9502 | frames | frames | frames |
+| in flight, no item | nothing | nothing | nothing |
+| a lightning | the Classic client's gumps | effect 667 | both |
+| the explosion after a flight (9502 counts as 9501) | frames | as in one place | as in one place |
+
+A flight never plays the number it is sent with, as in the Enhanced Client. Without the package every request shows its
+frames, and so does Classic art, which has nothing for a request without an item. The code is `resolve_request` in
+`dynamapper/src/world/effect_request.rs`.
+
+### In every case
+
+An item shows its frames until the package is loaded and the pass can draw. No item's effect is drawn from
+`RADAR_DOT_MIN_ZOOM` (20) on, where statics are dots. Map exports show the frames.
 
 ## From an item to a triangle
 
-1. **Load** (`load.rs`). The package is read by a background job when an effect is first wanted. While the setting is on
-   and nothing is requested, it is not read at all. Its 239 textures (7.7 MB) go into six texture arrays
+1. **Load** (`load.rs`). The package is read by a background job when an effect is first wanted. With `effect_display`
+   on `frames` it is read only for a request without an item. Its 239 textures (7.7 MB) go into six texture arrays
    (`textures.rs`), so that no draw has to be split by texture. A second job readies the effects of the items: it runs
    each for at least 7 seconds of its own time (`WARM_UP_MS`), so that no fountain starts empty. That takes about a
    second.
@@ -148,9 +184,10 @@ which a server asks for an effect. Dynamapper reads no packets yet. Three things
 Good to know when working with them:
 
 - The number of an effect is a packet's everywhere. The entry in the package is one lower: effect 5052 is entry 5051.
-- `resolve_request` alone decides what a request shows, from its fields, the art and the setting.
-- A duration counts ticks of 50 ms. Without one the frames play once, and particles end by themselves; those that loop
-  play until they are cleared.
+- `resolve_request` alone decides what a request shows, from its fields, the art and the settings.
+- A duration counts ticks of 50 ms, for the frames and the particles alike. Without one the frames play once and the
+  item's own particles as long; an effect that the request names ends by itself or, when it loops, plays until it is
+  cleared.
 - A flight is followed by its explosion, or by the flight back. What follows plays also when the target is gone.
 - An effect on a mobile moves with it, and stops when the mobile goes.
 - At most 64 play at once (`MAX_ACTIVE_EFFECTS`). For one more the oldest goes.
@@ -164,8 +201,7 @@ the numbers come from.
 ## What it costs
 
 Measured on 2026-12-31 on a laptop with a Radeon 880M, its CPU held at 2.0 GHz, at 1900x1000 in a release build. The
-figures are ms a frame with the setting off, so that the effects play, less those with it on, in Enhanced and
-UOD-Painterly.
+figures are ms a frame with `effect_display` on `particles` less those on `frames`, in Enhanced and UOD-Painterly.
 
 | View | Copies | CPU, all threads | of it the main thread | The pass on the GPU | The whole frame |
 |---|---:|---:|---:|---:|---:|
@@ -174,7 +210,7 @@ UOD-Painterly.
 | many kinds at once, zoom 5 (map 5 at 1111,1078) | 849 | 1.6 | 1.2 | 0.13 to 0.14 | 0.3 to 0.4 |
 | open field without effects | 0 | none | none | none | none |
 
-- With the setting on and nothing requested there is no cost: nothing is loaded, and the pass returns at once.
+- With `frames` and nothing requested there is no cost: nothing is loaded, and the pass returns at once.
 - One looping requested effect takes 0.1 ms of CPU, twenty 0.2 to 0.3 ms. Twenty Flame Strikes at once take 0.35 to
   0.46 ms of CPU and 0.32 ms of GPU.
 - The frame grows by more than the pass, as the two copies of the picture run outside it.

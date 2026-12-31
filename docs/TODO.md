@@ -133,8 +133,8 @@ Builds, releases and platforms:
 ### Placed Objects: Animated Statics, Multis And Dynamic Items
 
 - Animated statics play their frames (`render/statics/item_frames.rs`). Left in Enhanced art:
-  - The items their client shows by an effect alone, such as most waterfalls, lava falls and fires, are drawn as sprites
-    while `world_rendering.effect_items_as_sprites` is on, the default ("Effects, Sound"): the waterfalls,
+  - The items their client shows by an effect alone, such as most waterfalls, lava falls and fires, are drawn as
+    animation frames while `world_rendering.effect_display` is `frames`, the default ("Effects, Sound"): the waterfalls,
     lava falls, swamp ripples and bubbles from painted pictures of the EC art, repaired as `tex_art_ec.uddp` is
     packed, the others from their Classic art. The later frames of these others placed as statics of their own, such as
     26 of the fire 0x19AC, have neither a picture nor an effect in the Enhanced Client, and show nothing.
@@ -515,8 +515,8 @@ and requested ones (see "Later"). These need a person at the GUI or in a running
 
 ### Effects, Sound
 
-- Particle effects: with "Sprites Instead of Particle Effects" off (on by default) the map statics and placed items play
-  the Enhanced Client's, and so do requested effects and spells
+- Particle effects: with "Show Effects As" on "Particle Effects" or "Both" (the default is "Animation Frames") the map
+  statics and placed items play the Enhanced Client's, and so do requested effects and spells
   ([Particle effects](dev_wiki/rendering/PARTICLE_EFFECTS.md)). Open:
   - the effects of mobiles and their equipment are not drawn;
   - a scene file cannot name an effect, only an item that plays one: requested effects come from the Effects window

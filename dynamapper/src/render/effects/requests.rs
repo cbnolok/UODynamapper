@@ -34,8 +34,8 @@ use crate::render::view::camera::PlayerCamera;
 use crate::world::caves::CavesRes;
 use crate::world::coords::{scale_bevy_units_to_uo_z, scale_uo_z_to_bevy_units};
 use crate::world::effect_request::{
-    EffectEnd, EffectKind, EffectObject, EffectRequest, EffectShow, EffectStyle, EntryRef, Flight, resolve_request,
-    screen_effect_units,
+    EffectEnd, EffectKind, EffectObject, EffectRequest, EffectShow, EffectStyle, EntryRef, Flight, FrameForm,
+    resolve_request, screen_effect_units,
 };
 use crate::world::maps::map_z_band;
 use crate::world::placed::PlacedObjectsRes;
@@ -87,9 +87,10 @@ enum EffectState {
 /// A request with what it shows, loaded: a flight has a second one for what follows it.
 struct StageScript {
     request: EffectRequest,
-    time_limit: Option<Duration>,
-    /// The pictures of its Classic form.
     frames: Option<EffectFrames>,
+    /// When these stop (`EffectRequest::frames_limit`), and when the particles that loop do.
+    frames_limit: Option<Duration>,
+    particles_limit: Option<Duration>,
     /// The particles, and where each stands from the effect's place, right and up along the plane of upright art.
     parts: Vec<(PreparedVariant, Vec2)>,
 }
@@ -364,7 +365,7 @@ struct Stage {
     feet: Vec3,
     /// The time since it began, for its pictures, which show until it reaches the limit (`StageScript`).
     age: Duration,
-    time_limit: Option<Duration>,
+    frames_limit: Option<Duration>,
     frames: Option<EffectFrames>,
     /// The simulations, and where each stands from `position` (`StageScript::parts`).
     shots: Vec<(OneShot, Vec2)>,
@@ -380,8 +381,8 @@ impl Stage {
         style: EffectStyle,
         seed: u32,
     ) -> Self {
-        let StageScript { request, time_limit, frames, parts } = script;
-        let shots = parts.iter().map(|(prepared, offset)| (OneShot::start(prepared, seed, time_limit), *offset));
+        let StageScript { request, frames, frames_limit, particles_limit, parts } = script;
+        let shots = parts.iter().map(|(prepared, offset)| (OneShot::start(prepared, seed, particles_limit), *offset));
         let mut stage = Self {
             request,
             flight: (request.kind == EffectKind::Moving)
@@ -391,7 +392,7 @@ impl Stage {
             position: Vec3::ZERO,
             feet: Vec3::ZERO,
             age: Duration::ZERO,
-            time_limit,
+            frames_limit,
             frames,
             shots: shots.collect(),
             ceiling: MobileCeilingCache::default(),
@@ -443,7 +444,7 @@ impl Stage {
     }
 
     fn shows_pictures(&self) -> bool {
-        self.frames.is_some() && !self.ended && self.time_limit.is_none_or(|limit| self.age < limit)
+        self.frames.is_some() && !self.ended && self.frames_limit.is_none_or(|limit| self.age < limit)
     }
 
     /// Adds the picture it shows at present to `frame` if it is in the `view`; its triangles and their anchor.
@@ -507,20 +508,21 @@ fn load_script(
     sources: &FrameSources,
 ) -> Vec<StageScript> {
     let load_stage = |request: EffectRequest| {
-        let show = resolve_request(&request, style, package);
-        let parts = match (show, package) {
-            (EffectShow::Shown { particles: Some(entry), .. }, Some(package)) => {
-                load_parts(package, entry, request.particle_hue(entry))
-            }
-            _ => Vec::new(),
-        };
-        let frames = match show {
-            EffectShow::Shown { frames: Some(item), .. } => Some(sources.item_frames(item, &request)),
-            EffectShow::LightningGumps => Some(sources.lightning(seed)),
-            _ => None,
-        };
-        let time_limit = request.time_limit(show, sources.clock(request.item).pass());
-        StageScript { request, time_limit, frames, parts }
+        let EffectShow { frames, particles } = resolve_request(&request, style, package);
+        let parts = particles.zip(package)
+            .map_or_else(Vec::new, |(entry, package)| load_parts(package, entry, request.particle_hue(entry)));
+        let frames = frames.map(|form| match form {
+            FrameForm::Item(item) => sources.item_frames(item, &request),
+            FrameForm::Lightning => sources.lightning(seed),
+        });
+        let frames_pass = sources.clock(request.item).pass();
+        StageScript {
+            request,
+            frames,
+            frames_limit: request.frames_limit(frames_pass),
+            particles_limit: particles.and_then(|entry| request.particles_limit(entry, frames_pass)),
+            parts,
+        }
     };
     stages(request, style).map(load_stage).collect()
 }
@@ -637,11 +639,12 @@ mod tests {
     use super::super::tests::{TEST_FOCUS, TEST_WINDOW, TEST_ZOOMS, test_cameras};
     use super::super::world_tests::view_of;
     use super::*;
-    use crate::world::effect_request::{EFFECT_TICK, LIGHTNING_TICKS};
+    use crate::world::effect_request::{EFFECT_TICK, EffectDisplay, EffectFrameArt, LIGHTNING_TICKS};
 
     const MAP: u8 = 0;
-    const PARTICLES: EffectStyle = EffectStyle { enhanced_art: true, sprites: false };
-    const CLASSIC: EffectStyle = EffectStyle { enhanced_art: false, sprites: false };
+    const PARTICLES: EffectStyle = EffectStyle::new(true, EffectDisplay::Particles, EffectFrameArt::Enhanced);
+    const BOTH: EffectStyle = EffectStyle { display: EffectDisplay::Both, ..PARTICLES };
+    const CLASSIC: EffectStyle = EffectStyle::new(false, EffectDisplay::Frames, EffectFrameArt::Classic);
     const PLAYER: EffectEnd = EffectEnd { object: Some(EffectObject::Player), x: 1410, y: 1690, z: 5 };
     const CELL: EffectEnd = EffectEnd { object: None, x: 1420, y: 1690, z: 0 };
     /// An item and a collection effect of the test package, which loop, the effect as packets call it.
@@ -960,7 +963,7 @@ mod tests {
         let request = EffectRequest { duration: TICKS, ..EffectRequest::fixed(MAP, ITEM, CELL) };
         // Whether a picture is drawn, and whether particles are.
         let shown = |age: Duration| {
-            let mut scene = Scene::new();
+            let mut scene = Scene { style: BOTH, ..Scene::new() };
             scene.play_with_picture(request, PlayOptions { hold: Some(age), ..default() });
             scene.step(STEP_MS);
             let (_, parts) = scene.drawn(&ZViewCut::NONE);
@@ -976,9 +979,22 @@ mod tests {
         assert_eq!(shown(limit - one_ms), (true, true));
         assert_eq!(shown(limit), (false, true));
 
-        let mut scene = Scene::new();
+        let mut scene = Scene { style: BOTH, ..Scene::new() };
         scene.play(request, default());
         assert!(scene.run_out() > limit);
+    }
+
+    /// The frames of the item end with their pass, the effect that the request names goes on.
+    #[test]
+    fn a_looping_effect_outlives_the_frames_under_it() {
+        let mut scene = Scene { style: BOTH, ..Scene::new() };
+        scene.play(EffectRequest { item: ITEM, ..effect_on(CELL) }, default());
+        scene.step(STEP_MS);
+        let [stage] = scene.stages() else { panic!("it has one stage") };
+        assert!(stage.shows_pictures() && !stage.shots.is_empty());
+        (0..DRAIN_STEPS).for_each(|_| scene.step(STEP_MS));
+        let [stage] = scene.stages() else { panic!("it goes on") };
+        assert!(!stage.shows_pictures() && !stage.is_over() && scene.draws());
     }
 
     #[test]
@@ -1012,8 +1028,15 @@ mod tests {
         scene.active.keep_to(MAP, PARTICLES);
         assert_eq!((scene.active.len(), scene.active.waiting()), (1, 0));
         assert!(!scene.active.want_package(PARTICLES));
+        for style in [BOTH, EffectStyle { frame_art: EffectFrameArt::Classic, ..BOTH }, CLASSIC] {
+            scene.active.keep_to(MAP, style);
+            assert_eq!(scene.active.waiting(), 1, "{style:?}");
+            scene.load();
+            // It was loaded for the scene's style, not for this one.
+            scene.active.keep_to(MAP, PARTICLES);
+            assert_eq!(scene.active.waiting(), 0, "{style:?}");
+        }
         scene.active.keep_to(MAP, CLASSIC);
-        assert_eq!(scene.active.waiting(), 1);
         assert!(scene.active.want_package(PARTICLES) && !scene.active.want_package(CLASSIC));
         scene.active.keep_to(MAP + 1, CLASSIC);
         assert_eq!(scene.active.len(), 0);

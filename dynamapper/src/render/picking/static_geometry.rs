@@ -11,6 +11,7 @@ use crate::render::statics::static_batches::{
 };
 use crate::render::assets::ec_item_surface::KR_ITEM_RECORD_BASE;
 use crate::settings::ClientTextureSource;
+use crate::world::effect_request::EffectFrameArt;
 use crate::render::view::camera::RenderZoom;
 use crate::render::assets::tile_atlas::TileAtlas;
 use crate::content::{
@@ -127,9 +128,8 @@ impl<'w> StaticPickingResources<'w> {
             // As statics collection: under the Kingdom Reborn land only.
             kr: self.kr.sources().filter(|_| self.source.land_style == StaticLandStyle::KingdomReborn),
         };
-        let effect_as_sprite = static_source::wants_stand_in(self.source.effect_items_as_sprites(),
-            self.source.effect_items.as_deref(), tile.graphic, tile.hue);
-        resolve_static_art_geometry(packages, source, self.source.land_style, effect_as_sprite, &self.atlas,
+        let effect_picture = self.source.effect_picture(tile.graphic, tile.hue);
+        resolve_static_art_geometry(packages, source, self.source.land_style, effect_picture, &self.atlas,
             &mut self.cache, &self.item_frames, tile.graphic, tile.world_x, tile.world_z, tile.z)
     }
 }
@@ -150,16 +150,16 @@ struct StaticPickPackages<'a> {
 
 /// The highlight geometry of a static of `graphic` at `x`, `y`, `z`, drawn with art `source` over land `land_style`,
 /// as statics collection draws it (`emit_static_render_tile`): from the art and by the tile data it is drawn from,
-/// Kingdom Reborn's for the statics that continue the Kingdom Reborn land and, with `effect_as_sprite`, the
-/// stand-in or Classic art for the items an effect alone shows (`static_source::static_visual_kind`,
-/// `static_source::drawn_tile_data`), with the quad of the frame it shows of its animation (`item_frames`).
+/// Kingdom Reborn's for the statics that continue the Kingdom Reborn land and, with `effect_picture`, the frames of
+/// that art for the items with an effect (`static_source::static_visual_kind`, `static_source::drawn_tile_data`), with
+/// the quad of the frame it shows of its animation (`item_frames`).
 fn resolve_static_art_geometry(packages: StaticPickPackages<'_>, source: ClientTextureSource,
-    land_style: StaticLandStyle, effect_as_sprite: bool, atlas: &TileAtlas,
+    land_style: StaticLandStyle, effect_picture: Option<EffectFrameArt>, atlas: &TileAtlas,
     cache: &mut StaticSurfaceLikeResolutionCache, item_frames: &ItemFrameTable, graphic: u16, x: f32, y: f32, z: i16)
     -> Option<StaticArtGeometry> {
     let StaticPickPackages { cc, ec, aux, land, meta: enhanced_package, cc_art_meta, kr } = packages;
     let graphic = static_source::shown_item(graphic, Some(source));
-    let kind = static_source::static_visual_kind(source, land_style, effect_as_sprite, graphic,
+    let kind = static_source::static_visual_kind(source, land_style, effect_picture, graphic,
         enhanced_package, cc, ec, land, kr, cache);
     let (package, meta) = static_source::drawn_tile_data(Some(kind), graphic, enhanced_package, cc_art_meta,
         kr);
@@ -334,7 +334,7 @@ mod tests {
         let packages = StaticPickPackages { cc: None, ec: Some(&ec), aux: None, land: Some(&land), meta: Some(&meta),
             cc_art_meta: Some(&meta), kr: None };
         let resolve = |packages: StaticPickPackages<'_>, land_style, graphic| resolve_static_art_geometry(packages,
-            ClientTextureSource::Ec, land_style, false, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
+            ClientTextureSource::Ec, land_style, None, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
             &ItemFrameTable::still(Some(&meta)), graphic, 0.0, 0.0, 0).expect("drawn");
         let kingdom_reborn = |graphic| resolve(StaticPickPackages { kr: Some(kr), ..packages },
             StaticLandStyle::KingdomReborn, graphic);
@@ -373,20 +373,24 @@ mod tests {
         let atlas = TileAtlas::new(Default::default(), 0);
         let packages = StaticPickPackages { cc: Some(&cc), ec: Some(&ec), aux: None, land: Some(&land),
             meta: Some(&meta), cc_art_meta: Some(&meta), kr: None };
-        let resolve_item = |item, source, land_style, effect_as_sprite| resolve_static_art_geometry(packages,
-            source, land_style, effect_as_sprite, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
+        let resolve_item = |item, source, land_style, effect_picture| resolve_static_art_geometry(packages,
+            source, land_style, effect_picture, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
             &ItemFrameTable::still(Some(&meta)), item, 3.0, 4.0, 5).expect("drawn");
-        let resolve = |source, land_style, effect_as_sprite| resolve_item(FIRE, source, land_style,
-            effect_as_sprite);
-        let classic = resolve(ClientTextureSource::Cc, StaticLandStyle::Classic, false);
-        let shown = resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, true);
-        assert!(matches!(shown.route, StaticArtRoute::CcArt(_)));
-        assert_eq!((shown.origin, shown.local_min, shown.local_max, shown.flat_quad),
-            (classic.origin, classic.local_min, classic.local_max, classic.flat_quad));
-        assert!(matches!(resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, false).route,
+        let resolve = |source, land_style, effect_picture| resolve_item(FIRE, source, land_style, effect_picture);
+        let classic = resolve(ClientTextureSource::Cc, StaticLandStyle::Classic, None);
+        for frame_art in EffectFrameArt::ALL {
+            let shown = resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, Some(frame_art));
+            assert!(matches!(shown.route, StaticArtRoute::CcArt(_)));
+            assert_eq!((shown.origin, shown.local_min, shown.local_max, shown.flat_quad),
+                (classic.origin, classic.local_min, classic.local_max, classic.flat_quad));
+        }
+        assert!(matches!(resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, None).route,
             StaticArtRoute::EcArt(_)));
         for item in FALLS {
-            let fall = resolve_item(item, ClientTextureSource::Ec, StaticLandStyle::Enhanced, true);
+            let picture = |frame_art| resolve_item(item, ClientTextureSource::Ec, StaticLandStyle::Enhanced,
+                Some(frame_art));
+            assert!(matches!(picture(EffectFrameArt::Classic).route, StaticArtRoute::CcArt(_)));
+            let fall = picture(EffectFrameArt::Enhanced);
             match ec.effect_stand_in(item.into()).map(|slot| ec.present_slot(slot).expect("a stand-in's slot")) {
                 Some(picture) => {
                     assert!(matches!(fall.route, StaticArtRoute::EcArt(slot) if slot == picture.art_id));
@@ -415,7 +419,7 @@ mod tests {
         let packages = StaticPickPackages { cc: Some(&cc), ec: None, aux: None, land: None, meta: Some(&meta),
             cc_art_meta: Some(&meta), kr: None };
         let resolve = |table: &ItemFrameTable| resolve_static_art_geometry(packages, ClientTextureSource::Cc,
-            StaticLandStyle::Classic, false, &atlas, &mut StaticSurfaceLikeResolutionCache::default(), table, FIRE, 3.0,
+            StaticLandStyle::Classic, None, &atlas, &mut StaticSurfaceLikeResolutionCache::default(), table, FIRE, 3.0,
             4.0, 5)
             .expect("drawn");
         let own = resolve(&ItemFrameTable::still(Some(&meta)));

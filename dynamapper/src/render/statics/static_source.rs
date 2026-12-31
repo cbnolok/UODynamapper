@@ -11,6 +11,7 @@ use crate::content::{
 use crate::prelude::*;
 use crate::render::effects::items::EffectItems;
 use crate::render::effects::load::PlayableEffects;
+use crate::world::effect_request::{EffectDisplay, EffectFrameArt, EffectStyle};
 use bevy::prelude::*;
 use bevy::platform::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -281,14 +282,19 @@ pub(super) fn present_classic_static_visual_kind(
 }
 
 /// What a static of `graphic` is drawn as from the art of `art_source` over the land of `land_style`, for all that draw
-/// or pick statics: Kingdom Reborn's (`kr`) where it continues that land, and with `effect_as_sprite`
-/// (`wants_stand_in`) the painted picture that stands in for an effect (`effect_stand_in_visual_kind`), or else its
-/// Classic art where the Enhanced art leaves it to an effect (`StaticSurfaceLikeResolutionCache::effect_shows_item`),
-/// as for an item Enhanced art has no image of.
+/// or pick statics: Kingdom Reborn's (`kr`) where it continues that land, and with `effect_picture` the frames of that
+/// art where they show in an effect's place or beside it.
+///
+/// The Enhanced ones are the painted picture that stands in for an effect (`effect_stand_in_visual_kind`), or else the
+/// Classic art where the Enhanced art leaves the item to an effect
+/// (`StaticSurfaceLikeResolutionCache::effect_shows_item`), as for an item Enhanced art has no image of. The Classic
+/// ones are the Classic art of the same items, and of an upright one that is animated beside its effect
+/// (`StaticSurfaceLikeResolutionCache::animates_beside_effect`): the flame of a brazier would be painted beside Classic
+/// fires. A still picture beside an effect is no frame of it, nor is a surface.
 pub(crate) fn static_visual_kind(
     art_source: ClientTextureSource,
     land_style: StaticLandStyle,
-    effect_as_sprite: bool,
+    effect_picture: Option<EffectFrameArt>,
     graphic: u16,
     tilemeta_package: Option<&udd_assets::tilemeta::TileMetaPackage>,
     tex_art_cc: Option<&udd_assets::tex_art_cc::TexArtCcPackage>,
@@ -302,32 +308,36 @@ pub(crate) fn static_visual_kind(
         tex_art_cc, tex_art_ec, tex_land_ec, cache);
     let kind = kr.and_then(|kr| kingdom_reborn_static_visual_kind(graphic, tilemeta_package, tilemeta, tex_art_ec,
         tex_land_ec, kr, cache)).unwrap_or(kind);
-    if !effect_as_sprite || !kind.is_enhanced_item_art() {
-        return kind;
-    }
+    let Some(frame_art) = effect_picture.filter(|_| kind.is_enhanced_item_art()) else { return kind };
     let by_effect_alone = cache.effect_shows_item(graphic, tilemeta_package, tex_art_ec);
     // A frame the map places by itself has no effect. One that is a surface continues the liquid round it as it is.
-    let may_be_still_frame = matches!(kind, StaticVisualKind::EcRegular { .. });
-    if (by_effect_alone || may_be_still_frame)
-        && let Some(stand_in) = effect_stand_in_visual_kind(graphic, tex_art_ec) {
-        return stand_in;
-    }
-    if by_effect_alone {
+    let is_upright = matches!(kind, StaticVisualKind::EcRegular { .. });
+    let stand_in =
+        (by_effect_alone || is_upright).then(|| effect_stand_in_visual_kind(graphic, tex_art_ec)).flatten();
+    let shows_classic = match (frame_art, stand_in) {
+        (EffectFrameArt::Enhanced, Some(stand_in)) => return stand_in,
+        (EffectFrameArt::Enhanced, None) => by_effect_alone,
+        (EffectFrameArt::Classic, stand_in) => by_effect_alone || stand_in.is_some()
+            || is_upright && cache.animates_beside_effect(graphic, tilemeta_package),
+    };
+    if shows_classic {
         present_classic_static_visual_kind(graphic, tilemeta, tex_art_cc).unwrap_or(kind)
     } else {
         kind
     }
 }
 
-/// Whether a static of `graphic` and `hue` shows a picture in place of its effect: with `effect_items_as_sprites` every
-/// one does, else those whose effect draws nothing that lasts (`EffectItems::draws`). Without the `effects` none does.
-pub(crate) fn wants_stand_in(
-    effect_items_as_sprites: bool,
+/// The art of the frames that a static of `graphic` and `hue` shows for its effect, or `None` when the effect plays in
+/// their place. They show with `display`, and where the effect draws nothing that lasts (`EffectItems::draws`).
+pub(crate) fn effect_picture(
+    display: EffectDisplay,
+    frame_art: EffectFrameArt,
     effects: Option<&EffectItems>,
     graphic: u16,
     hue: u16,
-) -> bool {
-    effect_items_as_sprites || effects.is_some_and(|effects| !effects.draws(graphic, hue))
+) -> Option<EffectFrameArt> {
+    let is_without_effect = effects.is_some_and(|effects| !effects.draws(graphic, hue));
+    (display.shows_frames() || is_without_effect).then_some(frame_art)
 }
 
 /// The painted picture that stands in for the effect of the item `graphic`, when the package has one for each of its
@@ -476,7 +486,14 @@ fn effect_shows_enhanced_item(
     let animation = static_animation(StaticVisualKind::EcRegular { art_id: item }, graphic, false, tile,
         Some(tilemeta_package));
     shown_by_effect_alone(item, animation.map_or(&[], |animation| animation.frames), blank)
-        && tile.is_none_or(|tile| tile.flags & TaeFlag::HoverOver.bits() == 0)
+        && enhanced_item_has_effect(graphic, tilemeta_package)
+}
+
+/// Whether the tileart record of the item `graphic` has an effect that the Enhanced Client draws, which it does not for
+/// a HoverOver item.
+fn enhanced_item_has_effect(graphic: u16, tilemeta_package: &udd_assets::tilemeta::TileMetaPackage) -> bool {
+    let item = u32::from(graphic);
+    tilemeta_package.item_tile(item).is_none_or(|tile| tile.flags & TaeFlag::HoverOver.bits() == 0)
         && tilemeta_package.tileart_records().parse(item)
             .is_some_and(|record| record.is_ok_and(|record| !record.effects.is_empty()))
 }
@@ -780,16 +797,23 @@ pub struct StaticArtSourceState {
     /// The style of the land page atlas (`LandRoutes::atlas`), which the statics that continue the land take
     /// (`static_continues_land`).
     pub land_style: StaticLandStyle,
-    /// The effects the statics play, once they can be drawn; `None` while the items are drawn as sprites instead
-    /// (`effect_items_as_sprites`).
+    /// The effects the statics play, once they can be drawn; `None` while they are not to play.
     pub(crate) effect_items: Option<Arc<EffectItems>>,
+    /// How they are drawn once they can be.
+    chosen_effect_display: EffectDisplay,
+    /// The art of their frames.
+    pub(crate) effect_frames: EffectFrameArt,
 }
 
 impl StaticArtSourceState {
-    /// Whether the items that an effect shows are all drawn as sprites (`wants_stand_in`): with
-    /// `world_rendering.effect_items_as_sprites`, in Classic art, and until the effects can be drawn.
-    pub(crate) fn effect_items_as_sprites(&self) -> bool {
-        self.effect_items.is_none()
+    /// `effect_picture` for a static of `graphic` and `hue`.
+    pub(crate) fn effect_picture(&self, graphic: u16, hue: u16) -> Option<EffectFrameArt> {
+        effect_picture(self.effect_display(), self.effect_frames, self.effect_items.as_deref(), graphic, hue)
+    }
+
+    /// How the effects of the statics are drawn at present: as frames until their particles can be drawn.
+    pub(crate) fn effect_display(&self) -> EffectDisplay {
+        if self.effect_items.is_some() { self.chosen_effect_display } else { EffectDisplay::Frames }
     }
 }
 
@@ -812,6 +836,8 @@ pub struct StaticSurfaceLikeResolutionCache {
     kingdom_reborn_terrain_textures: Option<HashSet<u32>>,
     /// `effect_shows_enhanced_item` by item.
     effect_items: HashMap<u16, bool>,
+    /// `animates_beside_effect` by item.
+    items_animated_beside_effects: HashMap<u16, bool>,
 }
 
 impl StaticSurfaceLikeResolutionCache {
@@ -843,6 +869,18 @@ impl StaticSurfaceLikeResolutionCache {
         let (Some(tilemeta_package), Some(tex_art_ec)) = (tilemeta_package, tex_art_ec) else { return false; };
         *self.effect_items.entry(graphic)
             .or_insert_with(|| effect_shows_enhanced_item(graphic, tilemeta_package, tex_art_ec))
+    }
+
+    /// Whether the Enhanced picture of the item `graphic` is animated, and has an effect beside it.
+    fn animates_beside_effect(
+        &mut self,
+        graphic: u16,
+        tilemeta_package: Option<&udd_assets::tilemeta::TileMetaPackage>,
+    ) -> bool {
+        let Some(tilemeta_package) = tilemeta_package else { return false; };
+        *self.items_animated_beside_effects.entry(graphic).or_insert_with(||
+            tilemeta_package.item_tile(graphic.into()).is_some_and(|tile| tile.ec_animated())
+                && enhanced_item_has_effect(graphic, tilemeta_package))
     }
 
     fn resolve_surface_like_tex_land_ec_slot_id(
@@ -938,16 +976,14 @@ pub(super) fn resolve_effective_art_source(
     })
 }
 
-/// The effects the statics play when drawn from `art_source`, those they play now being `present`: none in Classic art
-/// nor with `effect_items_as_sprites`, else those `loaded`. They stay once there, even while the pass compiles its
-/// pipelines again.
+/// The effects the statics play with `display`, those they play now being `present`: none where that shows no
+/// particles, else those `loaded`. They stay once there, even while the pass compiles its pipelines again.
 pub(super) fn played_effects(
     present: Option<&Arc<EffectItems>>,
-    art_source: Option<ClientTextureSource>,
-    effect_items_as_sprites: bool,
+    display: EffectDisplay,
     loaded: impl FnOnce() -> Option<Arc<EffectItems>>,
 ) -> Option<Arc<EffectItems>> {
-    if art_source != Some(ClientTextureSource::Ec) || effect_items_as_sprites {
+    if !display.shows_particles() {
         return None;
     }
     present.cloned().or_else(loaded)
@@ -979,10 +1015,13 @@ pub(crate) fn sys_sync_static_art_source(
         tilemeta_res.as_ref(),
     );
 
-    let effect_items = played_effects(source_state.effect_items.as_ref(), effective_source,
-        settings.world_rendering.effect_items_as_sprites, || effects.items());
+    let EffectStyle { display, frame_art, .. } = settings.world_rendering.effect_style(effective_source);
+    let effect_items = played_effects(source_state.effect_items.as_ref(), display, || effects.items());
     if source_state.effect_items.is_some() != effect_items.is_some() {
         source_state.effect_items = effect_items;
+    }
+    if (source_state.chosen_effect_display, source_state.effect_frames) != (display, frame_art) {
+        (source_state.chosen_effect_display, source_state.effect_frames) = (display, frame_art);
     }
 
     if effective_source != Some(requested_source)

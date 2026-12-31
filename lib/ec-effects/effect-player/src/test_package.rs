@@ -59,7 +59,9 @@ pub mod ids {
     pub const CYCLE: u32 = 4;
     /// The MESH script, attach mode 2.
     pub const MESHY: u32 = 5;
-    pub const COLLECTION_COUNT: usize = 5;
+    /// spark, as the effect the client plays for a lightning.
+    pub const LIGHTNING: u32 = 666;
+    pub const COLLECTION_COUNT: usize = 6;
     /// The MESH script (attach mode 2) and spark.
     pub const TILE: u32 = 0x1234;
     /// PropertyFlag by hue: default sound, case 0 spark, case `CASE_HUE` spark twice.
@@ -164,6 +166,7 @@ impl TestPackage {
             (ids::CHOICES, vec![random, lod, round_robin]),
             (ids::CYCLE, vec![cycle]),
             (ids::MESHY, vec![meshy]),
+            (ids::LIGHTNING, vec![spark]),
         ];
         let collection: Vec<CollectionRecord> = collection_lists
             .iter()

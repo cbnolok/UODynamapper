@@ -201,11 +201,11 @@ the style.
   `classic_frames_follow_the_clients_ticks`, `the_client_of_the_art_decides_which_statics_animate`,
   `a_frame_lies_where_a_static_of_its_item_would`, `canonical_enhanced_items_play_in_their_place`. The harness holds
   them still.
-- **Items the Enhanced Client shows by a particle effect alone are drawn as sprites**, in the styles with EC art and
-  while `world_rendering.effect_items_as_sprites` is on, the default: most waterfalls, lava falls, fires, fields of
-  fire and swamp bubbles. Such an item is drawn, lit, picked and animated as one that EC art lacks: by its Classic
-  art, tile data and `animdata.mul` frames; the waterfalls, lava falls, swamp ripples and bubbles by painted pictures of
-  the EC art instead (the next paragraph but one). The rule has three parts, all of the EC data:
+- **Items the Enhanced Client shows by a particle effect alone are drawn as animation frames**, in the styles with EC
+  art and while `world_rendering.effect_display` is `frames`, the default, or `both`: most waterfalls, lava falls,
+  fires, fields of fire and swamp bubbles. Such an item is drawn, lit, picked and animated as one that EC art lacks: by
+  its Classic art, tile data and `animdata.mul` frames; the waterfalls, lava falls, swamp ripples and bubbles by painted
+  pictures of the EC art instead (the next paragraph but one). The rule has three parts, all of the EC data:
   - its art is blank: its own picture, or most of its animation's frames (`shown_by_effect_alone`);
   - its tileart record holds an effect. 651 of the 783 items with a blank picture have none, and stay empty as in the
     client, though Classic art has pictures for them: the parts of trees, sails and lighthouses that the art of the part
@@ -215,11 +215,14 @@ the style.
   They are 143 items (2026-12-23), 78 of them on the six maps with 9,767 statics. Under KR land the lava 0x343B takes
   its KR texture instead; no other item with an effect is drawn from KR art that is blank. CC art changes nowhere. An
   item with an effect beside a picture (torches, braziers, fireplaces) keeps its EC picture.
-  With the setting off (Preferences: "Sprites Instead of Particle Effects") those whose effect we draw give their
-  sprites up (the next rule), and the others keep them. For 12 of the 143, mostly magic fields, the EC art has a still
-  picture and mostly blank frames. With `animate_static_items` off, those 12 show their Classic first picture too, not
-  the EC one: a field of fire its flames, the paralysis fields 0x3967 and 0x3979 a row of dots, from which their
-  Classic frames grow.
+  With `particles` (Preferences: "Show Effects As") those whose effect we draw give their frames up (the next rule),
+  and the others keep them. With `world_rendering.effect_frames` on `classic` ("Effect Frames") all of them are drawn
+  from their Classic art, the painted pictures below left aside, and so is an upright item that the EC art animates
+  beside its effect (wall torches, braziers, fountains, forges), so that no painted flame burns beside Classic fires;
+  a still picture beside an effect and a surface keep their EC art. For 12 of the 143, mostly magic fields, the EC art
+  has a still picture and mostly blank frames. With `animate_static_items` off, those 12 show their Classic first
+  picture too, not the EC one: a field of fire its flames, the paralysis fields 0x3967 and 0x3979 a row of dots, from
+  which their Classic frames grow.
 
   Painted stand-ins: for 38 of the 143 the EC and KR art has a painted picture of each frame, which the item's record
   does not name (it names the blank one). `tex_art_ec.uddp` holds them as stand-ins for the effect
@@ -292,7 +295,7 @@ the style.
   358,1959, 5 z over its cell's water.
 
   A whole tile of swamp with an EC or KR picture of its own (0x3241 and 0x3236, and the further frames of these and of
-  the swamp items above) is left out on that liquid too, whatever `effect_items_as_sprites` is set to: on the swamp's
+  the swamp items above) is left out on that liquid too, whatever `effect_display` is set to: on the swamp's
   land it was a diamond of an even green. It stays where an opaque piece of a swamp pool (0x3258–0x326F) lies on one of
   its four sides within 1 z of it, as far as the pieces of a pool close up, which would have a hole without it (maps 0
   and 1 at 5190,697, map 5 at 1023,1017 and 1105,3138). So do the items the water shader draws, such as the stain of
@@ -312,37 +315,40 @@ the style.
   Source: user decision (2026-12-23) and the client study above. Code: `static_visual_kind`,
   `effect_shows_enhanced_item`, `stand_in_light`, `liquid_under_stand_in` (`art/static_source.rs`),
   `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid`, `still_liquid_under`, `stands_in_liquid`,
-  `wall_up_to_next_piece`, `STAND_IN_FLAGS` (`art/statics_collect.rs`), `light_scene_fragment`
+  `walls_up_to_next_piece`, `STAND_IN_FLAGS` (`art/statics_collect.rs`), `light_scene_fragment`
   (`sh/art/main.wesl`); the pictures: `effect_stand_ins.rs`, their repair `stand_in_repair.rs` (`udd-conv`). Tests:
   `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
+  `an_item_animated_beside_its_effect_has_classic_frames_too`,
   `canonical_items_an_effect_alone_shows_take_sprites`, `canonical_effect_items_are_picked_as_the_sprites_they_show`,
   `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`,
   `still_liquid_lies_under_what_is_seen_through_where_none_is_drawn`, `a_wall_reaches_up_to_the_piece_above_it`,
   `canonical_still_liquid_is_that_of_the_land_and_lies_under_the_foot`; in `udd-conv`
   `a_real_client_paints_its_lava_waterfalls_and_swamps`, `neighbouring_tiles_of_a_fall_join` and the other tests of
   `stand_in_repair.rs`.
-- **With `world_rendering.effect_items_as_sprites` off, the map's statics and placed items play the Enhanced Client's
-  effects**, in the styles with EC art; Classic art never does. An item plays those of its tileart record that loop, by
-  the simulator `lib/ec-effects/particle-sim`: 250 items on 2026-12-30. It has its own picture beside them, as in the
-  client, and no sprite in place of the effect. The hue of an item picks the case of an effect that has any: a waterfall
-  is blood with 32 and 33, swamp with 52 and 152, acid with 355; the bubbles 0x090D are red with 237. An effect without
-  cases, such as a fire, plays in its own colours whatever the hue, as in the client. An item keeps its sprite, and
-  plays nothing, when its effect has no case for its hue (map 1 at 6333,470) or when none of its effects ever shows
-  anything (the flames of the wall torches, which draw nothing in the client either: their frames are in the item's
-  picture). An effect stands at its item's base, is ordered as an upright picture there, and is hidden by what stands in
-  front of it. What reaches below the ground there lies on the ground, as the feet of a mobile do, and fades out over
-  three rows of cells (`effect_ground_cover`): the drops of a fall are longer than its cliff (section 8). The piece of a
-  fall lies over the cliff of its own cell and those beside it, and a foot of a fall that is placed in liquid behind the
-  slope of its cell shows none (`effect_place`). Two pieces of the lava falls whose effect files are missing play those
-  of their neighbours (`LAVA_WITHOUT_EFFECT`). The night darkens it, the fog covers it, and outside the player's cave it
-  is darkened as what stands there (section 4). It casts no shadow. With `animate_static_items` off, all stand still at
-  one moment of their play. From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn. How the effects
-  get into the frame, and those that are asked for one by one: [Particle effects](PARTICLE_EFFECTS.md).
+- **With `world_rendering.effect_display` on `particles` or `both`, the map's statics and placed items play the
+  Enhanced Client's effects**, in the styles with EC art; Classic art never does. An item plays those of its tileart
+  record that loop, by the simulator `lib/ec-effects/particle-sim`: 250 items on 2026-12-30. It has its own picture
+  beside them, as in the client, and with `particles` no frames in place of the effect; with `both` it plays over those.
+  The hue of an item picks the case of an effect that has any: a waterfall is blood with 32 and 33, swamp with 52 and
+  152, acid with 355; the bubbles 0x090D are red with 237. An effect without cases, such as a fire, plays in its own
+  colours whatever the hue, as in the client. An item keeps its frames, and plays nothing, when its effect has no case
+  for its hue (map 1 at 6333,470) or when none of its effects ever shows anything (the flames of the wall torches, which
+  draw nothing in the client either: their frames are in the item's picture). An effect stands at its item's base, is
+  ordered as an upright picture there, and is hidden by what stands in front of it. What reaches below the ground there
+  lies on the ground, as the feet of a mobile do, and fades out over three rows of cells (`effect_ground_cover`): the
+  drops of a fall are longer than its cliff (section 8). The piece of a fall lies over the cliff of its own cell and
+  those beside it, and a foot of a fall that is placed in liquid behind the slope of its cell shows none
+  (`effect_place`). Two pieces of the lava falls whose effect files are missing play those of their neighbours
+  (`LAVA_WITHOUT_EFFECT`). The night darkens it, the fog covers it, and outside the player's cave it is darkened as what
+  stands there (section 4). It casts no shadow. With `animate_static_items` off, all stand still at one moment of their
+  play. From zoom `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn. How the effects get into the frame,
+  and those that are asked for one by one: [Particle effects](PARTICLE_EFFECTS.md).
 
   **Still liquid lies under the effects too, or the rock, the sand and the black floor of a dungeon show through
   them**: under those that are seen through as their pictures are, under those whose pictures are a whole tile of
-  liquid (0x34D1, 0x3490, 0x34B5, the swamps and lavas of `EFFECTS_OVER_LIQUID`), and under the tops of the falls. The
-  rules are those of the pictures above, but for four:
+  liquid (0x34D1, 0x3490, 0x34B5, the swamps and lavas of `EFFECTS_OVER_LIQUID`), and under the tops of the falls.
+  Where the frames show too, with `both`, the liquid is that of the pictures above. Under effects alone the rules are
+  the same, but for four:
 
   - Below a foot the next step of the fall counts only where the liquid runs on at the foot's height, over the top of
     that step. The painted walls hide the rock and the effects do not, so that still water on a ledge above the next
@@ -360,13 +366,13 @@ the style.
     drops of the higher tops begin at the edge, and water there would lie over the rock beside them.
 
   A wall is added to complete a fall only over a gap of 2 z or more where the effects play (`PLAYED_WALL_GAP_Z`), over
-  1 z where the pictures show (`wall_up_to_next_piece`). The drops of two walls over each other are brighter, in a band
+  1 z where the pictures show (`walls_up_to_next_piece`). The drops of two walls over each other are brighter, in a band
   across the whole fall, which is worse than the faint line that 1 z leaves (map 0 at 6271,1783). 2 z leave the rock
   bare in a dark bar (map 5 at 929,469).
 
   Source: the EC client ([study](../../client_research/README.md)), user decision (2026-12-23); the still liquid:
   Dynamapper (2026-12-31). Code: `EffectItems` (`effects/items.rs`), `sys_update_effects` (`effects/world.rs`),
-  `wants_stand_in`, `liquid_under_effect` (`art/static_source.rs`), `emit_effect_anchor`, `effect_place`,
+  `effect_picture`, `liquid_under_effect` (`art/static_source.rs`), `emit_effect_anchor`, `effect_place`,
   `seen_through_to`, `still_liquid_under`, `liquid_over_top` (`art/statics_collect.rs`), `effect_view_z`
   (`sh/effects/particle_effects.wesl`). Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`,
   `the_hue_of_an_item_picks_its_effect_or_leaves_it_its_picture`, `an_anchor_goes_with_its_static`,

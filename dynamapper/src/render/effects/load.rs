@@ -23,7 +23,6 @@ use crate::app::background::{Priority, Task, TaskPoll, background_pool};
 use crate::content::EffectsEcPathRes;
 use crate::prelude::*;
 use crate::render::statics::static_source::StaticArtSourceState;
-use crate::settings::ClientTextureSource;
 use crate::world::effect_request::EffectStyle;
 
 /// The effects of the package, ready to play.
@@ -92,15 +91,15 @@ impl EffectAssetsState {
     }
 }
 
-/// What the look of requested effects depends on; `None` until the art source is known.
+/// What the look of the effects depends on; `None` until the art source is known.
 pub(crate) fn effect_style(settings: &Settings, source_state: &StaticArtSourceState) -> Option<EffectStyle> {
-    let enhanced_art = source_state.active_source? == ClientTextureSource::Ec;
-    Some(EffectStyle { enhanced_art, sprites: settings.world_rendering.effect_items_as_sprites })
+    let art_source = source_state.active_source?;
+    Some(settings.world_rendering.effect_style(Some(art_source)))
 }
 
-/// Whether the effects are to be drawn: over Enhanced art, unless their items are drawn as sprites.
+/// Whether the particle effects of the placed items are to be drawn.
 pub(super) fn effects_wanted(settings: &Settings, source_state: &StaticArtSourceState) -> bool {
-    source_state.active_source == Some(ClientTextureSource::Ec) && !settings.world_rendering.effect_items_as_sprites
+    effect_style(settings, source_state).is_some_and(|style| style.display.shows_particles())
 }
 
 /// The effects as the statics ask for them.

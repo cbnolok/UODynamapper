@@ -56,7 +56,7 @@ fn the_rows_of_the_package_say_what_they_play() {
     let rows = PackageRows::of(Arc::into_inner(package).unwrap(), None);
     // The effects as packets number them, one more than the package does.
     let numbers: Vec<u16> = rows.effects.iter().map(|row| row.id).collect();
-    assert_eq!(numbers, (2..2 + ids::COLLECTION_COUNT as u16).collect::<Vec<_>>());
+    assert_eq!(numbers, [2, 3, 4, 5, 6, ids::LIGHTNING as u16 + 1]);
     let plain = &rows.effects[0];
     assert!(plain.text.starts_with("2  ") && plain.text.contains("spark"), "{}", plain.text);
     assert!(plain.loops && plain.text.ends_with("(loops)"), "{}", plain.text);

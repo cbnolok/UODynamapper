@@ -53,7 +53,7 @@ pub(crate) struct EffectAnchor {
 /// What the effects did in the last frame, for the control channel.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub(crate) struct EffectCounts {
-    /// The effects are wanted, and still loading: the items are drawn as sprites until they are there.
+    /// The effects are wanted, and still loading: the items show frames until they are there.
     pub loading: bool,
     /// Whether time passes for them (`world_rendering.animate_static_items`).
     pub playing: bool,
@@ -164,7 +164,7 @@ pub(super) fn sys_update_effects(
 ) {
     let playing = settings.world_rendering.animate_static_items;
     let loading = effects_wanted(&settings, &source_state)
-        && source_state.effect_items_as_sprites()
+        && !source_state.effect_display().shows_particles()
         && !assets.plays_none();
     *counts = EffectCounts {
         loading,

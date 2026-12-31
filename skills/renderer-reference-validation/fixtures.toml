@@ -1646,8 +1646,8 @@ camera = "perspective"
 times = ["afternoon", "night"]
 
 # ---------------------------------------------------------------------------------------------------------------
-# Particle effects: `effect_items_as_sprites` off. The harness turns `animate_static_items` off, which holds every
-# effect at the one moment it was run warm to.
+# Particle effects: `effect_display` on "particles" or "both". The harness turns `animate_static_items` off, which
+# holds every effect at the one moment it was run warm to.
 # ---------------------------------------------------------------------------------------------------------------
 
 [[fixture]]
@@ -1663,7 +1663,7 @@ y = 1492
 z = 0
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-braziers-kr-room"
@@ -1678,7 +1678,7 @@ z = 15
 zoom = 0.4
 styles = ["enhanced", "kr", "painterly"]
 times = ["night"]
-settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = true } }
+settings = { world_rendering = { effect_display = "particles", show_only_player_floor = true } }
 
 [[fixture]]
 name = "effects-dense-fires"
@@ -1691,7 +1691,7 @@ x = 600
 y = 1850
 z = 79
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-far-zoom"
@@ -1704,7 +1704,7 @@ y = 93
 z = -12
 zoom = 5.0
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-perspective"
@@ -1718,7 +1718,7 @@ y = 1850
 z = 79
 camera = "perspective"
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-waterfall"
@@ -1733,7 +1733,7 @@ y = 1775
 z = -13
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-waterfall-foot-on-slope"
@@ -1747,7 +1747,7 @@ x = 903
 y = 535
 z = 0
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-lava-falls"
@@ -1759,7 +1759,7 @@ x = 971
 y = 492
 z = -56
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-moongate"
@@ -1772,7 +1772,7 @@ y = 365
 z = 56
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-fountain"
@@ -1786,7 +1786,7 @@ y = 1651
 z = 30
 zoom = 0.6
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-lava-cave"
@@ -1800,7 +1800,7 @@ y = 119
 z = 10
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-swamp-pool"
@@ -1813,7 +1813,7 @@ x = 2122
 y = 98
 z = -32
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-pool-ripples"
@@ -1827,7 +1827,7 @@ y = 127
 z = 20
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-fall-between-tiers"
@@ -1843,7 +1843,7 @@ y = 454
 z = 1
 zoom = 0.6
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-fall-over-tiers"
@@ -1857,7 +1857,7 @@ x = 1319
 y = 534
 z = 0
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-canal"
@@ -1871,7 +1871,7 @@ y = 1946
 z = 0
 zoom = 0.6
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = true } }
+settings = { world_rendering = { effect_display = "particles", show_only_player_floor = true } }
 
 [[fixture]]
 name = "effects-fall-down-a-cliff"
@@ -1884,7 +1884,7 @@ x = 945
 y = 482
 z = 0
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-hues-of-a-fall"
@@ -1899,7 +1899,7 @@ y = 790
 z = 0
 zoom = 0.6
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 items = [
     { graphic = 0x34ED, x = 2110, y = 784, z = 0 },
     { graphic = 0x34FF, x = 2111, y = 784, z = 0 },
@@ -1939,7 +1939,7 @@ items = [
 ]
 
 [fixture.settings.world_rendering]
-effect_items_as_sprites = false
+effect_display = "particles"
 show_only_player_floor = true
 cave_surroundings = "dimmed"
 
@@ -1975,7 +1975,7 @@ effects = [
     { kind = "on", target = { mobile = 5 }, effect = 5060, hold_secs = 0.4 },
     { kind = "lightning", target = { mobile = 6 }, hold_secs = 0.2 },
 ]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-requested-flights"
@@ -2008,7 +2008,7 @@ effects = [
     { kind = "moving", source = "player", target = { mobile = 6 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
     { kind = "moving", source = "player", target = { mobile = 7 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
 ]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-requested-under-a-roof"
@@ -2035,7 +2035,7 @@ effects = [
     { kind = "on", target = { mobile = 3 }, effect = 5030, hold_secs = 0.9 },
     { kind = "on", target = { mobile = 4 }, effect = 5052, hold_secs = 0.9 },
 ]
-settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = false } }
+settings = { world_rendering = { effect_display = "particles", show_only_player_floor = false } }
 
 [[fixture]]
 name = "effects-requested-frames-beside-particles"
@@ -2061,7 +2061,7 @@ effects = [
     { kind = "on", target = { mobile = 2 }, item = 0x3709, duration = 30, hold_secs = 0.6 },
     { kind = "at", target = { x = 2117, y = 784, z = 0 }, item = 0x3709, duration = 30, hold_secs = 0.6 },
 ]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "both" } }
 
 [[fixture]]
 name = "effects-classic-frames"
