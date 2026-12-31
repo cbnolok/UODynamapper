@@ -504,8 +504,52 @@ frames, Zstd 17, BC7 Fast). The gumps' BC7 is without the field split, so perhap
   it with `lanczos3-2x` or SPAN frames, no second atlas and no pixel format per page.
 - **Read the shade as the rounded mean of the three channels:** exact on 72 % of BC1's masked texels and 90 % of BC7's at 1x
   (gumps). Cutting off the low bits gives 54 % on BC1.
-- **Not measured:** BC1 with a mask on the mobiles, creatures at 2x, RIFE in-betweens (their mask has to be warped with
-  them), quality at 4x, and the renderer, which hues neither mobiles nor single gumps today.
+- **Not measured:** RIFE in-betweens (their mask has to be warped with them), SPAN frames in BC1, quality at 4x, and the
+  renderer, which hues neither mobiles nor single gumps today.
+
+### What BC1 still loses with the mask
+
+Measured 2026-12-31, when the user asked whether the gumps still show artifacts and to try BC1 with the mask on Classic
+animations. **The mask cures the tint of the greys and their hueing; it can't cure a block that mixes colours.** An image model
+judged the shuffled pairs; no person has.
+
+**Gumps** (3393 single ones, no hue unless said):
+
+| Zoom | Lossless picked in shuffled pairs | Gumps with a spot over the visible threshold |
+|---|---|---|
+| 1x | 61 of 143, guessing | 0.7 % |
+| 2x | 29 of 52 | 7.8 % |
+| 3x | 86 of 128 | 16.7 % |
+
+- The pairs show each gump's worst spot. The threshold is an eye-filtered CIEDE2000 over an 8x8 window (8, 7.5 and 7),
+  set from those looks; about half the gumps just over it really show something.
+- **What shows is colour:** the paperdoll's blue buttons (2010), gem buttons (2103, 2224), the icons of Character Status
+  (10860), a blue sign on brown (40040). Blocks with several hues are 7 % of the texels and 52 % of those off by more than
+  10. Spell icons, stone, books and most containers are clean.
+- The greys keep their lightness error, about as large as the coloured texels'. With hue 33 their mean CIEDE2000 falls from
+  8.5 to 0.6, and the gumps over the threshold at 3x from 1824 to 496 of 2716.
+- **It is the format more than the encoder.** A near-optimal search that knows the mask takes 14 % off the squared error and
+  leaves 445 gumps over the threshold at 3x instead of 566. `--bc-encode-device cpu` takes off 11 % at the same size.
+
+**Classic animations** (8 wearers, 55 worn items, 26 creatures; 103,122 frames, 121 pages):
+
+| | Lossless | BC7 and mask | BC1 and mask |
+|---|---:|---:|---:|
+| Whole `mobile_anim_cc`, estimated from the sample | 954 MB | 929 MB | 530 MB |
+| Hued median at 1x: wearers / worn / creatures | 100 | 92.0 / 89.9 / 91.6 | 84.7 / 84.1 / 83.1 |
+| the same without the mask | | 67.3 / 73.6 / 78.3 | 30.9 / 67.6 / 74.0 |
+| Hued median, `mmpx2x` | 100 | 96 / 96 / 95 | 88.9 / 89.4 / 88.0 |
+| Hued median, `lanczos3-2x` | 100 | 90 / 90 / 91 | 70.4 / 66.5 / 72.8 |
+| Unchanged texels that jump over 16 levels between frames | 0 | 1.5 % | 8.9 % |
+
+- **Stills of the 1x art can't be told apart** shown at 1x and 2x (86 of 164 picked right); at 4x the tiger's face, gold
+  trim and small worn items lose colour. Nobody has judged the flicker in motion: the creatures with the most are 1404,
+  1254 (tiger), 21 (giant serpent) and `anim3`'s 202.
+- **BC1 doesn't suit filters that blend:** its alpha is one bit, so the soft outline of `lanczos3-2x` (26 to 54 % of the
+  drawn texels) becomes a hard pixel edge.
+- The CPU encoder gives +0.5 to 0.6 dB, about a point, and 7.6 % instead of 8.9 % of jumps, at the same size.
+- The VRAM gain stays small and BC1 pages still need a format change
+  ([above](#bc1-for-the-classic-creatures)): the frame atlas has a fixed size.
 
 ## Atmosphere maps and light textures
 

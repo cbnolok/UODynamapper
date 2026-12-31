@@ -356,8 +356,9 @@ Pictures:
   [table](agent_notes/atlas_page_compression.md#lossless-or-blocks-collection-by-collection), and with a stored grey mask
   [on 2026-12-30](agent_notes/atlas_page_compression.md#blocks-with-a-grey-mask-at-1x-and-2x)). Proposed: the single
   gumps of `gumps_cc` lossless; all of `mobile_anim_cc` BC7 with a 1x grey mask, which the SPAN and RIFE frames need
-  whatever the pages' format is, in before mobiles are hued; `tex_art_cc` BC7 with its mask, but at the Fast profile, which
-  needs a quality setting in the art packer.
+  whatever the pages' format is, in before mobiles are hued (BC1 with the mask would take about 530 instead of 929 MB, but
+  [flickers more and hardens blended outlines](agent_notes/atlas_page_compression.md#what-bc1-still-loses-with-the-mask));
+  `tex_art_cc` BC7 with its mask, but at the Fast profile, which needs a quality setting in the art packer.
 - The BC1 encoder gives a block of one colour the nearest RGB565 colour, which tints flat greys purple
   (`lib/support/uot-gpu-compute/shaders/block_encode/bc1.wgsl`). Two end points mixed one to two would come within one
   level.
