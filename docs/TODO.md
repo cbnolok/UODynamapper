@@ -226,6 +226,11 @@ Older captures apply to their recorded package revisions.
 - Unread: how the Enhanced Client draws the swamp tiles 0x3241 and 0x3236 on the swamp's land, as at map 4 269,1125 and
   270,1126. There we leave them out since 2026-12-24, as they showed as diamonds
   ([STYLE_RULES](dev_wiki/rendering/STYLE_RULES.md) §1).
+- A line one pixel wide, the colour of the sand, shows where an item drawn as water meets water land and the land under
+  the item slopes from z -15 to -5: map 0 1445,1791 (item 0x179C) beside 1445,1792 (land 0x00AB), at zoom 1.1247 and in
+  all four styles. The free camera from above shows wide strips there. Found 2027-01-01, cause unread.
+- The swamp's blend with its bank ends in a step at the cell's border, seen where the bright reflection lies on it
+  (fixture `open-swamp-tile-left-out`). Older than the liquids' correction of 2027-01-01, cause unread.
 - Preserve the safe `ec_land` runtime rule:
   - direct populated slot wins
   - only then fall back through provenance or canonical mapping
