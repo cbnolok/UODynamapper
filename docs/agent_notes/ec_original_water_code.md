@@ -660,8 +660,8 @@ filters every liquid source since 2027-01-01, in every style and whatever Textur
 Smoothness is: the terrain's as the client does, the item water's and the foam's
 unlike it, as a pool of land and item water would otherwise show a border. Before,
 Enhanced read the bump unfiltered, and each of its texels showed as a diamond of
-several pixels. The snow's environment (`sample_ec_bump_environment`) still
-follows the setting, though the client filters it too.
+several pixels. The snow's bump and environment maps (`sample_ec_bump_environment`),
+which the client filters as the terrain's liquids, are always filtered too.
 
 ### Shared runtime filter implementation
 

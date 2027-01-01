@@ -682,13 +682,19 @@ fn main() {
 }
 
 // The liquids are filtered whatever Texture Smoothness is (ec_liquid.wesl `sample_ec_liquid`): no shader that draws one
-// hands it the setting, and their own shaders do not read it.
+// hands it the setting, and their own shaders do not read it. Nor does the function that draws the snow's glints.
 #[test]
-fn the_liquids_take_no_texture_smoothness() {
+fn the_liquids_and_the_snows_glints_take_no_texture_smoothness() {
     const LAND: &str = include_str!("../../../../assets/shaders/world/land/main.wesl");
     const ART: &str = include_str!("../../../../assets/shaders/world/art/main.wesl");
     const GROUND: &str = include_str!("../../../../assets/shaders/world/art/ground.wesl");
+    const LAND_SAMPLING: &str = include_str!("../../../../assets/shaders/world/land/sampling.wesl");
     let smoothness = ["enable_linear_filtering", "LAND_LINEAR_FILTERING"];
+    let (_, glints) = LAND_SAMPLING.split_once("fn sample_ec_bump_environment(").expect("the snow's glints");
+    let (glints, _) = glints.split_once("\n}\n").expect("the end of the function");
+    for setting in smoothness {
+        assert!(!glints.contains(setting), "{glints}");
+    }
     for (source, call) in [(LAND, "sample_ec_liquid("), (ART, "sample_ec_item_water("), (GROUND, "sample_ec_liquid("),
         (GROUND, "apply_ec_item_liquid(")] {
         let start = source.find(call).unwrap_or_else(|| panic!("no call of `{call}`"));

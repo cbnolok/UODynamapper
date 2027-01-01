@@ -1268,7 +1268,8 @@ name = "dagger-isle-snow-environment-map"
 guards = """The snow of Dagger Isle (map 1), Enhanced and KR land material 8, the client's one bump terrain layer \
 (UOBumpMapTerrainLayer): it adds its environment map (item 4) over the lit snow, at the camera-space reflection \
 coordinates moved by item 3's du/dv (2026-11-27). Before, the land drew items 0..2 alone and read item 3 as a normal \
-map the client does not have."""
+map the client does not have. Both maps are filtered in every style, as the client filters them (2027-01-01): Enhanced \
+showed their single texels."""
 tier = "full"
 tags = ["snow", "terrain", "bump"]
 map = 1
