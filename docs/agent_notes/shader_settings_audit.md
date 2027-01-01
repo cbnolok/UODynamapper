@@ -397,7 +397,7 @@ to the presets and controls of 2026-11-12; the audit itself measured the 65 keys
 | `effects.post_process_profile` | Adv Effects Visual Profile | land and art tonemap, KR grime, wash, material contrast, grunge texture, EC art surfaces | 0 / 1 / 2 / 2 | Selector. Like `shading_mode`, the Render Style button replaces it. |
 | `effects.texture_filter` | Main Land Texture Filter | land sampling (the land's pipeline key) | 0 / 0 / 1 / 0 | Pixel art or the KR client's plain bilinear. |
 | `effects.art_texture_filter` | Main Art Texture Filter | statics, ground-drawn art and mobiles sampling | 0 / 0 / 1 / 1 | Pixel art or the KR client's plain bilinear. UOD-Painterly's art takes the client's filter by the user's choice (2026-12-12). |
-| `effects.enable_linear_filtering` | Main Texture Smoothness; Adv Graphics Linear Filtering | land sampling, EC art item surfaces, ground sprites | 0 / 0 / 1 / 1 | Under Pixel art it softens only the seams between texels. |
+| `effects.enable_linear_filtering` | Main Texture Smoothness; Adv Graphics Linear Filtering | land sampling, EC art item surfaces, the snow's environment map | 0 / 0 / 1 / 1 | Under Pixel art it softens only the seams between texels. The EC liquids are filtered whatever it is (2027-01-01). |
 | `effects.enable_grunge` | Main Grunge (checkbox); Adv Effects | land, art | 0 / 0 / 0 / 1 | KR also uses it as a land shadow input (`land_surface_normal`). |
 | `effects.grunge_strength` | Main Grunge (slider); Adv Effects | land, art | 0 / 0.18 / 0.65/0.65/0.6/0.58 / same | Amount of `enable_grunge`: 0 equals off. |
 | `effects.enable_kr_color_wash` | Main KR Color Wash; Adv Graphics | land, art (profile 2 only) | 0 / 0 / 0 / 1 | |
@@ -778,7 +778,7 @@ have no tooltip.
 | Tone Curve: Profile | `tone_curve` 0 | The visual profile's curve (Reinhard, EC or KR filmic), exposure inside it. |
 | Tone Curve: Identity | `tone_curve` 1 | No curve, as the clients draw: exposure is plain brightness. |
 | Color Grading | `enable_grading` | Turns on the colour grading tuned under Advanced > Color Grading, in every render style; on in UOD-Painterly. If colours look oversaturated, lower Saturation or Vibrance there. |
-| Texture Smoothness | `enable_linear_filtering` | Softens the seams between land texture pixels under the Pixel art land filter; liquids and item surfaces follow it under either filter. On in KR-like and UOD-Painterly. |
+| Texture Smoothness | `enable_linear_filtering` | Softens the seams between land texture pixels under the Pixel art land filter; the Enhanced item surfaces and the snow's glints follow it under either filter. The Enhanced liquids are always smooth. On in KR-like and UOD-Painterly. |
 | Land Texture Filter | `texture_filter` | How land textures are sampled: crisp pixel art, or the KR client's plain bilinear (KR-like). |
 | Art Texture Filter | `art_texture_filter` | How statics, items and mobiles are sampled: crisp pixel art (Classic, Enhanced), or the KR client's plain bilinear (KR-like, UOD-Painterly). |
 | Land and Art Texture Filter: Pixel art | `texture_filter`, `art_texture_filter` 0 | Nearest texels; on the land, Texture Smoothness softens only their seams. |

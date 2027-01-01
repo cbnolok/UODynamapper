@@ -39,7 +39,8 @@ Names are the ones applied by [`../NameTerrainLayerCode.java`](../NameTerrainLay
 - `LoadTerrainLayerTexture` 0x004613b0 (verified): `UOTerrain::MakeWorldArtTextureLocation` 0x004603f0 builds
   `"Data\\WorldArt\\" + path` (no test on the name); `source_kind` (+0x1c) 0 or 2 loads through the viewer
   texture manager (viewer +0xa8), anything else or a failed load gives the missing texture `DAT_00e33e94`;
-  map flags `(f & 0xf1ff) | 0x3100`; texture transform translation 0, rotation 0, **scale 1 / stretch on both
+  map flags `(f & 0xf1ff) | 0x3100`, which the binder reads as wrap (bits 12-13 = 3, 0x0074d4e0) and
+  linear min and mag without mip levels (bits 8-11 = 1, 0x0074d530); texture transform translation 0, rotation 0, **scale 1 / stretch on both
   axes** (`1.0 / item +0x20`), centre (0.5, 0.5). `sampler_index` and `uv_set` are not read here (as found
   in `ghidra-terrain`: `uv_set` is 0 in every item, `sampler_index` has no terrain reader).
 - `UOStaticTerrainShader` is not a terrain layer class: the factory never creates it. It is a tileart item
@@ -139,7 +140,7 @@ Path with 4 or more stages (0x00598ac0..):
 
 | stage | map | item | states |
 |---|---|---|---|
-| 0 | 1 | **0** | texture translation (t · tweak0, t · tweak1) via 0x005101c0; BUMPENVMAP (0x16), ARG1 TEXTURE, ARG2 CURRENT, matrix (1, 0, 0, 1) from 0x00c981c8; alpha SELECTARG1 TEXTURE |
+| 0 | 1 | **0** | texture translation (t · tweak0, t · tweak1) via 0x005101c0; BUMPENVMAP (0x16), ARG1 TEXTURE, ARG2 CURRENT, matrix (1, 0, 0, 1) from 0x00c981c8; LSCALE 0.4 (0x00c9b2bc, loaded at 0x00598d82) and LOFFSET 0, which this op does not read; alpha SELECTARG1 TEXTURE |
 | 1 | 3 | **2** | map flags `|= 0x3000`; TEXCOORDINDEX from technique 0 (jump table 0x005996b4): 1 → the map's own set, 2 → set 0, 3 → CAMERASPACENORMAL, 4 → SPHEREMAP, 0 or other → CAMERASPACEREFLECTIONVECTOR; colour SELECTARG1 TEXTURE, alpha CURRENT |
 | 2 | 0 | coverage | colour CURRENT, alpha coverage TEXTURE; **COLOROP DISABLE on pass 0** (0x0059919c / 0x005991bd) |
 
@@ -159,6 +160,22 @@ by technique 0, item 3 = unused.
 | 53 stars | `Stars_C`@24, `Stars_A`@0.5, `Stars_A`@0.5, `Stars_B`@24 | 0 → reflection vector |
 | 70 swamp water | `Swamp_Water_D`@16, `Swamp_Water_A`@4, `Swamp_Water_C`@2.5, `Swamp_Water_E`@10 | 0 → reflection vector |
 | 195 void | `Stars_B`@24, `Black_Void_C`@1, `Black_Void_C`@1, `Stars_B`@24 | 0 → reflection vector |
+
+The reflection vector has three components, and the binder (0x0058dfc0, 0x0058e0c0) puts the constants of the map's
+texture transform in the matrix's **third** row (0x0058e12e..0x0058e14d; the fourth stays 0). So the constant 1 of the
+transform's second row is multiplied by the vector's third component:
+
+    u = R.x / stretch + du,   v = R.z - R.y / stretch + dv
+
+and not `1 - R.y / stretch`, which holds for the sets of two coordinates (techniques 1 and 2), whose third component is
+1. The snow's environment map takes the same path. Checked in 4.0.102.3 and, for the binder, in 4.0.115.0
+(`liquid_stage_evidence.py`), and against two of the client's screenshots (`reflection_fit.py`; correlation of the
+luminance over the water, each formula at its own best ripple phase):
+
+| screenshot | 1, unfiltered | 1, filtered | R.z, unfiltered | R.z, filtered |
+|---|---|---|---|---|
+| swamp, `20260517_130307.png` | 0.064 | 0.067 | 0.969 | 0.982 |
+| sea, `20260517_130409.png` | 0.044 | 0.047 | 0.751 | 0.821 |
 
 The "role by position" rule holds for water even where the name says otherwise: `Stars_C`, `Swamp_Water_D` and
 `Stars_B` are du/dv maps in position 0.
@@ -252,7 +269,7 @@ name (0x004616e0), `LoadTerrainLayer` 0x00461800 and `LoadTerrainLayerTexture` 0
 
 - Technique 1 of water layers (values 1, 2, 3) is read and discarded in `Draw`; another reader (for example the
   `UOTerrainShader` pass count 0x00596c80) was not traced.
-- The meaning of map flag bits 0x3000 / 0x3100 / 0x100 (filter and address modes, from the coverage behaviour)
-  is inference.
+- Where the client's view has the reflection's centre: the two screenshots fit best with it 23 to 29 pixels above the
+  player's feet.
 - Which pass index each layer draws in (pass 0 opaque, then blended passes) is from
   `ec_original_water_code.md`, not re-traced here.

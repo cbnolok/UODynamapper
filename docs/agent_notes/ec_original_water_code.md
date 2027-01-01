@@ -141,8 +141,26 @@ u_out = u_in / repetition + translation_x
 v_out = 1 - v_in / repetition - translation_y
 ```
 
+The constants hold for a set of two coordinates, whose third component is 1:
+the copier puts both of them in the texture matrix's **third** row
+(`0x58e12e`–`0x58e14d`) and leaves its fourth row zero. A generated reflection
+vector `R` has a third component of its own, which multiplies them (corrected
+2027-01-01; the shader had added 1 until then):
+
+```text
+u_out = R.x / repetition
+v_out = R.z - R.y / repetition
+```
+
+`R` has unit length, so `R.z = sqrt(1 - R.x² - R.y²)`
+(`ec_liquid_environment_uv`): 1 at the reflection's centre, as before, and less
+away from it. This moves the bright patch of the swamp and the sea to where the
+client's screenshots have it: the correlation of the luminance over the water
+rises from 0.07 to 0.98 in the swamp and from 0.05 to 0.82 at sea
+([evidence](../client_research/ghidra-terrain-layers/README.md#liquid-coordinates-and-filters)).
+
 There is no `reflection.xy * 0.5 + 0.5` remapping in this chain. The incoming
-reflection vector must reach the authored affine transform directly; explicit
+reflection vector must reach the authored transform directly; explicit
 lava/acid coordinates use their own repetition through the same transform.
 The bump source's scroll changes translation before this vertical reversal.
 The source-2 draw path forces the engine address-mode bits to 3 at `0x59c28d`;
@@ -581,8 +599,8 @@ world texture domain is `(x/r + tx, y/r - ty)`, since the affine's constant 1
 vanishes under wrapping. Ordinary solid terrain already samples positive
 map coordinates and does not need this additional reversal.
 
-Reflection-vector XY still enters the affine transform directly, and local
-shoreline masks still enter as `(u,1-v)`. Generated terrain coverage remains
+The reflection vector enters the transform with all its three components (above),
+and local shoreline masks still enter as `(u,1-v)`. Generated terrain coverage remains
 positive chunk-local/32. Keep these domains distinct when investigating
 remaining reflection/camera, filtering and authored geometry differences.
 
@@ -601,7 +619,7 @@ assembly even where the decompiler simplifies the state-cache branches.
 | Explicit stream 0, selected by Technique 2 | Signed world `(x,-y)` | Local art `(u,1-v)` |
 | World stream used by the retained liquid sources | Signed world `(x,-y)` | Signed world plane, separately constructed from local UVs |
 | Generated terrain coverage | Positive chunk-local `(x/32,y/32)` | Not an item input |
-| Reflection generation | Camera-space reflection-vector XY | Camera-space reflection-vector XY |
+| Reflection generation | Camera-space reflection vector, XYZ | Camera-space reflection vector, XYZ |
 
 The previous shared liquid sampler lost this distinction and fed world
 coordinates to both explicit techniques on both owners. The sampler now accepts
@@ -637,22 +655,26 @@ from generated terrain coverage:
   source UV index and repetition-dependent address mode remain separate fields.
   Do not infer their final filter from the constructor alone.
 
-These source choices are not one universal original liquid filter. The runtime's
-existing user filtering toggle remains explicit policy; a future faithful
-per-stage filtering mode must preserve the distinctions above rather than
-silently enabling linear filtering for every original source.
+These source choices are not one universal original liquid filter. The runtime
+filters every liquid source since 2027-01-01, in every style and whatever Texture
+Smoothness is: the terrain's as the client does, the item water's and the foam's
+unlike it, as a pool of land and item water would otherwise show a border. Before,
+Enhanced read the bump unfiltered, and each of its texels showed as a diamond of
+several pixels. The snow's environment (`sample_ec_bump_environment`) still
+follows the setting, though the client filters it too.
 
 ### Shared runtime filter implementation
 
 Terrain's sampler is explicitly linear in `land/texture_array.rs`; art atlas
 images inherit the application-wide `ImagePlugin::default_nearest()`. The former
 liquid `textureSample` branch consequently filtered terrain but kept item liquid
-nearest even when `enable_linear_filtering` was enabled. Clamping the sample
+nearest even when `enable_linear_filtering`, which the liquids then followed, was
+enabled. Clamping the sample
 center into a packed slot also prevented bilinear interpolation across a tiled
 source's last/first texels. Finally, recovering encoded bump RGB **after** sRGB
 interpolation changed the authored offsets between texel centers.
 
-`ec_liquid_sample` now applies the same point/bilinear policy on both owners.
+`ec_liquid_sample` applies the same filter on both owners.
 Art ground binds a linear sampler from the existing land-page image at binding
 116; both real and blank page images declare that sampler explicitly. Terrain
 already supplies its linear sampler. Color footprints inside a slot, and clamped
@@ -730,8 +752,9 @@ from UOSA itself. Function names can change as external recovery annotates the
 shared Ghidra project; the executable hash and addresses remain the anchors.
 
 The runtime therefore computes normalized view-position XY at vertices, then
-interpolates it without renormalizing in the fragment stage. Its source affine
-is linear and can remain after interpolation. The former helper instead
+interpolates it without renormalizing in the fragment stage, where the third
+component follows from the unit length. The source transform can remain after
+interpolation. The former helper instead
 reflected an interpolated position about an assumed horizontal normal per
 fragment, changing both the direction and interpolation. A tiny length floor
 makes an exact camera-origin vertex finite. Terrain reuses its otherwise unused

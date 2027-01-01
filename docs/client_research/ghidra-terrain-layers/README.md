@@ -44,6 +44,26 @@ run_ghidra_script(program="UOSA.exe", script_name="<abs path>/NameTerrainLayerCo
 save_program(program="UOSA.exe")
 ```
 
+## Liquid coordinates and filters
+
+`liquid_stage_evidence.py` prints and checks the instructions behind the liquids' environment coordinate (the
+texture matrix's third row) and the filters of the terrain's and the items' maps, in UOSA.exe 4.0.102.3 and, where
+traced, 4.0.115.0. It reads the executable and needs `objdump`:
+
+```sh
+python3 -I docs/client_research/ghidra-terrain-layers/liquid_stage_evidence.py /path/to/UOSA.exe
+```
+
+`reflection_fit.py` draws the swamp and the sea of two client screenshots (`docs/images/ec_reference/`) with the
+coordinate the shader had until 2027-01-01 and with the client's, and prints how well each matches. It needs Pillow,
+numpy and the client's images, which are not committed:
+
+```sh
+cargo run -p uocf-devtools-cli --example ec_research -- --client /path/to/enhanced-client \
+  images --output /tmp/ec-liquid-images 1000013 1000017 2000702 2000703
+python3 -I docs/client_research/ghidra-terrain-layers/reflection_fit.py /tmp/ec-liquid-images
+```
+
 ## terrain_layers_census.rs
 
 The data census: per layer class (from the shader name), the role of each item position
