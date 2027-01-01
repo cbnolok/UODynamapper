@@ -67,11 +67,14 @@ impl EffectDraw {
     }
 }
 
-/// Which Classic picture it is: equal ones have the same texels.
+/// Which picture it is: equal ones have the same texels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PictureId {
-    /// The art of an item, in this hue.
-    Item { graphic: u16, hue: Option<u16> },
+    /// The Classic art of an item, in this hue, 0 for none.
+    Item { graphic: u16, hue: u16 },
+    /// The Enhanced art in a slot of its package, in this hue, 0 for none.
+    Painted { slot: u32, hue: u16 },
+    /// A gump of the Classic client.
     Gump(u32),
 }
 
@@ -82,7 +85,7 @@ pub(crate) struct EffectFrame {
     pub copies: Vec<EffectCopy>,
     /// In the order to draw them, the farthest first.
     pub draws: Vec<EffectDraw>,
-    /// The Classic pictures that `flat` draws (`TextureWord::picture`), one after the other: a word of the width and,
+    /// The pictures that `flat` draws (`TextureWord::picture`), one after the other: a word of the width and,
     /// from bit 16 on, the height, then the texels as RGBA8, red in the lowest byte.
     pub pictures: Vec<u32>,
     /// What names each of them in the states of `flat`.

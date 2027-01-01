@@ -1,7 +1,7 @@
 //! A scene's map file, `map0.kdl` to `map5.kdl` in a scene folder (`world::scene_folder`): the items, multis,
-//! mobiles and lights a scene places on one map and the base they stand on. The file is hand-written KDL read strictly
-//! (`uot_kdl::strict`): every error names its line and column, and the objects are checked against the maps as every
-//! source's are (`PlacedContext`), with the same messages. The format for users is docs/scene_files.md.
+//! mobiles, lights and effects a scene places on one map and the base they stand on. The file is hand-written KDL read
+//! strictly (`uot_kdl::strict`): every error names its line and column, and the objects are checked against the maps as
+//! every source's are (`PlacedContext`), with the same messages. The format for users is docs/scene_files.md.
 
 use color_eyre::eyre;
 use uot_kdl::ast::{Node, SpannedNode, Value};
@@ -10,8 +10,11 @@ use uot_kdl::strict;
 use uocf::classic::map::MapSizeCells;
 
 use crate::content::MAX_MAP_INDEX;
-use crate::world::placed::{ClipSecs, LightIntensity, LightSpriteScale, ObjectFlags, PlacedContext, PlacedError,
-    PlacedKind, PlacedMapBounds, PlacedObject, PlacedSource, MAX_PLACED_TILES_PER_MAP};
+use crate::world::effect_request::properties::{DURATION_PROPERTY, EFFECT_PROPERTY, EXPLODE_PARTEFFECT_PROPERTY,
+    HUE_PROPERTY, MODE_PROPERTY, PARTEFFECT_PROPERTY, SPEED_PROPERTY};
+use crate::world::placed::{ClipSecs, EffectInterval, LightIntensity, LightSpriteScale, ObjectFlags, PlacedContext,
+    PlacedEffect, PlacedError, PlacedFlight, PlacedKind, PlacedMapBounds, PlacedObject, PlacedSource,
+    MAX_PLACED_TILES_PER_MAP};
 
 /// The most cells one `fill` covers: a 64 x 64 floor.
 pub const MAX_FILL_CELLS: u32 = 4096;
@@ -27,12 +30,14 @@ const ITEMS_NODE: &str = "items";
 const MULTIS_NODE: &str = "multis";
 const MOBILES_NODE: &str = "mobiles";
 const LIGHTS_NODE: &str = "lights";
+const EFFECTS_NODE: &str = "effects";
 /// The top-level nodes, each at most once.
-const SECTIONS: [&str; 5] = [BASE_NODE, ITEMS_NODE, MULTIS_NODE, MOBILES_NODE, LIGHTS_NODE];
+const SECTIONS: [&str; 6] = [BASE_NODE, ITEMS_NODE, MULTIS_NODE, MOBILES_NODE, LIGHTS_NODE, EFFECTS_NODE];
 const ROW_NODE: &str = "-";
 const FILL_NODE: &str = "fill";
 const STACK_NODE: &str = "stack";
 const AT_NODE: &str = "at";
+const TO_NODE: &str = "to";
 const ITEM_ROWS: [&str; 4] = [ROW_NODE, FILL_NODE, STACK_NODE, AT_NODE];
 const ITEM_AT_ROWS: [&str; 3] = [ROW_NODE, FILL_NODE, STACK_NODE];
 const MULTI_ROWS: [&str; 2] = [ROW_NODE, AT_NODE];
@@ -41,10 +46,19 @@ const MOBILE_ROWS: [&str; 2] = MULTI_ROWS;
 const MOBILE_AT_ROWS: [&str; 1] = MULTI_AT_ROWS;
 const LIGHT_ROWS: [&str; 2] = MULTI_ROWS;
 const LIGHT_AT_ROWS: [&str; 1] = MULTI_AT_ROWS;
+const EFFECT_ROWS: [&str; 3] = [ROW_NODE, TO_NODE, AT_NODE];
+const EFFECT_AT_ROWS: [&str; 2] = [ROW_NODE, TO_NODE];
 /// A light row's properties: its sprite's texture and scale, its light id's (`LightIdSprites.kdl`) when left off.
 const TEXTURE_PROPERTY: &str = "texture";
 const SCALE_PROPERTY: &str = "scale";
 const LIGHT_PROPERTIES: [&str; 2] = [TEXTURE_PROPERTY, SCALE_PROPERTY];
+/// The seconds from one start of an effect row to the next.
+const EVERY_PROPERTY: &str = "every";
+const EFFECT_PROPERTIES: [&str; 6] = [EFFECT_PROPERTY, PARTEFFECT_PROPERTY, HUE_PROPERTY, DURATION_PROPERTY,
+    MODE_PROPERTY, EVERY_PROPERTY];
+/// Those of an effect that flies: it lasts as long as its way, and a particle effect does not fly.
+const FLIGHT_PROPERTIES: [&str; 6] = [EFFECT_PROPERTY, HUE_PROPERTY, MODE_PROPERTY, EVERY_PROPERTY, SPEED_PROPERTY,
+    EXPLODE_PARTEFFECT_PROPERTY];
 
 /// The values an item row may leave off from its end: the hue, then the flags.
 const ROW_OPTIONAL_VALUES: usize = 2;
@@ -58,6 +72,9 @@ const LIGHT_ROW_OPTIONAL_VALUES: usize = 2;
 const ROW_VALUES: usize = 4;
 const FILL_VALUES: usize = 6;
 const STACK_VALUES: usize = 6;
+/// An effect's cell, and a flight's two: x y z, x y z x y z.
+const EFFECT_VALUES: usize = 3;
+const FLIGHT_VALUES: usize = 2 * EFFECT_VALUES;
 /// An `at`'s corner: x y z.
 const AT_VALUES: usize = 3;
 
@@ -128,6 +145,7 @@ enum Section {
     Multis,
     Mobiles,
     Lights,
+    Effects,
 }
 
 impl Section {
@@ -137,6 +155,7 @@ impl Section {
             Section::Multis => MULTIS_NODE,
             Section::Mobiles => MOBILES_NODE,
             Section::Lights => LIGHTS_NODE,
+            Section::Effects => EFFECTS_NODE,
         }
     }
 
@@ -146,6 +165,7 @@ impl Section {
             Section::Multis => &MULTI_ROWS,
             Section::Mobiles => &MOBILE_ROWS,
             Section::Lights => &LIGHT_ROWS,
+            Section::Effects => &EFFECT_ROWS,
         }
     }
 
@@ -155,13 +175,17 @@ impl Section {
             Section::Multis => &MULTI_AT_ROWS,
             Section::Mobiles => &MOBILE_AT_ROWS,
             Section::Lights => &LIGHT_AT_ROWS,
+            Section::Effects => &EFFECT_AT_ROWS,
         }
     }
 
-    /// The properties the row `row` takes: a light's `-` row its sprite's, every other row none.
+    /// The properties the row `row` takes: a light's `-` row its sprite's, an effect's rows what they play, every
+    /// other row none.
     fn properties(self, row: &str) -> &'static [&'static str] {
         match (self, row) {
             (Section::Lights, ROW_NODE) => &LIGHT_PROPERTIES,
+            (Section::Effects, ROW_NODE) => &EFFECT_PROPERTIES,
+            (Section::Effects, TO_NODE) => &FLIGHT_PROPERTIES,
             _ => &[],
         }
     }
@@ -222,7 +246,8 @@ impl Decoder<'_> {
                 ITEMS_NODE => self.objects(node, Section::Items)?,
                 MULTIS_NODE => self.objects(node, Section::Multis)?,
                 MOBILES_NODE => self.objects(node, Section::Mobiles)?,
-                _ => self.objects(node, Section::Lights)?,
+                LIGHTS_NODE => self.objects(node, Section::Lights)?,
+                _ => self.objects(node, Section::Effects)?,
             }
         }
         Ok(())
@@ -276,7 +301,66 @@ impl Decoder<'_> {
             Section::Multis => self.multi_row(node, corner),
             Section::Mobiles => self.mobile_row(node, corner),
             Section::Lights => self.light_row(node, corner),
+            Section::Effects => self.effect_row(node, corner),
         }
+    }
+
+    /// An effect's `-` row, `x y z`, or its `to` row, `x y z x y z`, a flight from the first cell to the second,
+    /// the cells counted from `corner` inside an `at`. What they play is in their properties; the numbers that stand
+    /// for none elsewhere are refused, as leaving the property out says that. The store's checks of an effect
+    /// (`PlacedContext::check`) point at the property they refuse, else at the row.
+    fn effect_row(&mut self, node: &Node<LineSpan>, corner: Option<&Corner>) -> eyre::Result<()> {
+        let given = |name| strict::property(node, name);
+        let number = |name: &'static str| given(name).map(|value| match strict::value_u16(value, name)? {
+            0 => Err(strict::error_at(value.literal.span(), format!("`{name}` 0 is none: leave `{name}` out"))),
+            number => Ok(number),
+        }).transpose();
+        let place = |x, y, z| {
+            let (x, y) = self.cell(x, y, corner)?;
+            eyre::Ok((x, y, self.z(z, corner)?))
+        };
+        let ((x, y, z), end) = if **node.node_name == *TO_NODE {
+            let [x, y, z, end_x, end_y, end_z] = strict::arguments::<FLIGHT_VALUES>(node)?;
+            (place(x, y, z)?, Some((place(end_x, end_y, end_z)?, end_x)))
+        } else {
+            let [x, y, z] = strict::arguments::<EFFECT_VALUES>(node)?;
+            (place(x, y, z)?, None)
+        };
+        let flight = end.map(|((end_x, end_y, end_z), _)| {
+            let speed = strict::required_property(node, SPEED_PROPERTY)?;
+            eyre::Ok(PlacedFlight {
+                to: [i32::from(end_x) - i32::from(x), i32::from(end_y) - i32::from(y), i32::from(end_z) - i32::from(z)],
+                speed: strict::value_u8(speed, SPEED_PROPERTY)?,
+                explode_parteffect: number(EXPLODE_PARTEFFECT_PROPERTY)?,
+            })
+        }).transpose()?;
+        let duration = given(DURATION_PROPERTY).map(|value| match strict::value_u8(value, DURATION_PROPERTY)? {
+            0 => Err(strict::error_at(value.literal.span(),
+                format!("`{DURATION_PROPERTY}` 0 is not 1 to {} ticks", u8::MAX))),
+            ticks => Ok(ticks),
+        }).transpose()?;
+        let hue = given(HUE_PROPERTY).map_or(Ok(0), |value| strict::value_u16(value, HUE_PROPERTY))?;
+        let render_mode = given(MODE_PROPERTY).map_or(Ok(0), |value| strict::value_u8(value, MODE_PROPERTY))?;
+        let every = given(EVERY_PROPERTY).map(|value| strict::value_f32(value, EVERY_PROPERTY)).transpose()?
+            .map(EffectInterval::new);
+        let effect = PlacedEffect { effect: number(EFFECT_PROPERTY)?.unwrap_or_default(),
+            parteffect: number(PARTEFFECT_PROPERTY)?.unwrap_or_default(), duration: duration.unwrap_or_default(),
+            render_mode, every, flight };
+        let object = PlacedObject { source: PlacedSource::Scene, map_id: self.map_id, x, y, z, hue,
+            flags: ObjectFlags::default(), kind: PlacedKind::Effect(effect) };
+        self.context.check(&object).map_err(|error| {
+            let at = match error {
+                PlacedError::UnknownGraphic { .. } => given(EFFECT_PROPERTY),
+                PlacedError::NotARenderMode(_) => given(MODE_PROPERTY),
+                PlacedError::NotAnEffectInterval(_) => given(EVERY_PROPERTY),
+                PlacedError::FlightWithoutWay => end.map(|(_, end_x)| end_x),
+                _ => None,
+            };
+            strict::error_at(at.map_or(node.node_name.span(), |value| value.literal.span()), error)
+        })?;
+        self.make_room(node, std::slice::from_ref(&object))?;
+        self.scene.objects.push(object);
+        Ok(())
     }
 
     /// A light's `-` row, `light_id x y z [hue [intensity]]` with the properties `texture=` and `scale=`, its cell
@@ -719,6 +803,91 @@ mobiles {
         assert_eq!(format!("{error:#}"), format!("{FILE}: line 2, column 7: {}", PlacedError::NoLightShapes));
     }
 
+    /// The effects' cell, z, hue and what they play, in order.
+    fn effects(text: &str) -> Vec<((u16, u16, i16), u16, PlacedEffect)> {
+        scene(text).unwrap_or_else(|error| panic!("{error:#}")).objects.iter()
+            .filter_map(|object| match object.kind {
+                PlacedKind::Effect(effect) => Some(((object.x, object.y, object.z), object.hue, effect)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_effects_row_takes_its_cell_and_z_and_what_it_plays() {
+        let text = "effects {
+    - 10 20 0 effect=0x19AB
+    - 10 20 0 parteffect=5005
+    - 10 20 -3 effect=0x36BD parteffect=5044 hue=0x21 duration=30 mode=4 every=2.5
+    to 10 20 0 18 20 5 effect=0x36D4 speed=7
+    at 100 200 7 {
+        - 1 -2 3 effect=1
+        to 0 0 10 8 -8 0 effect=0x36D4 hue=0x21 mode=3 speed=5 explode-parteffect=4019 every=3
+    }
+}
+";
+        let shown = PlacedEffect::default();
+        let flight = |to, speed, explode_parteffect| Some(PlacedFlight { to, speed, explode_parteffect });
+        assert_eq!(effects(text), [
+            ((10, 20, 0), 0, PlacedEffect { effect: 0x19AB, ..shown }),
+            ((10, 20, 0), 0, PlacedEffect { parteffect: 5005, ..shown }),
+            ((10, 20, -3), 0x21, PlacedEffect { effect: 0x36BD, parteffect: 5044, duration: 30, render_mode: 4,
+                every: Some(EffectInterval::new(2.5)), flight: None }),
+            ((10, 20, 0), 0, PlacedEffect { effect: 0x36D4, flight: flight([8, 0, 5], 7, None), ..shown }),
+            ((101, 198, 10), 0, PlacedEffect { effect: 1, ..shown }),
+            ((100, 200, 17), 0x21, PlacedEffect { effect: 0x36D4, render_mode: 3, every: Some(EffectInterval::new(3.0)),
+                flight: flight([8, -8, -10], 5, Some(4019)), ..shown }),
+        ]);
+        let decoded = scene("effects {\n    - 10 20 0 effect=1\n}\n").unwrap();
+        assert_eq!(decoded.objects, [PlacedObject { source: PlacedSource::Scene, map_id: 0, x: 10, y: 20, z: 0, hue: 0,
+            flags: ObjectFlags::default(), kind: PlacedKind::Effect(PlacedEffect { effect: 1, ..shown }) }]);
+        assert_eq!(decoded.objects[0].tile_count(None), 0);
+        assert_eq!(effects("/- effects {\n    - 10 20 0\n}\n"), []);
+    }
+
+    /// Each error of an effect's row, at the value at fault, else at the row's name.
+    #[test]
+    fn an_effects_rows_errors_name_the_value_at_fault() {
+        let refused: &[(&str, usize, &str)] = &[
+            ("- 10 20 0", 5, &PlacedError::EffectWithoutForm.to_string()),
+            ("- 10 20 0 every=5", 5, &PlacedError::EffectWithoutForm.to_string()),
+            ("- 10 20 0 effect=0", 22, "`effect` 0 is none: leave `effect` out"),
+            ("- 10 20 0 effect=1 parteffect=0", 35, "`parteffect` 0 is none: leave `parteffect` out"),
+            ("- 10 20 0 effect=0x4000", 22, "item 0x4000 is past tiledata's 0x4000 items"),
+            ("- 10 20 0 effect=1 duration=0", 33, "`duration` 0 is not 1 to 255 ticks"),
+            ("- 10 20 0 effect=1 mode=8", 29, &PlacedError::NotARenderMode(8).to_string()),
+            ("- 10 20 0 effect=1 every=0", 30, "`every` 0 is not 0.1 to 3600 seconds"),
+            ("- 10 20 0 effect=1 every=4000.5", 30, "`every` 4000.5 is not 0.1 to 3600 seconds"),
+            ("- 10 20 0 effect=1 every=\"often\"", 30, "every: expected a number"),
+            ("- 6144 20 0 effect=1", 7, "cell 6144,20 is outside the map's 6144x4096 cells"),
+            ("- 10 20 300 effect=1", 13, &format!("z 300 is outside {BAND}")),
+            ("- 10 20 effect=1", 5, "`-` takes 3 arguments, found 2"),
+            ("- 10 20 0 effect=1 speed=7", 24,
+                "unknown property `speed` of `-`: expected one of `effect`, `parteffect`, `hue`, `duration`, `mode`, \
+                `every`"),
+            ("to 10 20 0 18 20 0 speed=7", 5, &PlacedError::FlightWithoutItem.to_string()),
+            ("to 10 20 0 18 20 0 effect=1", 5, "`to`: missing speed="),
+            ("to 10 20 0 10 20 0 effect=1 speed=7", 16, &PlacedError::FlightWithoutWay.to_string()),
+            ("to 10 20 0 -1 20 0 effect=1 speed=7", 16, "cell -1,20 is outside the map's 6144x4096 cells"),
+            ("to 10 20 0 18 20 300 effect=1 speed=7", 22, &format!("z 300 is outside {BAND}")),
+            ("to 10 20 0 18 20 effect=1 speed=7", 5, "`to` takes 6 arguments, found 5"),
+            ("to 10 20 0 18 20 0 effect=1 speed=7 explode-parteffect=0", 60,
+                "`explode-parteffect` 0 is none: leave `explode-parteffect` out"),
+            ("to 10 20 0 18 20 0 effect=1 speed=7 parteffect=5005", 41,
+                "unknown property `parteffect` of `to`: expected one of `effect`, `hue`, `mode`, `every`, `speed`, \
+                `explode-parteffect`"),
+            ("fill 1 10 20 12 22 0", 5, "unknown node `fill` in `effects`: expected one of `-`, `to`, `at`"),
+        ];
+        for &(row, column, message) in refused {
+            fails(&format!("effects {{\n    {row}\n}}\n"), (2, column), message);
+        }
+        fails("effects {\n    at 6000 2 3 {\n        to 0 0 0 145 0 0 effect=1 speed=7\n    }\n}\n", (3, 18),
+            "x lands on 6145 (the `at` on line 2 plus 145), past the map's width 6144");
+        fails("effects {\n    at 1 2 3 hue=2 {\n    }\n}\n", (2, 14), "`at` takes no properties, found `hue`");
+        let wide_effect = error("effects {\n    - 10 20 0 effect=0x10000\n}\n");
+        assert!(wide_effect.starts_with(&format!("{FILE}: line 2, column 22: effect: not a u16")), "{wide_effect}");
+    }
+
     #[test]
     fn a_row_takes_its_id_cell_and_z_and_may_leave_off_its_hue_and_flags() {
         let decoded = scene("items {\n    - 0x0EED 10 20 0\n    - 1 2 3 4 0x21\n    - 1 2 3 4 0x21 0x80\n}\n").unwrap();
@@ -790,8 +959,8 @@ mobiles {
 
     #[test]
     fn the_shape_is_checked_with_the_names_allowed() {
-        fails("effects {\n}\n", (1, 1), "unknown node `effects` at the top level: expected one of `base`, `items`, \
-            `multis`, `mobiles`, `lights`");
+        fails("spells {\n}\n", (1, 1), "unknown node `spells` at the top level: expected one of `base`, `items`, \
+            `multis`, `mobiles`, `lights`, `effects`");
         fails("lights {\n}\nlights {\n}\n", (3, 1), "`lights` is given already, on line 1");
         fails("multis {\n}\nmultis {\n}\n", (3, 1), "`multis` is given already, on line 1");
         fails("items {\n}\nbase \"land\"\nitems {\n}\n", (4, 1), "`items` is given already, on line 1");
@@ -815,9 +984,10 @@ mobiles {
         assert_eq!(items(&format!("{text}}}\n")).len(), MAX_SCENE_OBJECTS_PER_MAP);
         let message = format!("the file places more than {MAX_SCENE_OBJECTS_PER_MAP} objects, the most a map file may");
         fails(&format!("{text}    - 1 0 0 0\n}}\n"), (fills + 2, 5), &message);
-        // A multi counts as one object, whatever its parts, and a light as one.
+        // A multi counts as one object, whatever its parts, and so do a light and an effect.
         fails(&format!("{text}}}\nmultis {{\n    - 0x64 10 10 0\n}}\n"), (fills + 4, 5), &message);
         fails(&format!("{text}}}\nlights {{\n    - 2 10 10 0\n}}\n"), (fills + 4, 5), &message);
+        fails(&format!("{text}}}\neffects {{\n    - 10 10 0 effect=1\n}}\n"), (fills + 4, 5), &message);
     }
 
     /// The tiles the store holds per map bound a file too, a multi counting one per part: the row that crosses the
@@ -844,17 +1014,24 @@ mobiles {
         const MULTIS: usize = 2;
         const MOBILES: usize = 3;
         const LIGHTS: usize = 5;
+        const EFFECTS: usize = 3;
         let decoded = scene(EXAMPLE).unwrap_or_else(|error| panic!("{error:#}"));
         assert_eq!(decoded.base, SceneBase::World);
-        assert_eq!(decoded.objects.len(), ITEMS + MULTIS + MOBILES + LIGHTS);
+        assert_eq!(decoded.objects.len(), ITEMS + MULTIS + MOBILES + LIGHTS + EFFECTS);
         assert_eq!((decoded.objects[1].hue, decoded.objects[1].flags), (0x0021, ObjectFlags(0x20)));
         let last_item = decoded.objects[ITEMS - 1];
         assert_eq!((last_item.x, last_item.y, last_item.z), (1502, 1602, 10));
         assert_eq!(multis(EXAMPLE), [(HOUSE, (1520, 1620, 0), 0), (HOUSE, (1530, 1620, 0), 0x0021)]);
-        assert_eq!(mobiles(EXAMPLE), [(0x0190, (1412, 1600, 0), 0, 0, 0), (0x0190, (1413, 1600, 0), 4, 0x00C8, 0),
+        assert_eq!(mobiles(EXAMPLE), [(0x0190, (1428, 1694, 0), 0, 0, 0), (0x0190, (1430, 1694, 0), 4, 0x00C8, 0),
             (0x0191, (1521, 1621, 7), 2, 0, 0x0021)]);
-        assert_eq!(lights(EXAMPLE), [(1, (1414, 1600, 0), 0, 1.0, None, None),
-            (1, (1416, 1600, 0), 0x0021, 1.0, None, None), (1, (1418, 1600, 0), 0, 2.0, None, None),
-            (29, (1420, 1604, 0), 0, 1.0, Some(28), Some(1.5)), (2, (1521, 1622, 17), 0, 1.0, None, None)]);
+        assert_eq!(lights(EXAMPLE), [(1, (1430, 1698, 0), 0, 1.0, None, None),
+            (1, (1432, 1698, 0), 0x0021, 1.0, None, None), (1, (1434, 1698, 0), 0, 2.0, None, None),
+            (29, (1440, 1702, 0), 0, 1.0, Some(28), Some(1.5)), (2, (1521, 1622, 17), 0, 1.0, None, None)]);
+        let flight = Some(PlacedFlight { to: [8, 0, 0], speed: 7, explode_parteffect: Some(4019) });
+        let (shown, every) = (PlacedEffect::default(), |secs| Some(EffectInterval::new(secs)));
+        assert_eq!(effects(EXAMPLE), [
+            ((1436, 1698, 0), 0, PlacedEffect { effect: 0x19AB, ..shown }),
+            ((1438, 1698, 0), 0, PlacedEffect { parteffect: 5005, every: every(5.0), ..shown }),
+            ((1438, 1700, 0), 0, PlacedEffect { effect: 0x36D4, every: every(3.0), flight, ..shown })]);
     }
 }

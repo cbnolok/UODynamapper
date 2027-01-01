@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 
 use crate::prelude::*;
 use crate::render::effects::load::{EffectAssetsState, effect_style};
-use crate::render::effects::requests::{ActiveEffects, EffectHandle, PlayOptions};
+use crate::render::effects::requests::{ActiveEffects, EffectHandle, Hold, PlayOptions};
 use crate::render::statics::static_source::StaticArtSourceState;
-use crate::world::effect_request::{EffectEnd, EffectRequest, EffectShow, resolve_request};
+use crate::world::effect_request::{EffectEnd, EffectRequest, EffectShow, hue_drawn, resolve_request};
 use crate::world::maps::WorldGeoData;
 use crate::world::placed::PlacedObjects;
 use crate::world::spells::{Spells, spell_requests};
@@ -33,7 +33,7 @@ pub(super) struct PlayEffect {
     source: Option<End>,
     target: End,
     #[serde(default)]
-    item: u16,
+    effect: u16,
     #[serde(default)]
     speed: u8,
     #[serde(default)]
@@ -47,9 +47,9 @@ pub(super) struct PlayEffect {
     #[serde(default)]
     render_mode: u8,
     #[serde(default)]
-    effect: u16,
+    parteffect: u16,
     #[serde(default)]
-    explode_effect: u16,
+    explode_parteffect: u16,
     hold_secs: Option<f32>,
 }
 
@@ -135,16 +135,18 @@ impl PlayEffect {
         let target = places.end(self.target)?;
         let base = match (self.kind, self.source) {
             (Kind::Moving, Some(source)) => {
-                EffectRequest::moving(map_id, self.item, self.speed, places.end(source)?, target)
+                EffectRequest::moving(map_id, self.effect, self.speed, places.end(source)?, target)
             }
             (Kind::Moving, None) => return Err("a moving effect needs a source".into()),
             (_, Some(_)) => return Err("only a moving effect has a source".into()),
-            (Kind::Lightning, None) => EffectRequest { item: self.item, ..EffectRequest::lightning(map_id, target) },
-            (Kind::At, None) => EffectRequest::fixed(map_id, self.item, EffectEnd { object: None, ..target }),
+            (Kind::Lightning, None) => {
+                EffectRequest { effect: self.effect, ..EffectRequest::lightning(map_id, target) }
+            }
+            (Kind::At, None) => EffectRequest::fixed(map_id, self.effect, EffectEnd { object: None, ..target }),
             (Kind::On, None) if target.object.is_none() => {
                 return Err("an effect of the kind \"on\" needs an object as its target".into());
             }
-            (Kind::On, None) => EffectRequest::fixed(map_id, self.item, target),
+            (Kind::On, None) => EffectRequest::fixed(map_id, self.effect, target),
         };
         if self.explode & !(EXPLODES_BIT | RETURNS_BIT) != 0 {
             return Err(format!("explode {} is not 0 to 3", self.explode));
@@ -154,10 +156,10 @@ impl PlayEffect {
             fixed_direction: self.fixed_direction,
             explodes: self.explode & EXPLODES_BIT != 0,
             returns: self.explode & RETURNS_BIT != 0,
-            hue: self.hue,
+            hue: hue_drawn(self.hue),
             render_mode: self.render_mode,
-            effect: self.effect,
-            explode_effect: self.explode_effect,
+            parteffect: self.parteffect,
+            explode_parteffect: self.explode_parteffect,
             ..base
         })
     }
@@ -190,7 +192,7 @@ impl ControlEffects<'_> {
         settings: Option<&Settings>,
     ) -> Result<Value, String> {
         let request = command.request(places)?;
-        let options = PlayOptions { hold: hold(command.hold_secs)?, ..default() };
+        let options = PlayOptions { hold: hold(command.hold_secs)?.map(Hold::At), ..default() };
         let EffectHandle(id) = self.active.play(request, options);
         let mut reply = json!({"ok": true, "id": id});
         if let Some(note) = settings.and_then(|settings| self.note(&request, settings)) {
@@ -204,14 +206,14 @@ impl ControlEffects<'_> {
         let spell = self.spells.get(command.spell).ok_or_else(|| format!("no spell {}", command.spell))?;
         let source = places.end(command.source.unwrap_or(End::Player(PlayerWord::Player)))?;
         let target = command.target.map_or(Ok(source), |target| places.end(target))?;
-        let hold = hold(command.hold_secs)?;
+        let hold = hold(command.hold_secs)?.map(Hold::At);
         let ids: Vec<u64> = spell_requests(spell, places.player.m, source, target).into_iter()
-            .map(|(delay, request)| self.active.play(request, PlayOptions { hold, delay }).0)
+            .map(|(delay, request)| self.active.play(request, PlayOptions { hold, delay, ..default() }).0)
             .collect();
         Ok(json!({"ok": true, "name": spell.name, "ids": ids}))
     }
 
-    /// Takes away the effect `id`, or all of them; the reply says how many were still there.
+    /// Takes away the requested effect `id`, or all of them; the reply says how many were still there.
     pub(super) fn clear(&mut self, id: Option<u64>) -> Value {
         let removed = match id {
             Some(id) => usize::from(self.active.remove(EffectHandle(id))),
@@ -228,7 +230,7 @@ impl ControlEffects<'_> {
             assets if !assets.plays_none() && request.may_show_particles(style) => return None,
             _ => None,
         };
-        (resolve_request(request, style, package) == EffectShow::Nothing).then_some("it shows nothing in this style")
+        (resolve_request(request, style, package) == EffectShow::default()).then_some("it shows nothing in this style")
     }
 }
 
@@ -271,7 +273,8 @@ mod tests {
         assert!(matches!(read(json!({"command": "clear_effects"})), Ok(ControlCommand::ClearEffects { id: None })));
         for command in [
             json!({"command": "play_effect", "kind": "at", "target": "player", "hold": 0.5}),
-            json!({"command": "cast_spell", "spell": 18, "effect": 4019}),
+            json!({"command": "cast_spell", "spell": 18, "parteffect": 4019}),
+            json!({"command": "play_effect", "kind": "at", "target": "player", "item": 14089}),
             json!({"command": "cast_spell"}),
             json!({"command": "clear_effects", "all": true}),
         ] {
@@ -283,17 +286,19 @@ mod tests {
     fn the_ends_are_the_player_a_placed_mobile_or_a_cell() {
         let (placed, [mobile, ..]) = placed();
         let player = EffectEnd { object: Some(EffectObject::Player), x: 1410, y: 1690, z: 5 };
-        let on_player = request(json!({"kind": "on", "item": 14089, "duration": 30, "target": "player"}), &placed);
+        let on_player = request(json!({"kind": "on", "effect": 14089, "duration": 30, "target": "player"}), &placed);
         assert_eq!(on_player, Ok(EffectRequest { duration: 30, ..EffectRequest::fixed(MAP, 14089, player) }));
-        let at_player = request(json!({"kind": "at", "effect": 5005, "target": "player"}), &placed).unwrap();
+        let at_player = request(json!({"kind": "at", "parteffect": 5005, "target": "player"}), &placed).unwrap();
         assert_eq!((at_player.kind, at_player.source.object), (EffectKind::AtCell, None));
 
-        let flight = request(json!({"kind": "moving", "item": 14036, "speed": 7, "explode": 3, "explode_effect": 4019,
-            "source": {"x": 1420, "y": 1690, "z": -3}, "target": {"id": mobile.get()}}), &placed);
+        let flight = request(json!({"kind": "moving", "effect": 14036, "speed": 7, "explode": 3,
+            "explode_parteffect": 4019, "hue": 32, "source": {"x": 1420, "y": 1690, "z": -3},
+            "target": {"id": mobile.get()}}), &placed);
         let from = EffectEnd { object: None, x: 1420, y: 1690, z: -3 };
         let to = EffectEnd { object: Some(EffectObject::Placed(mobile)), x: 1420, y: 1691, z: 7 };
         let expected = EffectRequest::moving(MAP, 14036, 7, from, to);
-        assert_eq!(flight, Ok(EffectRequest { explodes: true, returns: true, explode_effect: 4019, ..expected }));
+        let flies_back = EffectRequest { explodes: true, returns: true, explode_parteffect: 4019, hue: 33, ..expected };
+        assert_eq!(flight, Ok(flies_back), "with the hue drawn, one more than that sent");
         let lightning = request(json!({"kind": "lightning", "target": {"id": mobile.get()}}), &placed);
         assert_eq!(lightning, Ok(EffectRequest::lightning(MAP, to)));
     }
@@ -319,7 +324,7 @@ mod tests {
             json!({"kind": "on"}),
             json!({"kind": "at", "target": {"x": 7168, "y": 1690, "z": 0}}),
             json!({"kind": "at", "target": {"x": 1420, "y": 1690}}),
-            json!({"kind": "at", "target": "player", "item": 70000}),
+            json!({"kind": "at", "target": "player", "effect": 70000}),
             json!({"kind": "at", "target": "player", "looping": true}),
             json!({"kind": "at", "target": "player", "hold_secs": -0.1}),
             json!({"kind": "at", "target": "player", "hold_secs": 61.0}),

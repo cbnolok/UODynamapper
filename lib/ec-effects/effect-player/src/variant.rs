@@ -33,6 +33,9 @@ pub const MAX_SEEDS_PER_VARIANT: u32 = 8;
 const PREPARE_SEED: u32 = 1;
 /// How far a variant reaches is measured at every one of so many updates.
 const UPDATES_PER_MEASUREMENT: usize = 8;
+/// How fast the flight is that a variant is tried out in, in effect units a second: the client's slowest along a row of
+/// cells.
+const TRIAL_FLIGHT_SPEED: f32 = 8.0;
 
 /// A variant's compiled system, from which its simulations are made.
 pub struct PreparedVariant {
@@ -54,6 +57,11 @@ impl PreparedVariant {
             PreparedSystem::Nif(load_nif(package, key.system)?)
         };
         Ok(Self { key, system })
+    }
+
+    /// Whether it plays until it is stopped; the others end by themselves.
+    pub fn is_looping(&self) -> bool {
+        self.key.looping
     }
 
     /// How many simulations its copies share: one when all would be alike. The falls run in step that way, as pieces of
@@ -90,6 +98,20 @@ impl PreparedVariant {
         let mut effect = EffectInstance::new(params, system);
         effect.start();
         effect
+    }
+
+    /// How long after its start something of it is first drawn, where it stands or when it `flies`: some scripts draw
+    /// nothing but the trail of what moves. `None` when it never is; no effect of the package begins later than
+    /// [`WARM_UP_MS`].
+    pub fn first_drawn(&self, flies: bool) -> Option<Duration> {
+        let speed = if flies { TRIAL_FLIGHT_SPEED } else { 0.0 };
+        let (mut shot, mut age) = (OneShot::start(self, 0, None), Duration::ZERO);
+        let (mut flat, no_textures) = (FlatFrame::default(), TextureLayers::default());
+        steps(WARM_UP_MS).find_map(|step_ms| {
+            age += Duration::from_millis(step_ms.into());
+            shot.step(step_ms, [speed * age.as_secs_f32(), 0.0]);
+            shot.flatten(&no_textures, &mut flat).map(|_| age)
+        })
     }
 
     /// The time after which what is not random repeats: a NIF's clock, or the longest pause between two bursts of a
@@ -266,6 +288,7 @@ mod tests {
     use particle_sim::render::MeshGeometry;
 
     use super::*;
+    use crate::clock::MAX_STEP_MS;
     use crate::resolve::{ResolveContext, resolve};
     use crate::test_package::{TestPackage, ids, open, systems};
 
@@ -410,6 +433,31 @@ mod tests {
         let bounds = span.unwrap().bounds;
         assert!(bounds.min[0] < -moved[0] + 2.0, "the first sparks stay where they were: {bounds:?}");
         assert!(bounds.max[0] > -2.0 && bounds.max[0] < 2.0, "new ones start where it is: {bounds:?}");
+    }
+
+    #[test]
+    fn a_variant_knows_when_something_of_it_is_first_drawn() {
+        let script = |sequence: &str| {
+            scripted(&format!(
+                "particlesystem \"own\" 1\n{{\neventsequence \"a\"\n{{\n{sequence}\ntexture = \"spark.tga\"\n\
+                 lifetime = 1\nemitRate = 40\nnumParticles = 64\ninitial scale = 1\n}}\n}}\n"
+            ))
+        };
+        let smoke = variants_of(ids::HUE_SWITCH).remove(0);
+        for (name, variant, stands, flies) in [
+            ("sparks", spark(), true, true),
+            ("quads along the way", script("type = axial"), false, true),
+            ("a script without a type", script(""), false, false),
+            ("a NIF without a scene", smoke, false, false),
+        ] {
+            assert_eq!([false, true].map(|moves| variant.first_drawn(moves).is_some()), [stands, flies], "{name}");
+        }
+        let first = spark().first_drawn(false).unwrap().as_millis() as u32;
+        let mut shot = OneShot::start(&spark(), 0, None);
+        play(&mut shot, first - MAX_STEP_MS, [0.0; 2]);
+        assert!(flat(&shot).1.is_none(), "{first} ms");
+        play(&mut shot, MAX_STEP_MS, [0.0; 2]);
+        assert!(flat(&shot).1.is_some(), "{first} ms");
     }
 
     #[test]

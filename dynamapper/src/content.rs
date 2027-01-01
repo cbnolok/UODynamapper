@@ -218,7 +218,7 @@ pub struct PaperdollEcPackageRes(pub Arc<udd_assets::PaperdollEcPackage>);
 const PAPERDOLL_EC_FILE_NAME: &str = "paperdoll_ec.uddp";
 
 /// The Enhanced client's particle effects, an optional package that is read when they are first wanted
-/// (render/effects/load.rs). `None` without it: the items that an effect alone shows keep their painted sprite.
+/// (render/effects/load.rs). `None` without it: the items that an effect alone shows keep their frames.
 #[derive(Resource)]
 pub struct EffectsEcPathRes(pub Option<PathBuf>);
 
@@ -777,7 +777,7 @@ pub fn sys_setup_uo_data(mut commands: Commands, mut settings: ResMut<Settings>)
         }
         None => lg(&format!(
             "No Enhanced particle effects package selected: {EFFECTS_EC_PACKAGE_FILE_NAME} not found in udd_path. The \
-             items that an effect alone shows keep their painted sprite."
+             items that an effect alone shows keep their frames."
         )),
     }
 

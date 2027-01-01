@@ -29,8 +29,8 @@ A plan (read strictly: an unknown key is an error):
   { mobiles = [ { x = 1409, y = 1596, z = 30, body = 12, facing = 3 } ] }   test mobiles, instead of those before:
                                      within the land chunks in view and a chunk past them (MOBILE_MIRROR_MARGIN_CHUNKS),
                                      as only those are drawn and counted
-  { effects = [ { kind = "on", target = "player", effect = 5030 }, { spell = 29, target = { mobile = 0 } } ] }
-                                     particle effects, instead of those before: the fields of play_effect or
+  { effects = [ { kind = "on", target = "player", parteffect = 5030 }, { spell = 29, target = { mobile = 0 } } ] }
+                                     requested effects, instead of those before: the fields of play_effect or
                                      cast_spell; an end is "player", { x, y, z } or { mobile = N } of the last mobiles.
                                      hold_secs = 0.5 shows one still, 0.5 s old, until the next effects step
   { hold = { keys = ["KeyD"], seconds = 3 } }                       walk, then wait for the new place

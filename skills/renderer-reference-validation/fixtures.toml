@@ -33,10 +33,14 @@
 #               afresh for every capture; the art source picks their frames ("cc" Classic, "ec" Enhanced)
 #   items       optional; up to 16 items placed on the view's map after the teleport, each
 #               { graphic, x, y, z, hue = <0 none> } (hue optional), for a case that no place of the maps shows
-#   effects     optional; up to 16 requested particle effects held at an age, each a play_effect or a cast_spell of the
-#               control channel without "command": { kind, target, hold_secs, source, item, effect, ... } or
-#               { spell, hold_secs, source, target }. An end is "player", a cell { x, y, z } or { mobile = N }, one of
-#               the view's mobiles counted from 0. Played afresh for every capture
+#   placed_effects  optional; up to 16 effects placed as a scene file's rows are, each a place_effect of the control
+#               channel without "command", "map" and "every": { x, y, z, effect, parteffect, hue, duration,
+#               render_mode, flight = { x, y, z, speed, explode_parteffect } }. Each stands still, at one age
+#   effects     optional; up to 16 requested effects held at an age, each a play_effect or a cast_spell of the
+#               control channel without "command": { kind, target, hold_secs, source, effect, parteffect, ... } or
+#               { spell, hold_secs, source, target }: "effect" is the animated item, "parteffect" the particle effect.
+#               An end is "player", a cell { x, y, z } or { mobile = N }, one of the view's mobiles counted from 0.
+#               Played afresh for every capture
 #   pose        optional; { position = [x, height, y], turn = [yaw, pitch, roll] } takes the view with the free camera
 #               standing there, look_at = [x, height, y] in place of turn aims it at a point. A world unit is a tile,
 #               or 11 steps of the map's z; a turn is in degrees from the isometric view, about the camera's own
@@ -1675,8 +1679,8 @@ camera = "perspective"
 times = ["afternoon", "night"]
 
 # ---------------------------------------------------------------------------------------------------------------
-# Particle effects: `effect_items_as_sprites` off. The harness turns `animate_static_items` off, which holds every
-# effect at the one moment it was run warm to.
+# Particle effects: `effect_display` on "particles" or "both". The harness turns `animate_static_items` off, which
+# holds every effect at the one moment it was run warm to.
 # ---------------------------------------------------------------------------------------------------------------
 
 [[fixture]]
@@ -1692,7 +1696,7 @@ y = 1492
 z = 0
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-braziers-kr-room"
@@ -1707,7 +1711,7 @@ z = 15
 zoom = 0.4
 styles = ["enhanced", "kr", "painterly"]
 times = ["night"]
-settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = true } }
+settings = { world_rendering = { effect_display = "particles", show_only_player_floor = true } }
 
 [[fixture]]
 name = "effects-dense-fires"
@@ -1720,7 +1724,7 @@ x = 600
 y = 1850
 z = 79
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-far-zoom"
@@ -1733,7 +1737,7 @@ y = 93
 z = -12
 zoom = 5.0
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-perspective"
@@ -1747,7 +1751,7 @@ y = 1850
 z = 79
 camera = "perspective"
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-waterfall"
@@ -1762,7 +1766,7 @@ y = 1775
 z = -13
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-waterfall-foot-on-slope"
@@ -1776,7 +1780,7 @@ x = 903
 y = 535
 z = 0
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-lava-falls"
@@ -1788,7 +1792,7 @@ x = 971
 y = 492
 z = -56
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-moongate"
@@ -1801,7 +1805,7 @@ y = 365
 z = 56
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-fountain"
@@ -1815,7 +1819,7 @@ y = 1651
 z = 30
 zoom = 0.6
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-lava-cave"
@@ -1829,7 +1833,7 @@ y = 119
 z = 10
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-swamp-pool"
@@ -1842,7 +1846,7 @@ x = 2122
 y = 98
 z = -32
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-pool-ripples"
@@ -1856,7 +1860,7 @@ y = 127
 z = 20
 styles = ["enhanced", "kr", "painterly"]
 times = ["afternoon", "night"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-fall-between-tiers"
@@ -1872,7 +1876,7 @@ y = 454
 z = 1
 zoom = 0.6
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-fall-over-tiers"
@@ -1886,7 +1890,7 @@ x = 1319
 y = 534
 z = 0
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-canal"
@@ -1900,7 +1904,7 @@ y = 1946
 z = 0
 zoom = 0.6
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = true } }
+settings = { world_rendering = { effect_display = "particles", show_only_player_floor = true } }
 
 [[fixture]]
 name = "effects-fall-down-a-cliff"
@@ -1913,7 +1917,7 @@ x = 945
 y = 482
 z = 0
 styles = ["enhanced"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-hues-of-a-fall"
@@ -1928,7 +1932,7 @@ y = 790
 z = 0
 zoom = 0.6
 styles = ["enhanced", "kr", "painterly"]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 items = [
     { graphic = 0x34ED, x = 2110, y = 784, z = 0 },
     { graphic = 0x34FF, x = 2111, y = 784, z = 0 },
@@ -1968,7 +1972,7 @@ items = [
 ]
 
 [fixture.settings.world_rendering]
-effect_items_as_sprites = false
+effect_display = "particles"
 show_only_player_floor = true
 cave_surroundings = "dimmed"
 
@@ -1996,15 +2000,15 @@ mobiles = [
     { x = 2120, y = 781, z = 0, body = 400, facing = 3 },
 ]
 effects = [
-    { kind = "on", target = { mobile = 0 }, effect = 5030, hold_secs = 0.8 },
-    { kind = "on", target = { mobile = 1 }, effect = 5052, hold_secs = 0.4 },
-    { kind = "on", target = { mobile = 2 }, effect = 5018, hold_secs = 0.4 },
-    { kind = "on", target = { mobile = 3 }, effect = 5044, hold_secs = 0.4 },
-    { kind = "on", target = { mobile = 4 }, effect = 4019, hold_secs = 0.3 },
-    { kind = "on", target = { mobile = 5 }, effect = 5060, hold_secs = 0.4 },
+    { kind = "on", target = { mobile = 0 }, parteffect = 5030, hold_secs = 0.8 },
+    { kind = "on", target = { mobile = 1 }, parteffect = 5052, hold_secs = 0.4 },
+    { kind = "on", target = { mobile = 2 }, parteffect = 5018, hold_secs = 0.4 },
+    { kind = "on", target = { mobile = 3 }, parteffect = 5044, hold_secs = 0.4 },
+    { kind = "on", target = { mobile = 4 }, parteffect = 4019, hold_secs = 0.3 },
+    { kind = "on", target = { mobile = 5 }, parteffect = 5060, hold_secs = 0.4 },
     { kind = "lightning", target = { mobile = 6 }, hold_secs = 0.2 },
 ]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-requested-flights"
@@ -2028,16 +2032,16 @@ mobiles = [
     { x = 785, y = 1602, z = 44, body = 400, facing = 4 },
 ]
 effects = [
-    { kind = "moving", source = "player", target = { mobile = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
-    { kind = "moving", source = "player", target = { mobile = 1 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
-    { kind = "moving", source = "player", target = { mobile = 2 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
-    { kind = "moving", source = "player", target = { mobile = 3 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
-    { kind = "moving", source = "player", target = { mobile = 4 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
-    { kind = "moving", source = "player", target = { mobile = 5 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
-    { kind = "moving", source = "player", target = { mobile = 6 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
-    { kind = "moving", source = "player", target = { mobile = 7 }, item = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 1 }, effect = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 2 }, effect = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 3 }, effect = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 4 }, effect = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 5 }, effect = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 6 }, effect = 0x36D4, speed = 1, hold_secs = 0.5 },
+    { kind = "moving", source = "player", target = { mobile = 7 }, effect = 0x36D4, speed = 1, hold_secs = 0.5 },
 ]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "particles" } }
 
 [[fixture]]
 name = "effects-requested-under-a-roof"
@@ -2058,13 +2062,39 @@ mobiles = [
     { x = 1476, y = 1605, z = 20, body = 400, facing = 4 },
 ]
 effects = [
-    { kind = "on", target = { mobile = 0 }, effect = 5052, hold_secs = 0.9 },
-    { kind = "on", target = { mobile = 1 }, effect = 5030, hold_secs = 0.9 },
-    { kind = "on", target = { mobile = 2 }, effect = 5052, hold_secs = 0.9 },
-    { kind = "on", target = { mobile = 3 }, effect = 5030, hold_secs = 0.9 },
-    { kind = "on", target = { mobile = 4 }, effect = 5052, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 0 }, parteffect = 5052, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 1 }, parteffect = 5030, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 2 }, parteffect = 5052, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 3 }, parteffect = 5030, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 4 }, parteffect = 5052, hold_secs = 0.9 },
 ]
-settings = { world_rendering = { effect_items_as_sprites = false, show_only_player_floor = false } }
+settings = { world_rendering = { effect_display = "particles", show_only_player_floor = false } }
+
+[[fixture]]
+name = "effects-scene-rows"
+guards = """Placed effects, as a scene file's rows place them, in an open field (map 1), by day and at night, from \
+left to right: a fire, the particles of a healing alone (none in Classic), a flame strike with its own particles over \
+its frames, a hued one, one added to the ground, sparkles that last 32 ticks; above them a fireball halfway on its \
+flight and a magic arrow. They stand still while the items' animation is off."""
+tier = "quick"
+tags = ["effects", "placed-effects", "night"]
+map = 1
+x = 2111
+y = 790
+z = 0
+styles = ["classic", "enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+placed_effects = [
+    { x = 2101, y = 800, z = 0, effect = 0x19AB },
+    { x = 2104, y = 797, z = 0, parteffect = 5030 },
+    { x = 2107, y = 794, z = 0, effect = 0x3709, parteffect = 5052 },
+    { x = 2110, y = 791, z = 0, effect = 0x3709, hue = 1153 },
+    { x = 2113, y = 788, z = 0, effect = 0x3709, hue = 1153, render_mode = 2 },
+    { x = 2116, y = 785, z = 0, effect = 0x376A, duration = 32 },
+    { x = 2103, y = 787, z = 0, effect = 0x36D4, flight = { x = 2108, y = 782, z = 0, speed = 5, explode_parteffect = 4019 } },
+    { x = 2107, y = 787, z = 0, effect = 0x36E4, flight = { x = 2112, y = 780, z = 0, speed = 5 } },
+]
+settings = { world_rendering = { effect_display = "both" } }
 
 [[fixture]]
 name = "effects-requested-frames-beside-particles"
@@ -2085,12 +2115,12 @@ mobiles = [
     { x = 2114, y = 787, z = 0, body = 400, facing = 3 },
 ]
 effects = [
-    { kind = "on", target = { mobile = 0 }, item = 0x376A, duration = 32, hold_secs = 0.6 },
-    { kind = "on", target = { mobile = 1 }, item = 0x3728, duration = 13, hold_secs = 0.6 },
-    { kind = "on", target = { mobile = 2 }, item = 0x3709, duration = 30, hold_secs = 0.6 },
-    { kind = "at", target = { x = 2117, y = 784, z = 0 }, item = 0x3709, duration = 30, hold_secs = 0.6 },
+    { kind = "on", target = { mobile = 0 }, effect = 0x376A, duration = 32, hold_secs = 0.6 },
+    { kind = "on", target = { mobile = 1 }, effect = 0x3728, duration = 13, hold_secs = 0.6 },
+    { kind = "on", target = { mobile = 2 }, effect = 0x3709, duration = 30, hold_secs = 0.6 },
+    { kind = "at", target = { x = 2117, y = 784, z = 0 }, effect = 0x3709, duration = 30, hold_secs = 0.6 },
 ]
-settings = { world_rendering = { effect_items_as_sprites = false } }
+settings = { world_rendering = { effect_display = "both" } }
 
 [[fixture]]
 name = "effects-classic-frames"
@@ -2112,22 +2142,22 @@ mobiles = [
     { x = 2112, y = 782, z = 0, body = 400, facing = 3 },
 ]
 effects = [
-    { kind = "on", target = { mobile = 0 }, item = 0x3709, duration = 30, hold_secs = 0.7 },
-    { kind = "on", target = { mobile = 1 }, item = 0x376A, duration = 32, hold_secs = 0.5 },
+    { kind = "on", target = { mobile = 0 }, effect = 0x3709, duration = 30, hold_secs = 0.7 },
+    { kind = "on", target = { mobile = 1 }, effect = 0x376A, duration = 32, hold_secs = 0.5 },
     { kind = "lightning", target = { mobile = 2 }, hold_secs = 0.1 },
     { kind = "lightning", target = { x = 2121, y = 782, z = 0 }, hold_secs = 0.25 },
-    { kind = "at", target = { x = 2105, y = 802, z = 0 }, item = 0x3709, duration = 30, hue = 1152, hold_secs = 0.9 },
-    { kind = "at", target = { x = 2107, y = 800, z = 0 }, item = 0x3709, duration = 30, hue = 1152, render_mode = 2, hold_secs = 0.9 },
-    { kind = "moving", source = "player", target = { x = 2111, y = 784, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
-    { kind = "moving", source = "player", target = { x = 2117, y = 784, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
-    { kind = "moving", source = "player", target = { x = 2117, y = 790, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
-    { kind = "moving", source = "player", target = { x = 2117, y = 796, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
-    { kind = "moving", source = "player", target = { x = 2111, y = 796, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
-    { kind = "moving", source = "player", target = { x = 2105, y = 796, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
-    { kind = "moving", source = "player", target = { x = 2105, y = 790, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
-    { kind = "moving", source = "player", target = { x = 2105, y = 784, z = 0 }, item = 0x36D4, speed = 1, hold_secs = 0.6 },
-    { kind = "moving", source = { x = 2122, y = 789, z = 0 }, target = { x = 2125, y = 786, z = 0 }, item = 0x36D4, speed = 1, fixed_direction = true, hold_secs = 0.4 },
-    { kind = "moving", source = { x = 2124, y = 791, z = 0 }, target = { x = 2127, y = 788, z = 0 }, item = 0x36E4, speed = 1, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2105, y = 802, z = 0 }, effect = 0x3709, duration = 30, hue = 1152, hold_secs = 0.9 },
+    { kind = "at", target = { x = 2107, y = 800, z = 0 }, effect = 0x3709, duration = 30, hue = 1152, render_mode = 2, hold_secs = 0.9 },
+    { kind = "moving", source = "player", target = { x = 2111, y = 784, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 784, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 790, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 796, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2111, y = 796, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 796, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 790, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 784, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.6 },
+    { kind = "moving", source = { x = 2122, y = 789, z = 0 }, target = { x = 2125, y = 786, z = 0 }, effect = 0x36D4, speed = 1, fixed_direction = true, hold_secs = 0.4 },
+    { kind = "moving", source = { x = 2124, y = 791, z = 0 }, target = { x = 2127, y = 788, z = 0 }, effect = 0x36E4, speed = 1, hold_secs = 0.4 },
 ]
 
 [[fixture]]
@@ -2161,22 +2191,22 @@ items = [
     { graphic = 0x17BD, x = 2120, y = 785, z = 0 },
 ]
 effects = [
-    { kind = "at", target = { x = 2104, y = 797, z = 0 }, item = 0x36D4, duration = 32, render_mode = 0, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2106, y = 795, z = 0 }, item = 0x36D4, duration = 32, render_mode = 1, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2108, y = 793, z = 0 }, item = 0x36D4, duration = 32, render_mode = 2, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2110, y = 791, z = 0 }, item = 0x36D4, duration = 32, render_mode = 3, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2112, y = 789, z = 0 }, item = 0x36D4, duration = 32, render_mode = 4, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2114, y = 787, z = 0 }, item = 0x36D4, duration = 32, render_mode = 5, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2116, y = 785, z = 0 }, item = 0x36D4, duration = 32, render_mode = 6, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2118, y = 783, z = 0 }, item = 0x36D4, duration = 32, render_mode = 7, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2106, y = 799, z = 0 }, item = 0x36D4, duration = 32, render_mode = 0, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2108, y = 797, z = 0 }, item = 0x36D4, duration = 32, render_mode = 1, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2110, y = 795, z = 0 }, item = 0x36D4, duration = 32, render_mode = 2, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2112, y = 793, z = 0 }, item = 0x36D4, duration = 32, render_mode = 3, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2114, y = 791, z = 0 }, item = 0x36D4, duration = 32, render_mode = 4, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2116, y = 789, z = 0 }, item = 0x36D4, duration = 32, render_mode = 5, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2118, y = 787, z = 0 }, item = 0x36D4, duration = 32, render_mode = 6, hold_secs = 0.4 },
-    { kind = "at", target = { x = 2120, y = 785, z = 0 }, item = 0x36D4, duration = 32, render_mode = 7, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2104, y = 797, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 0, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2106, y = 795, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 1, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2108, y = 793, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 2, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2110, y = 791, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 3, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2112, y = 789, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 4, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2114, y = 787, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 5, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2116, y = 785, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 6, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2118, y = 783, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 7, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2106, y = 799, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 0, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2108, y = 797, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 1, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2110, y = 795, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 2, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2112, y = 793, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 3, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2114, y = 791, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 4, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2116, y = 789, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 5, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2118, y = 787, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 6, hold_secs = 0.4 },
+    { kind = "at", target = { x = 2120, y = 785, z = 0 }, effect = 0x36D4, duration = 32, render_mode = 7, hold_secs = 0.4 },
 ]
 
 [[fixture]]
@@ -2199,13 +2229,152 @@ mobiles = [
     { x = 1476, y = 1605, z = 20, body = 400, facing = 4 },
 ]
 effects = [
-    { kind = "on", target = { mobile = 0 }, item = 0x3709, duration = 32, hold_secs = 0.7 },
-    { kind = "on", target = { mobile = 1 }, item = 0x376A, duration = 32, hold_secs = 0.5 },
-    { kind = "on", target = { mobile = 2 }, item = 0x3709, duration = 32, hold_secs = 0.9 },
-    { kind = "on", target = { mobile = 3 }, item = 0x376A, duration = 32, hold_secs = 0.5 },
-    { kind = "on", target = { mobile = 4 }, item = 0x3709, duration = 32, hold_secs = 0.7 },
+    { kind = "on", target = { mobile = 0 }, effect = 0x3709, duration = 32, hold_secs = 0.7 },
+    { kind = "on", target = { mobile = 1 }, effect = 0x376A, duration = 32, hold_secs = 0.5 },
+    { kind = "on", target = { mobile = 2 }, effect = 0x3709, duration = 32, hold_secs = 0.9 },
+    { kind = "on", target = { mobile = 3 }, effect = 0x376A, duration = 32, hold_secs = 0.5 },
+    { kind = "on", target = { mobile = 4 }, effect = 0x3709, duration = 32, hold_secs = 0.7 },
 ]
 settings = { world_rendering = { show_only_player_floor = false } }
+
+[[fixture]]
+name = "effects-both-falls"
+guards = """A waterfall with a crest, walls and feet (Ilshenar), its effects over its painted pictures: no dark band \
+where one piece stands over the next, no slivers along the crest, no water over the rocks in front, and the foam of \
+the feet under what stands before them."""
+tier = "quick"
+tags = ["effects"]
+map = 2
+x = 1762
+y = 41
+z = -28
+styles = ["enhanced", "kr", "painterly"]
+settings = { world_rendering = { effect_display = "both" } }
+
+[[fixture]]
+name = "effects-both-lava-falls"
+guards = """Two lava falls, one over the other (Ilshenar), as `effects-lava-falls`, their effects over their painted \
+pictures: no yellow line across the lava where one piece stands over the next."""
+tier = "full"
+tags = ["effects"]
+map = 2
+x = 971
+y = 492
+z = -56
+styles = ["enhanced", "kr", "painterly"]
+settings = { world_rendering = { effect_display = "both" } }
+
+[[fixture]]
+name = "effects-both-items"
+guards = """Items with their effects over their frames, from left to right in an open field (map 1): a moongate, two \
+fields of fire, a fire, a brazier, a campfire and a torch, by day and at night. Each effect stands on its item and is \
+no brighter than with the particles alone but for the picture under it."""
+tier = "quick"
+tags = ["effects", "night"]
+map = 1
+x = 2111
+y = 790
+z = 0
+zoom = 0.6
+styles = ["enhanced", "kr", "painterly"]
+times = ["afternoon", "night"]
+settings = { world_rendering = { effect_display = "both" } }
+items = [
+    { graphic = 0x0F6C, x = 2104, y = 795, z = 0 },
+    { graphic = 0x398C, x = 2107, y = 792, z = 0 },
+    { graphic = 0x3996, x = 2109, y = 790, z = 0 },
+    { graphic = 0x19AB, x = 2111, y = 788, z = 0 },
+    { graphic = 0x0E31, x = 2113, y = 786, z = 0 },
+    { graphic = 0x0DE3, x = 2115, y = 784, z = 0 },
+    { graphic = 0x0A12, x = 2117, y = 782, z = 0 },
+]
+
+[[fixture]]
+name = "effects-both-requested"
+guards = """Requested effects with their particles over their frames in an open field (map 1), each held at an age: \
+sparkles (0x376A) on three mobiles, with the effect 5030, then the sparkles alone, as 9501 and 9502 name no effect; a \
+lightning, its own over the Classic client's; a fireball and an arrow in flight, each before its trail."""
+tier = "full"
+tags = ["effects", "requested-effects"]
+map = 1
+x = 2111
+y = 790
+z = 0
+styles = ["enhanced", "kr", "painterly"]
+mobiles = [
+    { x = 2102, y = 799, z = 0, body = 400, facing = 3 },
+    { x = 2105, y = 796, z = 0, body = 400, facing = 3 },
+    { x = 2108, y = 793, z = 0, body = 400, facing = 3 },
+    { x = 2114, y = 787, z = 0, body = 400, facing = 3 },
+]
+effects = [
+    { kind = "on", target = { mobile = 0 }, effect = 0x376A, parteffect = 5030, duration = 32, hold_secs = 0.6 },
+    { kind = "on", target = { mobile = 1 }, effect = 0x376A, parteffect = 9501, duration = 32, hold_secs = 0.6 },
+    { kind = "on", target = { mobile = 2 }, effect = 0x376A, parteffect = 9502, duration = 32, hold_secs = 0.6 },
+    { kind = "lightning", target = { mobile = 3 }, hold_secs = 0.1 },
+    { kind = "moving", source = "player", target = { x = 2119, y = 782, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.8 },
+    { kind = "moving", source = "player", target = { x = 2119, y = 790, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.6 },
+]
+settings = { world_rendering = { effect_display = "both" } }
+
+[[fixture]]
+name = "effects-requested-painted-frames"
+guards = """The painted frames of what is thrown and shot, under the default settings (map 1): eight arrows around the \
+player, each with its head to where it flies; a bolt; an arrow hued as a whole; a sword, a hammer and a rock in \
+flight. The flame strike beside them has no painted frames and shows its Classic ones."""
+tier = "full"
+tags = ["effects", "requested-effects"]
+map = 1
+x = 2111
+y = 790
+z = 0
+zoom = 0.6
+styles = ["enhanced"]
+effects = [
+    { kind = "moving", source = "player", target = { x = 2111, y = 784, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 784, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 790, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2117, y = 796, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2111, y = 796, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 796, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 790, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = "player", target = { x = 2105, y = 784, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
+    { kind = "moving", source = { x = 2115, y = 785, z = 0 }, target = { x = 2118, y = 782, z = 0 }, effect = 0x1BFE, speed = 1, hold_secs = 0.2 },
+    { kind = "moving", source = { x = 2115, y = 788, z = 0 }, target = { x = 2118, y = 785, z = 0 }, effect = 0x0F42, speed = 1, hue = 32, hold_secs = 0.2 },
+    { kind = "moving", source = { x = 2104, y = 796, z = 0 }, target = { x = 2107, y = 793, z = 0 }, effect = 0x0F5F, speed = 1, hold_secs = 0.2 },
+    { kind = "moving", source = { x = 2104, y = 799, z = 0 }, target = { x = 2107, y = 796, z = 0 }, effect = 0x0FB4, speed = 1, hold_secs = 0.2 },
+    { kind = "moving", source = { x = 2107, y = 802, z = 0 }, target = { x = 2110, y = 799, z = 0 }, effect = 0x1363, speed = 1, hold_secs = 0.2 },
+    { kind = "at", target = { x = 2106, y = 792, z = 0 }, effect = 0x3709, duration = 30, hold_secs = 0.7 },
+]
+
+[[fixture]]
+name = "effects-classic-art-frames"
+guards = """The Classic frames of effects in the styles of Enhanced art (map 1): a torch on a wall, a brazier, a \
+campfire and a fire, all burning and of one art; three pieces of a waterfall; an arrow in flight, its texels sharp. \
+The torch on the left and the oven on the right are still in both clients and keep their Enhanced pictures."""
+tier = "quick"
+tags = ["effects"]
+map = 1
+x = 2111
+y = 790
+z = 0
+zoom = 0.6
+styles = ["enhanced", "kr", "painterly"]
+settings = { world_rendering = { effect_frames = "classic" } }
+items = [
+    { graphic = 0x0A12, x = 2104, y = 795, z = 0 },
+    { graphic = 0x0A07, x = 2106, y = 793, z = 0 },
+    { graphic = 0x0E31, x = 2108, y = 791, z = 0 },
+    { graphic = 0x0DE3, x = 2110, y = 789, z = 0 },
+    { graphic = 0x19AB, x = 2112, y = 787, z = 0 },
+    { graphic = 0x34ED, x = 2114, y = 785, z = 0 },
+    { graphic = 0x34F3, x = 2115, y = 784, z = 0 },
+    { graphic = 0x34FF, x = 2116, y = 783, z = 0 },
+    { graphic = 0x092B, x = 2118, y = 781, z = 0 },
+]
+effects = [
+    { kind = "moving", source = "player", target = { x = 2117, y = 790, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
+]
 
 # ---------------------------------------------------------------------------------------------------------------
 # Mobiles: standing test mobiles spawned through the control socket, each held at frame 0 of its standing clip.

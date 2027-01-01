@@ -681,7 +681,7 @@ mod tests {
         let overview = &model.overview;
         assert_eq!(
             (overview.collection_entries, overview.tiles, overview.sequence_frames, overview.sequences),
-            (ids::COLLECTION_COUNT, 1, 1, 1)
+            (ids::COLLECTION_COUNT, ids::TILE_COUNT, 1, 1)
         );
         assert_eq!((overview.systems, overview.chaos, overview.nif), (5, 3, 2));
         assert_eq!((overview.missing, overview.compile_failed, overview.mesh_only), (1, 1, 1));

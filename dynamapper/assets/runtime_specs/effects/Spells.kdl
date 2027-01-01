@@ -7,219 +7,222 @@
 //   spell <id> "<name>" school="<school>" target="<target>" { <steps> }
 //     The target is "caster" for a spell on the caster, "mobile" for one on a mobile, "cell" for one on a place or an
 //     item. A spell is listed once. Its steps, any number of them:
-//   hands <effect>
-//     The caster's hands play the effect at once; the other steps follow a second later.
-//   on <item> duration=<ticks> effect=<effect> hue=<hue> mode=<mode>
+//   hands <parteffect>
+//     The caster's hands play the particle effect at once; the other steps follow a second later.
+//   on <effect> duration=<ticks> parteffect=<parteffect> hue=<hue> mode=<mode>
 //     On the target, following it. All four may be left out.
-//   at <item> duration=<ticks> effect=<effect> hue=<hue> mode=<mode>
+//   at <effect> duration=<ticks> parteffect=<parteffect> hue=<hue> mode=<mode>
 //     The same where the target stands, staying there.
-//   to <item> speed=<speed> explode-effect=<effect> hue=<hue> mode=<mode>
-//     Flies from the caster to the target and, with explode-effect, explodes there. Only the speed is required.
+//   to <effect> speed=<speed> explode-parteffect=<parteffect> hue=<hue> mode=<mode>
+//     Flies from the caster to the target and, with explode-parteffect, explodes there. Only the speed is required.
 //   bolt
 //     A lightning on the target.
 //
-// The Classic art, and the setting "Sprites Instead of Particle Effects", show the frames of the item; item 0 has none.
-// Particles show in the Enhanced art: with an effect that effect alone, without one the item's own particles and its
-// frames. A flight always shows the item's own particles. A tick is 50 ms. Without a duration the frames play once; an
-// effect that never ends by itself needs one. The hue is one less than the hue drawn, 0 for none.
+// An <effect> is an animated item, whose frames play, and 0 is none; a <parteffect> is a particle effect of the
+// Enhanced Client. The Classic art shows the frames. With the Enhanced art the setting "Show Effects As" chooses
+// between the frames, the particles, and the particles over the frames. The particles are those of the particle effect,
+// or without one the item's own; a flight always has the item's own. A particle effect without an item shows whatever
+// is chosen. A tick is 50 ms. Without a duration the frames play once; a particle effect that never ends by itself
+// needs one. The hue is one less than the hue drawn, 0 for none.
 //
 // Where the numbers come from:
 // - Ids, names and targets: abilities.csv in GameData.uop of the Enhanced Client. Of a spell that takes a click on
 //   anything it says no more ("Cursor"): the target of those is ours.
 // - Items: the scripts of the Sphere server, Scripts-X, and the speed of the flights that server's. "item ours" marks
 //   the spells the scripts give none: they have the item given to spells of their kind.
-// - Effects: the entry of the effects package named after the spell; of two, the one numbered like its neighbours (most
-//   of Magery's are the spell's id + 5001, and + 4001 where a flight ends). The rows without one say so.
+// - Particle effects: the entry of the effects package named after the spell; of two, the one numbered like its
+//   neighbours (most of Magery's are the spell's id + 5001, and + 4001 where a flight ends). The rows without one say
+//   so.
 // - Hands: ours. The trail of the element nearest to the spell: earth 9011, lightning 9021, fire 9041, poison 9052,
 //   water (which heals) 9062, else ether 9032. Of an element's trails these are the ones that leave the hands, circle
 //   the caster and keep him in sight: 9031 is a white ball over his chest and head, 9042 sets his head on fire, 9061 is
 //   too thin to see. Spellweaving and Mysticism have a cast of their own, 5068 and 5067.
-// - An effect that shows badly gave way to a better one, and the comment at its spell says to which and why. They were
-//   judged on a mobile at the usual zoom, by day.
+// - A particle effect that shows badly gave way to a better one, and the comment at its spell says to which and why.
+//   They were judged on a mobile at the usual zoom, by day.
 
 // Magery, first circle.
-spell 1 "Clumsy" school="Magery" target="mobile" { hands 9032; on 0x374A effect=5002; }
-spell 2 "Create Food" school="Magery" target="caster" { hands 9011; on 0x376A effect=5004; } // item ours
-spell 3 "Feeblemind" school="Magery" target="mobile" { hands 9032; on 0x374A effect=5510; }
-spell 4 "Heal" school="Magery" target="mobile" { hands 9062; on 0x376A effect=5005; }
-spell 5 "Magic Arrow" school="Magery" target="mobile" { hands 9041; to 0x36E4 speed=5 explode-effect=4006; }
-spell 6 "Night Sight" school="Magery" target="mobile" { hands 9032; on 0x376A effect=5007; }
-spell 7 "Reactive Armor" school="Magery" target="caster" { hands 9032; on 0x376A effect=5008; }
-spell 8 "Weaken" school="Magery" target="mobile" { hands 9032; on 0x374A effect=5009; }
+spell 1 "Clumsy" school="Magery" target="mobile" { hands 9032; on 0x374A parteffect=5002; }
+spell 2 "Create Food" school="Magery" target="caster" { hands 9011; on 0x376A parteffect=5004; } // item ours
+spell 3 "Feeblemind" school="Magery" target="mobile" { hands 9032; on 0x374A parteffect=5510; }
+spell 4 "Heal" school="Magery" target="mobile" { hands 9062; on 0x376A parteffect=5005; }
+spell 5 "Magic Arrow" school="Magery" target="mobile" { hands 9041; to 0x36E4 speed=5 explode-parteffect=4006; }
+spell 6 "Night Sight" school="Magery" target="mobile" { hands 9032; on 0x376A parteffect=5007; }
+spell 7 "Reactive Armor" school="Magery" target="caster" { hands 9032; on 0x376A parteffect=5008; }
+spell 8 "Weaken" school="Magery" target="mobile" { hands 9032; on 0x374A parteffect=5009; }
 
 // Second circle.
-spell 9 "Agility" school="Magery" target="mobile" { hands 9032; on 0x373A effect=5010; }
-spell 10 "Cunning" school="Magery" target="mobile" { hands 9032; on 0x373A effect=5011; }
-spell 11 "Cure" school="Magery" target="mobile" { hands 9062; on 0x376A effect=5012; }
-spell 12 "Harm" school="Magery" target="mobile" { hands 9032; on 0x374A effect=5013; }
-spell 13 "Magic Trap" school="Magery" target="cell" { hands 9032; at 0x375A effect=5014; } // item ours
-spell 14 "Magic Untrap" school="Magery" target="cell" { hands 9032; at 0x375A effect=5015; } // item ours
-spell 15 "Protection" school="Magery" target="caster" { hands 9032; on 0x373A effect=5016; }
-spell 16 "Strength" school="Magery" target="mobile" { hands 9032; on 0x373A effect=5017; }
+spell 9 "Agility" school="Magery" target="mobile" { hands 9032; on 0x373A parteffect=5010; }
+spell 10 "Cunning" school="Magery" target="mobile" { hands 9032; on 0x373A parteffect=5011; }
+spell 11 "Cure" school="Magery" target="mobile" { hands 9062; on 0x376A parteffect=5012; }
+spell 12 "Harm" school="Magery" target="mobile" { hands 9032; on 0x374A parteffect=5013; }
+spell 13 "Magic Trap" school="Magery" target="cell" { hands 9032; at 0x375A parteffect=5014; } // item ours
+spell 14 "Magic Untrap" school="Magery" target="cell" { hands 9032; at 0x375A parteffect=5015; } // item ours
+spell 15 "Protection" school="Magery" target="caster" { hands 9032; on 0x373A parteffect=5016; }
+spell 16 "Strength" school="Magery" target="mobile" { hands 9032; on 0x373A parteffect=5017; }
 
 // Third circle.
-spell 17 "Bless" school="Magery" target="mobile" { hands 9032; on 0x373A effect=5018; }
-spell 18 "Fireball" school="Magery" target="mobile" { hands 9041; to 0x36D4 speed=5 explode-effect=4019; }
-spell 19 "Magic Lock" school="Magery" target="cell" { hands 9032; at 0x375A effect=5020; } // item ours
-spell 20 "Poison" school="Magery" target="mobile" { hands 9052; on 0x374A effect=5021; }
-spell 21 "Telekinesis" school="Magery" target="cell" { hands 9032; at 0x375A effect=5022; } // item ours
-spell 22 "Teleport" school="Magery" target="cell" { hands 9032; at 0x3728 effect=5023; } // item ours
-spell 23 "Unlock" school="Magery" target="cell" { hands 9032; at 0x375A effect=5024; } // item ours
-spell 24 "Wall of Stone" school="Magery" target="cell" { hands 9011; at 0x374A effect=5025; } // item ours
+spell 17 "Bless" school="Magery" target="mobile" { hands 9032; on 0x373A parteffect=5018; }
+spell 18 "Fireball" school="Magery" target="mobile" { hands 9041; to 0x36D4 speed=5 explode-parteffect=4019; }
+spell 19 "Magic Lock" school="Magery" target="cell" { hands 9032; at 0x375A parteffect=5020; } // item ours
+spell 20 "Poison" school="Magery" target="mobile" { hands 9052; on 0x374A parteffect=5021; }
+spell 21 "Telekinesis" school="Magery" target="cell" { hands 9032; at 0x375A parteffect=5022; } // item ours
+spell 22 "Teleport" school="Magery" target="cell" { hands 9032; at 0x3728 parteffect=5023; } // item ours
+spell 23 "Unlock" school="Magery" target="cell" { hands 9032; at 0x375A parteffect=5024; } // item ours
+spell 24 "Wall of Stone" school="Magery" target="cell" { hands 9011; at 0x374A parteffect=5025; } // item ours
 
 // Fourth circle.
-spell 25 "Arch Cure" school="Magery" target="mobile" { hands 9062; on 0x376A effect=5012; } // the effect of Cure
-spell 26 "Arch Protection" school="Magery" target="mobile" { hands 9032; on 0x373A effect=5027; }
-spell 27 "Curse" school="Magery" target="mobile" { hands 9032; on 0x374A effect=5028; }
-// A fire field for three seconds, item ours: the spell's own effect, 5029, covers the whole screen.
+spell 25 "Arch Cure" school="Magery" target="mobile" { hands 9062; on 0x376A parteffect=5012; } // Cure's particles
+spell 26 "Arch Protection" school="Magery" target="mobile" { hands 9032; on 0x373A parteffect=5027; }
+spell 27 "Curse" school="Magery" target="mobile" { hands 9032; on 0x374A parteffect=5028; }
+// A fire field for three seconds, item ours: the spell's own particle effect, 5029, covers the whole screen.
 spell 28 "Fire Field" school="Magery" target="cell" { hands 9041; at 0x398C duration=60; }
-spell 29 "Greater Heal" school="Magery" target="mobile" { hands 9062; on 0x376A effect=5030; }
+spell 29 "Greater Heal" school="Magery" target="mobile" { hands 9062; on 0x376A parteffect=5030; }
 spell 30 "Lightning" school="Magery" target="mobile" { hands 9021; bolt; }
-spell 31 "Mana Drain" school="Magery" target="mobile" { hands 9032; on 0x3789 effect=5032; }
-spell 32 "Recall" school="Magery" target="caster" { hands 9032; on 0x3728 effect=5033; }
+spell 31 "Mana Drain" school="Magery" target="mobile" { hands 9032; on 0x3789 parteffect=5032; }
+spell 32 "Recall" school="Magery" target="caster" { hands 9032; on 0x3728 parteffect=5033; }
 
 // Fifth circle.
-spell 33 "Blade Spirits" school="Magery" target="cell" { hands 9032; at 0x3728 effect=5034; } // item ours
-// No effect of its own: that of Dispel, below, item ours.
-spell 34 "Dispel Field" school="Magery" target="cell" { hands 9032; at 0x3779 effect=5042; }
-spell 35 "Incognito" school="Magery" target="caster" { hands 9032; on 0x3728 effect=5036; } // item ours
-spell 36 "Magic Reflection" school="Magery" target="caster" { hands 9032; on 0x373A effect=5037; }
-spell 37 "Mind Blast" school="Magery" target="mobile" { hands 9032; on 0x374A effect=5038; }
-spell 38 "Paralyze" school="Magery" target="mobile" { hands 9032; on 0x374A effect=5039; }
-spell 39 "Poison Field" school="Magery" target="cell" { hands 9052; at 0x374A effect=5040; }
-spell 40 "Summon Creature" school="Magery" target="caster" { hands 9032; on 0x3728 effect=5041; } // item ours
+spell 33 "Blade Spirits" school="Magery" target="cell" { hands 9032; at 0x3728 parteffect=5034; } // item ours
+// No particle effect of its own: that of Dispel, below, item ours.
+spell 34 "Dispel Field" school="Magery" target="cell" { hands 9032; at 0x3779 parteffect=5042; }
+spell 35 "Incognito" school="Magery" target="caster" { hands 9032; on 0x3728 parteffect=5036; } // item ours
+spell 36 "Magic Reflection" school="Magery" target="caster" { hands 9032; on 0x373A parteffect=5037; }
+spell 37 "Mind Blast" school="Magery" target="mobile" { hands 9032; on 0x374A parteffect=5038; }
+spell 38 "Paralyze" school="Magery" target="mobile" { hands 9032; on 0x374A parteffect=5039; }
+spell 39 "Poison Field" school="Magery" target="cell" { hands 9052; at 0x374A parteffect=5040; }
+spell 40 "Summon Creature" school="Magery" target="caster" { hands 9032; on 0x3728 parteffect=5041; } // item ours
 
 // Sixth circle.
-spell 41 "Dispel" school="Magery" target="mobile" { hands 9032; on 0x3779 effect=5042; } // item ours
+spell 41 "Dispel" school="Magery" target="mobile" { hands 9032; on 0x3779 parteffect=5042; } // item ours
 // Sphere's item goes by a name alone, i_fx_ebolt: this is the one whose particles are named energybolt.
 // Its own hit, 4043, is a glow of six pixels that nobody sees: this is the violet burst a life tap ends in.
-spell 42 "Energy Bolt" school="Magery" target="mobile" { hands 9021; to 0x379F speed=5 explode-effect=9536; }
-spell 43 "Explosion" school="Magery" target="mobile" { hands 9041; on 0x36B0 effect=5044; }
-spell 44 "Invisibility" school="Magery" target="mobile" { hands 9032; on 0x3728 effect=5045; } // item ours
-spell 45 "Mark" school="Magery" target="cell" { hands 9032; at 0x375A effect=5046; } // item ours
-spell 46 "Mass Curse" school="Magery" target="mobile" { hands 9032; on 0x374A effect=5028; } // the effect of Curse
-spell 47 "Paralyze Field" school="Magery" target="cell" { hands 9032; at 0x374A effect=5058; }
-spell 48 "Reveal" school="Magery" target="cell" { hands 9032; at 0x375A effect=5049; } // item ours
+spell 42 "Energy Bolt" school="Magery" target="mobile" { hands 9021; to 0x379F speed=5 explode-parteffect=9536; }
+spell 43 "Explosion" school="Magery" target="mobile" { hands 9041; on 0x36B0 parteffect=5044; }
+spell 44 "Invisibility" school="Magery" target="mobile" { hands 9032; on 0x3728 parteffect=5045; } // item ours
+spell 45 "Mark" school="Magery" target="cell" { hands 9032; at 0x375A parteffect=5046; } // item ours
+spell 46 "Mass Curse" school="Magery" target="mobile" { hands 9032; on 0x374A parteffect=5028; } // Curse's particles
+spell 47 "Paralyze Field" school="Magery" target="cell" { hands 9032; at 0x374A parteffect=5058; }
+spell 48 "Reveal" school="Magery" target="cell" { hands 9032; at 0x375A parteffect=5049; } // item ours
 
 // Seventh circle.
-spell 49 "Chain Lightning" school="Magery" target="cell" { hands 9021; bolt; at 0 effect=5512; }
-// No effect of its own: an energy field for three seconds, item ours.
+spell 49 "Chain Lightning" school="Magery" target="cell" { hands 9021; bolt; at 0 parteffect=5512; }
+// No particle effect of its own: an energy field for three seconds, item ours.
 spell 50 "Energy Field" school="Magery" target="cell" { hands 9021; at 0x3946 duration=60; }
-spell 51 "Flame Strike" school="Magery" target="mobile" { hands 9041; on 0x3709 effect=5052; }
-// The moongate for three seconds: the spell's own effect, 5053, is a few dots and no gate.
+spell 51 "Flame Strike" school="Magery" target="mobile" { hands 9041; on 0x3709 parteffect=5052; }
+// The moongate for three seconds: the spell's own particle effect, 5053, is a few dots and no gate.
 spell 52 "Gate Travel" school="Magery" target="caster" { hands 9032; at 0x0F6C duration=60; }
 // The entry named after the spell's target. That named after the spell, 5054, is a few dots over the head.
-spell 53 "Mana Vampire" school="Magery" target="mobile" { hands 9032; on 0x374A effect=2055; }
-spell 54 "Mass Dispel" school="Magery" target="cell" { hands 9032; at 0x3779 effect=5513; }
-spell 55 "Meteor Swarm" school="Magery" target="cell" { hands 9041; to 0x36D4 speed=5 explode-effect=5056; }
-spell 56 "Polymorph" school="Magery" target="caster" { hands 9032; on 0x3728; } // no effect of its own, item ours
+spell 53 "Mana Vampire" school="Magery" target="mobile" { hands 9032; on 0x374A parteffect=2055; }
+spell 54 "Mass Dispel" school="Magery" target="cell" { hands 9032; at 0x3779 parteffect=5513; }
+spell 55 "Meteor Swarm" school="Magery" target="cell" { hands 9041; to 0x36D4 speed=5 explode-parteffect=5056; }
+spell 56 "Polymorph" school="Magery" target="caster" { hands 9032; on 0x3728; } // no own particles, item ours
 
 // Eighth circle.
-// Its own effect, 9920, shakes the screen and draws nothing.
+// Its own particle effect, 9920, shakes the screen and draws nothing.
 spell 57 "Earthquake" school="Magery" target="caster" { hands 9011; on 0x3728; }
-spell 58 "Energy Vortex" school="Magery" target="cell" { hands 9021; at 0x3728 effect=5059; } // item ours
-spell 59 "Resurrection" school="Magery" target="mobile" { hands 9062; on 0x375A effect=5060; }
-// The white puff of the item, ours: the spell's own effect, 9971, is a faint dot at the feet.
+spell 58 "Energy Vortex" school="Magery" target="cell" { hands 9021; at 0x3728 parteffect=5059; } // item ours
+spell 59 "Resurrection" school="Magery" target="mobile" { hands 9062; on 0x375A parteffect=5060; }
+// The white puff of the item, ours: the spell's own particle effect, 9971, is a faint dot at the feet.
 spell 60 "Air Elemental" school="Magery" target="caster" { hands 9032; on 0x3728; }
-spell 61 "Summon Daemon" school="Magery" target="caster" { hands 9041; on 0x3728; } // no effect of its own, item ours
-spell 62 "Earth Elemental" school="Magery" target="caster" { hands 9011; on 0x3728 effect=5063; } // item ours
-spell 63 "Fire Elemental" school="Magery" target="caster" { hands 9041; on 0x3728 effect=5064; } // item ours
-spell 64 "Water Elemental" school="Magery" target="caster" { hands 9062; on 0x3728 effect=5065; } // item ours
+spell 61 "Summon Daemon" school="Magery" target="caster" { hands 9041; on 0x3728; } // no own particles, item ours
+spell 62 "Earth Elemental" school="Magery" target="caster" { hands 9011; on 0x3728 parteffect=5063; } // item ours
+spell 63 "Fire Elemental" school="Magery" target="caster" { hands 9041; on 0x3728 parteffect=5064; } // item ours
+spell 64 "Water Elemental" school="Magery" target="caster" { hands 9062; on 0x3728 parteffect=5065; } // item ours
 
-spell 101 "Animate Dead" school="Necromancy" target="cell" { hands 9032; at 0x375A effect=9907; }
-spell 102 "Blood Oath" school="Necromancy" target="mobile" { hands 9032; on 0x374A effect=9919; }
-spell 103 "Corpse Skin" school="Necromancy" target="mobile" { hands 9032; on 0x375A effect=9913; }
-spell 104 "Curse Weapon" school="Necromancy" target="caster" { hands 9032; on 0x375A effect=9905; }
+spell 101 "Animate Dead" school="Necromancy" target="cell" { hands 9032; at 0x375A parteffect=9907; }
+spell 102 "Blood Oath" school="Necromancy" target="mobile" { hands 9032; on 0x374A parteffect=9919; }
+spell 103 "Corpse Skin" school="Necromancy" target="mobile" { hands 9032; on 0x375A parteffect=9913; }
+spell 104 "Curse Weapon" school="Necromancy" target="caster" { hands 9032; on 0x375A parteffect=9905; }
 // It ends in a white disc, by the client's own file: eight white rings that grow as one, added up.
-spell 105 "Evil Omen" school="Necromancy" target="mobile" { hands 9032; on 0x374A effect=9912; }
-spell 106 "Horrific Beast" school="Necromancy" target="caster" { hands 9032; on 0x3728 effect=9918; }
-spell 107 "Lich Form" school="Necromancy" target="caster" { hands 9032; on 0x3728 effect=9904; }
-spell 108 "Mind Rot" school="Necromancy" target="mobile" { hands 9032; on 0x374A effect=9903; }
-spell 109 "Pain Spike" school="Necromancy" target="mobile" { hands 9032; on 0x374A effect=9916; }
-spell 110 "Poison Strike" school="Necromancy" target="mobile" { hands 9052; on 0x374A effect=9915; } // item ours
-spell 111 "Strangle" school="Necromancy" target="mobile" { hands 9032; on 0x374A effect=9911; }
-spell 112 "Summon Familiar" school="Necromancy" target="caster" { hands 9032; on 0x3728 effect=9910; } // item ours
-spell 113 "Vampiric Embrace" school="Necromancy" target="caster" { hands 9032; on 0x3728; } // no effect of its own
-spell 114 "Vengeful Spirit" school="Necromancy" target="mobile" { hands 9032; on 0x3728 effect=9909; }
-spell 115 "Wither" school="Necromancy" target="caster" { hands 9032; on 0x3789 effect=9917; } // item ours
-spell 116 "Wraith Form" school="Necromancy" target="caster" { hands 9032; on 0x3728 effect=9902; }
-// No effect of its own, item ours.
+spell 105 "Evil Omen" school="Necromancy" target="mobile" { hands 9032; on 0x374A parteffect=9912; }
+spell 106 "Horrific Beast" school="Necromancy" target="caster" { hands 9032; on 0x3728 parteffect=9918; }
+spell 107 "Lich Form" school="Necromancy" target="caster" { hands 9032; on 0x3728 parteffect=9904; }
+spell 108 "Mind Rot" school="Necromancy" target="mobile" { hands 9032; on 0x374A parteffect=9903; }
+spell 109 "Pain Spike" school="Necromancy" target="mobile" { hands 9032; on 0x374A parteffect=9916; }
+spell 110 "Poison Strike" school="Necromancy" target="mobile" { hands 9052; on 0x374A parteffect=9915; } // item ours
+spell 111 "Strangle" school="Necromancy" target="mobile" { hands 9032; on 0x374A parteffect=9911; }
+spell 112 "Summon Familiar" school="Necromancy" target="caster" { hands 9032; on 0x3728 parteffect=9910; } // item ours
+spell 113 "Vampiric Embrace" school="Necromancy" target="caster" { hands 9032; on 0x3728; } // no own particles
+spell 114 "Vengeful Spirit" school="Necromancy" target="mobile" { hands 9032; on 0x3728 parteffect=9909; }
+spell 115 "Wither" school="Necromancy" target="caster" { hands 9032; on 0x3789 parteffect=9917; } // item ours
+spell 116 "Wraith Form" school="Necromancy" target="caster" { hands 9032; on 0x3728 parteffect=9902; }
+// No particle effect of its own, item ours.
 spell 117 "Exorcism" school="Necromancy" target="caster" { hands 9032; on 0x375A; }
 
-spell 201 "Cleanse By Fire" school="Chivalry" target="caster" { hands 9041; on 0x373A effect=9934; }
-spell 202 "Close Wounds" school="Chivalry" target="mobile" { hands 9062; on 0x376A effect=9923; }
-spell 203 "Consecrate Weapon" school="Chivalry" target="caster" { hands 9032; on 0x376A effect=9964; } // item ours
-spell 204 "Dispel Evil" school="Chivalry" target="mobile" { hands 9032; on 0x3779 effect=9922; } // item ours
-spell 205 "Divine Fury" school="Chivalry" target="caster" { hands 9032; on 0x376A effect=9961; }
-spell 206 "Enemy of One" school="Chivalry" target="caster" { hands 9032; on 0x376A effect=9966; }
-spell 207 "Holy Light" school="Chivalry" target="caster" { hands 9032; on 0x376A effect=9962; } // item ours
-spell 208 "Noble Sacrifice" school="Chivalry" target="caster" { hands 9032; on 0x376A effect=9965; } // item ours
-spell 209 "Remove Curse" school="Chivalry" target="caster" { hands 9032; on 0x376A effect=9963; } // item ours
-// The effect of Recall, item ours.
-spell 210 "Sacred Journey" school="Chivalry" target="caster" { hands 9032; on 0x3728 effect=5033; }
+spell 201 "Cleanse By Fire" school="Chivalry" target="caster" { hands 9041; on 0x373A parteffect=9934; }
+spell 202 "Close Wounds" school="Chivalry" target="mobile" { hands 9062; on 0x376A parteffect=9923; }
+spell 203 "Consecrate Weapon" school="Chivalry" target="caster" { hands 9032; on 0x376A parteffect=9964; } // item ours
+spell 204 "Dispel Evil" school="Chivalry" target="mobile" { hands 9032; on 0x3779 parteffect=9922; } // item ours
+spell 205 "Divine Fury" school="Chivalry" target="caster" { hands 9032; on 0x376A parteffect=9961; }
+spell 206 "Enemy of One" school="Chivalry" target="caster" { hands 9032; on 0x376A parteffect=9966; }
+spell 207 "Holy Light" school="Chivalry" target="caster" { hands 9032; on 0x376A parteffect=9962; } // item ours
+spell 208 "Noble Sacrifice" school="Chivalry" target="caster" { hands 9032; on 0x376A parteffect=9965; } // item ours
+spell 209 "Remove Curse" school="Chivalry" target="caster" { hands 9032; on 0x376A parteffect=9963; } // item ours
+// The particle effect of Recall, item ours.
+spell 210 "Sacred Journey" school="Chivalry" target="caster" { hands 9032; on 0x3728 parteffect=5033; }
 
 // Of the other schools only the spells the effects package has an entry for. Sphere gives most of them no item, so they
 // show nothing in the Classic art.
-spell 401 "Honorable Execution" school="Bushido" target="caster" { on 0 effect=5557; }
-spell 402 "Confidence" school="Bushido" target="caster" { on 0 effect=5515; }
-spell 403 "Evasion" school="Bushido" target="caster" { on 0 effect=5516; }
-spell 404 "Counter Attack" school="Bushido" target="caster" { on 0 duration=40 effect=5517; } // never ends by itself
-spell 405 "Lightning Strike" school="Bushido" target="caster" { on 0 effect=5518; }
-spell 406 "Momentum Strike" school="Bushido" target="caster" { on 0 effect=5519; }
+spell 401 "Honorable Execution" school="Bushido" target="caster" { on 0 parteffect=5557; }
+spell 402 "Confidence" school="Bushido" target="caster" { on 0 parteffect=5515; }
+spell 403 "Evasion" school="Bushido" target="caster" { on 0 parteffect=5516; }
+spell 404 "Counter Attack" school="Bushido" target="caster" { on 0 duration=40 parteffect=5517; } // it never ends
+spell 405 "Lightning Strike" school="Bushido" target="caster" { on 0 parteffect=5518; }
+spell 406 "Momentum Strike" school="Bushido" target="caster" { on 0 parteffect=5519; }
 
-spell 502 "Death Strike" school="Ninjitsu" target="caster" { on 0 effect=5558; }
-spell 503 "Animal Form" school="Ninjitsu" target="caster" { on 0 effect=5520; }
-spell 504 "Ki Attack" school="Ninjitsu" target="caster" { on 0 effect=5521; }
-spell 506 "Backstab" school="Ninjitsu" target="caster" { on 0 effect=5522; }
+spell 502 "Death Strike" school="Ninjitsu" target="caster" { on 0 parteffect=5558; }
+spell 503 "Animal Form" school="Ninjitsu" target="caster" { on 0 parteffect=5520; }
+spell 504 "Ki Attack" school="Ninjitsu" target="caster" { on 0 parteffect=5521; }
+spell 506 "Backstab" school="Ninjitsu" target="caster" { on 0 parteffect=5522; }
 
-spell 601 "Arcane Circle" school="Spellweaving" target="caster" { hands 5068; on 0x3779 effect=5523; }
-spell 602 "Gift of Renewal" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5524; }
-spell 603 "Immolating Weapon" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5525; }
-spell 604 "Attune Weapon" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5526; }
-spell 605 "Thunderstorm" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5527; }
-spell 606 "Nature's Fury" school="Spellweaving" target="cell" { hands 5068; at 0 effect=5528; }
-spell 607 "Summon Fey" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5529; }
-spell 608 "Summon Fiend" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5530; }
-spell 609 "Reaper Form" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5531; }
-// The fire of Fire Field, item ours: the spell's own effect, 5532, is a dot of two pixels.
+spell 601 "Arcane Circle" school="Spellweaving" target="caster" { hands 5068; on 0x3779 parteffect=5523; }
+spell 602 "Gift of Renewal" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5524; }
+spell 603 "Immolating Weapon" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5525; }
+spell 604 "Attune Weapon" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5526; }
+spell 605 "Thunderstorm" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5527; }
+spell 606 "Nature's Fury" school="Spellweaving" target="cell" { hands 5068; at 0 parteffect=5528; }
+spell 607 "Summon Fey" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5529; }
+spell 608 "Summon Fiend" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5530; }
+spell 609 "Reaper Form" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5531; }
+// The fire of Fire Field, item ours: the spell's own particle effect, 5532, is a dot of two pixels.
 spell 610 "Wildfire" school="Spellweaving" target="cell" { hands 5068; at 0x398C duration=60; }
-spell 611 "Essence of Wind" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5533; }
-spell 612 "Dryad Allure" school="Spellweaving" target="mobile" { hands 5068; on 0 effect=5534; }
-spell 613 "Ethereal Voyage" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5535; }
-spell 614 "Word of Death" school="Spellweaving" target="mobile" { hands 5068; on 0 effect=5536; }
-spell 615 "Gift of Life" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5537; }
-spell 616 "Arcane Empowerment" school="Spellweaving" target="caster" { hands 5068; on 0 effect=5538; }
+spell 611 "Essence of Wind" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5533; }
+spell 612 "Dryad Allure" school="Spellweaving" target="mobile" { hands 5068; on 0 parteffect=5534; }
+spell 613 "Ethereal Voyage" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5535; }
+spell 614 "Word of Death" school="Spellweaving" target="mobile" { hands 5068; on 0 parteffect=5536; }
+spell 615 "Gift of Life" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5537; }
+spell 616 "Arcane Empowerment" school="Spellweaving" target="caster" { hands 5068; on 0 parteffect=5538; }
 
 // The bolts of 678 and 683 are the items whose particles are named after the spell, items ours. That of Eagle Strike
 // has no Classic picture.
-spell 678 "Nether Bolt" school="Mysticism" target="mobile" { hands 5067; to 0x46E6 speed=5 explode-effect=5069; }
-spell 682 "Sleep" school="Mysticism" target="mobile" { hands 5067; on 0x374A effect=5050; }
+spell 678 "Nether Bolt" school="Mysticism" target="mobile" { hands 5067; to 0x46E6 speed=5 explode-parteffect=5069; }
+spell 682 "Sleep" school="Mysticism" target="mobile" { hands 5067; on 0x374A parteffect=5050; }
 spell 683 "Eagle Strike" school="Mysticism" target="mobile" { hands 5067; to 0x407A speed=5; }
-spell 692 "Nether Cyclone" school="Mysticism" target="cell" { hands 5067; at 0 effect=5070; }
+spell 692 "Nether Cyclone" school="Mysticism" target="cell" { hands 5067; at 0 parteffect=5070; }
 
-spell 1001 "Armor Ignore" school="Weapon Abilities" target="mobile" { on 0 effect=9942; }
-spell 1002 "Bleed Attack" school="Weapon Abilities" target="mobile" { on 0 effect=9950; }
-spell 1003 "Concussion Blow" school="Weapon Abilities" target="mobile" { on 0 effect=9949; }
-spell 1004 "Crushing Blow" school="Weapon Abilities" target="mobile" { on 0 effect=9946; }
-spell 1005 "Disarm" school="Weapon Abilities" target="mobile" { on 0 effect=9948; }
-spell 1006 "Dismount" school="Weapon Abilities" target="mobile" { on 0 effect=9955; }
+spell 1001 "Armor Ignore" school="Weapon Abilities" target="mobile" { on 0 parteffect=9942; }
+spell 1002 "Bleed Attack" school="Weapon Abilities" target="mobile" { on 0 parteffect=9950; }
+spell 1003 "Concussion Blow" school="Weapon Abilities" target="mobile" { on 0 parteffect=9949; }
+spell 1004 "Crushing Blow" school="Weapon Abilities" target="mobile" { on 0 parteffect=9946; }
+spell 1005 "Disarm" school="Weapon Abilities" target="mobile" { on 0 parteffect=9948; }
+spell 1006 "Dismount" school="Weapon Abilities" target="mobile" { on 0 parteffect=9955; }
 // These two have a second entry each. 5540 is a blast over the head that comes back after a pause, 5541 a purple haze
 // over most of the screen.
-spell 1009 "Mortal Strike" school="Weapon Abilities" target="mobile" { on 0 effect=9944; }
-spell 1012 "Shadowstrike" school="Weapon Abilities" target="mobile" { on 0 effect=9943; }
-spell 1013 "Whirlwind" school="Weapon Abilities" target="mobile" { on 0 effect=5542; }
-spell 1014 "Riding Swipe" school="Weapon Abilities" target="mobile" { on 0 effect=5562; }
-spell 1015 "Frenzied Whirlwind" school="Weapon Abilities" target="mobile" { on 0 effect=5543; }
-spell 1016 "Block" school="Weapon Abilities" target="mobile" { on 0 effect=5544; }
-spell 1017 "Defense Mastery" school="Weapon Abilities" target="mobile" { on 0 effect=5545; }
-spell 1018 "Nerve Strike" school="Weapon Abilities" target="mobile" { on 0 effect=5546; }
-spell 1019 "Talon Strike" school="Weapon Abilities" target="mobile" { on 0 effect=5547; }
-spell 1020 "Feint" school="Weapon Abilities" target="mobile" { on 0 effect=5548; }
-spell 1022 "Double Shot" school="Weapon Abilities" target="mobile" { on 0 effect=5549; }
-spell 1023 "Armor Pierce" school="Weapon Abilities" target="mobile" { on 0 effect=5550; }
-spell 1024 "Bladeweave" school="Weapon Abilities" target="mobile" { on 0 effect=5551; }
-spell 1025 "Force Arrow" school="Weapon Abilities" target="mobile" { on 0 effect=5552; }
-spell 1026 "Lightning Arrow" school="Weapon Abilities" target="mobile" { on 0 effect=5553; }
-spell 1027 "Psychic Attack" school="Weapon Abilities" target="mobile" { on 0 effect=5554; }
-spell 1028 "Serpent Arrow" school="Weapon Abilities" target="mobile" { on 0 effect=5555; }
-spell 1029 "Force of Nature" school="Weapon Abilities" target="mobile" { on 0 effect=5556; }
+spell 1009 "Mortal Strike" school="Weapon Abilities" target="mobile" { on 0 parteffect=9944; }
+spell 1012 "Shadowstrike" school="Weapon Abilities" target="mobile" { on 0 parteffect=9943; }
+spell 1013 "Whirlwind" school="Weapon Abilities" target="mobile" { on 0 parteffect=5542; }
+spell 1014 "Riding Swipe" school="Weapon Abilities" target="mobile" { on 0 parteffect=5562; }
+spell 1015 "Frenzied Whirlwind" school="Weapon Abilities" target="mobile" { on 0 parteffect=5543; }
+spell 1016 "Block" school="Weapon Abilities" target="mobile" { on 0 parteffect=5544; }
+spell 1017 "Defense Mastery" school="Weapon Abilities" target="mobile" { on 0 parteffect=5545; }
+spell 1018 "Nerve Strike" school="Weapon Abilities" target="mobile" { on 0 parteffect=5546; }
+spell 1019 "Talon Strike" school="Weapon Abilities" target="mobile" { on 0 parteffect=5547; }
+spell 1020 "Feint" school="Weapon Abilities" target="mobile" { on 0 parteffect=5548; }
+spell 1022 "Double Shot" school="Weapon Abilities" target="mobile" { on 0 parteffect=5549; }
+spell 1023 "Armor Pierce" school="Weapon Abilities" target="mobile" { on 0 parteffect=5550; }
+spell 1024 "Bladeweave" school="Weapon Abilities" target="mobile" { on 0 parteffect=5551; }
+spell 1025 "Force Arrow" school="Weapon Abilities" target="mobile" { on 0 parteffect=5552; }
+spell 1026 "Lightning Arrow" school="Weapon Abilities" target="mobile" { on 0 parteffect=5553; }
+spell 1027 "Psychic Attack" school="Weapon Abilities" target="mobile" { on 0 parteffect=5554; }
+spell 1028 "Serpent Arrow" school="Weapon Abilities" target="mobile" { on 0 parteffect=5555; }
+spell 1029 "Force of Nature" school="Weapon Abilities" target="mobile" { on 0 parteffect=5556; }

@@ -292,7 +292,7 @@ pass of phases 3 and 4, and requested effects and spells on top. What was built 
 | 2. Simulate | variants, seeds, 7 s warm-up, boxes, culling over the anchors of all loaded chunks | same seed gives the same frame; at most 0.4 ms per frame at map 5 (1111,1078) zoom 5; nothing runs when no effect is near |
 | 3. Sprites | storage-buffer quads, colour write only (the frame's alpha is KR-like's shadow buffer, `client_night.rs:42`), blend states, the texture stages of sprites (section 7), order; decide depth (section 7) | one variant on flat ground against `raster::Canvas::draw_group`; Enhanced Client screenshots; GPU time of the pass |
 | 4. Meshes | static vertex buffers, their texture stages, scrolling and morphs. Waterfalls and lava falls are here | same comparison; a waterfall, a lava fall and a moongate against client screenshots |
-| 5. Rules | setting beside `effect_items_as_sprites`; an effect-only item loses its Classic picture only where its effect draws and lasts; off from zoom 20; hue cases | captures in Classic, Enhanced, KR-like and UOD-Painterly, day and night, setting on and off; off is pixel-identical to before |
+| 5. Rules | a setting (`effect_display`); an effect-only item loses its Classic picture only where its effect draws and lasts; off from zoom 20; hue cases | captures in Classic, Enhanced, KR-like and UOD-Painterly, day and night, setting on and off; off is pixel-identical to before |
 | 6. Close | CPU and GPU timing, state stress run, DXC shader check, documentation | the profiling, state-stress and DirectX skills; frame targets of `docs/TODO.md` hold |
 
 Of the 17,899 placed effects that show something, phase 3 completes 11,211 and phase 4 the other 6,688. (14,425 have sprites

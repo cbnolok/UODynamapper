@@ -1,6 +1,7 @@
 enable_statics = true
 animate_static_items = true
-effect_items_as_sprites = true
+effect_display = "frames"
+effect_frames = "enhanced"
 enable_static_lights = true
 enable_static_art_local_lights = false
 show_hidden_multi_parts = false

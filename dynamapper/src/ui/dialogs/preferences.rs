@@ -11,6 +11,7 @@ use crate::{
     render::mobiles::pace::MobileWalkPace,
     prelude::*,
     world::caves::{CaveSurroundings, CaveView},
+    world::effect_request::{EffectDisplay, EffectFrameArt},
 };
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPrimaryContextPass};
@@ -564,19 +565,42 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
                          move, as in the clients. Off, each item shows its own still picture, and the effects stand \
                          still.",
                     );
-                ui.add_enabled(draft.world_rendering.enable_statics,
-                    egui::Checkbox::new(&mut draft.world_rendering.effect_items_as_sprites,
-                        "Sprites Instead of Particle Effects"))
-                    .on_hover_text(
-                        "Fires, waterfalls, lava falls and the other items the Enhanced Client draws only as a \
-                         particle effect show a picture, which moves with \"Animate Them\": one made from unused art \
-                         of that client for waterfalls, lava falls, swamp ripples and bubbles, for the others their \
-                         Classic art. Off, their particle effects play, and those of braziers, fountains, smoke and \
-                         the like beside their pictures; an item whose effect shows nothing that lasts, or nothing in \
-                         the item's hue, keeps its picture. Classic art always shows pictures.",
-                    );
             });
             ui.checkbox(&mut draft.world_rendering.enable_static_lights, "Render Static Light Decals");
+            ui.horizontal(|ui| {
+                ui.label("Show Effects As:");
+                egui::ComboBox::from_id_salt("preferences_effect_display")
+                    .selected_text(draft.world_rendering.effect_display.label())
+                    .show_ui(ui, |ui| {
+                        for display in EffectDisplay::ALL {
+                            ui.selectable_value(&mut draft.world_rendering.effect_display, display, display.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "How fires, waterfalls, moongates, spells and the other effects are drawn. Animation Frames: \
+                         pictures that follow each other, as in the Classic client. Particle Effects: the particles \
+                         of the Enhanced Client; what has none shows its frames. Both: the particles over the \
+                         frames. An effect without an item has only particles, and shows them whatever is chosen. \
+                         Classic art always shows frames.",
+                    );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Effect Frames:");
+                egui::ComboBox::from_id_salt("preferences_effect_frames")
+                    .selected_text(draft.world_rendering.effect_frames.label())
+                    .show_ui(ui, |ui| {
+                        for art in EffectFrameArt::ALL {
+                            ui.selectable_value(&mut draft.world_rendering.effect_frames, art, art.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "The pictures of those frames. Enhanced: the painted ones of the Enhanced Client, where it \
+                         has them (waterfalls, lava falls, torches, braziers, arrows), else the Classic ones, which \
+                         are all that fire fields, moongates and spells have. Classic: always the Classic ones.",
+                    );
+            });
             // Greyed out while nothing places a multi; enabled again as soon as a source places one.
             let multis_placed = env.placed.is_some_and(|placed| placed.counts().multis > 0);
             ui.add_enabled(multis_placed,

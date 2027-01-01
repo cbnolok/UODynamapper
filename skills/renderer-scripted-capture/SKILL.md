@@ -59,7 +59,8 @@ Choices that matter:
 - **Keys.** `KeyW` north (y - 1), `KeyS` south, `KeyA` west (x - 1), `KeyD` east; two at once for a diagonal.
 - **Spells and other requested effects.** `{ effects = [ { spell = 18, target = { mobile = 0 } } ] }` plays them; with
   `hold_secs` they stand still at that age, for a `capture`. To record one from its start, give the `effects` to the
-  `record` step. Add `effect_items_as_sprites = false` to `[settings.world_rendering]`.
+  `record` step. Add `effect_display = "particles"` (or `"both"`) to `[settings.world_rendering]`: else their frames
+  show.
 - **Water, fog and animated items** stand still, so two builds can be compared. To record torches, fountains and Classic
   waterfalls playing their frames, add `[settings.world_rendering]` with `animate_static_items = true` at the end of the
   plan.

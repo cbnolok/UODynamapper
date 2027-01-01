@@ -55,14 +55,14 @@ fn the_rows_of_the_package_say_what_they_play() {
     let (package, _) = open(TestPackage::standard());
     let rows = PackageRows::of(Arc::into_inner(package).unwrap(), None);
     // The effects as packets number them, one more than the package does.
-    let numbers: Vec<u16> = rows.effects.iter().map(|row| row.id).collect();
-    assert_eq!(numbers, (2..2 + ids::COLLECTION_COUNT as u16).collect::<Vec<_>>());
-    let plain = &rows.effects[0];
+    let numbers: Vec<u16> = rows.parteffects.iter().map(|row| row.id).collect();
+    assert_eq!(numbers, [2, 3, 4, 5, 6, ids::LIGHTNING as u16 + 1]);
+    let plain = &rows.parteffects[0];
     assert!(plain.text.starts_with("2  ") && plain.text.contains("spark"), "{}", plain.text);
     assert!(plain.loops && plain.text.ends_with("(loops)"), "{}", plain.text);
     // Items are found by either way to write their number.
     let item = ids::TILE as u16;
-    assert_eq!((found(&rows.items, "0x1234"), found(&rows.items, "4660")), (vec![item], vec![item]));
+    assert_eq!((found(&rows.effects, "0x1234"), found(&rows.effects, "4660")), (vec![item], vec![item]));
 }
 
 #[test]
@@ -70,23 +70,23 @@ fn a_row_turns_into_what_it_plays() {
     let mut state = state_with(Tab::Spells);
     assert!(requests(&state).is_empty());
     state.choose(18);
-    let hands = EffectRequest { effect: 9041, ..EffectRequest::fixed(MAP, 0, ON_PLAYER) };
+    let hands = EffectRequest { parteffect: 9041, ..EffectRequest::fixed(MAP, 0, ON_PLAYER) };
     assert_eq!(requests(&state), [hands, EffectRequest::moving(MAP, 0x36D4, 7, ON_PLAYER, ON_PLAYER)]);
     state.target = Target::Cell(Some(CLICKED));
     assert_eq!(requests(&state)[1], EffectRequest::moving(MAP, 0x36D4, 7, ON_PLAYER, AT_CLICKED));
 
-    let mut state = state_with(Tab::Effects);
+    let mut state = state_with(Tab::Parteffects);
     assert!(requests(&state).is_empty());
     state.choose(4019);
-    let [effect] = requests(&state)[..] else { panic!("one request") };
-    assert_eq!((effect.item, effect.effect, effect.duration, effect.kind), (0, 4019, 0, EffectKind::OnObject));
-    assert_eq!((effect.source, effect.target), (ON_PLAYER, ON_PLAYER));
+    let [played] = requests(&state)[..] else { panic!("one request") };
+    assert_eq!((played.effect, played.parteffect, played.duration, played.kind), (0, 4019, 0, EffectKind::OnObject));
+    assert_eq!((played.source, played.target), (ON_PLAYER, ON_PLAYER));
 
     // The frames of an item that does not animate stay to be seen.
-    state.tab = Tab::Items;
+    state.tab = Tab::Effects;
     state.choose(0x3709);
-    let [item] = requests(&state)[..] else { panic!("one request") };
-    assert_eq!((item.item, item.effect, item.duration), (0x3709, 0, ITEM_TICKS));
+    let [played] = requests(&state)[..] else { panic!("one request") };
+    assert_eq!((played.effect, played.parteffect, played.duration), (0x3709, 0, ITEM_TICKS));
 }
 
 #[test]
@@ -98,20 +98,20 @@ fn the_choice_is_named_whatever_the_list_shows() {
     assert_eq!(state.chosen().unwrap(), "18  Fireball  (Magery)");
 
     // The other two tabs play the same fields.
-    state.tab = Tab::Effects;
+    state.tab = Tab::Parteffects;
     assert_eq!(state.chosen(), None);
     state.choose(5517);
-    assert_eq!(state.chosen().unwrap(), "Effect 5517");
-    state.tab = Tab::Items;
-    assert_eq!(state.chosen().unwrap(), "Effect 5517");
+    assert_eq!(state.chosen().unwrap(), "Particle effect 5517");
+    state.tab = Tab::Effects;
+    assert_eq!(state.chosen().unwrap(), "Particle effect 5517");
     let (package, _) = open(TestPackage::standard());
     state.package = PackageState::Ready(PackageRows::of(Arc::into_inner(package).unwrap(), None));
     state.choose(ids::TILE as u16);
-    state.tab = Tab::Effects;
-    let item = &state.package.rows().unwrap().items[0].text;
-    assert_eq!(state.chosen().unwrap(), format!("Item {item}"));
-    state.fields.effect = 5517;
-    assert_eq!(state.chosen().unwrap(), format!("Item {item}; Effect 5517"));
+    state.tab = Tab::Parteffects;
+    let effect = &state.package.rows().unwrap().effects[0].text;
+    assert_eq!(state.chosen().unwrap(), format!("Effect {effect}"));
+    state.fields.parteffect = 5517;
+    assert_eq!(state.chosen().unwrap(), format!("Effect {effect}; Particle effect 5517"));
     state.fields.kind = EffectKind::Lightning;
     assert_eq!(state.chosen().unwrap(), "Lightning");
 }
@@ -153,7 +153,7 @@ fn an_effect_is_aimed_as_its_kind_says() {
     let fields = |kind| EffectRequest { kind, ..EffectRequest::fixed(9, 0x36D4, EffectEnd::default()) };
     let ends = |kind, target| {
         let request = aimed(&fields(kind), MAP, ON_PLAYER, target);
-        assert_eq!((request.map_id, request.item), (MAP, 0x36D4));
+        assert_eq!((request.map_id, request.effect), (MAP, 0x36D4));
         (request.kind, request.source, request.target)
     };
     let feet = EffectEnd { object: None, ..ON_PLAYER };
@@ -181,7 +181,7 @@ fn a_target_that_is_gone_plays_nothing() {
 
 #[test]
 fn clear_takes_away_what_the_window_played_alone() {
-    let (mut state, mut active) = (state_with(Tab::Items), ActiveEffects::default());
+    let (mut state, mut active) = (state_with(Tab::Effects), ActiveEffects::default());
     let another = active.play(EffectRequest::fixed(MAP, 1, AT_CLICKED), PlayOptions::default());
     state.choose(0x3709);
     let played = state.requests(&spells(), PLAYER, &PlacedObjects::default());
@@ -202,7 +202,7 @@ fn clear_takes_away_what_the_window_played_alone() {
 #[test]
 fn an_effect_that_loops_goes_before_it_plays_again() {
     let (package, _) = open(TestPackage::standard());
-    let (mut state, mut active) = (state_with(Tab::Effects), ActiveEffects::default());
+    let (mut state, mut active) = (state_with(Tab::Parteffects), ActiveEffects::default());
     state.package = PackageState::Ready(PackageRows::of(Arc::into_inner(package).unwrap(), None));
     state.choose(ids::PLAIN as u16 + 1);
     for _ in 0..2 {
@@ -217,9 +217,9 @@ fn an_effect_that_loops_goes_before_it_plays_again() {
     assert_eq!(state.played.handles.len(), 2);
 
     // A flight ends, but not the loop its explosion leaves; one that flies back leaves none.
-    let explode_effect = ids::PLAIN as u16 + 1;
+    let explode_parteffect = ids::PLAIN as u16 + 1;
     let flight = EffectRequest::moving(MAP, 1, 5, ON_PLAYER, AT_CLICKED);
-    let flight = EffectRequest { explodes: true, explode_effect, ..flight };
+    let flight = EffectRequest { explodes: true, explode_parteffect, ..flight };
     let ends = EffectRequest { returns: true, ..flight };
     for (request, playing) in [(flight, 1), (ends, 2)] {
         state.played.take_away(&mut active);
@@ -256,7 +256,7 @@ fn repeating_starts_with_play_and_ends_as_the_window_closes() {
 
 #[test]
 fn another_map_leaves_nothing_behind() {
-    let mut state = state_with(Tab::Items);
+    let mut state = state_with(Tab::Effects);
     let mut active = ActiveEffects::default();
     state.repeats = true;
     state.keep_to(MAP);

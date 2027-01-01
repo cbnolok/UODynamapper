@@ -1,16 +1,74 @@
 //! The control channel's placed objects (`world::placed`): `place_item`, `place_multi`, `spawn_mobile`,
-//! `place_light`, `move`, `remove`, `clear_mobiles` and `clear_placed`, and the scene folder
+//! `place_light`, `place_effect`, `move`, `remove`, `clear_mobiles` and `clear_placed`, and the scene folder
 //! (`world::scene_folder`): `load_scene` and `unload_scene`. They go through the store's API that every source
 //! shares, so they are checked as a scene file's objects are, with the same messages.
 
 use std::path::Path;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use crate::world::placed::{ObjectFlags, PlacedCounts, PlacedError, PlacedId, PlacedKind, PlacedObject, PlacedObjects,
-    PlacedObjectsRes, PlacedSource};
+use crate::world::placed::{EffectInterval, ObjectFlags, PlacedCounts, PlacedEffect, PlacedError, PlacedFlight,
+    PlacedId, PlacedKind, PlacedObject, PlacedObjects, PlacedObjectsRes, PlacedSource};
 use crate::world::scene_folder::SceneFolderRes;
 use crate::world::statics::StaticsStoreRes;
+
+/// `place_effect`: an effect at the cell `x`, `y` and `z`, the animated item `effect` or the particle effect
+/// `parteffect` or both, hued `hue` (the hue drawn, 0 for none), for `duration` ticks (0 for none given), its frames
+/// blended as `render_mode` says. It starts every `every` seconds, or without it when it is over. With `flight` its
+/// item flies from the cell.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PlaceEffect {
+    x: u16,
+    y: u16,
+    z: i16,
+    #[serde(default)]
+    effect: u16,
+    #[serde(default)]
+    parteffect: u16,
+    #[serde(default)]
+    hue: u16,
+    #[serde(default)]
+    duration: u8,
+    #[serde(default)]
+    render_mode: u8,
+    every: Option<f32>,
+    flight: Option<PlaceFlight>,
+    pub(super) map: Option<u8>,
+}
+
+/// The way of a `place_effect` that flies: the cell and z it ends at, and the `speed` of the packets. With
+/// `explode_parteffect` an explosion follows, with this particle effect (0 for the explosion's own).
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceFlight {
+    x: u16,
+    y: u16,
+    z: i16,
+    speed: u8,
+    explode_parteffect: Option<u16>,
+}
+
+impl PlaceEffect {
+    /// The object to place on the map `map`.
+    pub(super) fn object(&self, map: u8) -> PlacedObject {
+        let flight = self.flight.map(|PlaceFlight { x, y, z, speed, explode_parteffect }| PlacedFlight {
+            to: [i32::from(x) - i32::from(self.x), i32::from(y) - i32::from(self.y), i32::from(z) - i32::from(self.z)],
+            speed,
+            explode_parteffect,
+        });
+        let effect = PlacedEffect {
+            effect: self.effect,
+            parteffect: self.parteffect,
+            duration: self.duration,
+            render_mode: self.render_mode,
+            every: self.every.map(EffectInterval::new),
+            flight,
+        };
+        control_object(PlacedKind::Effect(effect), (self.x, self.y, self.z, map), self.hue, 0)
+    }
+}
 
 #[derive(SystemParam)]
 pub(super) struct ControlPlaced<'w> {
@@ -53,9 +111,9 @@ impl ControlPlaced<'_> {
 
 /// `status.placed` of `placed`.
 fn placed_status(placed: &PlacedObjects) -> Value {
-    let PlacedCounts { items, multis, mobiles, lights } = placed.counts();
+    let PlacedCounts { items, multis, mobiles, lights, effects } = placed.counts();
     json!({"objects": placed.len(), "items": items, "multis": multis, "mobiles": mobiles, "lights": lights,
-        "revision": placed.revision()})
+        "effects": effects, "revision": placed.revision()})
 }
 
 /// Loads the scene folder `folder`; the reply gives each map file of it, with its objects and base, or its error.
@@ -76,7 +134,7 @@ fn scene_maps(scene: &SceneFolderRes) -> Vec<Value> {
 
 /// The object of the kind `kind` the control channel places at `x`, `y`, `z` of the map `map`, hued `hue`, with the
 /// protocol's `flags` byte: an item (`place_item`), a multi (`place_multi`, flags 0), a mobile (`spawn_mobile`,
-/// flags 0) or a light (`place_light`, flags 0).
+/// flags 0), a light (`place_light`, flags 0) or an effect (`place_effect`, flags 0).
 pub(super) fn control_object(kind: PlacedKind, (x, y, z, map): (u16, u16, i16, u8), hue: u16, flags: u8)
     -> PlacedObject {
     PlacedObject { source: PlacedSource::Control, map_id: map, x, y, z, hue, flags: ObjectFlags(flags), kind }
@@ -182,11 +240,12 @@ pub(super) mod tests {
         place(&mut placed, control_item(0x0EED, at, 0, 0)).unwrap();
         placed.place(PlacedObject { source: PlacedSource::Scene, ..control_mobile(9, 0, 0, 0.0, at) }).unwrap();
         assert_eq!(placed_status(&placed),
-            json!({"objects": 3, "items": 1, "multis": 0, "mobiles": 2, "lights": 0, "revision": placed.revision()}));
+            json!({"objects": 3, "items": 1, "multis": 0, "mobiles": 2, "lights": 0, "effects": 0,
+                "revision": placed.revision()}));
         let revision = placed.revision();
         assert_eq!(clear_mobiles(&mut placed), json!({"ok": true, "removed": 1}));
         assert_eq!((placed.revision(), placed.counts()),
-            (revision + 1, PlacedCounts { items: 1, multis: 0, mobiles: 1, lights: 0 }));
+            (revision + 1, PlacedCounts { items: 1, multis: 0, mobiles: 1, lights: 0, effects: 0 }));
         assert_eq!(clear_mobiles(&mut placed), json!({"ok": true, "removed": 0}));
         assert_eq!(clear_placed(&mut placed), json!({"ok": true, "removed": 1}), "the item; the scene's mobile stays");
     }
@@ -214,7 +273,8 @@ pub(super) mod tests {
             Ok(json!({"ok": true, "id": LOCAL_ID_BASE})));
         place(&mut placed, control_item(0x0EED, (10, 20, 0, 0), 0, 0)).unwrap();
         assert_eq!(placed_status(&placed),
-            json!({"objects": 2, "items": 1, "multis": 1, "mobiles": 0, "lights": 0, "revision": placed.revision()}));
+            json!({"objects": 2, "items": 1, "multis": 1, "mobiles": 0, "lights": 0, "effects": 0,
+                "revision": placed.revision()}));
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (0, 2, 3, None)),
             Err("multi 0x0064 has a part on the cell -1,2, outside the map's 6144x4096 cells".to_string()));
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (1, 2, 3, None)), Ok(json!({"ok": true})));
@@ -248,7 +308,8 @@ pub(super) mod tests {
             Ok(json!({"ok": true, "id": LOCAL_ID_BASE})));
         place(&mut placed, control_item(0x0EED, at, 0, 0)).unwrap();
         assert_eq!(placed_status(&placed),
-            json!({"objects": 2, "items": 1, "multis": 0, "mobiles": 0, "lights": 1, "revision": placed.revision()}));
+            json!({"objects": 2, "items": 1, "multis": 0, "mobiles": 0, "lights": 1, "effects": 0,
+                "revision": placed.revision()}));
         assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (11, 21, 5, None)), Ok(json!({"ok": true})));
         let id = PlacedId::new(LOCAL_ID_BASE).unwrap();
         assert_eq!(placed.get(id).map(|object| (object.x, object.y, object.z, object.hue)), Some((11, 21, 5, 0x0021)));
@@ -256,6 +317,43 @@ pub(super) mod tests {
         assert_eq!(placed_status(&placed)["lights"], json!(0));
         place(&mut placed, control_light(2, at, 0, 1.0, None, None)).unwrap();
         assert_eq!(clear_placed(&mut placed), json!({"ok": true, "removed": 2}), "the light and the item");
+        assert_eq!(placed.counts(), PlacedCounts::default());
+    }
+
+    /// An effect placed through the socket is checked as a scene file's is, moves and goes by its id as an item does,
+    /// `status.placed` counts it, and `clear_placed` removes it.
+    #[test]
+    fn place_effect_replies_with_the_id_and_moves_and_goes_as_any_object() {
+        let mut placed = store();
+        let object = |json: Value| serde_json::from_value::<PlaceEffect>(json).unwrap().object(0);
+        let fire = json!({"x": 10, "y": 20, "z": 0, "effect": 0x19AB});
+        let flight = json!({"x": 10, "y": 20, "z": 5, "effect": 0x36D4, "hue": 33, "render_mode": 3, "every": 2.5,
+            "flight": {"x": 18, "y": 12, "z": 0, "speed": 7, "explode_parteffect": 4019}});
+        let shown = PlacedEffect { effect: 0x19AB, ..default() };
+        assert_eq!(object(fire.clone()), control_object(PlacedKind::Effect(shown), (10, 20, 0, 0), 0, 0));
+        let flies = PlacedEffect { effect: 0x36D4, render_mode: 3, every: Some(EffectInterval::new(2.5)),
+            flight: Some(PlacedFlight { to: [8, -8, -5], speed: 7, explode_parteffect: Some(4019) }), ..default() };
+        assert_eq!(object(flight.clone()), control_object(PlacedKind::Effect(flies), (10, 20, 5, 0), 33, 0));
+
+        for (json, error) in [
+            (json!({"x": 10, "y": 20, "z": 0}), PlacedError::EffectWithoutForm),
+            (json!({"x": 10, "y": 20, "z": 0, "effect": 1, "render_mode": 9}), PlacedError::NotARenderMode(9)),
+            (json!({"x": 10, "y": 20, "z": 0, "effect": 1, "every": 0}),
+                PlacedError::NotAnEffectInterval(EffectInterval::new(0.0))),
+            (json!({"x": 10, "y": 20, "z": 0, "effect": 1, "flight": {"x": 10, "y": 20, "z": 0, "speed": 7}}),
+                PlacedError::FlightWithoutWay),
+        ] {
+            assert_eq!(place(&mut placed, object(json)), Err(error.to_string()));
+        }
+        assert_eq!(place(&mut placed, object(flight)), Ok(json!({"ok": true, "id": LOCAL_ID_BASE})));
+        place(&mut placed, object(fire)).unwrap();
+        assert_eq!(placed_status(&placed), json!({"objects": 2, "items": 0, "multis": 0, "mobiles": 0, "lights": 0,
+            "effects": 2, "revision": placed.revision()}));
+        assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (6140, 20, 0, None)),
+            Err("cell 6148,12 is outside the map's 6144x4096 cells".to_string()));
+        assert_eq!(move_object(&mut placed, LOCAL_ID_BASE, (11, 21, 5, None)), Ok(json!({"ok": true})));
+        assert_eq!(remove(&mut placed, LOCAL_ID_BASE), Ok(json!({"ok": true})));
+        assert_eq!(clear_placed(&mut placed), json!({"ok": true, "removed": 1}));
         assert_eq!(placed.counts(), PlacedCounts::default());
     }
 

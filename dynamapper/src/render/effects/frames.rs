@@ -1,7 +1,8 @@
-//! The Classic form of a requested effect: the frames of its item, or the gumps of a lightning, as the Classic client
-//! draws them. They are pixel art without half transparent pixels, hued here, blended as the request's render mode
-//! says, and turned to the flight. The texels of the pictures in view go to the GPU anew each frame
-//! (`EffectFrame::pictures`): few differ at a time, and none stays.
+//! The frames of a requested effect: those of its item, or the gumps of a lightning, as the Classic client draws them.
+//! They are pixel art without half transparent pixels, or the painted pictures of the Enhanced Client in their place,
+//! which have smooth edges. They are hued here, blended as the request's render mode says, and turned to the flight.
+//! The texels of the pictures in view go to the GPU anew each frame (`EffectFrame::pictures`): few differ at a time,
+//! and none stays.
 
 use std::array;
 use std::hash::BuildHasher;
@@ -18,18 +19,21 @@ use effect_player::flatten::{
     EffectBlend, EffectBox, EffectOutput, EffectRun, EffectState, EffectVertex, FlatSpan, MAX_EFFECT_STAGES, StageRole,
 };
 use udd_assets::tex_art_cc::{GREY_MASK_WORD_TEXELS, TexArtCcPackage, TexArtCcSlotRecord};
+use udd_assets::tex_art_ec::TexArtEcPackage;
 use udd_assets::{HuesPackage, TileMetaPackage};
-use uocf::enhanced::hues::{EcHueTableRef, ShadowPaletteStats};
+use uocf::enhanced::hues::{EcHueTable, EcHueTableRef, ShadowPaletteStats};
 use uocf::enhanced::tileart::TaeFlag;
 
 use super::frame::{EffectFrame, PictureId};
 use crate::content::gumps::ClassicGumpSource;
-use crate::content::{HuesPackageRes, TexArtCcPackageRes, TileMetaPackageRes};
+use crate::content::{HuesPackageRes, TexArtCcPackageRes, TexArtEcPackageRes, TileMetaPackageRes};
 use crate::prelude::*;
 use crate::render::statics::static_placement::{CC_TILE_PIXEL_WIDTH, CC_WORLD_XZ_PER_PIXEL, CC_WORLD_Y_PER_PIXEL};
-use crate::render::statics::static_source::{StaticVisualKind, classic_static_visual_kind};
+use crate::render::statics::static_source::{
+    StaticVisualKind, classic_static_visual_kind, painted_effect_pictures,
+};
 use crate::settings::{ClientTextureSource, Settings};
-use crate::world::effect_request::{EffectRequest, FrameClock, LIGHTNING_TICKS};
+use crate::world::effect_request::{EffectFrameArt, EffectRequest, FrameClock, LIGHTNING_TICKS};
 
 /// The pictures of a lightning.
 const LIGHTNING_GUMPS: Range<u32> = 20_000..20_010;
@@ -38,8 +42,8 @@ const LIGHTNING_GUMPS: Range<u32> = 20_000..20_010;
 const LIGHTNING_FOOT_PX: f32 = CC_TILE_PIXEL_WIDTH;
 /// The bits of the render mode that the client looks at.
 const RENDER_MODE_MASK: u8 = 0b1111;
-/// The least alpha of a texel that is drawn. The clients' pictures have no half transparent texels, but an upscaled
-/// package may.
+/// The least alpha of a Classic texel that is drawn. The client's pictures have no half transparent texels, but an
+/// upscaled package may.
 const OPAQUE_ALPHA: u8 = 128;
 /// `EffectVertex::rows_nearer` of the pictures, more than one reaches below its anchor: the Classic client draws them
 /// whole over the ground before them, so none of a picture fades into it (particle_effects.wesl `effect_ground_cover`).
@@ -52,6 +56,7 @@ pub(super) struct FrameSources {
     /// The tables that belong to the Classic art (`TileMetaPackageRes::for_art`).
     pub tilemeta: Option<Arc<TileMetaPackage>>,
     pub art: Option<Arc<TexArtCcPackage>>,
+    pub enhanced_art: Option<Arc<TexArtEcPackage>>,
     pub hues: Option<Arc<HuesPackage>>,
     /// The package folder. The gumps are opened there for each lightning: `runtime_assets.load_gumps`, for the windows,
     /// is off by default.
@@ -62,6 +67,7 @@ pub(super) struct FrameSources {
 pub(super) struct FrameSourcesParam<'w> {
     tilemeta: Option<Res<'w, TileMetaPackageRes>>,
     art: Option<Res<'w, TexArtCcPackageRes>>,
+    enhanced_art: Option<Res<'w, TexArtEcPackageRes>>,
     hues: Option<Res<'w, HuesPackageRes>>,
     settings: Res<'w, Settings>,
 }
@@ -72,6 +78,7 @@ impl FrameSourcesParam<'_> {
         FrameSources {
             tilemeta: tilemeta.cloned(),
             art: self.art.as_ref().map(|art| art.0.clone()),
+            enhanced_art: self.enhanced_art.as_ref().map(|art| art.0.clone()),
             hues: self.hues.as_ref().map(|hues| hues.0.clone()),
             udd_path: PathBuf::from(&self.settings.runtime_assets.udd_path),
         }
@@ -88,15 +95,14 @@ pub(super) struct EffectFrames {
     fixed_direction: bool,
 }
 
-/// A picture of the Classic client.
 #[derive(Clone, Debug, PartialEq)]
 struct Picture {
     id: PictureId,
-    /// In texels, of which an upscaled package has several to each pixel of the client's.
+    /// In texels, of which an upscaled package and Enhanced art have more than one to a pixel of the Classic client's.
     size: UVec2,
     /// The top row first: `EffectFrame::pictures`.
     texels: Vec<u32>,
-    /// Where it stands, in the client's pixels, right and up from the near corner of a cell.
+    /// Where it stands, in the Classic client's pixels, right and up from the near corner of a cell.
     place: Rect,
 }
 
@@ -118,18 +124,25 @@ impl FrameSources {
         FrameClock::new(record, tile.is_some_and(|tile| tile.flags & TaeFlag::PlayAnimOnce.bits() != 0))
     }
 
-    /// The frames of `item` as `request` shows them.
-    pub fn item_frames(&self, item: u16, request: &EffectRequest) -> EffectFrames {
+    /// The frames of `item` as `request` shows them, from the art `frame_art` when that has each of them. Which they
+    /// are, their order and their clock are the Classic client's in both arts.
+    pub fn item_frames(&self, item: u16, request: &EffectRequest, frame_art: EffectFrameArt) -> EffectFrames {
         let animated = self.tilemeta.as_ref().and_then(|tilemeta| {
             let animations = tilemeta.item_animations();
             Some(animations.classic_frames(animations.classic_animation(item.into())?))
         });
         let still = [u32::from(item)];
-        let pictures = animated.unwrap_or(&still).iter().map(|&frame| {
-            self.item_picture(u16::try_from(frame).ok()?, request.frames_hue())
-        });
+        let frames = animated.unwrap_or(&still);
+        let painted = self.enhanced_art.as_ref().filter(|_| frame_art == EffectFrameArt::Enhanced)
+            .and_then(|art| Some((art, painted_effect_pictures(frames, art)?)));
+        let pictures = match painted {
+            Some((art, slots)) => slots.iter().map(|&slot| self.painted_picture(art, slot, request.hue)).collect(),
+            None => frames.iter()
+                .map(|&frame| self.classic_picture(u16::try_from(frame).ok()?, request.hue))
+                .collect(),
+        };
         EffectFrames {
-            pictures: pictures.collect(),
+            pictures,
             clock: self.clock(item),
             blending: PictureBlending::of_mode(request.render_mode),
             fixed_direction: request.fixed_direction,
@@ -151,23 +164,50 @@ impl FrameSources {
         }
     }
 
-    /// The Classic art of `graphic` where a static of it stands (`resolve_static_billboard_bounds`).
-    fn item_picture(&self, graphic: u16, hue: Option<u16>) -> Option<Picture> {
+    /// The table of `hue`, `None` for 0.
+    fn hue_table(&self, hue: u16) -> Option<EcHueTable> {
+        self.hues.as_ref().filter(|_| hue != 0)?.hue_table(hue)
+    }
+
+    /// The Classic art of `graphic` where a static of it stands.
+    fn classic_picture(&self, graphic: u16, hue: u16) -> Option<Picture> {
         let (art, tilemeta) = (self.art.as_ref()?, self.tilemeta.as_ref()?);
         let kind = classic_static_visual_kind(graphic, tilemeta.item_tile(graphic.into()));
         let StaticVisualKind::CcRegular { art_id, fallback_art_id } = kind else { return None };
         let slot = art.present_slot(art_id).or_else(|| art.present_slot(fallback_art_id))?;
         let mut rgba = art.get_pixel_data(slot.art_id)?;
-        if let Some(table) = hue.and_then(|hue| self.hues.as_ref()?.hue_table(hue)) {
+        if let Some(table) = self.hue_table(hue) {
             let hueable = hueable_texels(art, slot);
             let hueable = hueable.inspect_err(|error| warn_of_picture(&format!("item {graphic}"), error)).ok()?;
             EcHueTableRef::Table(&table).apply(&mut rgba, &hueable, &ShadowPaletteStats::default());
         }
-        let corner = Vec2::new(slot.draw_offset_x.into(), -f32::from(slot.draw_offset_y));
-        let place = Rect::from_corners(corner, corner + Vec2::new(slot.logical_width(), slot.logical_height()));
-        let id = PictureId::Item { graphic, hue };
-        Some(Picture::new(id, UVec2::new(slot.width.into(), slot.height.into()), &rgba, place))
+        let size = UVec2::new(slot.width.into(), slot.height.into());
+        let logical_size = Vec2::new(slot.logical_width(), slot.logical_height());
+        let place = static_place([slot.draw_offset_x, slot.draw_offset_y], logical_size, 1.0);
+        Some(Picture::pixel_art(PictureId::Item { graphic, hue }, size, &rgba, place))
     }
+
+    /// The picture in the `slot` of the Enhanced `art` where a static that shows it stands. A hue takes all its texels,
+    /// as in the shader of the statics.
+    fn painted_picture(&self, art: &TexArtEcPackage, slot: u32, hue: u16) -> Option<Picture> {
+        let (slot, geometry) = (art.present_slot(slot)?, art.sprite_geometry(slot)?);
+        let mut rgba = art.get_pixel_data(slot.art_id)?;
+        let size = UVec2::new(slot.width.into(), slot.height.into());
+        if let Some(table) = self.hue_table(hue) {
+            let hueable = vec![1; size.element_product() as usize];
+            EcHueTableRef::Table(&table).apply(&mut rgba, &hueable, &ShadowPaletteStats::default());
+        }
+        let logical_size = Vec2::new(slot.logical_width(), slot.logical_height());
+        let place = static_place([slot.draw_offset_x, slot.draw_offset_y], logical_size, geometry.legacy_pixel_ratio());
+        Some(Picture::painted(PictureId::Painted { slot: slot.art_id, hue }, size, &rgba, place))
+    }
+}
+
+/// Where a static stands (`resolve_static_billboard_bounds`) whose picture has this draw offset and size, in units of
+/// `pixel_ratio` pixels of the Classic client: `Picture::place`.
+fn static_place(draw_offset: [i16; 2], size: Vec2, pixel_ratio: f32) -> Rect {
+    let corner = Vec2::new(draw_offset[0].into(), -f32::from(draw_offset[1]));
+    Rect::from_corners(corner * pixel_ratio, (corner + size) * pixel_ratio)
 }
 
 fn gump_picture(gumps: &ClassicGumpSource, gump_id: u32) -> Option<Picture> {
@@ -176,7 +216,7 @@ fn gump_picture(gumps: &ClassicGumpSource, gump_id: u32) -> Option<Picture> {
     let corner = Vec2::new(-((gump.logical_width / 2) as f32), LIGHTNING_FOOT_PX);
     let place = Rect::from_corners(corner, corner + UVec2::new(gump.logical_width, gump.logical_height).as_vec2());
     let size = UVec2::new(gump.physical_width, gump.physical_height);
-    Some(Picture::new(PictureId::Gump(gump_id), size, &gump.canvas_rgba(), place))
+    Some(Picture::pixel_art(PictureId::Gump(gump_id), size, &gump.canvas_rgba(), place))
 }
 
 fn lightning_gump(seed: u32, tick: u8) -> u32 {
@@ -202,12 +242,19 @@ fn hueable_texels(art: &TexArtCcPackage, slot: &TexArtCcSlotRecord) -> eyre::Res
 }
 
 impl Picture {
-    fn new(id: PictureId, size: UVec2, rgba: &[u8], place: Rect) -> Self {
+    /// A picture whose texels are either opaque or clear.
+    fn pixel_art(id: PictureId, size: UVec2, rgba: &[u8], place: Rect) -> Self {
         let texel = |&[red, green, blue, alpha]: &[u8; RGBA_BYTES]| match alpha {
             OPAQUE_ALPHA.. => u32::from_le_bytes([red, green, blue, u8::MAX]),
             _ => 0,
         };
         Self { id, size, texels: rgba.as_chunks().0.iter().map(texel).collect(), place }
+    }
+
+    /// A picture that keeps the half transparent texels of its edge.
+    fn painted(id: PictureId, size: UVec2, rgba: &[u8], place: Rect) -> Self {
+        let texels = rgba.as_chunks().0.iter().map(|&texel| u32::from_le_bytes(texel)).collect();
+        Self { id, size, texels, place }
     }
 
     /// Its corners as `pose` has them, on the plane of upright art from the anchor of the effect: right and up, in
@@ -319,6 +366,7 @@ pub(super) mod tests {
     use crate::render::statics::static_placement::resolve_static_billboard_bounds;
     use crate::util_lib::wesl_compute::run_wesl_compute;
     use crate::world::effect_request::{EFFECT_TICK, EffectEnd};
+    use crate::world::spells::{Spells, spell_requests};
 
     const RED: [u8; 4] = [200, 30, 10, 255];
     const CLEAR: [u8; 4] = [9, 9, 9, 0];
@@ -327,7 +375,7 @@ pub(super) mod tests {
     /// A picture of 3 x 2 texels, and how the item of such a picture is placed.
     fn picture() -> Picture {
         let rgba = [CLEAR, RED, RED, RED, CLEAR, CLEAR];
-        Picture::new(PictureId::Gump(1), UVec2::new(3, 2), rgba.as_flattened(), Rect::new(-1.0, 0.0, 2.0, 2.0))
+        Picture::pixel_art(PictureId::Gump(1), UVec2::new(3, 2), rgba.as_flattened(), Rect::new(-1.0, 0.0, 2.0, 2.0))
     }
 
     fn frames(pictures: Vec<Option<Picture>>, render_mode: u8) -> EffectFrames {
@@ -347,18 +395,19 @@ pub(super) mod tests {
 
     #[test]
     fn a_standing_picture_is_where_a_static_of_its_item_is() {
+        const ENHANCED_PIXEL_RATIO: f32 = 2.0 / 3.0;
         let offset = [-22_i16, 7];
         let size = Vec2::new(45.0, 80.0);
-        let corner = Vec2::new(offset[0].into(), -f32::from(offset[1]));
-        let place = Rect::from_corners(corner, corner + size);
-        let picture = Picture { place, ..picture() };
-        let bounds = resolve_static_billboard_bounds(1.0, offset[0], offset[1], size.x, size.y);
-        let [top_left, _, bottom_right, _] = picture.corners(PicturePose::Standing);
-        for (actual, expected) in [
-            (top_left, Vec2::new(bounds.local_min_x, bounds.local_max_y)),
-            (bottom_right, Vec2::new(bounds.local_max_x, bounds.local_min_y)),
-        ] {
-            assert!(actual.distance(expected) < 1e-5, "{actual} instead of {expected}");
+        for pixel_ratio in [1.0, ENHANCED_PIXEL_RATIO] {
+            let picture = Picture { place: static_place(offset, size, pixel_ratio), ..picture() };
+            let bounds = resolve_static_billboard_bounds(pixel_ratio, offset[0], offset[1], size.x, size.y);
+            let [top_left, _, bottom_right, _] = picture.corners(PicturePose::Standing);
+            for (actual, expected) in [
+                (top_left, Vec2::new(bounds.local_min_x, bounds.local_max_y)),
+                (bottom_right, Vec2::new(bounds.local_max_x, bounds.local_min_y)),
+            ] {
+                assert!(actual.distance(expected) < 1e-5, "{actual} instead of {expected}");
+            }
         }
     }
 
@@ -394,7 +443,7 @@ pub(super) mod tests {
     /// Each picture in the frame is a word of its size and its texels, which its state names.
     #[test]
     fn a_frame_holds_the_pictures_that_show() {
-        let small = Picture::new(PictureId::Gump(2), UVec2::ONE, &RED, Rect::new(0.0, 0.0, 1.0, 1.0));
+        let small = Picture::pixel_art(PictureId::Gump(2), UVec2::ONE, &RED, Rect::new(0.0, 0.0, 1.0, 1.0));
         let frames = frames(vec![Some(picture()), None, Some(small)], 2);
         let mut frame = EffectFrame::default();
         let mut flatten = |ticks| frames.flatten(EFFECT_TICK * ticks, PicturePose::Standing, |_| true, &mut frame);
@@ -412,6 +461,19 @@ pub(super) mod tests {
         let last = frame.flat.indices[6..].iter().map(|&index| frame.flat.vertices[index as usize]);
         let highest = last.map(|EffectVertex { position, .. }| position[1]).fold(0.0, f32::max);
         assert_eq!(highest, CC_WORLD_Y_PER_PIXEL, "the triangles are the second picture's");
+    }
+
+    /// A painted picture is drawn with the edge it has, a Classic one without half transparent texels.
+    #[test]
+    fn a_painted_picture_keeps_its_smooth_edge() {
+        const FAINT: [u8; 4] = [90, 60, 30, OPAQUE_ALPHA - 1];
+        const SOLID: [u8; 4] = [90, 60, 30, OPAQUE_ALPHA];
+        let (size, place) = (UVec2::new(3, 1), Rect::new(0.0, 0.0, 3.0, 1.0));
+        let texels = |picture: fn(PictureId, UVec2, &[u8], Rect) -> Picture| {
+            picture(PictureId::Gump(1), size, [RED, SOLID, FAINT].as_flattened(), place).texels
+        };
+        assert_eq!(texels(Picture::painted), [RED, SOLID, FAINT].map(u32::from_le_bytes));
+        assert_eq!(texels(Picture::pixel_art), [RED, [90, 60, 30, 255], [0; 4]].map(u32::from_le_bytes));
     }
 
     /// Two effects that show the same picture share its texels, and one out of view adds nothing.
@@ -504,22 +566,31 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
     }
 
     /// The installed packages have every picture, and a hue leaves the coloured texels of an item that is hued in part.
+    /// Of an arrow and a bolt Enhanced art has painted pictures of the same length, which a hue takes whole, and of a
+    /// rock one with a smooth edge. Of the spells it has none.
     #[test]
-    #[ignore = "requires UDD_PACKAGE_DIR with tilemeta, tex_art_cc, hues and gumps_cc.uddp"]
+    #[ignore = "requires UDD_PACKAGE_DIR with tilemeta, tex_art_cc, tex_art_ec, hues and gumps_cc.uddp"]
     fn the_pictures_come_from_the_packages() {
         /// A bed, whose sheet is grey and its frame brown (tile flag PartialHue).
         const HUED_IN_PART: u16 = 0x0A5D;
         const HUE: u16 = 0x25;
+        const ARROW: u16 = 0x0F42;
+        const BOLT: u16 = 0x1BFE;
+        const ROCK: u16 = 0x1363;
+        /// How much longer or shorter a painted shaft is than the Classic one, in Classic pixels.
+        const LENGTH_TOLERANCE: f32 = 5.0;
 
         let folder = PathBuf::from(std::env::var_os("UDD_PACKAGE_DIR").expect("set UDD_PACKAGE_DIR"));
         let sources = FrameSources {
             tilemeta: Some(Arc::new(TileMetaPackage::load(folder.join("tilemeta.uddp")).unwrap())),
             art: Some(Arc::new(TexArtCcPackage::load(folder.join("tex_art_cc.uddp")).unwrap())),
+            enhanced_art: Some(Arc::new(TexArtEcPackage::load(folder.join("tex_art_ec.uddp")).unwrap())),
             hues: Some(Arc::new(HuesPackage::load(folder.join("hues.uddp")).unwrap())),
             udd_path: folder,
         };
         let at = EffectEnd::default();
-        let flames = sources.item_frames(FLAME_STRIKE, &EffectRequest::fixed(0, FLAME_STRIKE, at));
+        let request = |item| EffectRequest::fixed(0, item, at);
+        let flames = sources.item_frames(FLAME_STRIKE, &request(FLAME_STRIKE), EffectFrameArt::Classic);
         assert_eq!(flames.pictures.len(), 30);
         let start = Instant::now();
         let lightning = sources.lightning(0);
@@ -530,12 +601,49 @@ fn main(@builtin(global_invocation_id) index: vec3<u32>) {{
             assert!(picture.texels.iter().any(|&texel| texel != 0));
         }
 
-        let picture = |hue| sources.item_picture(HUED_IN_PART, hue).unwrap().texels;
-        let (plain, hued) = (picture(None), picture(Some(HUE)));
+        let picture = |hue| sources.classic_picture(HUED_IN_PART, hue).unwrap().texels;
+        let (plain, hued) = (picture(0), picture(HUE));
         let changed = plain.iter().zip(&hued).filter(|(plain, hued)| plain != hued).count();
         let drawn = plain.iter().filter(|&&texel| texel != 0).count();
         println!("{changed} of {drawn} texels take the hue");
         assert!(changed > 0 && changed < drawn);
         assert!(plain.iter().zip(&hued).all(|(plain, hued)| (*plain == 0) == (*hued == 0)));
+
+        let alpha = |texel: u32| texel.to_le_bytes()[3];
+        for item in [ARROW, BOLT] {
+            let drawn = |hue, frame_art| {
+                let request = EffectRequest { hue, ..request(item) };
+                let mut pictures = sources.item_frames(item, &request, frame_art).pictures;
+                assert_eq!(pictures.len(), 1, "{item:#x}");
+                pictures.remove(0).expect("a picture")
+            };
+            let [classic, painted] = [EffectFrameArt::Classic, EffectFrameArt::Enhanced].map(|art| drawn(0, art));
+            assert!(matches!(painted.id, PictureId::Painted { .. }), "{item:#x}");
+            let [classic_length, painted_length] = [&classic, &painted].map(|picture| {
+                let rows = picture.texels.chunks_exact(picture.size.x as usize);
+                let longest = rows.map(|row| row.iter().filter(|&&texel| alpha(texel) != 0).count()).max().unwrap();
+                longest as f32 * picture.place.width() / picture.size.x as f32
+            });
+            println!("{item:#x}: {painted_length} px painted, {classic_length} px Classic");
+            assert!((painted_length - classic_length).abs() <= LENGTH_TOLERANCE, "{item:#x}");
+            let hued = drawn(HUE, EffectFrameArt::Enhanced);
+            for (plain, hued) in painted.texels.iter().zip(&hued.texels) {
+                assert_eq!(alpha(*plain), alpha(*hued), "{item:#x}");
+                assert!(alpha(*plain) == 0 || plain != hued, "{item:#x} keeps a texel without the hue");
+            }
+        }
+
+        let rock = sources.item_frames(ROCK, &request(ROCK), EffectFrameArt::Enhanced).pictures.remove(0).unwrap();
+        assert!(rock.texels.iter().any(|&texel| !matches!(alpha(texel), 0 | u8::MAX)), "the rock has no smooth edge");
+
+        const SPELLS: &str = include_str!("../../../assets/runtime_specs/effects/Spells.kdl");
+        for spell in Spells::decode("Spells.kdl", SPELLS).unwrap().0 {
+            let requests = spell_requests(&spell, 0, at, at).into_iter().map(|(_, request)| request);
+            for request in requests.filter(|request| request.effect != 0) {
+                let frames = sources.item_frames(request.effect, &request, EffectFrameArt::Enhanced);
+                let is_classic = |picture: &Picture| matches!(picture.id, PictureId::Item { .. });
+                assert!(frames.pictures.iter().flatten().all(is_classic), "{}: {:#x}", spell.name, request.effect);
+            }
+        }
     }
 }

@@ -12,7 +12,10 @@ use uot_kdl::ast::Node;
 use uot_kdl::span::LineSpan;
 use uot_kdl::strict::{self, NodeSchema};
 
-use super::effect_request::{EffectEnd, EffectRequest};
+use super::effect_request::properties::{
+    DURATION_PROPERTY, EXPLODE_PARTEFFECT_PROPERTY, HUE_PROPERTY, MODE_PROPERTY, PARTEFFECT_PROPERTY, SPEED_PROPERTY,
+};
+use super::effect_request::{EffectEnd, EffectRequest, hue_drawn};
 use crate::settings::runtime_specs::SpecFiles;
 
 /// The folder of the file under `runtime_specs`, and its name.
@@ -29,14 +32,8 @@ const ON_NODE: &str = "on";
 const AT_NODE: &str = "at";
 const TO_NODE: &str = "to";
 const BOLT_NODE: &str = "bolt";
-const DURATION_PROPERTY: &str = "duration";
-const EFFECT_PROPERTY: &str = "effect";
-const SPEED_PROPERTY: &str = "speed";
-const EXPLODE_EFFECT_PROPERTY: &str = "explode-effect";
-const HUE_PROPERTY: &str = "hue";
-const MODE_PROPERTY: &str = "mode";
 
-const FIXED_PROPERTIES: &[&str] = &[DURATION_PROPERTY, EFFECT_PROPERTY, HUE_PROPERTY, MODE_PROPERTY];
+const FIXED_PROPERTIES: &[&str] = &[DURATION_PROPERTY, PARTEFFECT_PROPERTY, HUE_PROPERTY, MODE_PROPERTY];
 pub const SPELLS_SCHEMA: &[NodeSchema] = &[NodeSchema {
     name: SPELL_NODE,
     properties: &[SCHOOL_PROPERTY, TARGET_PROPERTY],
@@ -44,7 +41,7 @@ pub const SPELLS_SCHEMA: &[NodeSchema] = &[NodeSchema {
         NodeSchema::leaf(HANDS_NODE, &[]),
         NodeSchema::leaf(ON_NODE, FIXED_PROPERTIES),
         NodeSchema::leaf(AT_NODE, FIXED_PROPERTIES),
-        NodeSchema::leaf(TO_NODE, &[SPEED_PROPERTY, EXPLODE_EFFECT_PROPERTY, HUE_PROPERTY, MODE_PROPERTY]),
+        NodeSchema::leaf(TO_NODE, &[SPEED_PROPERTY, EXPLODE_PARTEFFECT_PROPERTY, HUE_PROPERTY, MODE_PROPERTY]),
         NodeSchema::leaf(BOLT_NODE, &[]),
     ],
 }];
@@ -68,13 +65,14 @@ const SPELL_TARGETS: [(&str, SpellTarget); 3] =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpellStep {
     /// On the caster, while it casts.
-    Hands { effect: u16 },
+    Hands { parteffect: u16 },
     /// On the target, following it.
     On(StepLook),
     /// Where the target stands.
     At(StepLook),
-    /// Flies from the caster to the target, and explodes there when it names an effect for it.
-    To { item: u16, speed: u8, explode_effect: Option<u16>, hue: u16, mode: u8 },
+    /// Flies from the caster to the target, and explodes there when it names a particle effect for it. The hue is as in
+    /// `StepLook`.
+    To { effect: u16, speed: u8, explode_parteffect: Option<u16>, hue: u16, mode: u8 },
     /// A lightning on the target.
     Bolt,
 }
@@ -82,9 +80,10 @@ pub enum SpellStep {
 /// An effect that does not fly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepLook {
-    pub item: u16,
-    pub duration: u8,
     pub effect: u16,
+    pub duration: u8,
+    pub parteffect: u16,
+    /// The one drawn (`hue_drawn`), 0 for none.
     pub hue: u16,
     pub mode: u8,
 }
@@ -163,31 +162,32 @@ fn decode_step(node: &Node<LineSpan>) -> eyre::Result<SpellStep> {
     // The number a property gives, and 0 when it is left out.
     let u8_or_0 = |name| strict::property(node, name).map_or(Ok(0), |value| strict::value_u8(value, name));
     let u16_or_0 = |name| strict::property(node, name).map_or(Ok(0), |value| strict::value_u16(value, name));
+    let hue = || eyre::Ok(hue_drawn(u16_or_0(HUE_PROPERTY)?));
     let first_number = |what| {
         let [number] = strict::arguments(node)?;
         strict::value_u16(number, what)
     };
     let look = || {
         eyre::Ok(StepLook {
-            item: first_number("the item")?,
+            effect: first_number("the effect")?,
             duration: u8_or_0(DURATION_PROPERTY)?,
-            effect: u16_or_0(EFFECT_PROPERTY)?,
-            hue: u16_or_0(HUE_PROPERTY)?,
+            parteffect: u16_or_0(PARTEFFECT_PROPERTY)?,
+            hue: hue()?,
             mode: u8_or_0(MODE_PROPERTY)?,
         })
     };
     let name: &str = &node.node_name;
     Ok(match name {
-        HANDS_NODE => SpellStep::Hands { effect: first_number("the effect")? },
+        HANDS_NODE => SpellStep::Hands { parteffect: first_number("the particle effect")? },
         ON_NODE => SpellStep::On(look()?),
         AT_NODE => SpellStep::At(look()?),
         TO_NODE => SpellStep::To {
-            item: first_number("the item")?,
+            effect: first_number("the effect")?,
             speed: strict::value_u8(strict::required_property(node, SPEED_PROPERTY)?, SPEED_PROPERTY)?,
-            explode_effect: strict::property(node, EXPLODE_EFFECT_PROPERTY)
-                .map(|value| strict::value_u16(value, EXPLODE_EFFECT_PROPERTY))
+            explode_parteffect: strict::property(node, EXPLODE_PARTEFFECT_PROPERTY)
+                .map(|value| strict::value_u16(value, EXPLODE_PARTEFFECT_PROPERTY))
                 .transpose()?,
-            hue: u16_or_0(HUE_PROPERTY)?,
+            hue: hue()?,
             mode: u8_or_0(MODE_PROPERTY)?,
         },
         BOLT_NODE => {
@@ -211,23 +211,23 @@ pub fn spell_requests(
     let delay = if has_hands { SPELL_CAST_DELAY } else { Duration::ZERO };
     let fixed = |look: StepLook, end| EffectRequest {
         duration: look.duration,
-        effect: look.effect,
+        parteffect: look.parteffect,
         hue: look.hue,
         render_mode: look.mode,
-        ..EffectRequest::fixed(map_id, look.item, end)
+        ..EffectRequest::fixed(map_id, look.effect, end)
     };
     spell.steps.iter().map(|step| match *step {
-        SpellStep::Hands { effect } => {
-            (Duration::ZERO, EffectRequest { effect, ..EffectRequest::fixed(map_id, 0, caster) })
+        SpellStep::Hands { parteffect } => {
+            (Duration::ZERO, EffectRequest { parteffect, ..EffectRequest::fixed(map_id, 0, caster) })
         }
         SpellStep::On(look) => (delay, fixed(look, target)),
         SpellStep::At(look) => (delay, fixed(look, EffectEnd { object: None, ..target })),
-        SpellStep::To { item, speed, explode_effect, hue, mode } => (delay, EffectRequest {
-            explodes: explode_effect.is_some(),
-            explode_effect: explode_effect.unwrap_or(0),
+        SpellStep::To { effect, speed, explode_parteffect, hue, mode } => (delay, EffectRequest {
+            explodes: explode_parteffect.is_some(),
+            explode_parteffect: explode_parteffect.unwrap_or(0),
             hue,
             render_mode: mode,
-            ..EffectRequest::moving(map_id, item, speed, caster, target)
+            ..EffectRequest::moving(map_id, effect, speed, caster, target)
         }),
         SpellStep::Bolt => (delay, EffectRequest::lightning(map_id, target)),
     }).collect()
@@ -236,10 +236,13 @@ pub fn spell_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::effect_request::{EffectKind, EffectObject, EffectShow, EffectStyle, EntryRef, resolve_request};
+    use crate::world::effect_package::EffectPackage;
+    use crate::world::effect_request::{
+        EffectDisplay, EffectFrameArt, EffectKind, EffectObject, EffectStyle, EntryRef, resolve_request,
+    };
     use crate::render::statics::static_source::CLASSIC_STATIC_ART_ID_OFFSET;
     use effect_player::flatten::{EffectBox, FlatFrame};
-    use effect_player::resolve::{EffectPart, ResolveContext, resolve};
+    use effect_player::resolve::EffectPart;
     use effect_player::textures::TextureLayers;
     use effect_player::variant::{OneShot, PreparedVariant};
     use udd_assets::EffectsEcPackage;
@@ -252,7 +255,7 @@ mod tests {
     const MAP: u8 = 1;
     const CASTER: EffectEnd = EffectEnd { object: Some(EffectObject::Player), x: 1420, y: 1690, z: 0 };
     const CELL: EffectEnd = EffectEnd { object: None, x: 1426, y: 1690, z: 0 };
-    const PARTICLES: EffectStyle = EffectStyle { enhanced_art: true, sprites: false };
+    const PARTICLES: EffectStyle = EffectStyle::new(true, EffectDisplay::Particles, EffectFrameArt::Enhanced);
 
     fn decode(text: &str) -> Spells {
         Spells::decode(FILE, text).unwrap_or_else(|error| panic!("{error:#}"))
@@ -273,16 +276,17 @@ mod tests {
     #[test]
     fn a_spell_reads_with_its_steps() {
         let spells = decode("spell 18 \"Fireball\" school=\"Magery\" target=\"mobile\" {\n    hands 9041\n    \
-            to 0x36D4 speed=7 explode-effect=4019 hue=32 mode=3\n    at 0x3709 duration=30 effect=5052\n    bolt\n}\n");
-        let look = StepLook { item: 0x3709, duration: 30, effect: 5052, hue: 0, mode: 0 };
+            to 0x36D4 speed=7 explode-parteffect=4019 hue=32 mode=3\n    \
+            at 0x3709 duration=30 parteffect=5052\n    bolt\n}\n");
+        let look = StepLook { effect: 0x3709, duration: 30, parteffect: 5052, hue: 0, mode: 0 };
         assert_eq!(spells.0, [Spell {
             id: 18,
             name: "Fireball".to_owned(),
             school: "Magery".to_owned(),
             target: SpellTarget::Mobile,
             steps: vec![
-                SpellStep::Hands { effect: 9041 },
-                SpellStep::To { item: 0x36D4, speed: 7, explode_effect: Some(4019), hue: 32, mode: 3 },
+                SpellStep::Hands { parteffect: 9041 },
+                SpellStep::To { effect: 0x36D4, speed: 7, explode_parteffect: Some(4019), hue: 33, mode: 3 },
                 SpellStep::At(look),
                 SpellStep::Bolt,
             ],
@@ -294,16 +298,16 @@ mod tests {
     #[test]
     fn the_hands_play_first_and_the_rest_after_them() {
         let steps = requests("spell 1 \"A\" school=\"S\" target=\"mobile\" { hands 9041; to 5 speed=7; bolt; }");
-        let hands = EffectRequest { effect: 9041, ..EffectRequest::fixed(MAP, 0, CASTER) };
+        let hands = EffectRequest { parteffect: 9041, ..EffectRequest::fixed(MAP, 0, CASTER) };
         assert_eq!(steps, [
             (Duration::ZERO, hands),
             (SPELL_CAST_DELAY, EffectRequest::moving(MAP, 5, 7, CASTER, CELL)),
             (SPELL_CAST_DELAY, EffectRequest::lightning(MAP, CELL)),
         ]);
-        let steps = requests("spell 1 \"A\" school=\"S\" target=\"mobile\" { to 5 speed=7 explode-effect=9; }");
+        let steps = requests("spell 1 \"A\" school=\"S\" target=\"mobile\" { to 5 speed=7 explode-parteffect=9; }");
         let explodes = EffectRequest {
             explodes: true,
-            explode_effect: 9,
+            explode_parteffect: 9,
             ..EffectRequest::moving(MAP, 5, 7, CASTER, CELL)
         };
         assert_eq!(steps, [(Duration::ZERO, explodes)]);
@@ -312,7 +316,7 @@ mod tests {
     #[test]
     fn steps_play_on_the_target_or_at_its_cell() {
         let steps = requests("spell 1 \"A\" school=\"S\" target=\"caster\" { on 5 duration=9 hue=2; at 5 mode=3; }");
-        let on = EffectRequest { duration: 9, hue: 2, ..EffectRequest::fixed(MAP, 5, CASTER) };
+        let on = EffectRequest { duration: 9, hue: 3, ..EffectRequest::fixed(MAP, 5, CASTER) };
         let feet = EffectEnd { object: None, ..CASTER };
         let at = EffectRequest { render_mode: 3, ..EffectRequest::fixed(MAP, 5, feet) };
         assert_eq!(steps.iter().map(|(_, request)| *request).collect::<Vec<_>>(), [on, at]);
@@ -362,7 +366,7 @@ mod tests {
         const MIN_SEEN_SIZE: f32 = 1.0;
         let root = std::path::PathBuf::from(std::env::var_os("UDD_PACKAGE_DIR")
             .expect("set UDD_PACKAGE_DIR to the matching current package directory"));
-        let effects = EffectsEcPackage::load(root.join("effects_ec.uddp")).unwrap();
+        let effects = EffectPackage::new(EffectsEcPackage::load(root.join("effects_ec.uddp")).unwrap());
         let tilemeta = TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
         let art = TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap();
         let animations = tilemeta.item_animations();
@@ -378,27 +382,22 @@ mod tests {
             for (_, request) in spell_requests(spell, MAP, CASTER, CELL) {
                 let explosion = request.after_flight(PARTICLES);
                 for request in std::iter::once(request).chain(explosion) {
-                    let show = resolve_request(&request, PARTICLES, Some(&effects));
-                    let particles = if let EffectShow::Shown { particles, .. } = show { particles } else { None };
-                    let roots = match particles {
-                        Some(EntryRef::Collection(id)) => effects.collection_roots(id),
-                        Some(EntryRef::Item(item)) => effects.tileart_roots(item.into()),
-                        None => None,
-                    };
-                    let parts = resolve(&effects, roots.unwrap_or_default(), &ResolveContext::default());
+                    let particles = resolve_request(&request, PARTICLES, Some(&effects)).particles;
+                    let parts = particles.map(|entry| effects.parts(entry, request.particle_hue(entry)));
+                    let parts = parts.unwrap_or_default();
                     let mut check = |right: bool, what: &str| if !right {
                         wrong.push(format!("spell {} {}: {what}: {request:?}", spell.id, spell.name));
                     };
                     let is_collection = matches!(particles, Some(EntryRef::Collection(_)));
-                    let names_effect = request.effect != 0 || request.kind == EffectKind::Lightning;
+                    let names_effect = request.parteffect != 0 || request.kind == EffectKind::Lightning;
                     check(is_collection == names_effect, "its effect is missing");
                     let flies = request.kind == EffectKind::Moving;
-                    check(particles.is_none() || drawn_size(&effects, &parts, flies) >= MIN_SEEN_SIZE,
+                    check(particles.is_none() || drawn_size(&effects.tables, &parts, flies) >= MIN_SEEN_SIZE,
                         "its effect cannot be seen");
                     check(!is_collection || request.duration != 0 || !parts.iter().any(|part| part.variant.looping),
                         "its effect never ends");
-                    let item = u32::from(request.item);
-                    check(item == 0 || has_picture(item) || effects.tileart_roots(item).is_some(),
+                    let item = u32::from(request.effect);
+                    check(item == 0 || has_picture(item) || effects.tables.tileart_roots(item).is_some(),
                         "its item has neither a picture nor particles");
                 }
             }
@@ -418,7 +417,8 @@ mod tests {
         assert_error(&spell("on 5 speed=1"), 2, "unknown property `speed` of `on`");
         assert_error(&spell("bolt\nto 5"), 3, "`to`: missing speed=");
         assert_error(&spell("on 5 duration=256"), 2, "duration: not a u8");
-        assert_error(&spell("on 70000"), 2, "the item: not a u16");
+        assert_error(&spell("on 70000"), 2, "the effect: not a u16");
+        assert_error(&spell("on 5 effect=5030"), 2, "unknown property `effect` of `on`");
         assert_error(&spell("bolt 5"), 2, "`bolt` takes 0 arguments, found 1");
         assert_error(&(spell("bolt") + &spell("bolt")), 4, "spell 1 is listed already, on line 1");
     }

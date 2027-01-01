@@ -1,6 +1,5 @@
-//! Loading `effects_ec.uddp` once its effects are wanted: while the world shows Enhanced art and the items that an
-//! effect alone shows are not to be drawn as painted sprites, or for a requested effect. A start that wants none reads
-//! nothing.
+//! Loading `effects_ec.uddp` once its effects are wanted: while the world shows Enhanced art and particles are to be
+//! drawn, or for a requested effect. A start that wants none reads nothing.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -23,13 +22,13 @@ use crate::app::background::{Priority, Task, TaskPoll, background_pool};
 use crate::content::EffectsEcPathRes;
 use crate::prelude::*;
 use crate::render::statics::static_source::StaticArtSourceState;
-use crate::settings::ClientTextureSource;
+use crate::world::effect_package::EffectPackage;
 use crate::world::effect_request::EffectStyle;
 
 /// The effects of the package, ready to play.
 pub(crate) struct EffectAssets {
     /// The requested effects read theirs from it when they are played.
-    pub package: Arc<EffectsEcPackage>,
+    pub package: Arc<EffectPackage>,
     /// Where the texture arrays hold each texture.
     pub textures: TextureLayers,
     pub placed: PlacedEffectsState,
@@ -55,11 +54,11 @@ pub(crate) enum PlacedEffectsState {
 
 impl PlacedEffectsState {
     /// Starts the load from `package`, and takes over what it loaded.
-    fn load(&mut self, package: &Arc<EffectsEcPackage>) {
+    fn load(&mut self, package: &Arc<EffectPackage>) {
         match self {
             Self::NotAsked => {
                 let package = package.clone();
-                let job = move || load_placed(&package);
+                let job = move || load_placed(&package.tables);
                 *self = Self::Loading(background_pool().spawn(Priority::Ahead, "effects of items", job));
             }
             Self::Loading(task) => match task.poll() {
@@ -92,15 +91,15 @@ impl EffectAssetsState {
     }
 }
 
-/// What the look of requested effects depends on; `None` until the art source is known.
+/// What the look of the effects depends on; `None` until the art source is known.
 pub(crate) fn effect_style(settings: &Settings, source_state: &StaticArtSourceState) -> Option<EffectStyle> {
-    let enhanced_art = source_state.active_source? == ClientTextureSource::Ec;
-    Some(EffectStyle { enhanced_art, sprites: settings.world_rendering.effect_items_as_sprites })
+    let art_source = source_state.active_source?;
+    Some(settings.world_rendering.effect_style(Some(art_source)))
 }
 
-/// Whether the effects are to be drawn: over Enhanced art, unless their items are drawn as sprites.
+/// Whether the particle effects of the placed items are to be drawn.
 pub(super) fn effects_wanted(settings: &Settings, source_state: &StaticArtSourceState) -> bool {
-    source_state.active_source == Some(ClientTextureSource::Ec) && !settings.world_rendering.effect_items_as_sprites
+    effect_style(settings, source_state).is_some_and(|style| style.display.shows_particles())
 }
 
 /// The effects as the statics ask for them.
@@ -178,8 +177,8 @@ fn load_effects(
         "the graphics device cannot read their block-compressed textures"
     );
     let start = Instant::now();
-    let package = Arc::new(EffectsEcPackage::load(path)?);
-    let (layers, uploads) = TextureLayers::load(&package)?;
+    let package = Arc::new(EffectPackage::new(EffectsEcPackage::load(path)?));
+    let (layers, uploads) = TextureLayers::load(&package.tables)?;
     let textures = EffectTextures::upload(device, queue, &layers, &uploads);
     let bytes: usize = uploads.iter().flat_map(|upload| &upload.mips).map(|mip| mip.bytes.len()).sum();
     console_logger::one(LogSev::Info, LogAbout::RenderWorldArt, &format!(
