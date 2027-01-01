@@ -643,7 +643,7 @@ impl fmt::Display for PlacedError {
                 a particle effect"),
             PlacedError::FlightWithoutItem => write!(f, "a flight needs `effect`, the animated item that flies"),
             PlacedError::FlightWithoutWay => write!(f, "the flight ends where it starts"),
-            PlacedError::NotARenderMode(mode) => write!(f, "`mode` {mode} is not 0 to {MAX_EFFECT_RENDER_MODE}"),
+            PlacedError::NotARenderMode(mode) => write!(f, "render mode {mode} is not 0 to {MAX_EFFECT_RENDER_MODE}"),
             PlacedError::NotAnEffectInterval(every) => write!(f, "`every` {} is not {} to {} seconds", every.get(),
                 EFFECT_INTERVAL_SECS.start(), EFFECT_INTERVAL_SECS.end()),
             PlacedError::TooManyTiles(map) => write!(f, "map {map} would hold more than {MAX_PLACED_TILES_PER_MAP} \
@@ -1818,7 +1818,8 @@ pub(crate) mod tests {
             (shown(PlacedEffect { effect: 0x4000, ..fire }),
                 PlacedError::UnknownGraphic { graphic: 0x4000, item_count: ITEM_COUNT },
                 "item 0x4000 is past tiledata's 0x4000 items"),
-            (shown(PlacedEffect { render_mode: 8, ..fire }), PlacedError::NotARenderMode(8), "`mode` 8 is not 0 to 7"),
+            (shown(PlacedEffect { render_mode: 8, ..fire }), PlacedError::NotARenderMode(8),
+                "render mode 8 is not 0 to 7"),
             (every(0.0), PlacedError::NotAnEffectInterval(EffectInterval::new(0.0)),
                 "`every` 0 is not 0.1 to 3600 seconds"),
             (every(3601.0), PlacedError::NotAnEffectInterval(EffectInterval::new(3601.0)),
