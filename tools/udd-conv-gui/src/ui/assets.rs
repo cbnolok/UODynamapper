@@ -325,6 +325,7 @@ impl UddConvApp {
             draw_page_coding(ui, &mut self.settings.page_coding_mobile_anim_ec);
             draw_bc7_lossy(ui, &mut self.settings.bc7_lossy_mobile_anim_ec);
             draw_bc7_quality(ui, &mut self.settings.bc7_quality_mobile_anim_ec);
+            draw_creature_light(ui, &mut self.settings.creature_light_mobile_anim_ec);
             draw_stride_measurement(ui, &mut self.settings.measure_strides_mobile_anim_ec);
             draw_prescale(ui, &mut self.settings.prescale_mobile_anim_ec);
         });
@@ -883,6 +884,19 @@ fn draw_bc7_quality(ui: &mut egui::Ui, quality: &mut MobileBc7Quality) {
                 }
             }
         });
+    });
+}
+
+const CREATURE_LIGHT_CELL_WIDTH: f32 = 190.0;
+const CREATURE_LIGHT_TOOLTIP: &str = "The client's creatures have a hard light painted into them: one side burnt to \
+white, the other dark. On, the default: the packer gives burnt parts their colour back and brings the two sides \
+closer together; MobileCreatureLight.kdl in the routing folder says which creatures, and people and worn items stay as \
+they are. Off (--no-creature-light): the client's light, and a much quicker pack.";
+
+/// The evening of the light painted into the Enhanced creatures.
+fn draw_creature_light(ui: &mut egui::Ui, even: &mut bool) {
+    draw_control_cell(ui, "Creature Light", CREATURE_LIGHT_CELL_WIDTH, |ui| {
+        ui.checkbox(even, "Even painted light").on_hover_text(CREATURE_LIGHT_TOOLTIP);
     });
 }
 

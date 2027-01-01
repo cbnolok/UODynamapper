@@ -227,7 +227,8 @@ impl MobileFrameFilters {
     }
 }
 
-fn line_of(node: &Node<LineSpan>) -> usize {
+/// 1-based line of a node, for messages.
+pub(super) fn line_of(node: &Node<LineSpan>) -> usize {
     node.node_name.span().0.line + 1
 }
 

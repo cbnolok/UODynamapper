@@ -67,6 +67,7 @@ effects_ec_strict = false
 validate_after_packing = false
 measure_strides_mobile_anim_cc = "Off"
 measure_strides_mobile_anim_ec = "Off"
+creature_light_mobile_anim_ec = true
 
 [upscale_tex_land_cc_64]
 target_size = 0

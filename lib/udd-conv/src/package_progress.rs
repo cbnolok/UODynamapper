@@ -17,6 +17,8 @@ pub enum AssetTaskProgressStage {
     EncodingBc7,
     ApplyingRdo,
     RegisteringPages,
+    /// Evening the light of the creatures' frames, a few bodies at a time between the atlas pages.
+    EveningLight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

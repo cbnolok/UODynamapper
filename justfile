@@ -162,8 +162,8 @@ app_doc_folders := "docs/scene_example"
 app_assets_unread := "regression_fixtures" +\
     " cc_ec_convtables/TerrainTranscode.kdl cc_ec_convtables/EcTerrainOverrides.kdl" +\
     " cc_ec_convtables/EcSurfaceOverrides.kdl cc_ec_convtables/EcMobileAnimations.kdl" +\
-    " cc_ec_convtables/MobileFrameFilters.kdl cc_ec_convtables/MobilePrescale.kdl" +\
-    " cc_ec_convtables/TilemetaOverrides.kdl cc_ec_convtables/MobileStrides.tsv"
+    " cc_ec_convtables/MobileFrameFilters.kdl cc_ec_convtables/MobileCreatureLight.kdl" +\
+    " cc_ec_convtables/MobilePrescale.kdl cc_ec_convtables/TilemetaOverrides.kdl cc_ec_convtables/MobileStrides.tsv"
 app_assets_unread_ext := "md"
 tool_docs := "README.md docs/USER_TROUBLESHOOTING.md tools/udd-conv-cli/UPSCALE_PROFILES.md"
 # The end-user GUI tools. The CLI list is shared with the static musl package below.

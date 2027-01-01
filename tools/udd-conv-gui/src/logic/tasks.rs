@@ -80,9 +80,10 @@ use udd_conv_cli::{
     upscale_profile_config::load_upscale_profile as load_upscale_profile_config,
 };
 use udd_conv::conversion_tables::{
-    EC_MOBILE_ANIMATIONS_KDL, EC_TERRAIN_OVERRIDES_KDL, MOBILE_FRAME_FILTERS_KDL, MOBILE_PRESCALE_KDL,
-    MOBILE_STRIDES_TSV, TERRAIN_TRANSCODE_KDL,
+    EC_MOBILE_ANIMATIONS_KDL, EC_TERRAIN_OVERRIDES_KDL, MOBILE_CREATURE_LIGHT_KDL, MOBILE_FRAME_FILTERS_KDL,
+    MOBILE_PRESCALE_KDL, MOBILE_STRIDES_TSV, TERRAIN_TRANSCODE_KDL,
 };
+use udd_conv::animation::creature_light::table::CreatureLightOptions;
 use udd_conv::animation::mobile_prescale::PrescaleOptions;
 use uocf::utils::bundled_files::{self, BundledFile};
 use uocf::utils::output_file::write_through_temp;
@@ -171,6 +172,16 @@ impl AssetProgressReporter {
         }
     }
 
+    /// Changes the text of a running job and leaves the bar where it stands.
+    fn set_text(&self, text: String) {
+        if let Ok(mut progress) = self.progress.lock()
+            && let Some(current) = progress.get_mut(&self.task)
+            && current.state == AssetPackProgressState::Running
+        {
+            current.text = text;
+        }
+    }
+
     fn panic_if_cancelled(&self) {
         if self.cancel_requested() {
             panic::panic_any(ConversionCancelled);
@@ -210,6 +221,10 @@ impl AssetProgressReporter {
             AssetTaskProgressStage::EncodingBc7 => (0.40, 0.15, "BC7 encoding"),
             AssetTaskProgressStage::ApplyingRdo => (0.55, 0.15, "Applying RDO"),
             AssetTaskProgressStage::RegisteringPages => (0.40, 0.30, "Registering pages"),
+            // Done between pages that are already encoded: the bar would have to go back.
+            AssetTaskProgressStage::EveningLight => return self.set_text(
+                format!("Evening the light of the creatures {}/{}", progress.completed, progress.total),
+            ),
         };
         self.set(
             AssetPackProgressState::Running,
@@ -362,12 +377,21 @@ fn conversion_table(settings: &AppSettings, file: BundledFile) -> eyre::Result<P
     bundled_files::resolve(given.as_deref(), file)
 }
 
-/// The stride cache: the routing folder's copy when it has one, else the copy shipped with the tools, so that a
-/// routing folder made before the cache existed still packs with it.
-fn stride_cache_table(settings: &AppSettings) -> eyre::Result<PathBuf> {
-    let given = settings.dynamapper_routing_dir.as_deref().map(|dir| MOBILE_STRIDES_TSV.in_dir(dir))
-        .filter(|path| path.is_file());
-    bundled_files::resolve(given.as_deref(), MOBILE_STRIDES_TSV)
+/// A table added later than the others: the routing folder's copy when it has one, else the copy shipped with the
+/// tools, so that a routing folder made before the table existed still packs with it.
+fn newer_conversion_table(settings: &AppSettings, file: BundledFile) -> eyre::Result<PathBuf> {
+    let given = settings.dynamapper_routing_dir.as_deref().map(|dir| file.in_dir(dir)).filter(|path| path.is_file());
+    bundled_files::resolve(given.as_deref(), file)
+}
+
+/// The creature light options of the Enhanced mobile animation job: none when the settings turn it off.
+fn creature_light_options(settings: &AppSettings) -> eyre::Result<Option<CreatureLightOptions>> {
+    settings.creature_light_mobile_anim_ec
+        .then(|| {
+            let table_path = newer_conversion_table(settings, MOBILE_CREATURE_LIGHT_KDL)?;
+            Ok(CreatureLightOptions { table_path: Some(table_path) })
+        })
+        .transpose()
 }
 
 /// The prescale options of a mobile animation job: MobilePrescale.kdl from the routing folder, as the other tables.
@@ -1230,7 +1254,7 @@ fn pack_mobile_anim_cc(settings: &AppSettings, output: &Path, progress: &AssetPr
             upscale_passes: upscale_filter_passes(settings.upscale_mobile_anim_cc),
             upscale_profile,
             frame_filters_path: Some(conversion_table(settings, MOBILE_FRAME_FILTERS_KDL)?),
-            stride_cache_path: Some(stride_cache_table(settings)?),
+            stride_cache_path: Some(newer_conversion_table(settings, MOBILE_STRIDES_TSV)?),
             prescale: prescale_options(settings, settings.prescale_mobile_anim_cc)?,
         },
         events,
@@ -1291,7 +1315,8 @@ fn pack_mobile_anim_ec(settings: &AppSettings, output: &Path, progress: &AssetPr
             metadata_path,
             allow_missing_metadata: settings.ec_mobile_anim_allow_missing_kdl,
             frame_filters_path: Some(conversion_table(settings, MOBILE_FRAME_FILTERS_KDL)?),
-            stride_cache_path: Some(stride_cache_table(settings)?),
+            creature_light: creature_light_options(settings)?,
+            stride_cache_path: Some(newer_conversion_table(settings, MOBILE_STRIDES_TSV)?),
             prescale: prescale_options(settings, settings.prescale_mobile_anim_ec)?,
         },
         events,
@@ -2091,6 +2116,27 @@ mod tests {
         assert!(mobile_anim_cc_source_dirs(&settings).is_empty());
     }
 
+    /// The Enhanced creatures' light is evened unless turned off, with the routing folder's table when it has one.
+    #[test]
+    fn creature_light_takes_the_routing_folders_table_and_can_be_turned_off() {
+        let dir = std::env::temp_dir().join(format!("udd_conv_gui_creature_light_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shipped = bundled_files::resolve(None, MOBILE_CREATURE_LIGHT_KDL).unwrap();
+        let options = |path: &Path| Some(CreatureLightOptions { table_path: Some(path.to_path_buf()) });
+        let mut settings = AppSettings::default();
+        assert_eq!(creature_light_options(&settings).unwrap(), options(&shipped));
+
+        settings.dynamapper_routing_dir = Some(dir.clone());
+        assert_eq!(creature_light_options(&settings).unwrap(), options(&shipped));
+        let in_folder = MOBILE_CREATURE_LIGHT_KDL.in_dir(&dir);
+        std::fs::write(&in_folder, "").unwrap();
+        assert_eq!(creature_light_options(&settings).unwrap(), options(&in_folder));
+
+        settings.creature_light_mobile_anim_ec = false;
+        assert_eq!(creature_light_options(&settings).unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn classic_gumps_read_one_client_folder_the_classic_one_by_default() {
         let mut settings = AppSettings::default();
@@ -2336,6 +2382,24 @@ mod tests {
         assert_eq!(state.state, AssetPackProgressState::Running);
         assert!((state.fraction - HALF_EXTRACTED).abs() < f32::EPSILON, "{}", state.fraction);
         assert_eq!(state.text, "Extracting 1/2");
+    }
+
+    /// Evening the light between two pages shows its own count and leaves the bar where the pages brought it.
+    #[test]
+    fn evening_the_light_changes_the_text_only() {
+        let progress = test_reporter(AssetPackTask::MobileAnimEc);
+        progress.start();
+        let report = |stage, completed| {
+            progress.with_pack_progress("Extracting", |callbacks| {
+                callbacks.payload(AssetTaskProgress { stage, completed, total: 4 });
+            });
+            progress.progress.lock().expect("progress map")[&AssetPackTask::MobileAnimEc].clone()
+        };
+
+        let encoded = report(AssetTaskProgressStage::EncodingBc7, 2);
+        let evened = report(AssetTaskProgressStage::EveningLight, 1);
+        assert_eq!(evened.fraction, encoded.fraction);
+        assert_eq!(evened.text, "Evening the light of the creatures 1/4");
     }
 
     const CC_CLIENT_DIR_ENV: &str = "UO_CC_CLIENT_DIR";

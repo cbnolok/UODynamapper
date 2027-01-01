@@ -453,6 +453,7 @@ The corrections fit the Enhanced and KR art. For items drawn with Classic art, D
 - A frame is stored without its transparent border. `center_x` and `center_y` are moved by what was cut, so the frame stays where the client draws it.
 - The gutter around a frame repeats its edge pixels (see [gutters](#71-atlas-pages)).
 - Before packing, each body's frames pass the cleanup filter that [`MobileFrameFilters.kdl`](../../dynamapper/assets/cc_ec_convtables/MobileFrameFilters.kdl) gives it: `none`, `highlight` or `median`. It changes only the colour of solid texels. After an edit of the table the package must be packed again.
+- In `mobile_anim_ec.uddp` the light the client painted into the creatures is then evened, for the bodies [`MobileCreatureLight.kdl`](../../dynamapper/assets/cc_ec_convtables/MobileCreatureLight.kdl) does not leave out ([what it does](ASSET_PIPELINE.md#the-light-of-enhanced-creatures)). Only colours change, never alpha or the hue mask, and nothing in the package tells whether it was done. People and worn items keep the client's light.
 - `metadata/pages.bin` starts with a 26-byte header: magic, `u32` version, `u32` atlas width, `u32` atlas height, `u32` gutter, `u8` pixel format (0 RGBA8888, 1 BC7), `u8` packing mode (0 tightest, 1 aligned to BC7 blocks), `u32` page count. The other tables start with magic, `u32` version, `u32` count.
 - Pages are `pages/NNNNN.rgba8888` or `pages/NNNNN.bc7`.
 - A page index of `u32::MAX` and a page frame index of `u16::MAX` mean that the frame is missing.

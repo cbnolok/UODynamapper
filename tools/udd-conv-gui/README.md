@@ -81,6 +81,7 @@ The two Mobile Animations cards (creatures and characters) have more:
 | **Page Coding** | Split + Zstd is the smallest, Split + LZ4 HC the fastest to load |
 | **BC7 Lossy** | From Lossless to Moderate: smaller files, less exact colours |
 | **BC7 Quality** | Fast is the most careful, UltraFast the quickest |
+| **Creature Light** | Enhanced only. **Even painted light**, on by default, evens the hard light painted into the creatures ([what it does](../../docs/dev_wiki/ASSET_PIPELINE.md#the-light-of-enhanced-creatures)). `MobileCreatureLight.kdl` in the routing folder replaces the shipped list of exceptions |
 | **Measure Strides** | After packing, measures how far each creature walks in one step cycle, so that its feet do not slide: off, only changed clips, or all |
 | **Prescale 2x** | Stores double-size frames. Not recommended: Dynamapper makes them while it runs |
 

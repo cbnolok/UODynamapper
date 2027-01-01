@@ -1,0 +1,53 @@
+// Which creatures of the Enhanced Client get the light painted into their frames evened when they are packed (udd-cli
+// pack-ec-mobile-anims, the converter GUI), and how. The client's frames hold a hard light: one side of a creature is
+// burnt to white, the other is dark. The packer gives the burnt parts their colour back, brings the lit and the dark
+// side closer together and darkens bright creatures a little; scales, fur and markings stay. The renderer draws the
+// packed frames as they are, so a change here needs a repack of mobile_anim_ec.uddp. Classic frames are not touched.
+// To pack every frame with the client's light: --no-creature-light, or the "Even painted light" box of the converter
+// GUI turned off.
+//
+// Syntax (KDL, read strictly: an unknown node, property or value is an error naming its line):
+//
+//   default light=true fill=true darken=true   // what a body gets, exactly once, with all three
+//   body 231 fill=false                        // one body, at most once, with at least one of the three
+//
+// - body: the in-game (server) body id. The packer follows it to the stored frames the client draws for it (the
+//   tileart.uop placeholder) and changes those, so every body sharing them shows the same. Two bodies sharing their
+//   frames must ask for the same, else packing fails. A body the package has no frames for is a warning. What an entry
+//   does not name comes from the default.
+// - light: false leaves the frames as the client stores them, and the other two do nothing. For creatures that glow:
+//   evened, their glow turns into dull paint.
+// - fill: whether white that is burnt in all three channels, and so has no colour left, takes the colour of the
+//   creature around it. false for creatures with real white markings, which would be tinted. Parts burnt in one or two
+//   channels get their colour back either way.
+// - darken: whether a bright creature is darkened, the more the brighter it is. false for creatures that are meant to
+//   be white, which would turn grey.
+//
+// People, and all they wear or hold, are left as they are without being listed: the frames of every body that plays the
+// sequence of humans and elves (400) or of gargoyles (666). An entry with light=true evens such frames all the same.
+
+default light=true fill=true darken=true
+
+// People and clothes with a sequence of their own, which the rule above misses.
+body 344 light=false // Gargish Order Shield
+body 827 light=false // White Tunic
+body 990 light=false // Lord British
+body 1253 light=false // King Blackthorn
+
+// Creatures that glow.
+body 15 light=false // Fire Elemental
+body 90 light=false // Lava Serpent
+body 165 light=false // Shadow Wisp
+body 261 light=false // Falling Drop
+body 273 light=false // Fetid Essence
+
+// Air without a surface that light could fall on.
+body 1432 light=false // Titan Air Whirlwind
+
+// Real white markings.
+body 231 fill=false // Cow (brown, with white patches)
+body 287 fill=false // Bloodworm (white spikes)
+body 1427 fill=false // Charybdis Tentacle (foam)
+
+// White creatures.
+body 163 darken=false // Snow Elemental

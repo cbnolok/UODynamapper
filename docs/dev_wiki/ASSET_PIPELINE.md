@@ -102,6 +102,7 @@ udd-cli pack pack-ec-effects --ecdir EC --output OUT/effects_ec.uddp
 | `EcMobileAnimations.kdl` | Names, kinds and wear layers of Enhanced bodies and equipment | `mobile_anim_ec` |
 | `EcSurfaceOverrides.kdl` | No package: only the report `audit-ec-surface-redirection` reads it | nothing |
 | `MobileFrameFilters.kdl` | The clean-up filter of each body's frames | both animation packages |
+| `MobileCreatureLight.kdl` | Which Enhanced creatures get their painted light evened ([below](#the-light-of-enhanced-creatures)) | `mobile_anim_ec` |
 | `MobilePrescale.kdl` | Which bodies get ready-made double-size frames with `--prescale` (off by default) | both animation packages |
 | `MobileStrides.tsv` | Measured strides (ground covered in one step cycle) of known clips | both, or `udd-cli tool strides` |
 
@@ -119,6 +120,21 @@ Keep the old animation package at the output path when you repack: its measured 
   (`LegacyTexture.uop`) is not packed.
 - **Items shown only by an effect.** For waterfalls and similar items the Enhanced records name a blank texture.
   `pack-ec-textures` packs the painted pictures the client still ships for them, where there is one.
+
+### The light of Enhanced creatures
+
+The Enhanced Client's creatures have a hard light painted into their frames: one side is burnt to white, the other is
+dark. `pack-ec-mobile-anims` evens it. Burnt parts get their colour back, the two sides come closer together, and bright
+creatures become a little darker. Scales, fur and markings stay. The result is stored in the frames, so it shows in
+every render style. People, their clothes and worn items, and the Classic frames keep the client's light.
+
+- **To change one creature**, edit [`MobileCreatureLight.kdl`](../../dynamapper/assets/cc_ec_convtables/MobileCreatureLight.kdl)
+  and repack. `body 15 light=false` keeps the client's light on a body, `fill=false` keeps real white markings white,
+  and `darken=false` keeps a white creature from turning grey. The head of the file explains each.
+- **To turn it off**, pack with `--no-creature-light`, or clear **Even painted light** in the converter window. Do this
+  for a comparison with the real client.
+- **It costs time.** A full Enhanced pack takes about 20 minutes longer with it on 8 threads. Turn it off for quick
+  trial packs.
 
 ### Gumps
 

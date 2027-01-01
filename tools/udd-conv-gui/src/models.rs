@@ -349,6 +349,8 @@ pub struct AppSettings {
     /// The stride measurement after packing each mobile animation package.
     pub measure_strides_mobile_anim_cc: StrideMeasurement,
     pub measure_strides_mobile_anim_ec: StrideMeasurement,
+    /// Even the light painted into the Enhanced creatures (off: `pack-ec-mobile-anims --no-creature-light`).
+    pub creature_light_mobile_anim_ec: bool,
     /// The 2x frames made ahead of time of each mobile animation package.
     pub prescale_mobile_anim_cc: MobilePrescale,
     pub prescale_mobile_anim_ec: MobilePrescale,
@@ -442,6 +444,7 @@ impl Default for AppSettings {
             validate_after_packing: false,
             measure_strides_mobile_anim_cc: StrideMeasurement::Off,
             measure_strides_mobile_anim_ec: StrideMeasurement::Off,
+            creature_light_mobile_anim_ec: true,
             prescale_mobile_anim_cc: MobilePrescale::default(),
             prescale_mobile_anim_ec: MobilePrescale::default(),
         }
@@ -713,6 +716,7 @@ mod tests {
         settings.zstd_paperdoll_ec = Some(ZSTD_LEVEL);
         settings.paperdoll_ec_report = Some(PathBuf::from("reports/paperdoll_ec.txt"));
         settings.validate_after_packing = true;
+        settings.creature_light_mobile_anim_ec = false;
 
         let serialized = toml::to_string(&settings).expect("serialize settings");
         let restored: AppSettings = toml::from_str(&serialized).expect("deserialize settings");

@@ -2,6 +2,7 @@
 //! dress-layer item hides.
 
 mod animation_sequences;
+pub mod creature_light;
 pub mod frame_filter_table;
 pub mod frame_filters;
 pub mod mobile_anim_cc;

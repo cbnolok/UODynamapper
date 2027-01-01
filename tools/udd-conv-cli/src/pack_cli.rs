@@ -20,14 +20,15 @@ use clap::{ArgGroup, Args, Parser, Subcommand};
 use color_eyre::eyre;
 use serde::Serialize;
 use uocf::map_edition::MapEdition;
-use uocf::utils::bundled_files;
+use uocf::utils::bundled_files::{self, BundledFile};
 use uocf::utils::output_file::{write_all_through_temp, write_through_temp};
 use udd_assets::kr_delta::KR_DELTA_FILE_NAME;
 use udd_conv::conversion_tables::{
-    EC_MOBILE_ANIMATIONS_KDL, EC_SURFACE_OVERRIDES_KDL, EC_TERRAIN_OVERRIDES_KDL, MOBILE_FRAME_FILTERS_KDL,
-    TERRAIN_TRANSCODE_KDL,
+    EC_MOBILE_ANIMATIONS_KDL, EC_SURFACE_OVERRIDES_KDL, EC_TERRAIN_OVERRIDES_KDL, MOBILE_CREATURE_LIGHT_KDL,
+    MOBILE_FRAME_FILTERS_KDL, TERRAIN_TRANSCODE_KDL,
 };
 use udd_conv::{
+    animation::creature_light::table::CreatureLightOptions,
     classic_patches::ClassicPatchOptions,
     tex_aux_ec::pack_tex_aux_ec,
     classic_sources::{ClassicGumpsClient, SourceFormatPreference},
@@ -286,13 +287,31 @@ shipped with the tools.";
 const FRAME_FILTERS_HELP: &str = "MobileFrameFilters.kdl to read: the cleanup filter each body's frames get. Default: \
 the copy shipped with the tools.";
 
+/// `table` in the `--tables` folder, or beside the file it names.
+fn in_tables_dir(table: BundledFile, tables: &Path) -> PathBuf {
+    let dir = if tables.is_dir() { tables } else { tables.parent().unwrap_or(Path::new("")) };
+    table.in_dir(dir)
+}
+
 /// The MobileFrameFilters.kdl of `--frame-filters-kdl`, else the one in the `--tables` folder (or beside the file it
 /// names); `None`: the copy shipped with the tools.
 fn resolve_frame_filters_kdl(exact: Option<PathBuf>, tables: Option<&Path>) -> Option<PathBuf> {
-    exact.or_else(|| tables.map(|tables| {
-        let dir = if tables.is_dir() { tables } else { tables.parent().unwrap_or(Path::new("")) };
-        MOBILE_FRAME_FILTERS_KDL.in_dir(dir)
-    }))
+    exact.or_else(|| tables.map(|tables| in_tables_dir(MOBILE_FRAME_FILTERS_KDL, tables)))
+}
+
+const CREATURE_LIGHT_HELP: &str = "MobileCreatureLight.kdl to read: which creatures get the light painted into their \
+frames evened, and how. Default: the one in the --tables folder, else the copy shipped with the tools.";
+const NO_CREATURE_LIGHT_HELP: &str = "Pack the creatures with the light the client painted into their frames. Much \
+quicker than evening it, for a trial pack or a comparison with the client.";
+
+/// The creature light options: none with `--no-creature-light`, else the MobileCreatureLight.kdl of
+/// `--creature-light-kdl`, else the one in the `--tables` folder when it has one (a folder made before the table
+/// existed still packs), else the copy shipped with the tools.
+fn creature_light_options(off: bool, exact: Option<PathBuf>, tables: Option<&Path>) -> Option<CreatureLightOptions> {
+    let in_tables = || {
+        tables.map(|tables| in_tables_dir(MOBILE_CREATURE_LIGHT_KDL, tables)).filter(|path| path.is_file())
+    };
+    (!off).then(|| CreatureLightOptions { table_path: exact.or_else(in_tables) })
 }
 
 /// The Classic options of a map, statics or radar command.
@@ -1249,12 +1268,16 @@ enum Commands {
         bc7_rdo_lambda: f32,
         #[arg(long, value_parser = parse_bc7_rdo_lookback_blocks, default_value_t = udd_conv::bc7::DEFAULT_BC7_RDO_LOOKBACK_BLOCKS, help = "BC7 RDO lookback preset in previous BC7 blocks.")]
         bc7_rdo_lookback_blocks: usize,
-        #[arg(long, help = "Directory containing EcMobileAnimations.kdl and MobileFrameFilters.kdl, or the EcMobileAnimations.kdl file itself. Default: the copies shipped with the tools.")]
+        #[arg(long, help = "Directory containing EcMobileAnimations.kdl, MobileFrameFilters.kdl and MobileCreatureLight.kdl, or the EcMobileAnimations.kdl file itself. Default: the copies shipped with the tools.")]
         tables: Option<PathBuf>,
         #[arg(long = "ec-mobile-animations-kdl", help = "Exact EcMobileAnimations.kdl path. Default: the copy shipped with the tools.")]
         ec_mobile_animations_kdl: Option<PathBuf>,
         #[arg(long = "frame-filters-kdl", help = FRAME_FILTERS_HELP)]
         frame_filters_kdl: Option<PathBuf>,
+        #[arg(long = "creature-light-kdl", help = CREATURE_LIGHT_HELP)]
+        creature_light_kdl: Option<PathBuf>,
+        #[arg(long = "no-creature-light", conflicts_with = "creature_light_kdl", help = NO_CREATURE_LIGHT_HELP)]
+        no_creature_light: bool,
         #[arg(long = "upscale-pass", value_enum, help = "Add an upscale pass before atlas encoding. Repeat to chain filters.")]
         upscale_passes: Vec<CliUpscaleFilter>,
         #[arg(long = "upscale-profile", help = "TOML or KDL file with per-image-type upscale passes and per-id overrides.")]
@@ -2026,6 +2049,8 @@ where
             tables,
             ec_mobile_animations_kdl,
             frame_filters_kdl,
+            creature_light_kdl,
+            no_creature_light,
             upscale_passes,
             upscale_profile,
             strides_from,
@@ -2063,6 +2088,7 @@ where
                     upscale_passes: convert_upscale_passes(upscale_passes),
                     upscale_profile,
                     frame_filters_path: resolve_frame_filters_kdl(frame_filters_kdl, tables.as_deref()),
+                    creature_light: creature_light_options(no_creature_light, creature_light_kdl, tables.as_deref()),
                     metadata_path: Some(resolve_ec_mobile_animations_kdl(ec_mobile_animations_kdl, tables)?),
                     allow_missing_metadata: false,
                     stride_cache_path: stride_cache,
@@ -4382,6 +4408,46 @@ mod tests {
             Some(PathBuf::from("/tables/MobileFrameFilters.kdl"))
         );
         assert_eq!(resolve_frame_filters_kdl(None, None), None);
+    }
+
+    #[test]
+    fn cli_parses_the_creature_light_table_or_its_switch_but_not_both() {
+        const TABLE: [&str; 2] = ["--creature-light-kdl", "/light/MobileCreatureLight.kdl"];
+        const OFF: &str = "--no-creature-light";
+        let parse = |options: &[&str]| {
+            Cli::try_parse_from(["uddpack", "pack-ec-mobile-anims", "--ecdir", "/ec"].iter().chain(options))
+                .map(|cli| match cli.command {
+                    Commands::PackEcMobileAnims { creature_light_kdl, no_creature_light, .. } => {
+                        (creature_light_kdl, no_creature_light)
+                    }
+                    _ => panic!("unexpected command parsed"),
+                })
+        };
+        assert_eq!(parse(&[]).unwrap(), (None, false));
+        assert_eq!(parse(&TABLE).unwrap(), (Some(PathBuf::from(TABLE[1])), false));
+        assert_eq!(parse(&[OFF]).unwrap(), (None, true));
+        assert_eq!(parse(&[TABLE[0], TABLE[1], OFF]).unwrap_err().kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert!(
+            Cli::try_parse_from(["uddpack", "pack-mobile-anims", OFF]).is_err(),
+            "the Classic frames have no evened light"
+        );
+    }
+
+    #[test]
+    fn creature_light_comes_from_the_option_then_the_tables_folder_when_it_has_the_table() {
+        let dir = temp_dir("creature_light_tables");
+        let options = |table_path: Option<PathBuf>| Some(CreatureLightOptions { table_path });
+        let exact = PathBuf::from("/light/MobileCreatureLight.kdl");
+        assert_eq!(creature_light_options(false, None, None), options(None));
+        assert_eq!(creature_light_options(true, None, Some(&dir)), None);
+        assert_eq!(creature_light_options(false, None, Some(&dir)), options(None));
+        let in_dir = MOBILE_CREATURE_LIGHT_KDL.in_dir(&dir);
+        fs::write(&in_dir, "").unwrap();
+        assert_eq!(creature_light_options(false, None, Some(&dir)), options(Some(in_dir.clone())));
+        let beside = dir.join("EcMobileAnimations.kdl");
+        assert_eq!(creature_light_options(false, None, Some(&beside)), options(Some(in_dir)));
+        assert_eq!(creature_light_options(false, Some(exact.clone()), Some(&dir)), options(Some(exact)));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -159,7 +159,9 @@ Mobiles are the creatures and characters that move. These options belong to `pac
 | `--strides-from` | package | Keeps the measured strides of an earlier package. The package being replaced is always checked |
 | `--stride-cache` | `MobileStrides.tsv` | Fills in strides measured before. Default: the shipped table |
 | `--frame-filters-kdl` | `MobileFrameFilters.kdl` | Which clean-up filter each body's frames get. Default: the shipped table |
-| `--tables` | folder or file | Enhanced only: the folder with `EcMobileAnimations.kdl` (names, kinds and layers of the bodies) and `MobileFrameFilters.kdl`. Default: the shipped ones. `--ec-mobile-animations-kdl` names the first file alone |
+| `--creature-light-kdl` | `MobileCreatureLight.kdl` | Enhanced only: which creatures get the light painted into their frames evened, and how ([what it does](../../docs/dev_wiki/ASSET_PIPELINE.md#the-light-of-enhanced-creatures)). Default: the one in `--tables`, else the shipped table |
+| `--no-creature-light` | - | Enhanced only: keeps the client's light in every frame. A full pack is much quicker without the evening |
+| `--tables` | folder or file | Enhanced only: the folder with `EcMobileAnimations.kdl` (names, kinds and layers of the bodies), `MobileFrameFilters.kdl` and `MobileCreatureLight.kdl`. Default: the shipped ones. `--ec-mobile-animations-kdl` names the first file alone |
 | `--prescale` | - | Also stores double-size frames for the bodies `MobilePrescale.kdl` lists. Not recommended: Dynamapper makes the same frames while it runs, and the package grows a lot |
 | `--prescale-max-side` | pixels | The same, also for every body whose frames are at most this large |
 | `--prescale-kdl` | `MobilePrescale.kdl` | Another list |

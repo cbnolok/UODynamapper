@@ -284,6 +284,7 @@ mod tests {
             gumps_cc_client: ClassicGumpsClient::EnhancedCopy,
             bc7_quality_mobile_anim_cc: crate::models::MobileBc7Quality::UltraFast,
             bc7_quality_mobile_anim_ec: crate::models::MobileBc7Quality::VeryFast,
+            creature_light_mobile_anim_ec: false,
             ..AppSettings::default()
         };
         let quick = quick_settings(&manual, QuickConvertMode::Everything);
@@ -306,6 +307,7 @@ mod tests {
         let default_quality = udd_conv::atlas::bc_encode_device::MOBILE_ANIM_BC7_QUALITY;
         assert_eq!(quick.bc7_quality_mobile_anim_cc.quality(), default_quality);
         assert_eq!(quick.bc7_quality_mobile_anim_ec.quality(), default_quality);
+        assert!(quick.creature_light_mobile_anim_ec);
         assert_eq!(quick.input_uddp_dir, quick.output_uddp_dir);
         // The devices are the user's, as in the manual jobs.
         assert_eq!(quick.bc_encode_device, ComputeDevice::Cpu);

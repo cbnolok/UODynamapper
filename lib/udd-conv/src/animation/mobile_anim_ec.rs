@@ -1,5 +1,6 @@
 //! Build-time support for `mobile_anim_ec.uddp`.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -28,6 +29,7 @@ use uocf::enhanced::mobile_body::{MobileBodyDefinition, MobileBodyMap};
 use uocf::uop_container::package::{LoadMode, UopPackage};
 
 use super::animation_sequences::{load_animation_sequences, move_actions};
+use super::creature_light::table::{resolve_creature_light, CreatureLightOptions};
 use super::mobile_prescale::{prescale_package, PrescaleEncoding, PrescaleOptions};
 use super::frame_filter_table::{load_mobile_frame_filters, FramePackage, ResolvedFrameFilters};
 use super::frame_filters::{apply_frame_filter, FrameFilter};
@@ -68,6 +70,10 @@ use udd_assets::mobile_anim_ec::{
 };
 use udd_assets::tex_art_cc::PagePixelFormat;
 use uocf::utils::bundled_files;
+
+mod evened_frames;
+
+use evened_frames::{CreatureLightPlan, EvenedFrames};
 
 pub const DEFAULT_ATLAS_PAGE_WIDTH: u32 = 2048;
 pub const DEFAULT_ATLAS_PAGE_HEIGHT: u32 = 2048;
@@ -206,6 +212,9 @@ pub struct MobileAnimEcAtlasOptions {
     /// ([`crate::conversion_tables::MOBILE_FRAME_FILTERS_KDL`]).
     #[serde(with = "crate::runtime_jobs::native_path::option")]
     pub frame_filters_path: Option<PathBuf>,
+    /// Evens the light painted into the creatures' frames ([`super::creature_light`]); `None` packs the frames as the
+    /// client stores them, after the cleanup filter.
+    pub creature_light: Option<CreatureLightOptions>,
     /// The stride cache (MobileStrides.tsv) to fill the clips from; when unset, the copy shipped with the tools
     /// ([`crate::conversion_tables::MOBILE_STRIDES_TSV`]).
     #[serde(with = "crate::runtime_jobs::native_path::option")]
@@ -231,6 +240,7 @@ impl Default for MobileAnimEcAtlasOptions {
             metadata_path: None,
             allow_missing_metadata: false,
             frame_filters_path: None,
+            creature_light: Some(CreatureLightOptions::default()),
             stride_cache_path: None,
             prescale: PrescaleOptions::default(),
         }
@@ -281,6 +291,30 @@ struct PlannedMobileAnimEcFrame {
     filter: FrameFilter,
 }
 
+impl PlannedMobileAnimEcFrame {
+    /// The part of the decoded frame that goes into the atlas.
+    fn source_window(&self) -> FrameWindow {
+        FrameWindow {
+            left: u32::from(self.source_left),
+            top: u32::from(self.source_top),
+            width: u32::from(self.source_width),
+            height: u32::from(self.source_height),
+        }
+    }
+
+    /// The frame's entry in its `animation`.
+    fn source_entry(&self, animation: &AnimationFrame) -> eyre::Result<FrameEntry> {
+        animation.frames.get(usize::from(self.source_entry_index)).copied().ok_or_else(|| {
+            eyre::eyre!(
+                "planned EC mobile animation body {} frame {} missing source entry {}",
+                self.body_id,
+                self.source_frame_index,
+                self.source_entry_index
+            )
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FramePlacement {
     page_index: u32,
@@ -311,12 +345,14 @@ struct PackedMobileAnimEcPages {
     timings: AtlasStageTimings,
 }
 
-/// Wall time of the atlas stages of a pack: the page bucket and prefix search, the source entry loads (the frame
-/// pixels are decoded in the page build), the page allocation, decodes, blits, gutter extrusion and hue masks, the
-/// page encode (BC7: summed per page, see [`MobileAnimEncodeTimings`]) and the page registration.
+/// Wall time of the atlas stages of a pack: the page bucket and prefix search, the evening of the creatures' light
+/// (which loads and decodes its frames itself), the source entry loads (the frame pixels are decoded in the page
+/// build), the page allocation, decodes, blits, gutter extrusion and hue masks, the page encode (BC7: summed per page,
+/// see [`MobileAnimEncodeTimings`]) and the page registration.
 #[derive(Debug, Clone, Copy, Default)]
 struct AtlasStageTimings {
     bucket_selection: Duration,
+    creature_light: Duration,
     source_load: Duration,
     page_build: Duration,
     page_encode: Duration,
@@ -343,7 +379,8 @@ impl MobileAnimEcStageTimings {
         let atlas = &self.atlas;
         info!(
             "EC mobile animation stage timing: metadata {:.3}s, plan {:.3}s, layout {:.3}s, trim {:.3}s, upscale {:.3}s, \
-             bucket selection {:.3}s, source load {:.3}s, page build/decode/blit {:.3}s, page encode {:.3}s \
+             bucket selection {:.3}s, creature light {:.3}s, source load {:.3}s, page build/decode/blit {:.3}s, \
+             page encode {:.3}s \
              (thread time over the pages encoded at once: BC7 input {:.3}s, encode {:.3}s, RDO {:.3}s, flatten {:.3}s, lossy conditioning {:.3}s), page registration {:.3}s, \
              records and manifests {:.3}s, package write {:.3}s, total {:.3}s",
             seconds(self.metadata),
@@ -352,6 +389,7 @@ impl MobileAnimEcStageTimings {
             seconds(self.trim),
             seconds(self.upscale),
             seconds(atlas.bucket_selection),
+            seconds(atlas.creature_light),
             seconds(atlas.source_load),
             seconds(atlas.page_build),
             seconds(atlas.page_encode),
@@ -522,6 +560,10 @@ pub fn convert_animationframe_uop_to_mobile_anim_ec_uddp_from_sources_with_contr
         let filter = frame_filters.filter_for(body_id);
         frames.iter_mut().for_each(|frame| frame.filter = filter);
     }
+    let creature_light = match &options.creature_light {
+        Some(light) => CreatureLightPlan::new(&layout, &resolve_creature_light(light, &layout.bodies)?),
+        None => CreatureLightPlan::default(),
+    };
     stage_timings.layout = stage_timer.elapsed();
     info!(
         "EC mobile animation layout: {} records, {} frame records, {:?}",
@@ -560,6 +602,7 @@ pub fn convert_animationframe_uop_to_mobile_anim_ec_uddp_from_sources_with_contr
         &mut package,
         planned_frames,
         options,
+        &creature_light,
         clip_frames.as_ref(),
         &payload_progress,
         is_cancelled,
@@ -1376,8 +1419,8 @@ fn load_planned_animationframe_packages<'a>(
 
 /// The parsed source of every frame of a page: the sources the previous page also used are reused, the others
 /// are loaded in parallel.
-fn load_planned_page_sources(
-    frames: &[PlannedMobileAnimEcFrame],
+fn load_planned_page_sources<'a>(
+    frames: impl Iterator<Item = &'a PlannedMobileAnimEcFrame>,
     animationframe_packages: &HashMap<Arc<PathBuf>, UopPackage>,
     previous_page_sources: &PlannedPageSources,
 ) -> eyre::Result<PlannedPageSources> {
@@ -2220,6 +2263,7 @@ fn pack_planned_frames_into_package(
     package: &mut UddpStreamingBuilder,
     frames: Vec<PlannedMobileAnimEcFrame>,
     options: &MobileAnimEcAtlasOptions,
+    creature_light: &CreatureLightPlan,
     clip_frames: Option<&ClipFrames>,
     payload_progress: &(dyn Fn(AssetTaskProgress) + Sync),
     is_cancelled: &(dyn Fn() -> bool + Sync),
@@ -2250,6 +2294,17 @@ fn pack_planned_frames_into_package(
     let mut pending_pages = Vec::new();
     let chunk_size = rayon::current_num_threads().max(1);
     let animationframe_packages = load_planned_animationframe_packages(remaining.iter())?;
+    let frames_to_even = remaining.iter().filter(|frame| creature_light.evens(frame.body_id)).count() as u64;
+    let report_evened = |evened: u64| {
+        pb.set_message(format!("evening the light of the creatures, {evened} of {frames_to_even} frames"));
+        payload_progress(AssetTaskProgress {
+            stage: AssetTaskProgressStage::EveningLight,
+            completed: evened,
+            total: frames_to_even,
+        });
+    };
+    let mut evened_frames =
+        EvenedFrames::new(creature_light, &animationframe_packages, &report_evened, is_cancelled);
     let mut previous_page_sources = PlannedPageSources::new();
     let mut packed_frames = 0u64;
     let payload_stage = if options.pixel_format == PagePixelFormat::Bc7 {
@@ -2276,6 +2331,9 @@ fn pack_planned_frames_into_package(
                 options.atlas_height
             );
         }
+        let light_timer = Instant::now();
+        evened_frames.prepare(&remaining, prefix_len)?;
+        timings.creature_light += light_timer.elapsed();
         let tail = remaining.split_off(prefix_len);
         let page_frames = std::mem::replace(&mut remaining, tail);
         let page_frame_keys: Vec<(u32, u16)> = match clip_frames {
@@ -2290,6 +2348,7 @@ fn pack_planned_frames_into_package(
             &mut placements,
             options,
             &animationframe_packages,
+            &mut evened_frames,
             &mut previous_page_sources,
             &mut timings.source_load,
         )?;
@@ -2693,6 +2752,7 @@ fn build_planned_page(
     placements: &mut HashMap<(u32, u16), FramePlacement>,
     options: &MobileAnimEcAtlasOptions,
     animationframe_packages: &HashMap<Arc<PathBuf>, UopPackage>,
+    evened_frames: &mut EvenedFrames,
     previous_page_sources: &mut PlannedPageSources,
     source_load_time: &mut Duration,
 ) -> eyre::Result<(BuiltMobileAnimEcPage, Vec<PlannedMobileAnimEcFrame>, u64)> {
@@ -2710,18 +2770,12 @@ fn build_planned_page(
     struct PendingPlannedBlit {
         body_id: u32,
         source_frame_index: u16,
-        filter: FrameFilter,
         extrusion: RectExtrusion,
         inner_x: u32,
         inner_y: u32,
         expected_width: u16,
         expected_height: u16,
-        source_left: u16,
-        source_top: u16,
-        source_crop_width: u16,
-        source_crop_height: u16,
-        animation: Arc<AnimationFrame>,
-        source_entry: FrameEntry,
+        pixels: PlannedFramePixels,
     }
 
     struct PreparedPlannedBlit {
@@ -2739,7 +2793,11 @@ fn build_planned_page(
     }
 
     let load_timer = Instant::now();
-    let page_sources = load_planned_page_sources(&frames, animationframe_packages, previous_page_sources)?;
+    let page_sources = load_planned_page_sources(
+        frames.iter().filter(|frame| !evened_frames.has(frame)),
+        animationframe_packages,
+        previous_page_sources,
+    )?;
     *source_load_time += load_timer.elapsed();
     let page_frames = planned_page_frames_with_axes(frames, page_size, options)?;
     let page_frame_capacity = page_frames.len();
@@ -2754,17 +2812,16 @@ fn build_planned_page(
             width_axis.alloc_extent as i32,
             height_axis.alloc_extent as i32,
         )) {
-            let animation = page_sources
-                .get(&frame.source)
-                .cloned()
-                .context("planned EC mobile animation source was not loaded for its page")?;
-            let Some(source_entry) = animation.frames.get(frame.source_entry_index as usize).copied() else {
-                eyre::bail!(
-                    "planned EC mobile animation body {} frame {} missing source entry {}",
-                    frame.body_id,
-                    frame.source_frame_index,
-                    frame.source_entry_index
-                );
+            let pixels = match evened_frames.take(&frame) {
+                Some(evened) => PlannedFramePixels::Evened(evened),
+                None => {
+                    let animation = page_sources
+                        .get(&frame.source)
+                        .cloned()
+                        .context("planned EC mobile animation source was not loaded for its page")?;
+                    let entry = frame.source_entry(&animation)?;
+                    PlannedFramePixels::Client { animation, entry, filter: frame.filter, window: frame.source_window() }
+                }
             };
             let inner_x = allocation.rectangle.min.x + width_axis.leading_padding as i32;
             let inner_y = allocation.rectangle.min.y + height_axis.leading_padding as i32;
@@ -2782,18 +2839,12 @@ fn build_planned_page(
             pending_blits.push(PendingPlannedBlit {
                 body_id: frame.body_id,
                 source_frame_index: frame.source_frame_index,
-                filter: frame.filter,
                 extrusion,
                 inner_x: inner_x as u32,
                 inner_y: inner_y as u32,
                 expected_width: frame.width,
                 expected_height: frame.height,
-                source_left: frame.source_left,
-                source_top: frame.source_top,
-                source_crop_width: frame.source_width,
-                source_crop_height: frame.source_height,
-                animation,
-                source_entry,
+                pixels,
             });
             used_width = used_width.max(allocation.rectangle.min.x as u32 + width_axis.alloc_extent);
             used_height = used_height.max(allocation.rectangle.min.y as u32 + height_axis.alloc_extent);
@@ -2821,13 +2872,7 @@ fn build_planned_page(
         let prepared_blits = pending_blits
             .into_par_iter()
             .map(|pending| -> eyre::Result<PreparedPlannedBlit> {
-                let decoded = decode_filtered_frame(&pending.animation, &pending.source_entry, pending.filter)?;
-                let window = FrameWindow {
-                    left: u32::from(pending.source_left),
-                    top: u32::from(pending.source_top),
-                    width: u32::from(pending.source_crop_width),
-                    height: u32::from(pending.source_crop_height),
-                };
+                let (decoded, window) = pending.pixels.decoded()?;
                 let hue_mode =
                     frame_window_hue_mode(&decoded.data, &decoded.hue_mask, u32::from(decoded.width), window);
                 let source_hue_mask = (hue_mode == FRAME_HUE_MASKED)
@@ -2836,7 +2881,7 @@ fn build_planned_page(
                 let rgba = crop_rgba_frame_window(
                     decoded.width,
                     decoded.height,
-                    decoded.data,
+                    decoded.into_owned().data,
                     window.left,
                     window.top,
                     window.width,
@@ -2848,8 +2893,8 @@ fn build_planned_page(
                     u32::from(pending.source_frame_index),
                 );
                 let (width, height, rgba, _, _) = apply_upscale_passes_owned(
-                    pending.source_crop_width as u32,
-                    pending.source_crop_height as u32,
+                    window.width,
+                    window.height,
                     rgba,
                     &passes,
                 );
@@ -2910,23 +2955,17 @@ fn build_planned_page(
         let decoded_frames = pending_blits
             .par_iter()
             .map(|pending| -> eyre::Result<_> {
-                let decoded = decode_filtered_frame(&pending.animation, &pending.source_entry, pending.filter)?;
-                let window = FrameWindow {
-                    left: u32::from(pending.source_left),
-                    top: u32::from(pending.source_top),
-                    width: u32::from(pending.source_crop_width),
-                    height: u32::from(pending.source_crop_height),
-                };
+                let (decoded, window) = pending.pixels.decoded()?;
                 let hue_mode =
                     frame_window_hue_mode(&decoded.data, &decoded.hue_mask, u32::from(decoded.width), window);
                 let hue_mask = (hue_mode == FRAME_HUE_MASKED)
                     .then(|| crop_hue_mask_window(&decoded, window))
                     .transpose()?;
-                Ok((decoded, hue_mode, hue_mask))
+                Ok((decoded, window, hue_mode, hue_mask))
             })
             .collect::<Vec<_>>();
-        for (pending, decoded) in pending_blits.into_iter().zip(decoded_frames) {
-            let (decoded, hue_mode, hue_mask) = decoded?;
+        for (pending, decoded) in pending_blits.iter().zip(decoded_frames) {
+            let (decoded, window, hue_mode, hue_mask) = decoded?;
             set_placement_hue_mode(placements, pending.body_id, pending.source_frame_index, hue_mode);
             if let Some(mask) = hue_mask {
                 placed_hue_masks.push(PlacedHueMask {
@@ -2942,10 +2981,10 @@ fn build_planned_page(
                 u32::from(decoded.width),
                 u32::from(decoded.height),
                 &decoded.data,
-                u32::from(pending.source_left),
-                u32::from(pending.source_top),
-                u32::from(pending.source_crop_width),
-                u32::from(pending.source_crop_height),
+                window.left,
+                window.top,
+                window.width,
+                window.height,
             )
             .wrap_err_with(|| format!(
                 "blit EC mobile animation body {} frame {}",
@@ -2979,6 +3018,25 @@ fn build_planned_page(
         leftovers,
         filled_pixel_count,
     ))
+}
+
+/// Where the pixels of a planned frame come from.
+enum PlannedFramePixels {
+    /// The client's entry, to be decoded and cleaned for the page, and the window of it that goes into the atlas.
+    Client { animation: Arc<AnimationFrame>, entry: FrameEntry, filter: FrameFilter, window: FrameWindow },
+    /// The window itself, worked out ahead ([`EvenedFrames`]).
+    Evened(DecodedFrame),
+}
+
+impl PlannedFramePixels {
+    fn decoded(&self) -> eyre::Result<(Cow<'_, DecodedFrame>, FrameWindow)> {
+        Ok(match self {
+            Self::Client { animation, entry, filter, window } => {
+                (Cow::Owned(decode_filtered_frame(animation, entry, *filter)?), *window)
+            }
+            Self::Evened(frame) => (Cow::Borrowed(frame), FrameWindow::full(frame.width, frame.height)),
+        })
+    }
 }
 
 /// Allocation rect of a frame in an atlas page and the frame content inside it; the gutter
@@ -3867,7 +3925,7 @@ mod tests {
         }
     }
 
-    fn temp_test_dir(name: &str) -> PathBuf {
+    pub(super) fn temp_test_dir(name: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system time is after unix epoch")
@@ -3946,6 +4004,7 @@ mod tests {
             metadata_path: None,
             allow_missing_metadata: false,
             frame_filters_path: None,
+            creature_light: None,
             stride_cache_path: None,
             prescale: Default::default(),
         };
@@ -3978,6 +4037,7 @@ mod tests {
             metadata_path: None,
             allow_missing_metadata: false,
             frame_filters_path: None,
+            creature_light: None,
             stride_cache_path: None,
             prescale: Default::default(),
         };
@@ -4015,6 +4075,7 @@ mod tests {
             metadata_path: None,
             allow_missing_metadata: false,
             frame_filters_path: None,
+            creature_light: None,
             stride_cache_path: None,
             prescale: Default::default(),
         };
@@ -4048,6 +4109,7 @@ mod tests {
             metadata_path: None,
             allow_missing_metadata: false,
             frame_filters_path: None,
+            creature_light: None,
             stride_cache_path: None,
             prescale: Default::default(),
         };
@@ -4102,7 +4164,11 @@ mod tests {
     }
 
     /// Source frames numbered `numbers` for `action`, appended to `frames` in entry order.
-    fn push_sources(frames: &mut Vec<SourceFrameIdentity>, action: u16, numbers: impl IntoIterator<Item = u16>) {
+    pub(super) fn push_sources(
+        frames: &mut Vec<SourceFrameIdentity>,
+        action: u16,
+        numbers: impl IntoIterator<Item = u16>,
+    ) {
         for number in numbers {
             let index = frames.len() as u16;
             frames.push(source(index, action, number));
@@ -4111,7 +4177,11 @@ mod tests {
 
     /// `(action, frame_count, alias, fps, skipped frames)` in file order; `stand` is the stand
     /// action of the peace group.
-    fn sequence(stored_id: u32, actions: &[(u32, u32, Option<u32>, f32, &[u32])], stand: u32) -> AnimationSequence {
+    pub(super) fn sequence(
+        stored_id: u32,
+        actions: &[(u32, u32, Option<u32>, f32, &[u32])],
+        stand: u32,
+    ) -> AnimationSequence {
         let mut next_base_frame = uocf::animation_sequence::FIRST_BASE_FRAME;
         let actions = actions
             .iter()
@@ -4453,6 +4523,7 @@ mod tests {
             metadata_path: None,
             allow_missing_metadata: false,
             frame_filters_path: None,
+            creature_light: None,
             stride_cache_path: None,
             prescale: Default::default(),
         };
@@ -4584,6 +4655,7 @@ mod tests {
             metadata_path: None,
             allow_missing_metadata: false,
             frame_filters_path: None,
+            creature_light: None,
             stride_cache_path: None,
             prescale: Default::default(),
         };
@@ -4731,6 +4803,7 @@ mod tests {
             metadata_path: None,
             allow_missing_metadata: false,
             frame_filters_path: None,
+            creature_light: None,
             stride_cache_path: None,
             prescale: Default::default(),
         };

@@ -88,7 +88,9 @@ impl UddConvApp {
                                     not part of the UO client.\n\n\
                                     Used to locate EcMobileAnimations.kdl for EC mobile animation packing, \
                                     MobileFrameFilters.kdl (the cleanup filter of each body's frames) for both \
-                                    mobile animation packings, and EcTerrainOverrides.kdl and TerrainTranscode.kdl (the land routing table, \
+                                    mobile animation packings, MobileCreatureLight.kdl (which creatures get \
+                                    their painted light evened) for the EC one, \
+                                    and EcTerrainOverrides.kdl and TerrainTranscode.kdl (the land routing table, \
                                     embedded in tex_land_ec.uddp) for EC land packing. If not set, the packer uses the \
                                     copies shipped with the tools (shared/cc_ec_convtables/ in a release, \
                                     dynamapper/assets/cc_ec_convtables/ in a source checkout), so this field is \
