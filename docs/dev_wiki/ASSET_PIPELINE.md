@@ -133,8 +133,8 @@ every render style. People, their clothes and worn items, and the Classic frames
   and `darken=false` keeps a white creature from turning grey. The head of the file explains each.
 - **To turn it off**, pack with `--no-creature-light`, or clear **Even painted light** in the converter window. Do this
   for a comparison with the real client.
-- **It costs time.** A full Enhanced pack takes about 20 minutes longer with it on 8 threads. Turn it off for quick
-  trial packs.
+- **It costs time.** A full Enhanced pack takes 19 minutes with it and 4 without, on a laptop with 20 threads. Turn it
+  off for quick trial packs.
 
 ### Gumps
 

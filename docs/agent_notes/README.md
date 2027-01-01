@@ -47,6 +47,7 @@ line here in the same commit.
 - [mobile_animation_motion](mobile_animation_motion.md): how animations are smoothed, paced, upscaled and sharpened, and what was rejected.
 - [uddp_anim_format_requirements](uddp_anim_format_requirements.md): what the animation, gump and land packages must hold, and the user's decisions on them.
 - [ec_frame_quantization](ec_frame_quantization.md): where the specks in Enhanced creature frames come from.
+- [ec_creature_light](ec_creature_light.md): why the packer evens the light painted into Enhanced creatures, what was dropped, and its weak spots.
 - [ec_paperdoll_robe_override](ec_paperdoll_robe_override.md): which garments are taken off under a robe, and why.
 
 ## Speed, memory and the engine
