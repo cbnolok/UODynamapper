@@ -1504,7 +1504,7 @@ sources = ["cc/cc", "ec/ec", "ec/kr", "ec/cc"]
 
 [[fixture]]
 name = "swamp-reflection-smooth"
-guards = """The swamp at 1872,2416 (map 0) at the original client's scale: the land's liquid as smooth as the client \
+guards = """The swamp of the reference picture, at its place and scale: the land's liquid as smooth as the client \
 draws it, its bright patch below and right of the view's middle. Enhanced read the bump and the environment map \
 unfiltered under Texture Smoothness 0, squares of several pixels, and every style took the reflection's v from the \
 constant 1 instead of the reflected ray's third component (ec_liquid.wesl ec_liquid_environment_uv, 2027-01-01), \
@@ -1512,11 +1512,11 @@ which put the patch above the middle."""
 tier = "full"
 tags = ["liquids", "swamp", "terrain", "zoom"]
 map = 0
-x = 1872
-y = 2416
+x = 2054
+y = 2331
 z = 0
 zoom = 0.8
-reference = { path = "docs/images/ec_reference/20260517_130307.png", note = "Enhanced client, the same swamp" }
+reference = { path = "docs/images/ec_reference/20260517_130307.png", note = "Enhanced client, the same place" }
 
 [[fixture]]
 name = "open-sea-reflection-smooth"
