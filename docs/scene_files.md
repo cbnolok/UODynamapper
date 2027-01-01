@@ -41,13 +41,13 @@ The files are [KDL](https://kdl.dev), read strictly: anything the format does no
 and column.
 
 ```kdl
-// map0.kdl: placed on Felucca, around the Britain bank
+// map0.kdl: placed on Felucca, in the street south of the Britain bank
 base "world"
 items {
-    - 0x0EED 1410 1600 0               // gold coins
-    - 0x09D0 1411 1600 0 0x0021 0x20   // an apple, hued, movable
-    fill 0x0519 1400 1590 1405 1595 0  // a floor: 36 tiles
-    stack 0x0E3D 1420 1600 0 9 3       // crates at z 0, 3, 6 and 9
+    - 0x0EED 1426 1694 0               // gold coins
+    - 0x09D0 1427 1694 0 0x0021 0x20   // an apple, hued, movable
+    fill 0x0519 1440 1693 1445 1698 0  // a floor: 36 tiles
+    stack 0x0E3D 1436 1694 0 9 3       // crates at z 0, 3, 6 and 9
     at 1500 1600 10 {
         - 0x0E3D 0 0 0                 // at 1500,1600,10
         - 0x09D0 0 0 6                 // at 1500,1600,16
@@ -62,25 +62,25 @@ multis {
     }
 }
 mobiles {
-    - 0x0190 1412 1600 0               // a man facing north, on foot
-    - 0x0190 1413 1600 0 4 0x00C8      // a man facing south, riding a horse
+    - 0x0190 1428 1694 0               // a man facing north, on foot
+    - 0x0190 1430 1694 0 4 0x00C8      // a man facing south, riding a horse
     at 1520 1620 7 {
         - 0x0191 1 1 0 2 0 0x0021      // a woman on the first house's floor, at 1521,1621,7, facing east, hued
     }
 }
 lights {
-    - 1 1414 1600 0                    // a lamp's warm glow
-    - 1 1416 1600 0 0x0021             // the same, hued
-    - 1 1418 1600 0 0 2                // the same, twice as bright
-    - 29 1420 1604 0 texture=28 scale=1.5  // a candle's light drawn as a green lantern's in the sprite styles
+    - 1 1430 1698 0                    // a lamp's warm glow
+    - 1 1432 1698 0 0x0021             // the same, hued
+    - 1 1434 1698 0 0 2                // the same, twice as bright
+    - 29 1440 1702 0 texture=28 scale=1.5  // a candle's light drawn as a green lantern's in the sprite styles
     at 1520 1620 7 {
         - 2 1 2 10                     // a lamp in the first house, at 1521,1622,17
     }
 }
 effects {
-    - 1410 1602 0 effect=0x19AB        // a fire, for as long as the scene is loaded
-    - 1412 1602 0 parteffect=5005 every=5  // a healing's particles, every 5 seconds
-    to 1410 1604 0 1418 1604 0 effect=0x36D4 speed=7 every=3 explode-parteffect=4019  // a fireball
+    - 1436 1698 0 effect=0x19AB        // a fire, for as long as the scene is loaded
+    - 1438 1698 0 parteffect=5005 every=5  // a healing's particles, every 5 seconds
+    to 1438 1700 0 1446 1700 0 effect=0x36D4 speed=7 every=3 explode-parteffect=4019  // a fireball
 }
 ```
 
@@ -208,12 +208,14 @@ What it plays is written after the numbers, as `name=value` in any order:
 - **How often it plays.** With `every` it starts anew at each interval; a start that is still going then plays to its
   end beside the new one, at most four at once. Without `every` an effect that goes on by itself, such as a fire, burns
   for as long as the scene is loaded, and one that ends, such as an explosion or a flight, starts again as soon as it is
-  over.
+  over. With `every` a fire burns for one pass of its pictures, about a second, unless `duration` says longer; leave
+  `every` out for one that burns on.
 - An effect plays only while it is near the view, and starts anew when the view comes back. A flight counts as near by
   the cell it starts from. Of more than 64 near the view, the 64 nearest to its middle play.
 - With "Animate Them" off in the preferences every row shows one still picture, a flight halfway.
+- "Show Only the Player's Floor" hides the effects of the floors it cuts away, a flight while it is over one.
 - A `parteffect` that the effects package lacks is no error: the row shows its item, or nothing without one, and the
-  log says so once.
+  log says so once. Where the particles would show nothing, as with a hue they are not made for, the item shows too.
 - There are no flags, `fill` or `stack` for effects, and no properties on `at`. A row gives no light and no sound.
 
 ### Checks

@@ -1022,16 +1022,16 @@ mobiles {
         let last_item = decoded.objects[ITEMS - 1];
         assert_eq!((last_item.x, last_item.y, last_item.z), (1502, 1602, 10));
         assert_eq!(multis(EXAMPLE), [(HOUSE, (1520, 1620, 0), 0), (HOUSE, (1530, 1620, 0), 0x0021)]);
-        assert_eq!(mobiles(EXAMPLE), [(0x0190, (1412, 1600, 0), 0, 0, 0), (0x0190, (1413, 1600, 0), 4, 0x00C8, 0),
+        assert_eq!(mobiles(EXAMPLE), [(0x0190, (1428, 1694, 0), 0, 0, 0), (0x0190, (1430, 1694, 0), 4, 0x00C8, 0),
             (0x0191, (1521, 1621, 7), 2, 0, 0x0021)]);
-        assert_eq!(lights(EXAMPLE), [(1, (1414, 1600, 0), 0, 1.0, None, None),
-            (1, (1416, 1600, 0), 0x0021, 1.0, None, None), (1, (1418, 1600, 0), 0, 2.0, None, None),
-            (29, (1420, 1604, 0), 0, 1.0, Some(28), Some(1.5)), (2, (1521, 1622, 17), 0, 1.0, None, None)]);
+        assert_eq!(lights(EXAMPLE), [(1, (1430, 1698, 0), 0, 1.0, None, None),
+            (1, (1432, 1698, 0), 0x0021, 1.0, None, None), (1, (1434, 1698, 0), 0, 2.0, None, None),
+            (29, (1440, 1702, 0), 0, 1.0, Some(28), Some(1.5)), (2, (1521, 1622, 17), 0, 1.0, None, None)]);
         let flight = Some(PlacedFlight { to: [8, 0, 0], speed: 7, explode_parteffect: Some(4019) });
         let (shown, every) = (PlacedEffect::default(), |secs| Some(EffectInterval::new(secs)));
         assert_eq!(effects(EXAMPLE), [
-            ((1410, 1602, 0), 0, PlacedEffect { effect: 0x19AB, ..shown }),
-            ((1412, 1602, 0), 0, PlacedEffect { parteffect: 5005, every: every(5.0), ..shown }),
-            ((1410, 1604, 0), 0, PlacedEffect { effect: 0x36D4, every: every(3.0), flight, ..shown })]);
+            ((1436, 1698, 0), 0, PlacedEffect { effect: 0x19AB, ..shown }),
+            ((1438, 1698, 0), 0, PlacedEffect { parteffect: 5005, every: every(5.0), ..shown }),
+            ((1438, 1700, 0), 0, PlacedEffect { effect: 0x36D4, every: every(3.0), flight, ..shown })]);
     }
 }
