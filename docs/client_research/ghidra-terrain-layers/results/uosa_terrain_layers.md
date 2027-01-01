@@ -40,9 +40,10 @@ Names are the ones applied by [`../NameTerrainLayerCode.java`](../NameTerrainLay
   `"Data\\WorldArt\\" + path` (no test on the name); `source_kind` (+0x1c) 0 or 2 loads through the viewer
   texture manager (viewer +0xa8), anything else or a failed load gives the missing texture `DAT_00e33e94`;
   map flags `(f & 0xf1ff) | 0x3100`, which the binder reads as wrap (bits 12-13 = 3, 0x0074d4e0) and
-  linear min and mag without mip levels (bits 8-11 = 1, 0x0074d530); texture transform translation 0, rotation 0, **scale 1 / stretch on both
-  axes** (`1.0 / item +0x20`), centre (0.5, 0.5). `sampler_index` and `uv_set` are not read here (as found
-  in `ghidra-terrain`: `uv_set` is 0 in every item, `sampler_index` has no terrain reader).
+  linear min and mag without mip levels (bits 8-11 = 1, 0x0074d530; both tables are filled at 0x00756b38); texture
+  transform translation 0, rotation 0, **scale 1 / stretch on both axes** (`1.0 / item +0x20`), centre (0.5, 0.5).
+  `sampler_index` and `uv_set` are not read here (as found in `ghidra-terrain`: `uv_set` is 0 in every item,
+  `sampler_index` has no terrain reader).
 - `UOStaticTerrainShader` is not a terrain layer class: the factory never creates it. It is a tileart item
   shader (0x00595680 / 0x00595a00; see `ghidra-texture-roles`).
 
@@ -170,7 +171,8 @@ transform's second row is multiplied by the vector's third component:
 and not `1 - R.y / stretch`, which holds for the sets of two coordinates (techniques 1 and 2), whose third component is
 1. The snow's environment map takes the same path. Checked in 4.0.102.3 and, for the binder, in 4.0.115.0
 (`liquid_stage_evidence.py`), and against two of the client's screenshots (`reflection_fit.py`; correlation of the
-luminance over the water, each formula at its own best ripple phase):
+luminance over the water, each formula at its own best ripple phase). The Kingdom Reborn client (UOKR.exe 2.58.0.6) does
+the same, in its copier (0x00543e60) and in its terrain water, item water and snow (0x0054a637, 0x0054c88d, 0x0054a278):
 
 | screenshot | 1, unfiltered | 1, filtered | R.z, unfiltered | R.z, filtered |
 |---|---|---|---|---|
@@ -269,7 +271,8 @@ name (0x004616e0), `LoadTerrainLayer` 0x00461800 and `LoadTerrainLayerTexture` 0
 
 - Technique 1 of water layers (values 1, 2, 3) is read and discarded in `Draw`; another reader (for example the
   `UOTerrainShader` pass count 0x00596c80) was not traced.
-- Where the client's view has the reflection's centre: the two screenshots fit best with it 23 to 29 pixels above the
-  player's feet.
+- Where the client's view has the reflection's centre: the two screenshots fit best with it above the player's feet, by
+  22 pixels at sea (46 pixels a cell) and 37 in the swamp (54 pixels a cell). In the swamp, whose place the statics
+  give (2054,2331 on map 0), that is 6 pixels left of and 9 above where our view centred on that cell has it.
 - Which pass index each layer draws in (pass 0 opaque, then blended passes) is from
   `ec_original_water_code.md`, not re-traced here.

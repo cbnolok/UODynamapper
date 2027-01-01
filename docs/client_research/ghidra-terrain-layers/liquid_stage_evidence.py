@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Check the instructions behind the Enhanced Client's liquid coordinates and filters (results/uosa_terrain_layers.md).
+"""Check the instructions behind the Enhanced Client's liquid coordinates and filters (results/uosa_terrain_layers.md),
+and that the Kingdom Reborn client has the same ones.
 
-usage: liquid_stage_evidence.py /path/to/UOSA.exe        (needs objdump; the client is read, never run)
+usage: liquid_stage_evidence.py /path/to/UOSA.exe|UOKR.exe        (needs objdump; the client is read, never run)
 
 Prints each claim with its instructions, and exits with 1 when one differs. Refuses an executable whose hash is not one
 of BUILDS, as the addresses hold for one build only."""
@@ -15,10 +16,11 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from pe_inspect import PeImage  # noqa: E402
 
-# SHA-256 of UOSA.exe -> its PE file version.
+# SHA-256 -> the executable and its PE file version.
 BUILDS = {
-    "5a5e9dc536c836d1bf10b6f86bb88f61a6ae078f519d4060d3bc47aecbebad50": "4.0.102.3",
-    "9692f6ae95dd55338985caabf247f3a2490ba2ef4d0cfe2d75694b56ba65e3dd": "4.0.115.0",
+    "5a5e9dc536c836d1bf10b6f86bb88f61a6ae078f519d4060d3bc47aecbebad50": "UOSA.exe 4.0.102.3",
+    "9692f6ae95dd55338985caabf247f3a2490ba2ef4d0cfe2d75694b56ba65e3dd": "UOSA.exe 4.0.115.0",
+    "1b802e5c00f3bf89a771778b9c6c57406be0703808eeb4cd983e2f5baa348a43": "UOKR.exe 2.58.0.6",
 }
 # The constants read below, in 4.0.102.3: the 1 of the texture matrix, the luminance scale.
 CONSTANTS = {0xc981c8: 1.0, 0xc9b2bc: 0.4}
@@ -63,6 +65,26 @@ CLAIMS = [
     ("an item's further maps, its water's environment and foam, get filter 0 (point)", [
         (0x45e231, None, "and ecx,0xf0ff")]),
 ]
+# The same in UOKR.exe 2.58.0.6: (claim, its instructions).
+KR_CLAIMS = [
+    ("the constants of both rows go into the texture matrix's third row, and its fourth row is 0", [
+        (0x543e80, "fld DWORD PTR [edi+0x8]"),
+        (0x543e83, "movss DWORD PTR [esi+0x48],xmm0"),
+        (0x543e88, "fstp DWORD PTR [esi+0x38]"),
+        (0x543e97, "fld DWORD PTR [edi+0x14]"),
+        (0x543e9a, "movss DWORD PTR [esi+0x4c],xmm0"),
+        (0x543e9f, "fstp DWORD PTR [esi+0x3c]")]),
+    ("the terrain's water, the item water and the snow bind their environment so, with the reflection vector", [
+        (0x54a5f9, "call 0x543df0"),
+        (0x54a637, "push 0x30000"),
+        (0x54c834, "call 0x543df0"),
+        (0x54c88d, "push 0x30000"),
+        (0x54a26b, "call 0x543df0"),
+        (0x54a278, "push 0x30000")]),
+    ("every terrain map gets filter 1 and repeats", [
+        (0x41f894, "and ax,0xf1ff"),
+        (0x41f898, "or ax,0x3100")]),
+]
 
 
 def instruction(executable, address):
@@ -79,15 +101,18 @@ def main():
     executable = sys.argv[1]
     data = Path(executable).read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    version = BUILDS.get(digest)
-    if version is None:
+    build = BUILDS.get(digest)
+    if build is None:
         sys.exit(f"unknown build, sha256 {digest}")
-    print(f"UOSA.exe {version}, sha256 {digest}")
-    first_build = version == "4.0.102.3"
+    print(f"{build}, sha256 {digest}")
+    first_build = build == "UOSA.exe 4.0.102.3"
+    claims = KR_CLAIMS
+    if build.startswith("UOSA.exe"):
+        claims = [(claim, [(a if first_build else b, expected) for a, b, expected in instructions])
+            for claim, instructions in CLAIMS]
     wrong = 0
-    for claim, instructions in CLAIMS:
-        found = [(a if first_build else b, expected) for a, b, expected in instructions]
-        found = [(address, expected) for address, expected in found if address is not None]
+    for claim, instructions in claims:
+        found = [(address, expected) for address, expected in instructions if address is not None]
         if not found:
             continue
         print(f"\n{claim}")

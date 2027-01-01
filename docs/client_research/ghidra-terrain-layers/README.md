@@ -48,10 +48,11 @@ save_program(program="UOSA.exe")
 
 `liquid_stage_evidence.py` prints and checks the instructions behind the liquids' environment coordinate (the
 texture matrix's third row) and the filters of the terrain's and the items' maps, in UOSA.exe 4.0.102.3 and, where
-traced, 4.0.115.0. It reads the executable and needs `objdump`:
+traced, UOSA.exe 4.0.115.0 and the Kingdom Reborn client's UOKR.exe 2.58.0.6. It reads the executable and needs
+`objdump`:
 
 ```sh
-python3 -I docs/client_research/ghidra-terrain-layers/liquid_stage_evidence.py /path/to/UOSA.exe
+python3 -I docs/client_research/ghidra-terrain-layers/liquid_stage_evidence.py /path/to/UOSA.exe  # or UOKR.exe
 ```
 
 `reflection_fit.py` draws the swamp and the sea of two client screenshots (`docs/images/ec_reference/`) with the
