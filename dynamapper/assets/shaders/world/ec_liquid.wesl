@@ -114,6 +114,14 @@ fn ec_liquid_bump_mean(lookup: texture_2d<u32>, index: u32) -> vec4<f32> {
     return bitcast<vec4<f32>>(ec_lookup_record(lookup, index));
 }
 
+// How far a bump's texel displaces the coordinate of the surface it bumps, in textures. The original source
+// (`authored`) is an unsigned DXT1 image. BUMPENVMAP consumes its sampled RG directly; expanding it as a signed normal
+// doubles the displacement range instead of preserving the authored offsets. The original bump-environment matrix is
+// identity. Keep the existing smaller perturbation only when no original animated surface is packed (`animated`).
+fn ec_liquid_bump_offset(texel: vec2<f32>, authored: bool, animated: bool) -> vec2<f32> {
+    return select(texel * 2.0 - vec2<f32>(1.0), texel, authored) * select(0.30, 1.0, animated);
+}
+
 fn ec_liquid_reflection_uv(view_position: vec3<f32>) -> vec2<f32> {
     // Both original liquid geometry owners omit the normal stream. Fixed-function
     // reflection with that zero normal reduces to the normalized view position.
@@ -169,36 +177,29 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
     let params = ec_lookup_record(lookup, 5u * LIQUID_LOOKUP_CAPACITY + payload);
     var surface = fallback;
     var uv: vec2<f32>;
-    // The calm water's (EC_LIQUID_DETAIL_FULL_TEXELS): the camera reflection's at its centre.
-    var calm_uv: vec2<f32>;
+    var reflects = false;
     if (animated.present) {
         surface = animated;
         // Technique 1 retains the source's world UV set. Technique 2 forces
         // set 0: world UVs on terrain, local art UVs on items. The caller
         // supplies that stream in the original coordinate convention.
         // Original water's Technique 0 generates a camera reflection vector.
-        if (params.x == 1u || params.x == 2u) {
+        reflects = params.x != 1u && params.x != 2u;
+        if (reflects) {
+            uv = ec_liquid_environment_uv(reflection_uv, animated.stretch);
+        } else {
             let coordinates = select(uv_zero, ec_liquid_world_uv(world_xz), params.x == 1u);
             uv = ec_liquid_texture_uv(coordinates, animated.stretch, vec2<f32>(0.0));
-            calm_uv = uv;
-        } else {
-            uv = ec_liquid_environment_uv(reflection_uv, animated.stretch);
-            calm_uv = ec_liquid_environment_uv(vec2<f32>(0.0), animated.stretch);
         }
     } else {
         uv = world_xz / fallback.stretch;
-        calm_uv = uv;
     }
     if (!surface.present) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if (!normal.present) {
         return ec_liquid_sample(atlas, linear_sampler, surface, uv, true, true);
     }
-    // The original source is an unsigned DXT1 image. BUMPENVMAP consumes
-    // its sampled RG directly; expanding it as a signed normal doubles the
-    // displacement range instead of preserving the authored offsets.
-    // The original bump-environment matrix is identity. Keep the existing
-    // smaller perturbation only when no original animated surface is packed.
-    let bump_strength = select(0.30, 1.0, animated.present);
+    // The calm coordinate and the bumps' strength are found where they are used: kept over the taps, they cost the
+    // Classic land a step of registers, 16 waves in place of 18.
     let detail = ec_liquid_detail(normal, footprint, normal.stretch);
     var color = vec4<f32>(0.0);
     if (detail > 0.0) {
@@ -211,18 +212,16 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
         if (params.w != 0u) {
             bump_uv = ec_liquid_texture_uv(ec_liquid_world_uv(world_xz), normal.stretch, scroll);
         }
-        var bump = ec_liquid_sample(atlas, linear_sampler, normal, bump_uv, true, true).rg;
-        if (params.w == 0u) {
-            bump = bump * 2.0 - vec2<f32>(1.0);
-        }
-        color = ec_liquid_sample(atlas, linear_sampler, surface, uv + bump * bump_strength, true, true);
+        let bump = ec_liquid_sample(atlas, linear_sampler, normal, bump_uv, true, true).rg;
+        color = ec_liquid_sample(atlas, linear_sampler, surface,
+            uv + ec_liquid_bump_offset(bump, params.w != 0u, animated.present), true, true);
     }
     if (detail < 1.0) {
-        var bump = ec_liquid_bump_mean(lookup, LIQUID_LOOKUP_ROLE_BUMP_MEAN * LIQUID_LOOKUP_CAPACITY + payload).rg;
-        if (params.w == 0u) {
-            bump = bump * 2.0 - vec2<f32>(1.0);
-        }
-        let calm = ec_liquid_sample(atlas, linear_sampler, surface, calm_uv + bump * bump_strength, true, true);
+        let bump = ec_liquid_bump_mean(lookup, LIQUID_LOOKUP_ROLE_BUMP_MEAN * LIQUID_LOOKUP_CAPACITY + payload).rg;
+        // The calm water has the camera's reflection at its centre (EC_LIQUID_DETAIL_FULL_TEXELS).
+        let calm_uv = select(uv, ec_liquid_environment_uv(vec2<f32>(0.0), surface.stretch), reflects);
+        let calm = ec_liquid_sample(atlas, linear_sampler, surface,
+            calm_uv + ec_liquid_bump_offset(bump, params.w != 0u, animated.present), true, true);
         color = mix(calm, color, detail);
     }
     return color;
