@@ -34,7 +34,7 @@ use crate::package_progress::check_cancelled;
 /// texel, half a gigabyte for a full batch.
 const BATCH_BOX_TEXELS: u64 = 128_000_000;
 
-/// The groups whose stand action a body is taken to stand in, in order of preference.
+/// The groups of move actions in order of preference: for the clip a body is taken to stand in, and for its usual clips.
 const STANDING_GROUPS: [i8; MOVE_ACTION_GROUP_COUNT] = [GROUP_PEACE, GROUP_MOUNTED, GROUP_WAR];
 /// The movements a body is mostly seen in: they say what its skin usually looks like.
 const USUAL_MOVEMENTS: [u8; 2] = [MOVE_STAND, MOVE_WALK];

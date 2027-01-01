@@ -359,7 +359,13 @@ fn standing_and_walking_are_usual() {
         clips.iter().filter(|clip| clip.usual).map(|clip| clip.action).collect()
     };
     let sequence = creature_sequence(&[(ATTACK, 1), (WALK, 1), (STAND, 1)]);
-    assert_eq!(usual(&plan_of(frames.clone(), Some(sequence))), BTreeSet::from([WALK, STAND]));
+    // A body without a peace group: the next group that names a clip says it.
+    let mut at_war = sequence.clone();
+    let peace = at_war.groups.remove(&GROUP_PEACE).unwrap();
+    at_war.groups.insert(GROUP_WAR, peace);
+    for sequence in [sequence, at_war] {
+        assert_eq!(usual(&plan_of(frames.clone(), Some(sequence))), BTreeSet::from([WALK, STAND]));
+    }
     assert!(usual(&plan_of(frames, None)).is_empty());
 }
 

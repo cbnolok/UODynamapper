@@ -9,10 +9,10 @@
 //! 4. Bright bodies become a little darker, nearer to the Classic ones.
 //!
 //! The body is gone through twice: first a part of its frames fills the tables that say what its skin usually looks
-//! like, then every frame is worked out. What is usual is mostly said by the clips the body stands and walks in: with
-//! raised wings or lying dead it shows the same skin in other light, and its light and dark parts would be taken for
-//! one. Alpha, the hue mask and transparent texels never change. The result is the same for any number of threads: sums
-//! are taken in the order of the frames.
+//! like, then every frame is worked out. The table of colours, for the burnt channels, takes those frames alike. In the
+//! table of brightness the clips the body stands and walks in count most: with raised wings or lying dead it shows the
+//! same skin in other light, and its light and dark parts would be taken for one. Alpha, the hue mask and transparent
+//! texels never change. The result is the same for any number of threads: sums are taken in the order of the frames.
 
 mod colour;
 mod evening;
