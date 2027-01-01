@@ -3,7 +3,7 @@
 import package::shaders::world::ec_item_surface::{ec_item_surface_record, ITEM_SURFACE_WATER};
 import package::shaders::world::ec_item_liquid::compose_ec_item_liquid;
 import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_sample, ec_liquid_texture_uv, ec_liquid_world_uv,
-    ec_liquid_detail, ec_liquid_bump_mean};
+    ec_liquid_detail, ec_liquid_bump_mean, ec_liquid_environment_uv};
 import package::shaders::world::texture_data::texture_color_rgb;
 
 // The record of an item water's bump mean (ec_liquid.wesl `ec_liquid_bump_mean`), after its window's
@@ -27,18 +27,18 @@ fn ec_item_water_slot(lookup: texture_2d<u32>, index: u32) -> EcLiquidSlot {
 
 fn ec_item_water_sample(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>,
                         linear_sampler: sampler, index: u32, coordinates: vec2<f32>,
-                        scroll: vec2<f32>, linear: bool, force_wrap: bool) -> vec4<f32> {
+                        scroll: vec2<f32>, force_wrap: bool) -> vec4<f32> {
     let slot = ec_item_water_slot(lookup, index);
     let uv = ec_liquid_texture_uv(coordinates, slot.stretch, scroll);
-    return ec_liquid_sample(atlas, linear_sampler, slot, uv, linear, force_wrap || slot.stretch != 1.0);
+    return ec_liquid_sample(atlas, linear_sampler, slot, uv, true, force_wrap || slot.stretch != 1.0);
 }
 
 // `footprint`: the quad's local uv a screen pixel spans, a cell's a world unit, for the water's detail
-// (ec_liquid.wesl `ec_liquid_detail`), as the terrain's water fades it.
+// (ec_liquid.wesl `ec_liquid_detail`), as the terrain's water fades it. Always filtered, as it (`sample_ec_liquid`).
 fn sample_ec_item_water(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>,
                         linear_sampler: sampler, header: vec4<u32>, local_uv: vec2<f32>,
                         world_xz: vec2<f32>, reflection_uv: vec2<f32>, time: f32,
-                        animate: bool, linear: bool, diffuse_energy: f32, footprint: f32) -> vec4<f32> {
+                        animate: bool, diffuse_energy: f32, footprint: f32) -> vec4<f32> {
     let index = header.x;
     let window = bitcast<vec4<f32>>(ec_item_surface_record(lookup, index + 6u));
     let authored_uv = window.xy + local_uv * window.zw;
@@ -47,7 +47,7 @@ fn sample_ec_item_water(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>,
     let bump_params = ec_item_surface_record(lookup, index + 1u);
     let bump = ec_item_water_sample(atlas, lookup, linear_sampler, index,
         ec_item_water_coordinates(authored_uv, world_xz, bump_source.w),
-        bitcast<vec2<f32>>(bump_params.yz) * clock, linear, false);
+        bitcast<vec2<f32>>(bump_params.yz) * clock, false);
     // The bump's local coordinates span the authored window across the quad; its world coordinates a world unit a cell.
     let bump_slot = ec_item_water_slot(lookup, index);
     let bump_span = select(max(window.z, window.w), 1.0, bump_source.w == 1u);
@@ -55,24 +55,22 @@ fn sample_ec_item_water(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>,
     let surface_source = ec_item_surface_record(lookup, index + 2u);
     let surface_params = ec_item_surface_record(lookup, index + 3u);
     let slot = ec_item_water_slot(lookup, index + 2u);
-    var coordinates = reflection_uv;
+    var uv = ec_liquid_environment_uv(reflection_uv, slot.stretch);
     // The calm water's, as the terrain's (ec_liquid.wesl EC_LIQUID_DETAIL_FULL_TEXELS): the reflection's centre.
-    var calm_coordinates = vec2<f32>(0.0);
-    if (surface_params.w == 1u) {
-        coordinates = ec_item_water_coordinates(authored_uv, world_xz, surface_source.w);
-        calm_coordinates = coordinates;
-    } else if (surface_params.w == 2u) {
-        coordinates = vec2<f32>(authored_uv.x, 1.0 - authored_uv.y);
-        calm_coordinates = coordinates;
+    var calm_uv = ec_liquid_environment_uv(vec2<f32>(0.0), slot.stretch);
+    if (surface_params.w == 1u || surface_params.w == 2u) {
+        let uv_set = select(0u, surface_source.w, surface_params.w == 1u);
+        uv = ec_liquid_texture_uv(ec_item_water_coordinates(authored_uv, world_xz, uv_set), slot.stretch,
+            vec2<f32>(0.0));
+        calm_uv = uv;
     }
     var surface = vec4<f32>(0.0);
     if (detail > 0.0) {
-        surface = ec_liquid_sample(atlas, linear_sampler, slot,
-            ec_liquid_texture_uv(coordinates, slot.stretch, vec2<f32>(0.0)) + bump.rg, linear, true);
+        surface = ec_liquid_sample(atlas, linear_sampler, slot, uv + bump.rg, true, true);
     }
     if (detail < 1.0) {
-        let calm = ec_liquid_sample(atlas, linear_sampler, slot, ec_liquid_texture_uv(calm_coordinates, slot.stretch,
-            vec2<f32>(0.0)) + ec_liquid_bump_mean(lookup, index + ITEM_WATER_BUMP_MEAN_RECORD).rg, linear, true);
+        let calm = ec_liquid_sample(atlas, linear_sampler, slot,
+            calm_uv + ec_liquid_bump_mean(lookup, index + ITEM_WATER_BUMP_MEAN_RECORD).rg, true, true);
         surface = mix(calm, surface, detail);
     }
     // 0x59c1e3..0x59c283 selects bump TEXTURE alpha. The reflection stage at
@@ -83,7 +81,7 @@ fn sample_ec_item_water(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>,
         let fourth_params = ec_item_surface_record(lookup, index + 5u);
         let overlay = ec_item_water_sample(atlas, lookup, linear_sampler, index + 4u,
             ec_item_water_coordinates(authored_uv, world_xz, fourth_source.w),
-            bitcast<vec2<f32>>(fourth_params.yz) * clock, linear, false);
+            bitcast<vec2<f32>>(fourth_params.yz) * clock, false);
         color = compose_ec_item_liquid(color, overlay, fourth_params.w);
     }
     return vec4<f32>(texture_color_rgb(color.rgb), color.a);

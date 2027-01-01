@@ -121,6 +121,15 @@ fn ec_liquid_reflection_uv(view_position: vec3<f32>) -> vec2<f32> {
     return view_position.xy * inverseSqrt(max(dot(view_position, view_position), 1e-20));
 }
 
+// The environment coordinate of a camera reflection `reflection` (`ec_liquid_reflection_uv`). The client's texture
+// matrix holds the constant 1 of `ec_liquid_texture_uv` in its third row, so it multiplies the coordinate's third
+// component, which a generated reflection vector has (UOSA 4.0.102.3, 0x58e120-0x58e173). The vector has unit length,
+// so that part, along the sight, follows from the other two: 1 at the reflection's centre, less away from it.
+fn ec_liquid_environment_uv(reflection: vec2<f32>, stretch: f32) -> vec2<f32> {
+    let along_sight = sqrt(max(1.0 - dot(reflection, reflection), 0.0));
+    return vec2<f32>(reflection.x / stretch, along_sight - reflection.y / stretch);
+}
+
 fn ec_liquid_original_view(delta_world: vec3<f32>) -> vec3<f32> {
     // UOSA 0x471580: Rz(pi/2) * Rx(pi/4-.001) * Rz(.05), with
     // columns direction/up/right. Original world Z is negative map Y.
@@ -141,15 +150,19 @@ fn ec_liquid_world_uv(world_xz: vec2<f32>) -> vec2<f32> {
 
 fn ec_liquid_texture_uv(uv: vec2<f32>, stretch: f32, scroll: vec2<f32>) -> vec2<f32> {
     // The source loader installs NiTextureTransform mode 2, scale 1/repetition.
-    // With zero rotation its matrix maps (u,v) to (u/stretch+tx,1-v/stretch-ty).
+    // With zero rotation its matrix maps (u,v) to (u/stretch+tx,1-v/stretch-ty). For a set of two coordinates: a
+    // reflection takes `ec_liquid_environment_uv`.
     let transformed = uv / stretch + scroll;
     return vec2<f32>(transformed.x, 1.0 - transformed.y);
 }
 
+// A liquid's textures are always filtered, whatever Texture Smoothness is, as the client filters the land's (linear
+// taps, no mip level: map flags 0x3100, UOSA 4.0.102.3, 0x461590). The client takes single texels for the item water's
+// environment and its foam (0x45e231); here they are filtered too, or a pool of land and item water shows a border.
 // `footprint`: the world units a screen pixel spans, for the water's detail (`ec_liquid_detail`).
 fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linear_sampler: sampler,
                     payload: u32, world_xz: vec2<f32>, uv_zero: vec2<f32>, reflection_uv: vec2<f32>,
-                    time: f32, animate: bool, linear: bool, footprint: f32) -> vec4<f32> {
+                    time: f32, animate: bool, footprint: f32) -> vec4<f32> {
     let fallback = ec_liquid_slot(lookup, payload, 0u);
     let normal = ec_liquid_slot(lookup, payload, 3u);
     let animated = ec_liquid_slot(lookup, payload, 4u);
@@ -160,28 +173,25 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
     var calm_uv: vec2<f32>;
     if (animated.present) {
         surface = animated;
-        var coordinates = reflection_uv;
-        var calm_coordinates = vec2<f32>(0.0);
         // Technique 1 retains the source's world UV set. Technique 2 forces
         // set 0: world UVs on terrain, local art UVs on items. The caller
         // supplies that stream in the original coordinate convention.
         // Original water's Technique 0 generates a camera reflection vector.
-        if (params.x == 1u) {
-            coordinates = ec_liquid_world_uv(world_xz);
-            calm_coordinates = coordinates;
-        } else if (params.x == 2u) {
-            coordinates = uv_zero;
-            calm_coordinates = coordinates;
+        if (params.x == 1u || params.x == 2u) {
+            let coordinates = select(uv_zero, ec_liquid_world_uv(world_xz), params.x == 1u);
+            uv = ec_liquid_texture_uv(coordinates, animated.stretch, vec2<f32>(0.0));
+            calm_uv = uv;
+        } else {
+            uv = ec_liquid_environment_uv(reflection_uv, animated.stretch);
+            calm_uv = ec_liquid_environment_uv(vec2<f32>(0.0), animated.stretch);
         }
-        uv = ec_liquid_texture_uv(coordinates, animated.stretch, vec2<f32>(0.0));
-        calm_uv = ec_liquid_texture_uv(calm_coordinates, animated.stretch, vec2<f32>(0.0));
     } else {
         uv = world_xz / fallback.stretch;
         calm_uv = uv;
     }
     if (!surface.present) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if (!normal.present) {
-        return ec_liquid_sample(atlas, linear_sampler, surface, uv, linear, true);
+        return ec_liquid_sample(atlas, linear_sampler, surface, uv, true, true);
     }
     // The original source is an unsigned DXT1 image. BUMPENVMAP consumes
     // its sampled RG directly; expanding it as a signed normal doubles the
@@ -201,18 +211,18 @@ fn sample_ec_liquid(atlas: texture_2d_array<f32>, lookup: texture_2d<u32>, linea
         if (params.w != 0u) {
             bump_uv = ec_liquid_texture_uv(ec_liquid_world_uv(world_xz), normal.stretch, scroll);
         }
-        var bump = ec_liquid_sample(atlas, linear_sampler, normal, bump_uv, linear, true).rg;
+        var bump = ec_liquid_sample(atlas, linear_sampler, normal, bump_uv, true, true).rg;
         if (params.w == 0u) {
             bump = bump * 2.0 - vec2<f32>(1.0);
         }
-        color = ec_liquid_sample(atlas, linear_sampler, surface, uv + bump * bump_strength, linear, true);
+        color = ec_liquid_sample(atlas, linear_sampler, surface, uv + bump * bump_strength, true, true);
     }
     if (detail < 1.0) {
         var bump = ec_liquid_bump_mean(lookup, LIQUID_LOOKUP_ROLE_BUMP_MEAN * LIQUID_LOOKUP_CAPACITY + payload).rg;
         if (params.w == 0u) {
             bump = bump * 2.0 - vec2<f32>(1.0);
         }
-        let calm = ec_liquid_sample(atlas, linear_sampler, surface, calm_uv + bump * bump_strength, linear, true);
+        let calm = ec_liquid_sample(atlas, linear_sampler, surface, calm_uv + bump * bump_strength, true, true);
         color = mix(calm, color, detail);
     }
     return color;

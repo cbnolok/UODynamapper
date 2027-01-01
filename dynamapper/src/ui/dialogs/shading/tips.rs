@@ -25,7 +25,7 @@ pub(super) const TONE_CURVE: &str =
 pub(super) const COLOR_GRADING: &str =
     "Turns on the colour grading tuned under Advanced > Color Grading, in every render style; on in UOD-Painterly, and in KR-like for the Chroma Knee alone. If colours look oversaturated, lower Saturation, Vibrance or the Chroma Knee there.";
 pub(super) const TEXTURE_SMOOTHNESS: &str =
-    "Softens the seams between land texture pixels under the Pixel art land filter; liquids and item surfaces follow it under either filter. On in KR-like and UOD-Painterly.";
+    "Softens the seams between land texture pixels under the Pixel art land filter; the Enhanced item surfaces and the snow's glints follow it under either filter. The Enhanced liquids are always smooth. On in KR-like and UOD-Painterly.";
 pub(super) const TEXTURE_FILTER: &str =
     "How land textures are sampled: crisp pixel art, or the KR client's plain bilinear (KR-like).";
 pub(super) const ART_TEXTURE_FILTER: &str =

@@ -878,8 +878,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             + global_light.land_diffuse_strength * water_flat_wrapped_lambert(scene.light_direction);
         color = sample_ec_item_water(item_surface_atlas, item_surface_lookup,
             item_surface_sampler, surface_header, uv_in_tile_for_shading, in.world_pos.xz,
-            in.reflection_uv, globals.time, effects.enable_water_animation == 1u,
-            effects.enable_linear_filtering == 1u, energy, max(surface_footprint.x, surface_footprint.y));
+            in.reflection_uv, globals.time, effects.enable_water_animation == 1u, energy,
+            max(surface_footprint.x, surface_footprint.y));
     } else if (filter_wide_water) {
         // The Classic atlas has no mip levels. Average the authored diamond and
         // foam in premultiplied space over the screen pixel, bounded to this art.

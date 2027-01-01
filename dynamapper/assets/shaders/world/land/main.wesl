@@ -782,7 +782,7 @@ fn shade_land(in: LandVertexOutput, tile: TileUniform, ordered_coverage: bool, w
   if (use_ec_liquid) {
     base_albedo = sample_ec_liquid(land_page_atlas, land_page_lookup, tex_small_sampler,
       tile.texture_payload, in.world_position.xz, ec_liquid_world_uv(in.world_position.xz), in.uv, globals.time,
-      enable_water == 1u, LAND_LINEAR_FILTERING, land_liquid_footprint).rgb;
+      enable_water == 1u, land_liquid_footprint).rgb;
     let energy = ambient_strength + diffuse_strength * land_sun_share(land_pass_cell(in.world_position.xz)) * water_flat_wrapped_lambert(scene.light_direction);
     base_albedo = texture_color_rgb(clamp(base_albedo * energy, vec3<f32>(0.0), vec3<f32>(1.0)));
   } else if (use_cheap_path && !cc_transitions) {

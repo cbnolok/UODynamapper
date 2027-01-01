@@ -133,13 +133,13 @@ fn shade_fragment(in: GroundVertexOutput, sample_index: u32) -> GroundFragmentOu
     if (use_ec_water_material) {
         color = sample_ec_liquid(land_page_atlas, land_page_lookup, liquid_sampler,
             inst.material_payload, in.world_pos.xz, vec2<f32>(uv_in_tile.x, 1.0 - uv_in_tile.y), in.reflection_uv, globals.time,
-            animate_liquid, effects.enable_linear_filtering == 1u, ec_liquid_footprint(world_dx, world_dy));
+            animate_liquid, ec_liquid_footprint(world_dx, world_dy));
         let energy = global_light.ambient_strength
             + global_light.land_diffuse_strength * water_flat_wrapped_lambert(scene.light_direction);
         color = apply_ec_item_liquid(vec4<f32>(clamp(color.rgb * energy, vec3<f32>(0.0), vec3<f32>(1.0)), color.a),
             item_liquid_atlas, item_liquid_lookup, liquid_sampler, inst.material_item_id,
             uv_in_tile, in.world_pos.xz, globals.time,
-            animate_liquid, effects.enable_linear_filtering == 1u, liquid_footprint);
+            animate_liquid, liquid_footprint);
         color = vec4<f32>(texture_color_rgb(color.rgb), color.a);
     } else {
         if (inst.texture_stretch > 0.0) {

@@ -1,5 +1,6 @@
 // UOWaterShader's optional fourth stage uses the item's own material parameters.
-// It is composed over the lit liquid, before the frame's color processing.
+// It is composed over the lit liquid, before the frame's color processing. Always filtered, as the liquid under it
+// (ec_liquid.wesl `sample_ec_liquid`).
 import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_sample, ec_liquid_texture_uv, ec_liquid_world_uv,
     ec_lookup_record};
 
@@ -9,7 +10,7 @@ const SHORELINE_FILTER_TAPS_PER_AXIS: u32 = 4u;
 fn apply_ec_item_liquid(current: vec4<f32>, atlas: texture_2d_array<f32>,
                         lookup: texture_2d<u32>, liquid_sampler: sampler, item: u32,
                         local_uv: vec2<f32>, world_xz: vec2<f32>, time: f32,
-                        animate: bool, linear: bool, footprint: vec2<f32>) -> vec4<f32> {
+                        animate: bool, footprint: vec2<f32>) -> vec4<f32> {
     let index = item * 2u;
     let source = ec_lookup_record(lookup, index);
     if (source.x == 0u) { return current; }
@@ -38,7 +39,7 @@ fn apply_ec_item_liquid(current: vec4<f32>, atlas: texture_2d_array<f32>,
         }
         overlay = vec4<f32>(sum.rgb / max(sum.a, 0.0001), sum.a / (taps * taps));
     } else {
-        overlay = ec_liquid_sample(atlas, liquid_sampler, slot, transformed, linear, repetition != 1.0);
+        overlay = ec_liquid_sample(atlas, liquid_sampler, slot, transformed, true, repetition != 1.0);
     }
     return compose_ec_item_liquid(current, overlay, source.w);
 }

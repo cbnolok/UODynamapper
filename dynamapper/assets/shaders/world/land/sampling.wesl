@@ -35,7 +35,7 @@ import package::shaders::world::pixel_art_filters::{pixel_art_uv_iq, pixel_art_u
 import package::shaders::world::client_filter::{client_filtered_rect_sampled, TEXTURE_FILTER_CLIENT_BILINEAR};
 import package::shaders::world::texture_data::texture_color_rgb;
 import package::shaders::world::ec_liquid::{ec_liquid_slot, ec_liquid_sample, ec_liquid_texture_uv, ec_liquid_world_uv,
-  ec_lookup_record};
+  ec_liquid_environment_uv, ec_lookup_record};
 
 // Width in pixels of one Classic Client isometric tile — the world-unit
 // denominator shared by both CC and EC coordinate systems.
@@ -555,7 +555,8 @@ fn ec_material_has_liquid_normal(tile: TileUniform) -> bool {
 // du/dv is (ec_liquid.wesl); it stays still (the bump layer sets no texture translation) and keeps the plain tiling
 // under the land texture variation, which only the colour layers take. The luminance is item 3's blue, the L of
 // Direct3D's bump-luminance formats; the shipped item 3 is blue 255 in every texel, so it is 1. shade_land calls it only
-// for a tile with TERRAIN_FLAG_BUMP_ENVIRONMENT (land_bindings.wesl), the materials that bind both items.
+// for a tile with TERRAIN_FLAG_BUMP_ENVIRONMENT (land_bindings.wesl), the materials that bind both items. Its textures
+// follow Texture Smoothness, as the snow they lie on does, and not the liquids', which are always filtered.
 fn sample_ec_bump_environment(payload: u32, world_xz: vec2<f32>, reflection_uv: vec2<f32>) -> vec3<f32> {
   let environment = ec_liquid_slot(land_page_lookup, payload, LAND_PAGE_LOOKUP_ROLE_ENVIRONMENT);
   if (!environment.present) {
@@ -568,7 +569,7 @@ fn sample_ec_bump_environment(payload: u32, world_xz: vec2<f32>, reflection_uv: 
   let linear = LAND_LINEAR_FILTERING;
   let bump_uv = ec_liquid_texture_uv(ec_liquid_world_uv(world_xz), bump.stretch, vec2<f32>(0.0));
   let bump_texel = ec_liquid_sample(land_page_atlas, tex_small_sampler, bump, bump_uv, linear, true);
-  let environment_uv = ec_liquid_texture_uv(reflection_uv, environment.stretch, vec2<f32>(0.0))
+  let environment_uv = ec_liquid_environment_uv(reflection_uv, environment.stretch)
     + EC_BUMP_ENVIRONMENT_MATRIX * bump_texel.rg;
   let luminance = clamp(bump_texel.b * EC_BUMP_LUMINANCE_SCALE + EC_BUMP_LUMINANCE_OFFSET, 0.0, 1.0);
   return ec_liquid_sample(land_page_atlas, tex_small_sampler, environment, environment_uv, linear, true).rgb * luminance;
