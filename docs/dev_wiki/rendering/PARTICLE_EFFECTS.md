@@ -76,6 +76,18 @@ the Effects window. "Own particles" are those that the record of the item names:
 | a lightning | the Classic client's gumps | particle effect 667 | both |
 | the explosion after a flight (9502 counts as 9501) | frames | as in one place | as in one place |
 
+Particles that nobody would see count as none, so the frames show in their place (`EffectPackage::draws`): of an effect
+without a case for the hue, of one that never draws anything, and of one that begins only after the flight or the
+`duration` is over. To know it, each effect is tried out once, for up to 7 seconds of its own time. Two pieces of the
+lava falls have no effect of their own and play that of their neighbour, as the placed items do (`LAVA_WITHOUT_EFFECT`).
+
+Two cases stay poor with `particles`:
+
+- An arrow or a bolt in flight does have particles, but they are a thin streak. The arrow itself is a frame, and is not
+  drawn.
+- Without a `duration` the particles of an item that does not animate are stopped after one tick. A few effects, such
+  as the glow of the soulstones, have shown nothing by then.
+
 A flight never plays the particle effect it is sent with, as in the Enhanced Client. Without the package every request
 shows its frames, and so does Classic art, which has nothing for a request without an effect. The code is
 `resolve_request` in `dynamapper/src/world/effect_request.rs`.
@@ -174,8 +186,10 @@ stall 100 ms are caught up and the rest is dropped.
 
 `world_rendering.animate_static_items` off ("Animate Them" in the Preferences) holds the effects of the items still. An
 app started with it off always shows them at the same moment, so that two captures are equal. A placed effect is then
-held at half a second, or halfway when it is shorter or flies (`Hold::Still`). Requested effects have their own clock,
-which this setting does not stop. The control channel can hold one at an age (`hold_secs`).
+held at half a second, or halfway when it is shorter or flies (`Hold::Still`); one whose particles begin later than
+that, at most half a second after they begin. The particles of a long flight begin at most 7 seconds before the moment
+it is held at. Requested effects have their own clock, which this setting does not stop. The control channel can hold
+one at an age (`hold_secs`).
 
 ## Requested effects and spells
 
@@ -215,10 +229,15 @@ for it. `EffectRequest::of_placed` makes a request of it, and `mirror.rs` starts
   cell it starts from; at most 64, the nearest to the middle of the view (`MAX_PLACED_EFFECTS`). They do not count
   among the 64 requested ones.
 - **When they start:** at once, then at each `every`. A start that is not over plays on beside the next, but there are
-  never more than four of one object (`MAX_STARTS_OF_ONE_ROW`), and none starts while the one before is still loaded.
-  Without `every` the next start comes when the last is over.
-- **When what loops ends** (`LoopEnd`): with a duration, after it; with `every`, when the next one starts; in the
-  explosion after a flight, after one pass of its frames; else never.
+  never more than four of one object (`MAX_STARTS_OF_ONE_ROW`), and none starts while the one before is still being
+  loaded. Without `every` the next start comes when the last is over. When a setting or the style changes, the newest
+  start alone begins anew.
+- **When what loops ends** (`LoopEnd`): with a duration, after it; with `every`, the frames and an item's own particles
+  after one pass of the frames, a looping particle effect when the next one starts; in the explosion after a flight,
+  after one pass of its frames; else never.
+- **When it is hidden:** with the floor that the view cuts away, if it stands there; a flight for as long as it is over
+  that floor. The same goes for a request, unless it plays on a mobile, or flies from or to one: a mobile is drawn
+  there too.
 - **When they go:** at once, with the particles in the air, when the object is changed or removed, the view leaves it or
   the map changes. The others play on.
 

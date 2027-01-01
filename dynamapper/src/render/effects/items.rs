@@ -12,11 +12,7 @@ use udd_assets::EffectsEcPackage;
 
 use crate::prelude::*;
 use crate::render::statics::static_batches::STATIC_HUE_ID_MASK;
-
-/// Two pieces of the lava falls whose records name files that no client has, each with the piece whose effect it plays:
-/// the wall below it, which looks the same, and the other end of the foot, as with the falls that face the other way.
-/// The client has holes there, and the stand-in pictures would shine out of the duller effects around them.
-const LAVA_WITHOUT_EFFECT: [(u16, u16); 2] = [(0x1A1E, 0x1A23), (0x1A6D, 0x1A65)];
+use crate::world::effect_request::LAVA_WITHOUT_EFFECT;
 
 /// A part of the effect of an item.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,7 +141,7 @@ fn try_variant(package: &EffectsEcPackage, key: VariantKey, variants: &mut Vec<L
         Ok(prepared) => prepared,
         Err(error) => {
             console_logger::one(LogSev::Warn, LogAbout::RenderWorldArt, &format!(
-                "The items with the effect {} are drawn as sprites: {error:#}", package.system_name(key.system)));
+                "The items with the effect {} show their frames: {error:#}", package.system_name(key.system)));
             return TriedVariant::CannotPlay;
         }
     };
@@ -159,12 +155,13 @@ fn try_variant(package: &EffectsEcPackage, key: VariantKey, variants: &mut Vec<L
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use effect_player::test_package::{CASE_HUE, TestPackage, ids, open};
-    use udd_assets::effects_ec::EFFECTS_EC_PACKAGE_FILE_NAME;
 
     use super::*;
+    use crate::world::effect_package::tests::client_effect_package;
+    use crate::world::effect_request::{
+        EffectDisplay, EffectEnd, EffectFrameArt, EffectRequest, EffectStyle, resolve_request,
+    };
 
     const TILE: u16 = ids::TILE as u16;
     const DYED_TILE: u16 = ids::DYED_TILE as u16;
@@ -213,9 +210,8 @@ mod tests {
     #[test]
     #[ignore = "requires UDD_PACKAGE_DIR with effects_ec.uddp"]
     fn placed_items_that_draw() {
-        let folder = PathBuf::from(std::env::var_os("UDD_PACKAGE_DIR").expect("set UDD_PACKAGE_DIR"));
-        let package = EffectsEcPackage::load(folder.join(EFFECTS_EC_PACKAGE_FILE_NAME)).unwrap();
-        let (items, variants) = load_items(&package);
+        let package = client_effect_package();
+        let (items, variants) = load_items(&package.tables);
         assert_eq!((items.len(), variants.len()), (250, 169));
         for (graphic, like) in LAVA_WITHOUT_EFFECT {
             assert_eq!(items.parts(graphic, 0), items.parts(like, 0));
@@ -223,6 +219,17 @@ mod tests {
         // The top of a waterfall: water, blood twice, swamp twice and acid; and a hue that has no case.
         const CREST: u16 = 0x34ED;
         assert!([0, 32, 33, 52, 152, 355].iter().all(|&hue| items.draws(CREST, hue)));
-        assert!(!items.draws(CREST, 61));
+        const HUE_WITHOUT_CASE: u16 = 61;
+        assert!(!items.draws(CREST, HUE_WITHOUT_CASE));
+
+        // A request for an item shows particles wherever the placed item does.
+        let style = EffectStyle::new(true, EffectDisplay::Particles, EffectFrameArt::Enhanced);
+        for hue in [0, HUE_WITHOUT_CASE] {
+            for &graphic in items.0.keys().filter(|&&graphic| items.draws(graphic, hue)) {
+                let request = EffectRequest { hue, ..EffectRequest::fixed(0, graphic, EffectEnd::default()) };
+                let particles = resolve_request(&request, style, Some(&package)).particles;
+                assert!(particles.is_some(), "{graphic:#06X} with the hue {hue}");
+            }
+        }
     }
 }

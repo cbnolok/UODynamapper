@@ -3,6 +3,7 @@
 //! from their start to their end, on a cell, on a mobile or in flight. They are drawn with the effects of the map
 //! (`world`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,10 +11,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use effect_player::clock::{self, EffectClock};
 use effect_player::flatten::{EffectBox, FlatSpan};
-use effect_player::resolve::{EffectPart, ResolveContext, resolve};
 use effect_player::textures::TextureLayers;
-use effect_player::variant::{OneShot, PreparedVariant};
-use udd_assets::EffectsEcPackage;
+use effect_player::variant::{OneShot, PreparedVariant, WARM_UP_MS};
 
 use super::frame::{EFFECT_COPY_HAS_CEILING, EffectCopy, EffectFrame};
 use super::frames::{EffectFrames, FrameSources, FrameSourcesParam, PicturePose};
@@ -34,6 +33,7 @@ use crate::render::terrain::mesh_material::cave_lift_z;
 use crate::render::view::camera::PlayerCamera;
 use crate::world::caves::CavesRes;
 use crate::world::coords::{scale_bevy_units_to_uo_z, scale_uo_z_to_bevy_units};
+use crate::world::effect_package::EffectPackage;
 use crate::world::effect_request::{
     EffectEnd, EffectKind, EffectObject, EffectRequest, EffectShow, EffectStyle, EntryRef, Flight, FrameClock,
     FrameForm, resolve_request, screen_effect_units,
@@ -45,10 +45,13 @@ use crate::world::z_view::{ZViewCut, ZViewLimit};
 
 /// How many requested effects play at once: past it the oldest goes.
 pub(crate) const MAX_ACTIVE_EFFECTS: usize = 64;
-/// The age at which a fixed effect stands still (`Hold::Still`): most show themselves by then.
+/// The age at which a fixed effect stands still (`Hold::Still`): most show themselves by then. What begins later stands
+/// still as long after its beginning.
 const STILL_AGE: Duration = Duration::from_millis(500);
 /// The first step of an effect held at its start, which shows nothing before it.
-const FIRST_STEP_MS: u32 = 1;
+const FIRST_STEP: Duration = Duration::from_millis(1);
+/// What of a long flight runs before the age it is held at: the particles from before are gone.
+const HELD_FLIGHT_RUN: Duration = Duration::from_millis(WARM_UP_MS as u64);
 
 /// An effect asked for; no two of a session are the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +102,7 @@ pub(crate) struct ActiveEffects {
 }
 
 /// Who has an effect play.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum EffectOwner {
     /// Who asked for it: a script, a spell, the Effects window.
     Request,
@@ -230,13 +233,26 @@ impl ActiveEffects {
     }
 
     /// Takes away the effects of other maps than `map_id`, and starts those over that are drawn otherwise in `style`.
+    /// Of the starts of a placed object only the newest is kept: they would all begin at once.
     fn keep_to(&mut self, map_id: u8, style: EffectStyle) {
         self.effects.retain(|effect| effect.request.map_id == map_id);
-        for effect in &mut self.effects {
-            if let EffectState::Loading(old, _) | EffectState::Playing(old, _) = effect.state && old != style {
-                effect.state = EffectState::Waiting;
-            }
+        let starts_over = |effect: &ActiveEffect| match effect.state {
+            EffectState::Loading(old, _) | EffectState::Playing(old, _) => old != style,
+            EffectState::Waiting => false,
+        };
+        if !self.effects.iter().any(starts_over) {
+            return;
         }
+        // The newest of each owner comes last, and stays in the map.
+        let newest: HashMap<EffectOwner, EffectHandle> =
+            self.effects.iter().map(|effect| (effect.owner, effect.handle)).collect();
+        self.effects.retain_mut(|effect| {
+            if !starts_over(effect) {
+                return true;
+            }
+            effect.state = EffectState::Waiting;
+            effect.owner == EffectOwner::Request || newest[&effect.owner] == effect.handle
+        });
     }
 
     /// Loads what the waiting effects show in `style`, those that `may_start`, and starts the ones loaded.
@@ -244,7 +260,7 @@ impl ActiveEffects {
         &mut self,
         style: EffectStyle,
         may_start: impl Fn(&EffectRequest) -> bool,
-        package: Option<&Arc<EffectsEcPackage>>,
+        package: Option<&Arc<EffectPackage>>,
         frame_sources: &FrameSources,
     ) {
         for effect in &mut self.effects {
@@ -351,9 +367,14 @@ impl ActiveEffect {
             None => None,
         };
         let Some(age) = age else { return };
-        let age_ms = (age.as_millis() as u32).max(FIRST_STEP_MS);
-        clock::steps(age_ms).for_each(|step_ms| run.step(step_ms));
+        let left = run.skip_flight(age.max(FIRST_STEP));
+        clock::steps(left.as_millis() as u32).for_each(|step_ms| run.step(step_ms));
     }
+}
+
+/// When what begins at `begin`, and is over at `end` if it ever is, is held still: half of its time, or less.
+fn still_after(begin: Duration, end: Option<Duration>) -> Duration {
+    begin + end.map_or(STILL_AGE, |end| STILL_AGE.min((end - begin) / 2))
 }
 
 /// What an effect plays, a stage after the other: a flight, then what follows it while the last particles of the flight
@@ -392,18 +413,41 @@ impl Run {
         Self { age, style, seed, to_come: script, source, target, stages, stepped: false, stays }
     }
 
+    /// How long the flight takes that it starts with, of one that has not begun; `None` when it starts with none.
+    fn flight_time(&self) -> Option<Duration> {
+        let (request, target) = (&self.to_come.last()?.request, self.target.aim());
+        (request.kind == EffectKind::Moving)
+            .then(|| Flight::new(request.speed, self.style, self.source.aim(), target).time_left(target))
+    }
+
+    /// Begins the flight that it starts with where that is `HELD_FLIGHT_RUN` before the `age`, if it still flies then;
+    /// the time that is left to the age.
+    fn skip_flight(&mut self, age: Duration) -> Duration {
+        let skipped = age.saturating_sub(HELD_FLIGHT_RUN);
+        if skipped.is_zero() || self.flight_time().is_none_or(|time| time <= skipped) {
+            return age;
+        }
+        self.begin_next();
+        if let Some(stage) = self.stages.last_mut() {
+            stage.fly_on(skipped, &self.source, &self.target);
+        }
+        age - skipped
+    }
+
     /// The age that `Hold::Still` means, of one that has not begun.
     fn still_age(&self) -> Duration {
         let Some(first) = self.to_come.last() else { return Duration::ZERO };
-        let (request, target) = (&first.request, self.target.aim());
-        if request.kind == EffectKind::Moving {
-            return Flight::new(request.speed, self.style, self.source.aim(), target).time_left(target) / 2;
-        }
+        let flight_time = self.flight_time();
         // Of what it has: the limit of frames it does not have is that of one tick.
         let frames_limit = first.frames_limit.filter(|_| first.frames.is_some());
         let particles_limit = first.particles_limit.filter(|_| !first.parts.is_empty());
-        let shorter_limit = frames_limit.into_iter().chain(particles_limit).min();
-        shorter_limit.map_or(STILL_AGE, |limit| STILL_AGE.min(limit / 2))
+        let end = flight_time.or_else(|| frames_limit.into_iter().chain(particles_limit).min());
+        let age = flight_time.map_or_else(|| still_after(Duration::ZERO, end), |time| time / 2);
+        // The particles of a few begin later than that.
+        let first_drawn = first.parts.iter().filter_map(|(part, _)| part.first_drawn(flight_time.is_some())).min();
+        first_drawn
+            .filter(|&begin| begin >= age && end.is_none_or(|end| begin < end))
+            .map_or(age, |begin| still_after(begin, end))
     }
 
     /// Follows the objects it plays on.
@@ -551,6 +595,16 @@ impl Stage {
         self.feet = self.position - Vec3::Y * source.aim_height.lerp(target.aim_height, share);
     }
 
+    /// Moves a flight on by `elapsed` that has just begun, as if its particles began where it is then.
+    fn fly_on(&mut self, elapsed: Duration, source: &FollowedEnd, target: &FollowedEnd) {
+        if let Some(flight) = &mut self.flight {
+            flight.step(elapsed, target.aim());
+        }
+        self.age += elapsed;
+        self.follow(source, target);
+        self.start = self.position;
+    }
+
     /// Whether it ended with this step, as its flight arrived or its object is gone.
     fn step(&mut self, step_ms: u32, source: &FollowedEnd, target: &FollowedEnd) -> bool {
         let elapsed = Duration::from_millis(step_ms.into());
@@ -597,11 +651,20 @@ impl Stage {
         Some((anchor, frames.flatten(self.age, pose, in_view, frame)?))
     }
 
-    /// Whether it stands on a floor that the view leaves out. The mobiles there are drawn, and what plays on them or
-    /// flies between them is too.
+    /// Whether it is on a floor that the view leaves out, or flies over one. The mobiles there are drawn, and what
+    /// plays on them or flies from or to one is too.
     fn is_hidden(&self, view: &ZViewCut) -> bool {
-        let end = self.request.source;
-        self.flight.is_none() && end.object.is_none() && i32::from(end.z) >= view.max_z_at(end.x.into(), end.y.into())
+        let EffectRequest { source, target, .. } = self.request;
+        if source.object.is_some() || self.flight.is_some() && target.object.is_some() {
+            return false;
+        }
+        let (cell_x, cell_z) = mobile_depth_cell(self.feet.x, self.feet.z);
+        self.feet_z() as i32 >= view.max_z_at(cell_x as i32, cell_z as i32)
+    }
+
+    /// The z of its feet, as the map counts it.
+    fn feet_z(&self) -> f32 {
+        scale_bevy_units_to_uo_z(self.feet.y).round()
     }
 
     /// What orders its copies among the rest of the world: it goes with a mobile at its feet. Their anchor is still to
@@ -609,7 +672,7 @@ impl Stage {
     fn copy(&self, view: &ZViewCut, caves: &CavesRes, cave_lift_z: f32) -> EffectCopy {
         let (cell_x, cell_z) = mobile_depth_cell(self.feet.x, self.feet.z);
         let (x, z) = apply_cc_static_world_anchor_translation(cell_x, cell_z);
-        let priority_z = scale_bevy_units_to_uo_z(self.feet.y).round() + MOBILE_PRIORITY_Z_OFFSET;
+        let priority_z = self.feet_z() + MOBILE_PRIORITY_Z_OFFSET;
         let ceiling_z = self.ceiling.drawn_plane_z(view).map(|z| z as f32);
         EffectCopy {
             anchor: [0.0; 3],
@@ -638,7 +701,7 @@ fn load_script(
     loop_end: LoopEnd,
     style: EffectStyle,
     seed: u32,
-    package: Option<&EffectsEcPackage>,
+    package: Option<&EffectPackage>,
     sources: &FrameSources,
 ) -> Vec<StageScript> {
     let load_stage = |request: EffectRequest| {
@@ -660,22 +723,10 @@ fn load_script(
 }
 
 /// The particles of `entry`, each with its place (`StageScript::parts`). One that does not load is left out.
-fn load_parts(package: &EffectsEcPackage, entry: EntryRef, hue: u32) -> Vec<(PreparedVariant, Vec2)> {
-    let roots = match entry {
-        EntryRef::Collection(id) => package.collection_roots(id),
-        EntryRef::Item(graphic) => package.tileart_roots(graphic.into()),
-    };
-    let context = ResolveContext { hue, ..ResolveContext::default() };
-    let parts = resolve(package, roots.unwrap_or_default(), &context);
-    let load_part = |part: &EffectPart| match PreparedVariant::load(package, part.variant) {
-        Ok(prepared) => Some((prepared, part_offset(part))),
-        Err(error) => {
-            console_logger::one(LogSev::Warn, LogAbout::RenderWorldArt, &format!(
-                "The effect {} is not drawn: {error:#}", package.system_name(part.variant.system)));
-            None
-        }
-    };
-    parts.iter().filter_map(load_part).collect()
+fn load_parts(package: &EffectPackage, entry: EntryRef, hue: u32) -> Vec<(PreparedVariant, Vec2)> {
+    package.parts(entry, hue).iter()
+        .filter_map(|part| Some((package.prepare(part.variant)?, part_offset(part))))
+        .collect()
 }
 
 /// Where the mobiles are that effects play on.
@@ -765,12 +816,13 @@ pub(super) fn sys_update_requests(
 #[cfg(test)]
 pub(super) mod tests {
     use effect_player::flatten::FlatFrame;
-    use effect_player::test_package::{TestPackage, ids, open};
+    use effect_player::test_package::ids;
 
     use super::super::frames::tests::one_picture;
     use super::super::tests::{TEST_FOCUS, TEST_WINDOW, TEST_ZOOMS, test_cameras};
     use super::super::world_tests::view_of;
     use super::*;
+    use crate::world::effect_package::tests::effect_package;
     use crate::world::effect_request::{EFFECT_TICK, EffectDisplay, EffectFrameArt, LIGHTNING_TICKS};
 
     pub(in crate::render::effects) const MAP: u8 = 0;
@@ -791,7 +843,7 @@ pub(super) mod tests {
     /// The effects, the package they load from and where the player is.
     pub(in crate::render::effects) struct Scene {
         pub active: ActiveEffects,
-        package: Arc<EffectsEcPackage>,
+        package: Arc<EffectPackage>,
         textures: TextureLayers,
         style: EffectStyle,
         player: Option<Vec3>,
@@ -799,8 +851,8 @@ pub(super) mod tests {
 
     impl Scene {
         pub fn new() -> Self {
-            let (package, _) = open(TestPackage::standard());
-            let textures = TextureLayers::load(&package).unwrap().0;
+            let package = Arc::new(effect_package());
+            let textures = TextureLayers::load(&package.tables).unwrap().0;
             let player = Some(PLAYER.cell_corner());
             Self { active: ActiveEffects::default(), package, textures, style: PARTICLES, player }
         }
@@ -941,7 +993,7 @@ pub(super) mod tests {
         const TICKS: u8 = 20;
         let (pass, sent) = (Some(EFFECT_TICK), Some(EFFECT_TICK * u32::from(TICKS)));
         let limits = |style, request, loop_end| {
-            let (package, _) = open(TestPackage::standard());
+            let package = effect_package();
             let script = load_script(&request, loop_end, style, 0, Some(&package), &FrameSources::default());
             let last = script.last().unwrap();
             (last.frames_limit, last.particles_limit)
@@ -1002,6 +1054,7 @@ pub(super) mod tests {
     fn a_still_effect_is_held_where_it_shows_itself() {
         let still = PlayOptions { hold: Some(Hold::Still), loop_end: LoopEnd::Never, ..default() };
         let brief = EffectRequest { duration: 4, ..effect_on(CELL) };
+        let briefer = EffectRequest { duration: 2, ..brief };
         for (request, loop_end, age) in [
             (effect_on(CELL), LoopEnd::Never, STILL_AGE),
             // As one that ends by itself.
@@ -1012,7 +1065,14 @@ pub(super) mod tests {
             scene.play(request, PlayOptions { loop_end, ..still });
             (0..100).for_each(|_| scene.step(STEP_MS));
             assert_eq!(scene.stages()[0].age, age, "{request:?}, {loop_end:?}");
+            assert!(scene.draws(), "{request:?}, {loop_end:?}");
         }
+        // Half its time is before its first spark.
+        let mut scene = Scene::new();
+        scene.play(briefer, still);
+        scene.step(STEP_MS);
+        let age = scene.stages()[0].age;
+        assert!(scene.draws() && age > EFFECT_TICK && age < EFFECT_TICK * 2, "{age:?}");
         let start = EffectEnd { x: CELL.x - 10, ..CELL };
         for style in [PARTICLES, CLASSIC] {
             let mut scene = Scene { style, ..Scene::new() };
@@ -1021,6 +1081,29 @@ pub(super) mod tests {
             let [stage] = scene.stages() else { panic!("it flies") };
             let flown = stage.position.distance(start.cell_corner()) / start.cell_corner().distance(CELL.cell_corner());
             assert!(!stage.ended && (0.4..0.6).contains(&flown), "{style:?}: {flown}");
+        }
+    }
+
+    /// A flight across the map is held halfway without a step for all the time before.
+    #[test]
+    fn a_long_flight_is_held_halfway_after_a_short_run() {
+        const CELLS: [u16; 2] = [200, 3_200];
+        let start = EffectEnd { x: 100, ..CELL };
+        for cells in CELLS {
+            let end = EffectEnd { x: start.x + cells, ..start };
+            let package = effect_package();
+            let request = EffectRequest::moving(MAP, ITEM, 1, start, end);
+            let script = load_script(&request, LoopEnd::Never, PARTICLES, 0, Some(&package), &FrameSources::default());
+            let mut run = Run::new(script, &request, LoopEnd::Never, PARTICLES, 0);
+            let age = run.still_age();
+            let left = run.skip_flight(age);
+            assert!(left <= HELD_FLIGHT_RUN, "{cells} cells: {left:?} of {age:?}");
+            clock::steps(left.as_millis() as u32).for_each(|step_ms| run.step(step_ms));
+            let [stage] = &run.stages[..] else { panic!("it flies") };
+            let flown = stage.position.distance(start.cell_corner()) / f32::from(cells);
+            assert!((flown - 0.5).abs() < 1e-2 && !stage.ended, "{cells} cells: {flown}");
+            let mut flat = FlatFrame::default();
+            assert!(stage.shots.iter().any(|(shot, _)| shot.flatten(&TextureLayers::default(), &mut flat).is_some()));
         }
     }
 
@@ -1105,6 +1188,30 @@ pub(super) mod tests {
                 assert_eq!(part.copy.place, [feet.x + 1.0, feet.z + 1.0, f32::from(end.z + 1), feet.y]);
                 assert_eq!(part.copy.flags & EFFECT_COPY_HAS_CEILING, 0);
             }
+        }
+    }
+
+    /// One between cells goes while it is over the floor the view leaves out, one from or to a mobile does not.
+    #[test]
+    fn a_flight_goes_with_the_floor_it_is_over() {
+        const FLOOR_Z: i16 = 20;
+        let floor_cut = ZViewCut { max_z: FLOOR_Z.into(), ..ZViewCut::NONE };
+        let cell = |z| EffectEnd { z, ..CELL };
+        let far = |z| EffectEnd { x: CELL.x + 10, ..cell(z) };
+        for (from, to, age_ms, shows) in [
+            (cell(FLOOR_Z), far(FLOOR_Z), FIRST_SPARK_MS, false),
+            (cell(FLOOR_Z - 1), far(FLOOR_Z - 1), FIRST_SPARK_MS, true),
+            // It comes down through the floor at half its time.
+            (cell(2 * FLOOR_Z), far(0), FIRST_SPARK_MS, false),
+            (cell(2 * FLOOR_Z), far(0), 2 * FIRST_SPARK_MS, true),
+            (PLAYER, far(3 * FLOOR_Z), FIRST_SPARK_MS, true),
+            (far(3 * FLOOR_Z), PLAYER, FIRST_SPARK_MS, true),
+        ] {
+            let mut scene = Scene::new();
+            scene.play(EffectRequest::moving(MAP, ITEM, 1, from, to), held(age_ms));
+            scene.step(STEP_MS);
+            assert!(scene.draws());
+            assert_eq!(!scene.drawn(&floor_cut).1.is_empty(), shows, "{from:?} to {to:?} at {age_ms} ms");
         }
     }
 
@@ -1302,5 +1409,24 @@ pub(super) mod tests {
         assert!(scene.active.want_package(PARTICLES) && !scene.active.want_package(CLASSIC));
         scene.active.keep_to(MAP + 1, CLASSIC);
         assert_eq!(scene.active.len(), 0);
+    }
+
+    /// The starts of a placed object that overlap do not begin anew together: the newest is left. A request stays.
+    #[test]
+    fn a_placed_effect_starts_over_once_in_another_style() {
+        let [id, other] = [1, 2].map(|raw| PlacedId::new(raw).unwrap());
+        let mut scene = Scene::new();
+        for owner in [id, other, id, id] {
+            scene.active.play_placed(owner, effect_on(CELL), default());
+        }
+        let requests = [(); 2].map(|()| scene.active.play(effect_on(CELL), default()));
+        scene.load();
+        let handles = |scene: &Scene| scene.active.effects.iter().map(|effect| effect.handle).collect::<Vec<_>>();
+        let all = handles(&scene);
+        scene.active.keep_to(MAP, PARTICLES);
+        assert_eq!(handles(&scene), all, "the style is the same");
+        scene.active.keep_to(MAP, BOTH);
+        assert_eq!(handles(&scene), [all[1], all[3], requests[0], requests[1]]);
+        assert_eq!(scene.active.waiting(), 4);
     }
 }

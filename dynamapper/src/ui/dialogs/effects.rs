@@ -27,6 +27,7 @@ use crate::render::picking::hovered_mobile::PlacedMobilesInView;
 use crate::render::statics::static_source::StaticArtSourceState;
 use crate::render::view::camera::UiCameraResource;
 use crate::ui::dialogs;
+use crate::world::effect_package::EffectPackage;
 use crate::world::effect_request::{
     EFFECT_TICK, EffectDisplay, EffectEnd, EffectKind, EffectObject, EffectRequest, EffectShow, EffectStyle, FrameForm,
     resolve_request,
@@ -176,7 +177,7 @@ fn rows_found<'a>(rows: &'a [Row], search: &str) -> Vec<&'a Row> {
 
 /// The effects package and its rows.
 struct PackageRows {
-    package: EffectsEcPackage,
+    package: EffectPackage,
     /// The items that have an effect.
     effects: Vec<Row>,
     /// The particle effects, the entries of the collection.
@@ -211,7 +212,7 @@ impl PackageRows {
             Some(Row::new(id, format!("{id:#06X}  {id}  {}  ({names})", item_name.unwrap_or_default().trim()), loops))
         });
         let (effects, parteffects) = (effects.collect(), parteffects.collect());
-        Self { package, effects, parteffects }
+        Self { package: EffectPackage::new(package), effects, parteffects }
     }
 }
 

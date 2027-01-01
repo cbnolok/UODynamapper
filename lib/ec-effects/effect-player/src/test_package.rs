@@ -66,6 +66,9 @@ pub mod ids {
     pub const TILE: u32 = 0x1234;
     /// PropertyFlag by hue: default sound, case 0 spark, case `CASE_HUE` spark twice.
     pub const DYED_TILE: u32 = 0x1235;
+    /// smoke, which draws nothing.
+    pub const SMOKE_TILE: u32 = 0x1236;
+    pub const TILE_COUNT: usize = 3;
     pub const SEQUENCE: u32 = 100;
     pub const ACTION: u16 = 2;
     pub const FRAME: u16 = 3;
@@ -180,8 +183,9 @@ impl TestPackage {
         let cases = tables.branches(&[(0, vec![spark]), (CASE_HUE, vec![spark, spark])]);
         let dyed = tables.node(EFFECT_TYPE_PROPERTY_FLAG, NODE_FLAG_PROPERTY_MODE, &flag_params, cases);
         let (list_first, list_count) = tables.list(&[dyed]);
-        let tileart = [tile, TileArtRecord { tile_id: ids::DYED_TILE, list_first, list_count }];
+        let dyed_tile = TileArtRecord { tile_id: ids::DYED_TILE, list_first, list_count };
         let (list_first, list_count) = tables.list(&[smoke]);
+        let tileart = [tile, dyed_tile, TileArtRecord { tile_id: ids::SMOKE_TILE, list_first, list_count }];
         let frames = [SequenceFrameRecord {
             sequence_id: ids::SEQUENCE,
             action_id: ids::ACTION,

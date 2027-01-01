@@ -15,12 +15,13 @@ use std::time::Duration;
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use udd_assets::EffectsEcPackage;
 use udd_assets::tilemeta::item_animations::TileMetaClassicItemAnimation;
 
 use super::coords::{UOVec3, UOVec4, scale_uo_z_to_bevy_units};
+use super::effect_package::EffectPackage;
 use super::placed::{PlacedEffect, PlacedFlight, PlacedId, PlacedKind, PlacedObject, PlacedObjects};
 use crate::console_logger::{self, LogAbout, LogSev};
+use crate::render::statics::static_batches::STATIC_HUE_ID_MASK;
 use crate::render::view::camera::UO_TILE_PIXEL_SIZE;
 
 /// The tick the Classic client counts the durations and the frames of effects in, half a tick of its animated statics.
@@ -40,6 +41,11 @@ pub const EXPLOSION_ITEM: u16 = 0x36CB;
 /// The same in the Classic client when the flight ends on a cell. The client names 0x36B1, the second frame of this
 /// item, which has no animation of its own, for as many ticks as the frames of this one take.
 pub const EXPLOSION_ITEM_ON_CELL: u16 = 0x36B0;
+
+/// Two pieces of the lava falls whose records name files that no client has, each with the piece whose effect it plays:
+/// the wall below it, which looks the same, and the other end of the foot, as with the falls that face the other way.
+/// The client has holes there, and the stand-in pictures would shine out of the duller effects around them.
+pub const LAVA_WITHOUT_EFFECT: [(u16, u16); 2] = [(0x1A1E, 0x1A23), (0x1A6D, 0x1A65)];
 
 /// How far above its cell's corner a mobile is hit, and shoots from: the chest of a human on foot, the middle of a
 /// rider's picture. The Classic client takes the middle of the picture too. The Enhanced one takes 15, where flights
@@ -126,6 +132,11 @@ impl EffectEnd {
     pub fn aim_height(&self) -> f32 {
         let aim_z = if self.object.is_some() { MOBILE_AIM_Z } else { 0 };
         scale_uo_z_to_bevy_units(aim_z.into())
+    }
+
+    /// Where a flight starts or ends while its object is on its cell, in world space.
+    fn aim(&self) -> Vec3 {
+        self.cell_corner() + Vec3::Y * self.aim_height()
     }
 }
 
@@ -243,7 +254,7 @@ impl EffectRequest {
     /// those of a collection effect none.
     pub fn particle_hue(&self, entry: EntryRef) -> u32 {
         match entry {
-            EntryRef::Item(_) => self.hue.into(),
+            EntryRef::Item(_) => (self.hue & STATIC_HUE_ID_MASK).into(),
             EntryRef::Collection(_) => 0,
         }
     }
@@ -270,6 +281,15 @@ impl EffectRequest {
 
     fn sent_duration(&self) -> Option<Duration> {
         (self.duration != 0).then(|| EFFECT_TICK * u32::from(self.duration))
+    }
+
+    /// How long it has to show something, if its fields say so: a flight the time it takes, the others their duration.
+    fn sent_time(&self, style: EffectStyle) -> Option<Duration> {
+        if self.kind != EffectKind::Moving {
+            return self.sent_duration();
+        }
+        let (from, to) = (self.source.aim(), self.target.aim());
+        Some(Flight::new(self.speed, style, from, to).time_left(to))
     }
 
     /// Whether an explosion follows its flight. One that flies back ends without.
@@ -409,19 +429,30 @@ pub struct EffectShow {
 
 /// What `request` shows in `style`; `package` is the effects package, if there is one. A request has the frames of its
 /// item, and as the Enhanced Client draws it the particles of the effect it names, or of its item when it names none or
-/// is a moving one. The style shows either or both, and what has only one of the two shows that.
+/// is a moving one. The style shows either or both, and what has only one of the two shows that. Particles of which
+/// nothing would be seen ([`EffectPackage::draws`]) are none.
 pub fn resolve_request(
     request: &EffectRequest,
     style: EffectStyle,
-    package: Option<&EffectsEcPackage>,
+    package: Option<&EffectPackage>,
 ) -> EffectShow {
     let frames = request.frame_form();
     let package = package.filter(|_| request.may_show_particles(style));
+    let (flies, time) = (request.kind == EffectKind::Moving, request.sent_time(style));
+    let draws = |&entry: &EntryRef| {
+        package.is_some_and(|package| package.draws(entry, request.particle_hue(entry), flies, time))
+    };
     let collection_entry = |parteffect: u16| {
         let id = effect_collection_id(parteffect)?;
-        package?.collection_roots(id).map(|_| EntryRef::Collection(id))
+        if package?.tables.collection_roots(id).is_none() {
+            warn_of_missing_effect(parteffect);
+        }
+        Some(EntryRef::Collection(id)).filter(draws)
     };
-    let item_entry = || package?.tileart_roots(request.effect.into()).map(|_| EntryRef::Item(request.effect));
+    let item_entry = || {
+        let like = LAVA_WITHOUT_EFFECT.iter().find(|(item, _)| *item == request.effect).map(|(_, like)| *like);
+        [Some(request.effect), like].into_iter().flatten().map(EntryRef::Item).find(draws)
+    };
 
     let particles = match (request.kind, request.parteffect) {
         (EffectKind::Lightning, _) => collection_entry(EFFECT_LIGHTNING),
@@ -429,13 +460,7 @@ pub fn resolve_request(
         (EffectKind::Moving, _) => item_entry(),
         (_, EFFECT_NONE) => None,
         (_, 0) => item_entry(),
-        (_, parteffect) => {
-            let entry = collection_entry(parteffect);
-            if package.is_some() && entry.is_none() {
-                warn_of_missing_effect(parteffect);
-            }
-            entry
-        }
+        (_, parteffect) => collection_entry(parteffect),
     };
     // The Enhanced Client hides the item of a fixed request with this number. The frames show where they are chosen.
     let hides_item = request.parteffect == EFFECT_NONE
@@ -593,8 +618,9 @@ fn enhanced_flight_seconds(cells: f32, speed: u8) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::effect_package::tests::effect_package;
     use crate::world::placed::tests::{item, placed_effect, store_of_map};
-    use effect_player::test_package::{self, TestPackage, ids};
+    use effect_player::test_package::{CASE_HUE, ids};
 
     const MAP: u8 = 0;
     const CELL: EffectEnd = EffectEnd { object: None, x: 1420, y: 1690, z: 5 };
@@ -631,7 +657,7 @@ mod tests {
     /// The rows of the table in docs/dev_wiki/rendering/PARTICLE_EFFECTS.md, "What shows for a request".
     #[test]
     fn resolve_request_follows_the_table() {
-        let (package, _) = test_package::open(TestPackage::standard());
+        let package = effect_package();
         let show = |request: EffectRequest, style| resolve_request(&request, style, Some(&package));
         let fixed = |effect, parteffect| EffectRequest { parteffect, ..EffectRequest::fixed(MAP, effect, CELL) };
         let on_object = |effect, parteffect| EffectRequest { parteffect, ..EffectRequest::fixed(MAP, effect, PLAYER) };
@@ -691,6 +717,40 @@ mod tests {
             assert_eq!(resolve_request(&fixed(0, EFFECT), style, None), NOTHING, "{style:?}");
         }
         assert_eq!(show(fixed(0, EFFECT), CLASSIC), NOTHING);
+    }
+
+    /// The frames of an item show in the place of particles that nobody would see: none for the hue, none that draw
+    /// anything, or none before the flight or the duration is over.
+    #[test]
+    fn frames_show_where_the_particles_draw_nothing() {
+        const DYED_ITEM: u16 = ids::DYED_TILE as u16;
+        const SMOKE_ITEM: u16 = ids::SMOKE_TILE as u16;
+        const EMPTY_EFFECT: u16 = ids::CYCLE as u16 + 1;
+        let package = effect_package();
+        let near = EffectEnd { x: CELL.x + 1, ..CELL };
+        let fixed = |effect, hue| EffectRequest { hue, ..EffectRequest::fixed(MAP, effect, CELL) };
+        let moving = |effect, speed, target| EffectRequest::moving(MAP, effect, speed, CELL, target);
+        let particles = |item| Some(EntryRef::Item(item));
+        for (name, request, expected) in [
+            ("a case for the hue", fixed(DYED_ITEM, CASE_HUE as u16), particles(DYED_ITEM)),
+            ("no case for the hue", fixed(DYED_ITEM, CASE_HUE as u16 + 1), None),
+            ("the same in flight", EffectRequest { hue: CASE_HUE as u16 + 1, ..moving(DYED_ITEM, 5, PLAYER) }, None),
+            ("particles that draw nothing", fixed(SMOKE_ITEM, 0), None),
+            ("the same in flight", moving(SMOKE_ITEM, 5, PLAYER), None),
+            ("a named effect of nothing", EffectRequest { parteffect: EMPTY_EFFECT, ..fixed(EFFECT_ITEM, 0) }, None),
+            ("a flight", moving(EFFECT_ITEM, 1, near), particles(EFFECT_ITEM)),
+            ("a flight that is over before the first spark", moving(EFFECT_ITEM, u8::MAX, near), None),
+            ("a duration", EffectRequest { duration: 20, ..fixed(EFFECT_ITEM, 0) }, particles(EFFECT_ITEM)),
+        ] {
+            let frames = request.frame_form();
+            let show = |style| resolve_request(&request, style, Some(&package));
+            assert_eq!(show(FRAMES), EffectShow { frames, particles: None }, "{name}");
+            let shown_frames = frames.filter(|_| expected.is_none());
+            assert_eq!(show(PARTICLES), EffectShow { frames: shown_frames, particles: expected }, "{name}");
+            assert_eq!(show(BOTH), EffectShow { frames, particles: expected }, "{name}");
+        }
+        let hidden = EffectRequest { parteffect: EFFECT_NONE, ..fixed(SMOKE_ITEM, 0) };
+        assert_eq!(resolve_request(&hidden, PARTICLES, Some(&package)), NOTHING, "it asks for nothing");
     }
 
     #[test]
@@ -804,6 +864,7 @@ mod tests {
         let request = |hue| EffectRequest { hue, ..EffectRequest::fixed(MAP, EFFECT_ITEM, CELL) };
         assert_eq!(request(0).particle_hue(EntryRef::Item(EFFECT_ITEM)), 0);
         assert_eq!(request(33).particle_hue(EntryRef::Item(EFFECT_ITEM)), 33);
+        assert_eq!(request(0x8021).particle_hue(EntryRef::Item(EFFECT_ITEM)), 33, "the flag of a hue is none");
         assert_eq!(request(32).particle_hue(EntryRef::Collection(ids::PLAIN)), 0);
     }
 
@@ -900,7 +961,7 @@ mod tests {
     /// 9502 asks for the item alone as the effect of a fixed request, but not as that of an explosion.
     #[test]
     fn an_explosion_without_a_file_shows_nothing_as_particles() {
-        let (package, _) = test_package::open(TestPackage::standard());
+        let package = effect_package();
         for explode_parteffect in [EFFECT_NONE, EFFECT_ITEM_ALONE] {
             let flight = EffectRequest::moving(MAP, 0, 5, CELL, CELL);
             let flight = EffectRequest { explodes: true, explode_parteffect, ..flight };

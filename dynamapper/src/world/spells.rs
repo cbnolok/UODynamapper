@@ -236,12 +236,13 @@ pub fn spell_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::effect_package::EffectPackage;
     use crate::world::effect_request::{
         EffectDisplay, EffectFrameArt, EffectKind, EffectObject, EffectStyle, EntryRef, resolve_request,
     };
     use crate::render::statics::static_source::CLASSIC_STATIC_ART_ID_OFFSET;
     use effect_player::flatten::{EffectBox, FlatFrame};
-    use effect_player::resolve::{EffectPart, ResolveContext, resolve};
+    use effect_player::resolve::EffectPart;
     use effect_player::textures::TextureLayers;
     use effect_player::variant::{OneShot, PreparedVariant};
     use udd_assets::EffectsEcPackage;
@@ -365,7 +366,7 @@ mod tests {
         const MIN_SEEN_SIZE: f32 = 1.0;
         let root = std::path::PathBuf::from(std::env::var_os("UDD_PACKAGE_DIR")
             .expect("set UDD_PACKAGE_DIR to the matching current package directory"));
-        let effects = EffectsEcPackage::load(root.join("effects_ec.uddp")).unwrap();
+        let effects = EffectPackage::new(EffectsEcPackage::load(root.join("effects_ec.uddp")).unwrap());
         let tilemeta = TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
         let art = TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap();
         let animations = tilemeta.item_animations();
@@ -382,12 +383,8 @@ mod tests {
                 let explosion = request.after_flight(PARTICLES);
                 for request in std::iter::once(request).chain(explosion) {
                     let particles = resolve_request(&request, PARTICLES, Some(&effects)).particles;
-                    let roots = match particles {
-                        Some(EntryRef::Collection(id)) => effects.collection_roots(id),
-                        Some(EntryRef::Item(item)) => effects.tileart_roots(item.into()),
-                        None => None,
-                    };
-                    let parts = resolve(&effects, roots.unwrap_or_default(), &ResolveContext::default());
+                    let parts = particles.map(|entry| effects.parts(entry, request.particle_hue(entry)));
+                    let parts = parts.unwrap_or_default();
                     let mut check = |right: bool, what: &str| if !right {
                         wrong.push(format!("spell {} {}: {what}: {request:?}", spell.id, spell.name));
                     };
@@ -395,12 +392,12 @@ mod tests {
                     let names_effect = request.parteffect != 0 || request.kind == EffectKind::Lightning;
                     check(is_collection == names_effect, "its effect is missing");
                     let flies = request.kind == EffectKind::Moving;
-                    check(particles.is_none() || drawn_size(&effects, &parts, flies) >= MIN_SEEN_SIZE,
+                    check(particles.is_none() || drawn_size(&effects.tables, &parts, flies) >= MIN_SEEN_SIZE,
                         "its effect cannot be seen");
                     check(!is_collection || request.duration != 0 || !parts.iter().any(|part| part.variant.looping),
                         "its effect never ends");
                     let item = u32::from(request.effect);
-                    check(item == 0 || has_picture(item) || effects.tileart_roots(item).is_some(),
+                    check(item == 0 || has_picture(item) || effects.tables.tileart_roots(item).is_some(),
                         "its item has neither a picture nor particles");
                 }
             }
