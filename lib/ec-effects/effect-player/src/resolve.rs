@@ -245,6 +245,8 @@ pub struct EffectPart {
     pub offset_y: f32,
     /// Up on the client's view, in the units of [`particle_sim::effect::CAMERA_OFFSET_FACTOR`].
     pub camera_offset: f32,
+    /// Attach mode 2: the flying item itself, as a boomerang or an eagle ([`ResolveContext::standing_item`]).
+    pub projectile_only: bool,
 }
 
 impl EffectPart {
@@ -263,6 +265,7 @@ impl EffectPart {
             offset_x: particle.offset_x,
             offset_y: particle.offset_y,
             camera_offset: particle.camera_offset,
+            projectile_only: particle.attach_mode == PARTICLE_ATTACH_PROJECTILE_ONLY,
         })
     }
 
@@ -376,7 +379,7 @@ mod tests {
     fn offsets_follow_the_cells_on_the_clients_view() {
         let variant = VariantKey { system: 0, scale: 0, duration: 0, looping: false, hued: false };
         let offset = |offset_x: f32, offset_y: f32, camera_offset: f32| {
-            EffectPart { variant, offset_x, offset_y, camera_offset }.view_offset()
+            EffectPart { variant, offset_x, offset_y, camera_offset, projectile_only: false }.view_offset()
         };
         let [right, up] = offset(1.0, 0.0, 0.0);
         assert!(right > 0.0 && up < 0.0, "east lies right and down: {right}, {up}");

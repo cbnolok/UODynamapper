@@ -580,9 +580,9 @@ fn graphics_tab(ui: &mut egui::Ui, draft: &mut Settings, env: PreferencesEnv) ->
                     .on_hover_text(
                         "How fires, waterfalls, moongates, spells and the other effects are drawn. Animation Frames: \
                          pictures that follow each other, as in the Classic client. Particle Effects: the particles \
-                         of the Enhanced Client; what has none shows its frames. Both: the particles over the \
-                         frames. An effect without an item has only particles, and shows them whatever is chosen. \
-                         Classic art always shows frames.",
+                         of the Enhanced Client; what has none shows its frames, and an arrow in flight its frames \
+                         and its trail. Both: the particles over the frames. An effect without an item has only \
+                         particles, and shows them whatever is chosen. Classic art always shows frames.",
                     );
             });
             ui.horizontal(|ui| {

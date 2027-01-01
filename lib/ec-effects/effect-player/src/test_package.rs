@@ -1,6 +1,6 @@
 //! A small synthetic `effects_ec.uddp` for the unit tests: every node type the preview resolves, a Chaos script
-//! with a texture, a Chaos script with a MESH sequence, a hued NIF, a missing and a failed system, a missing and an
-//! unreferenced texture, and a cyclic list.
+//! with a texture, one that draws only in flight, one with a MESH sequence, a hued NIF, a missing and a failed system,
+//! a missing and an unreferenced texture, and a cyclic list.
 
 use std::sync::Arc;
 
@@ -29,6 +29,9 @@ pub const SPARK_SCRIPT: &str = "particlesystem \"spark\" 1\n{\neventsequence \"a
 pub const MESH_SCRIPT: &str = "particlesystem \"mesh\" 1\n{\neventsequence \"a\"\n{\ntype = mesh\n\
     meshName = \"smoke.nif\"\nlifetime = 10\nburst = 1\n}\neventsequence \"b\"\n{\ntype = point\n\
     texture = \"gone.tga\"\nlifetime = 1\nemitRate = 10\nnumParticles = 8\ninitial scale = 1\n}\n}\n";
+/// Quads along the way of what flies, and nothing where it stands.
+pub const TRAIL_SCRIPT: &str = "particlesystem \"trail\" 1\n{\neventsequence \"a\"\n{\ntype = axial\n\
+    texture = \"spark.tga\"\nlifetime = 1\nemitRate = 40\nnumParticles = 64\ninitial scale = 1\n}\n}\n";
 
 /// System indices (sorted by name).
 pub mod systems {
@@ -37,6 +40,7 @@ pub mod systems {
     pub const ORPHAN: u32 = 2;
     pub const SMOKE: u32 = 3;
     pub const SPARK: u32 = 4;
+    pub const TRAIL: u32 = 5;
 }
 
 /// Texture indices (sorted by name).
@@ -68,7 +72,11 @@ pub mod ids {
     pub const DYED_TILE: u32 = 0x1235;
     /// smoke, which draws nothing.
     pub const SMOKE_TILE: u32 = 0x1236;
-    pub const TILE_COUNT: usize = 3;
+    /// trail, which draws only in flight.
+    pub const TRAIL_TILE: u32 = 0x1237;
+    /// trail as the flying item itself (attach mode 2).
+    pub const THROWN_TILE: u32 = 0x1238;
+    pub const TILE_COUNT: usize = 5;
     pub const SEQUENCE: u32 = 100;
     pub const ACTION: u16 = 2;
     pub const FRAME: u16 = 3;
@@ -91,7 +99,7 @@ impl TestPackage {
 
     pub fn into_bytes(self) -> Vec<u8> {
         let mut tables = Tables::default();
-        let system_names = ["lost.nif", "mesh.ems", "orphan.ems", "smoke.nif", "spark.ems"];
+        let system_names = ["lost.nif", "mesh.ems", "orphan.ems", "smoke.nif", "spark.ems", "trail.ems"];
         let texture_names = ["gone.tga", "smoke.nif#0", "spark.tga", "unused.tga"];
         let root = SYSTEM_FLAG_DEFINITION_ROOT;
         let system_specs = [
@@ -99,6 +107,7 @@ impl TestPackage {
             (SYSTEM_KIND_CHAOS, root, vec![DEP_SYSTEM_BIT | systems::SMOKE, textures::GONE]),
             (SYSTEM_KIND_CHAOS, SYSTEM_FLAG_COMPILE_FAILED, vec![]),
             (SYSTEM_KIND_NIF, root, vec![textures::SMOKE_EMBEDDED]),
+            (SYSTEM_KIND_CHAOS, root, vec![textures::SPARK]),
             (SYSTEM_KIND_CHAOS, root, vec![textures::SPARK]),
         ];
         let mut system_records = Vec::new();
@@ -146,6 +155,8 @@ impl TestPackage {
         let spark = particle(&mut tables, Some(systems::SPARK), true, false, 0);
         let smoke = particle(&mut tables, Some(systems::SMOKE), true, true, 0);
         let lost = particle(&mut tables, Some(systems::LOST), true, false, 0);
+        let trail = particle(&mut tables, Some(systems::TRAIL), true, false, 0);
+        let thrown = particle(&mut tables, Some(systems::TRAIL), true, false, PARTICLE_ATTACH_PROJECTILE_ONLY);
         let sound = tables.node(EFFECT_TYPE_SOUND, 0, &[SOUND_ID, 1.0f32.to_bits()], (0, 0));
         let default = tables.list(&[sound]);
         let cases = tables.branches(&[(0, vec![spark]), (CASE_HUE, vec![smoke])]);
@@ -184,8 +195,13 @@ impl TestPackage {
         let dyed = tables.node(EFFECT_TYPE_PROPERTY_FLAG, NODE_FLAG_PROPERTY_MODE, &flag_params, cases);
         let (list_first, list_count) = tables.list(&[dyed]);
         let dyed_tile = TileArtRecord { tile_id: ids::DYED_TILE, list_first, list_count };
+        let (list_first, list_count) = tables.list(&[trail]);
+        let trail_tile = TileArtRecord { tile_id: ids::TRAIL_TILE, list_first, list_count };
+        let (list_first, list_count) = tables.list(&[thrown]);
+        let thrown_tile = TileArtRecord { tile_id: ids::THROWN_TILE, list_first, list_count };
         let (list_first, list_count) = tables.list(&[smoke]);
-        let tileart = [tile, dyed_tile, TileArtRecord { tile_id: ids::SMOKE_TILE, list_first, list_count }];
+        let smoke_tile = TileArtRecord { tile_id: ids::SMOKE_TILE, list_first, list_count };
+        let tileart = [tile, dyed_tile, smoke_tile, trail_tile, thrown_tile];
         let frames = [SequenceFrameRecord {
             sequence_id: ids::SEQUENCE,
             action_id: ids::ACTION,
@@ -207,6 +223,7 @@ impl TestPackage {
             (system_entry_path(systems::MESH as usize, SYSTEM_KIND_CHAOS), chaos(MESH_SCRIPT)),
             (system_entry_path(systems::SMOKE as usize, SYSTEM_KIND_NIF), encode_nif_desc(&smoke_desc())),
             (system_entry_path(systems::SPARK as usize, SYSTEM_KIND_CHAOS), spark_blob),
+            (system_entry_path(systems::TRAIL as usize, SYSTEM_KIND_CHAOS), chaos(TRAIL_SCRIPT)),
         ];
 
         let mut builder = UddpBuilder::new(LookupMode::VirtualPathHash);

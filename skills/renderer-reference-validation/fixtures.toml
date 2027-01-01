@@ -2376,6 +2376,29 @@ effects = [
     { kind = "moving", source = "player", target = { x = 2117, y = 790, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.4 },
 ]
 
+[[fixture]]
+name = "effects-arrow-in-flight"
+guards = """What flies under "Particle Effects" in an open field (map 1): an arrow and a bolt to the right and to the \
+lower right, each with its picture, its head to where it flies, and ahead of it the thin streak that is all that the \
+Enhanced Client shows of them; a fireball and an eagle (0x407A) as their particles alone, without their frames."""
+tier = "full"
+tags = ["effects", "placed-effects"]
+map = 1
+x = 2111
+y = 790
+z = 0
+zoom = 0.6
+styles = ["enhanced", "kr", "painterly"]
+placed_effects = [
+    { x = 2100, y = 794, z = 0, effect = 0x0F42, flight = { x = 2106, y = 788, z = 0, speed = 1 } },
+    { x = 2102, y = 793, z = 0, effect = 0x0F42, flight = { x = 2110, y = 793, z = 0, speed = 1 } },
+    { x = 2109, y = 785, z = 0, effect = 0x1BFE, flight = { x = 2115, y = 779, z = 0, speed = 1 } },
+    { x = 2114, y = 785, z = 0, effect = 0x1BFE, flight = { x = 2122, y = 785, z = 0, speed = 1 } },
+    { x = 2111, y = 792, z = 0, effect = 0x36D4, flight = { x = 2117, y = 786, z = 0, speed = 1 } },
+    { x = 2109, y = 798, z = 0, effect = 0x407A, flight = { x = 2115, y = 792, z = 0, speed = 1 } },
+]
+settings = { world_rendering = { effect_display = "particles" } }
+
 # ---------------------------------------------------------------------------------------------------------------
 # Mobiles: standing test mobiles spawned through the control socket, each held at frame 0 of its standing clip.
 # The art source picks the frames: art "cc" draws the Classic bodies, "ec" the Enhanced ones.

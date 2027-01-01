@@ -52,6 +52,14 @@ impl EffectPackage {
         })
     }
 
+    /// Whether the particles of `entry` with the `hue` are only the trail of an item: they are seen in flight, never
+    /// where it stands, and none of them is the flying item itself ([`EffectPart::projectile_only`]).
+    pub fn draws_only_a_trail(&self, entry: EntryRef, hue: u32) -> bool {
+        self.draws(entry, hue, true, None)
+            && !self.draws(entry, hue, false, None)
+            && !self.parts(entry, hue).iter().any(|part| part.projectile_only)
+    }
+
     fn first_drawn(&self, variant: VariantKey, flies: bool) -> Option<Duration> {
         let known = self.first_drawn.lock().get(&(variant, flies)).copied();
         known.unwrap_or_else(|| {
@@ -72,7 +80,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::world::effect_request::{
-        EffectDisplay, EffectEnd, EffectFrameArt, EffectRequest, EffectShow, EffectStyle, resolve_request,
+        EffectDisplay, EffectEnd, EffectFrameArt, EffectRequest, EffectShow, EffectStyle, FrameForm, resolve_request,
     };
 
     pub(crate) fn effect_package() -> EffectPackage {
@@ -85,8 +93,8 @@ pub(crate) mod tests {
         EffectPackage::new(EffectsEcPackage::load(folder.join(EFFECTS_EC_PACKAGE_FILE_NAME)).unwrap())
     }
 
-    /// The items of the client whose particles nobody sees show their frames, and a lava fall without an effect plays
-    /// that of its neighbour.
+    /// The items of the client whose particles nobody sees show their frames, those whose particles are a trail both,
+    /// and a lava fall without an effect plays that of its neighbour.
     #[test]
     #[ignore = "requires UDD_PACKAGE_DIR with effects_ec.uddp"]
     fn items_of_the_client_show_particles_or_frames() {
@@ -98,13 +106,18 @@ pub(crate) mod tests {
         const CREST: u16 = 0x34ED;
         const HUE_WITHOUT_CASE: u16 = 61;
         const ARROW: u16 = 0x0F42;
+        const BOLT: u16 = 0x1BFE;
+        const CUPIDS_ARROW: u16 = 0x4F7A;
+        const EAGLE: u16 = 0x407A;
+        const FIREBALL: u16 = 0x36D4;
         let package = client_effect_package();
         let show = |request| resolve_request(&request, PARTICLES, Some(&package));
         let stands = |item, hue| show(EffectRequest { hue, ..EffectRequest::fixed(MAP, item, CELL) });
         let flies = |item, hue| show(EffectRequest { hue, ..EffectRequest::moving(MAP, item, SPEED, CELL, FAR) });
         let plays = |item| EffectShow { frames: None, particles: Some(EntryRef::Item(item)) };
         assert_eq!([stands(CREST, 0), stands(0x1A1E, 0), stands(0x1A6D, 0)], [CREST, 0x1A23, 0x1A65].map(plays));
-        assert_eq!(flies(ARROW, 0), plays(ARROW), "the trail of an arrow");
+        assert_eq!([EAGLE, FIREBALL].map(|item| flies(item, 0)), [EAGLE, FIREBALL].map(plays));
+        assert_eq!(flies(ARROW, 0), EffectShow { frames: Some(FrameForm::Item(ARROW)), ..plays(ARROW) });
         for show in [stands(CREST, HUE_WITHOUT_CASE), stands(0x0A28, 0), stands(ARROW, 0)] {
             assert!(show.frames.is_some() && show.particles.is_none(), "{show:?}");
         }
@@ -118,5 +131,10 @@ pub(crate) mod tests {
         let [standing, flying] = [&stands as &dyn Fn(u16, u16) -> EffectShow, &flies]
             .map(|show| [0, HUE_WITHOUT_CASE].map(|hue| frames(show, hue)));
         assert_eq!((items.len(), standing, flying), (319, [31, 54], [28, 51]));
+        let flies_as_both = |hue| -> Vec<u16> {
+            let both = |show: EffectShow| show.frames.is_some() && show.particles.is_some();
+            items.iter().copied().filter(|&item| both(flies(item, hue))).collect()
+        };
+        assert_eq!([0, HUE_WITHOUT_CASE].map(flies_as_both), [[ARROW, BOLT, CUPIDS_ARROW]; 2]);
     }
 }

@@ -203,8 +203,9 @@ What it plays is written after the numbers, as `name=value` in any order:
 
 - A `-` row needs `effect`, `parteffect` or both; a `to` row needs `effect`, as the clients let only items fly.
 - The styles show the two differently, as the settings "Show Effects As" and "Effect Frames" say: Classic draws the
-  pictures of the item, the other styles those, the particles or both. A row with `parteffect` alone shows its
-  particles in every style but Classic, where it shows nothing.
+  pictures of the item, the other styles those, the particles or both. Arrows and bolts fly with their picture even
+  where the particles are chosen, as those are only a thin streak. A row with `parteffect` alone shows its particles
+  in every style but Classic, where it shows nothing.
 - **How often it plays.** With `every` it starts anew at each interval; a start that is still going then plays to its
   end beside the new one, at most four at once. Without `every` an effect that goes on by itself, such as a fire, burns
   for as long as the scene is loaded, and one that ends, such as an explosion or a flight, starts again as soon as it is

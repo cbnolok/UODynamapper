@@ -683,7 +683,7 @@ mod tests {
             (overview.collection_entries, overview.tiles, overview.sequence_frames, overview.sequences),
             (ids::COLLECTION_COUNT, ids::TILE_COUNT, 1, 1)
         );
-        assert_eq!((overview.systems, overview.chaos, overview.nif), (5, 3, 2));
+        assert_eq!((overview.systems, overview.chaos, overview.nif), (6, 4, 2));
         assert_eq!((overview.missing, overview.compile_failed, overview.mesh_only), (1, 1, 1));
         assert_eq!(overview.texture_formats.get("RGBA8"), Some(&3));
         assert_eq!(overview.texture_flags.get("missing"), Some(&1));
@@ -702,7 +702,7 @@ mod tests {
         assert!(mesh.blob_size.is_some_and(|size| size > 0));
         assert_eq!(model.systems[systems::SMOKE as usize].mesh_users, [systems::MESH]);
         assert_eq!(model.systems[systems::LOST as usize].blob_size, None);
-        assert_eq!(model.textures[textures::SPARK as usize].users, [systems::SPARK]);
+        assert_eq!(model.textures[textures::SPARK as usize].users, [systems::SPARK, systems::TRAIL]);
         assert_eq!(model.textures[textures::SPARK as usize].mip_count, 2);
 
         assert!(matches_filter(&plain.search, "SPARK"));
