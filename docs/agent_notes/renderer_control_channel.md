@@ -395,8 +395,8 @@ Effects played once, as a server asks for them with the packets 0x70, 0xC0 and 0
   (false). The numbers are a packet's too: `parteffect` is one more than the entry of `effects_ec.uddp`, `hue` one
   less than the hue drawn. The reply is `{"ok":true,"id":N}`, with a `note` when it shows nothing. With Classic art,
   or while `effect_display` is `frames`, the frames of its `effect` show, turned to where a `moving` one flies, or the
-  lightning's; with Enhanced art and `particles` its particles, of an arrow in flight also the frames, with `both` the
-  particles over the frames. A `parteffect` without an `effect` shows its particles with Enhanced art whatever is set
+  lightning's; with Enhanced art and `particles` its particles, with `both` the particles over the frames. A
+  `parteffect` without an `effect` shows its particles with Enhanced art whatever is set
   ([every case](../dev_wiki/rendering/PARTICLE_EFFECTS.md#what-shows-for-a-request)).
 - `{"command":"cast_spell","spell":18,"target":{"id":N}}`: plays a spell of `runtime_specs/effects/Spells.kdl`, the
   hands of the caster first. Optional `source`, the caster (the player when left out), and `target` (the caster). The

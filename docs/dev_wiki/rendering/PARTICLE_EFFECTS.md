@@ -35,7 +35,7 @@ The Classic art shows frames: pictures that follow each other. The styles with E
 `world_rendering.toml` and of the Options dialog say:
 
 - `effect_display` ("Show Effects As"): `frames`, the default; `particles`, where an effect without particles still
-  shows its frames, and an arrow in flight its frames and its trail; `both`, the particles over the frames.
+  shows its frames; `both`, the particles over the frames.
 - `effect_frames` ("Effect Frames"), which pictures those frames are: `enhanced`, the default, the painted ones of the
   Enhanced Client where it has them, else the Classic ones; `classic`, always the Classic ones.
 
@@ -71,8 +71,7 @@ the Effects window. "Own particles" are those that the record of the item names:
 | in one place, a particle effect alone | the particle effect | the particle effect | the particle effect |
 | in one place, alone, one that the package lacks, 9501 or 9502 | nothing | nothing | nothing |
 | in flight, an effect with own particles | frames | own particles | both |
-| in flight, an effect whose own particles are only a trail (arrow, bolt) | frames | both | both |
-| in flight, an effect without, or with particle effect 9502 | frames | frames | frames |
+| in flight, an effect without, an arrow or a bolt, or with particle effect 9502 | frames | frames | frames |
 | in flight, no effect | nothing | nothing | nothing |
 | a lightning | the Classic client's gumps | particle effect 667 | both |
 | the explosion after a flight (9502 counts as 9501) | frames | as in one place | as in one place |
@@ -82,12 +81,11 @@ without a case for the hue, of one that never draws anything, and of one that be
 `duration` is over. To know it, each effect is tried out once, for up to 7 seconds of its own time. Two pieces of the
 lava falls have no effect of their own and play that of their neighbour, as the placed items do (`LAVA_WITHOUT_EFFECT`).
 
-Particles are only a trail (`EffectPackage::draws_only_a_trail`) when they draw something in flight and nothing where
-they stand, and none of them has attach mode 2, which marks the flying item itself. Of the client's items these are the
-arrow (0x0F42), the bolt (0x1BFE) and Cupid's arrow (0x4F7A), which share the script `arrow.ems`: a streak one or two
-pixels thin, with the shaft and the tip of an arrow on it, and in the Enhanced Client nothing else. Dynamapper draws
-the frames too, as with `both`, turned to the flight and hued; the streak runs ahead of them. The eagle of Eagle
-Strike (0x407A) draws only in flight as well, but has attach mode 2 and is a whole eagle: its particles show alone.
+The particles of the arrow (0x0F42), the bolt (0x1BFE) and Cupid's arrow (0x4F7A) count as none in flight too. They are
+a streak one or two pixels thin in the shape of an arrow, all that the Enhanced Client shows; with the picture it would
+look like two arrows, one behind the other. `EffectPackage::only_repeats_flying_item` tells such particles by the
+package: they draw nothing where the item stands, and none has attach mode 2, which marks the flying item itself. The
+particles of Eagle Strike (0x407A) have that mode: they are a whole eagle, and show.
 
 One case stays poor with `particles`: without a `duration` the particles of an item that does not animate are stopped
 after one tick. A few effects, such as the glow of the soulstones, have shown nothing by then.

@@ -330,7 +330,7 @@ pub enum EffectDisplay {
     /// The pictures of their items, one after the other.
     #[default]
     Frames,
-    /// The particles of the Enhanced Client; what has none shows its frames, and what has only a trail in flight both.
+    /// The particles of the Enhanced Client; what has none shows its frames.
     Particles,
     /// The particles over the frames.
     Both,
@@ -347,7 +347,7 @@ impl EffectDisplay {
         }
     }
 
-    /// Whether all that has particles shows its frames too.
+    /// Whether what has particles shows its frames too.
     pub fn shows_frames(self) -> bool {
         self != Self::Particles
     }
@@ -430,8 +430,8 @@ pub struct EffectShow {
 /// What `request` shows in `style`; `package` is the effects package, if there is one. A request has the frames of its
 /// item, and as the Enhanced Client draws it the particles of the effect it names, or of its item when it names none or
 /// is a moving one. The style shows either or both, and what has only one of the two shows that. Particles of which
-/// nothing would be seen ([`EffectPackage::draws`]) are none, and those that are a mere trail
-/// ([`EffectPackage::draws_only_a_trail`]) never show without the frames of what flies.
+/// nothing would be seen ([`EffectPackage::draws`]) are none, and so are those that only repeat the item in flight
+/// ([`EffectPackage::only_repeats_flying_item`]).
 pub fn resolve_request(
     request: &EffectRequest,
     style: EffectStyle,
@@ -441,7 +441,10 @@ pub fn resolve_request(
     let package = package.filter(|_| request.may_show_particles(style));
     let (flies, time) = (request.kind == EffectKind::Moving, request.sent_time(style));
     let draws = |&entry: &EntryRef| {
-        package.is_some_and(|package| package.draws(entry, request.particle_hue(entry), flies, time))
+        let hue = request.particle_hue(entry);
+        package.is_some_and(|package| {
+            package.draws(entry, hue, flies, time) && !(flies && package.only_repeats_flying_item(entry, hue))
+        })
     };
     let collection_entry = |parteffect: u16| {
         let id = effect_collection_id(parteffect)?;
@@ -467,10 +470,7 @@ pub fn resolve_request(
     let hides_item = request.parteffect == EFFECT_NONE
         && matches!(request.kind, EffectKind::AtCell | EffectKind::OnObject)
         && package.is_some();
-    let is_trail = flies && particles.zip(package).is_some_and(|(entry, package)| {
-        package.draws_only_a_trail(entry, request.particle_hue(entry))
-    });
-    let shows_frames = style.display.shows_frames() || is_trail || particles.is_none() && !hides_item;
+    let shows_frames = style.display.shows_frames() || particles.is_none() && !hides_item;
     EffectShow { frames: frames.filter(|_| shows_frames), particles }
 }
 
@@ -642,7 +642,7 @@ mod tests {
     /// An item with an effect in the test package, and one without.
     const EFFECT_ITEM: u16 = ids::TILE as u16;
     const PLAIN_ITEM: u16 = EFFECT_ITEM - 1;
-    /// Two items whose particles draw only in flight: the trail of an arrow, and an eagle as a whole.
+    /// Two items whose particles draw only in flight: the streak of an arrow, and an eagle as a whole.
     const TRAIL_ITEM: u16 = ids::TRAIL_TILE as u16;
     const THROWN_ITEM: u16 = ids::THROWN_TILE as u16;
     /// A collection effect of the test package as packets call it, and one it lacks.
@@ -681,9 +681,8 @@ mod tests {
         let (item, plain) = (frames_of(EFFECT_ITEM), frames_of(PLAIN_ITEM));
         let (item_particles, effect_particles) = (particles_of(ITEM_PARTICLES), particles_of(EFFECT_PARTICLES));
         let explosion = frames_of(EXPLOSION_ITEM);
-        let arrow = frames_of(TRAIL_ITEM);
-        let arrow_and_trail = EffectShow { particles: Some(EntryRef::Item(TRAIL_ITEM)), ..arrow };
-        let eagle = particles_of(EntryRef::Item(THROWN_ITEM));
+        let (arrow, eagle) = (frames_of(TRAIL_ITEM), frames_of(THROWN_ITEM));
+        let eagle_particles = particles_of(EntryRef::Item(THROWN_ITEM));
         // The request, its frames, and what shows with the particles.
         let rows = [
             ("the item's own effect", fixed(EFFECT_ITEM, 0), item, item_particles),
@@ -699,10 +698,8 @@ mod tests {
             ("a flight", moving(EFFECT_ITEM, 0), item, item_particles),
             ("a flight with a number", moving(EFFECT_ITEM, EFFECT), item, item_particles),
             ("a flight that sends nothing", moving(EFFECT_ITEM, EFFECT_NONE), item, item_particles),
-            ("a flight that leaves a trail", moving(TRAIL_ITEM, 0), arrow, arrow_and_trail),
-            ("the same of the item alone", moving(TRAIL_ITEM, EFFECT_ITEM_ALONE), arrow, arrow),
-            ("the same item in one place", fixed(TRAIL_ITEM, 0), arrow, arrow),
-            ("a flight that its particles show whole", moving(THROWN_ITEM, 0), frames_of(THROWN_ITEM), eagle),
+            ("a flight that its particles only repeat", moving(TRAIL_ITEM, 0), arrow, arrow),
+            ("a flight that its particles show whole", moving(THROWN_ITEM, 0), eagle, eagle_particles),
             ("a flight of an item without an effect", moving(PLAIN_ITEM, 0), plain, plain),
             ("the same, sending nothing", moving(PLAIN_ITEM, EFFECT_NONE), plain, plain),
             ("a lightning", lightning, gumps, particles_of(EntryRef::Collection(ids::LIGHTNING))),
@@ -747,6 +744,8 @@ mod tests {
         let particles = |item| Some(EntryRef::Item(item));
         for (name, request, expected) in [
             ("a case for the hue", fixed(DYED_ITEM, CASE_HUE as u16), particles(DYED_ITEM)),
+            ("a case for the hue, in flight",
+                EffectRequest { hue: CASE_HUE as u16, ..moving(DYED_ITEM, 5, PLAYER) }, particles(DYED_ITEM)),
             ("no case for the hue", fixed(DYED_ITEM, CASE_HUE as u16 + 1), None),
             ("the same in flight", EffectRequest { hue: CASE_HUE as u16 + 1, ..moving(DYED_ITEM, 5, PLAYER) }, None),
             ("particles that draw nothing", fixed(SMOKE_ITEM, 0), None),
@@ -754,7 +753,6 @@ mod tests {
             ("a named effect of nothing", EffectRequest { parteffect: EMPTY_EFFECT, ..fixed(EFFECT_ITEM, 0) }, None),
             ("a flight", moving(EFFECT_ITEM, 1, near), particles(EFFECT_ITEM)),
             ("a flight that is over before the first spark", moving(EFFECT_ITEM, u8::MAX, near), None),
-            ("a flight that is over before its trail begins", moving(TRAIL_ITEM, u8::MAX, near), None),
             ("a duration", EffectRequest { duration: 20, ..fixed(EFFECT_ITEM, 0) }, particles(EFFECT_ITEM)),
         ] {
             let frames = request.frame_form();

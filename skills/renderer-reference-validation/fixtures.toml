@@ -2293,7 +2293,8 @@ items = [
 name = "effects-both-requested"
 guards = """Requested effects with their particles over their frames in an open field (map 1), each held at an age: \
 sparkles (0x376A) on three mobiles, with the effect 5030, then the sparkles alone, as 9501 and 9502 name no effect; a \
-lightning, its own over the Classic client's; a fireball and an arrow in flight, each before its trail."""
+lightning, its own over the Classic client's; in flight a fireball before its trail, and an arrow as its picture \
+alone."""
 tier = "full"
 tags = ["effects", "requested-effects"]
 map = 1
@@ -2379,7 +2380,7 @@ effects = [
 [[fixture]]
 name = "effects-arrow-in-flight"
 guards = """What flies under "Particle Effects" in an open field (map 1): an arrow and a bolt to the right and to the \
-lower right, each with its picture, its head to where it flies, and ahead of it the thin streak that is all that the \
+lower right, each as its picture alone, its head to where it flies, without the thin streak that is all that the \
 Enhanced Client shows of them; a fireball and an eagle (0x407A) as their particles alone, without their frames."""
 tier = "full"
 tags = ["effects", "placed-effects"]
