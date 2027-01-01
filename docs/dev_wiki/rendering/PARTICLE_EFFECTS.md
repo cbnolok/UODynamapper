@@ -245,13 +245,13 @@ figures are ms a frame with `effect_display` on `particles` less those on `frame
 - One looping requested effect takes 0.1 ms of CPU, twenty 0.2 to 0.3 ms. Twenty Flame Strikes at once take 0.35 to
   0.46 ms of CPU and 0.32 ms of GPU.
 - Forty effects of a scene file in view at zoom 1, of ten kinds, against the same place without them; here the CPU's
-  clock was free, and other work took up to 3.6 of its 20 threads:
+  clock was free, and other work took up to 3 of its 20 threads:
 
   | `effect_display` | CPU, all threads | of it the main thread | The pass on the GPU | The whole frame |
   |---|---:|---:|---:|---:|
-  | `frames` | 1.0 | 0.5 | 0.08 | 0.25 |
-  | `particles` | 1.1 to 1.2 | 0.9 | 0.15 | 0.35 |
-  | `both` | 1.7 to 1.9 | 1.0 to 1.2 | 0.18 | 0.4 to 0.5 |
+  | `frames` | 0.8 to 0.9 | 0.4 to 0.5 | 0.07 to 0.08 | 0.2 |
+  | `particles` | 0.9 to 1.1 | 0.7 to 0.9 | 0.15 to 0.16 | 0.35 |
+  | `both` | 1.2 | 0.8 | 0.18 | 0.4 |
 
   That is the playing itself: forty rows of four kinds took what the same forty take as requests, to 0.05 ms of the
   main thread.
