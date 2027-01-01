@@ -2316,6 +2316,8 @@ effects = [
     { kind = "moving", source = "player", target = { x = 2119, y = 782, z = 0 }, effect = 0x36D4, speed = 1, hold_secs = 0.8 },
     { kind = "moving", source = "player", target = { x = 2119, y = 790, z = 0 }, effect = 0x0F42, speed = 1, hold_secs = 0.6 },
 ]
+# The streak that must not fly beside the arrow is about 80 pixels, inside the default 0.01 % (102 pixels).
+tolerance = { pixel_threshold = 4, changed_pct = 0.0005 }
 settings = { world_rendering = { effect_display = "both" } }
 
 [[fixture]]
