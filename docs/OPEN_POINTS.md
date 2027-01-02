@@ -43,6 +43,21 @@ with flips in uodynamapper-scratch/round-1224/wings/clips (branch `worktree-wf_f
 - **A wall rule, not tried:** a part above the roof's height stays only where a wall stands behind it. The pieces over
   open ground would go, and the cut would move to the wall's corner line.
 
+## How much of the client's light Enhanced creatures keep
+
+Raised 2027-01-02, with the [table of values per creature](TODO.md#one-table-for-the-enhanced-creature-adjustments). The
+packer evens the painted light of every creature that its table does not leave out, and keeps nothing of the client's
+brightness. A blend with the client's brightness brings form, brightness and glints back evenly, and some creatures gain
+by it (ogre, skeleton, titan). The sheets are in uodynamapper-scratch/notes/creature-values (`dial_blend.png`, `best_1`
+to `best_4`).
+
+- **The default for all creatures:** 1.0, as now, with less only where a creature needs it; or 0.75 for all. At 0.75 the
+  mean lightness (L\*, 0 to 100) of 16 creatures, standing and walking, is 47.9 (now 46.0, the client 54.5). The
+  flicker, its change from frame to frame, is 1.6 (now 1.5, the client 2.3).
+- **Neural models:** whether single difficult creatures may take a network's maps instead of the calculation, and
+  whether soft shade between the limbs from a depth network is wanted. It can wait for pictures from a machine with a
+  large GPU.
+
 ## Recorded in TODO.md
 
 - **VeryFast mobile encoding on DirectX 12:** whether Preferences hides VeryFast on DirectX 12 until a real DirectX 12

@@ -379,6 +379,179 @@ Pictures:
   with a measure that separates the variants from the run-time encode's noise. If adopted, the converter GUI's Quick
   Convert defaults to it (the user, 2026-11-28).
 
+### One Table For The Enhanced Creature Adjustments
+
+The user asked on 2027-01-02 for one KDL file that sets, per body id, the model to use and the values of its
+transformations, with defaults for every body that needs nothing else. This is the plan; none of it is built. We read
+"model" as what makes the light of a body: today the packer's calculation or nothing, later perhaps the ready-made maps
+of a neural network. Only the calculation is approved.
+
+Today two tables switch things on or off per body, `MobileCreatureLight.kdl` and the `package="ec"` rows of
+`MobileFrameFilters.kdl`, and every strength is a constant in `lib/udd-conv/src/animation/creature_light/`. The new
+file, `dynamapper/assets/cc_ec_convtables/EcMobileAdjustments.kdl`, replaces the first table and those rows.
+`MobileFrameFilters.kdl` stays for the Classic frames. Only the packer reads the new file, so a change needs a repack of
+`mobile_anim_ec.uddp`.
+
+Words used here: a *texel* is a pixel of a frame. *Burnt* is a texel that the client stored at full white in one or more
+channels, so that its true colour is lost; the *repair* guesses it. The *evening* takes out the light painted into the
+frame. *Specks* are single texels that stand out in burnt parts.
+
+#### Its structure
+
+```kdl
+// Every node and every value, exactly once. What a body does not name comes from here.
+default {
+    specks "highlight"                         // none, highlight or median
+    light "calculated"                         // the model; "none" keeps the client's light
+    repair fill=true brightest=2.2
+    evening strength=0.9 shade_left=0.4
+    white from=0.35 full=0.60 brightness=0.90
+    darkening amount=0.28 from=0.35 full=0.50
+    blend amount=1.0
+}
+
+// The frames of people and of all they wear or hold, found by their animation sequence (400 and 666).
+people { light "none"; }
+
+body 15 { light "none"; } // Fire Elemental
+body 76 { blend amount=0.5; } // Titan (metal plates)
+body 163 { darkening amount=0; } // Snow Elemental
+body 220 { white from=0.25 full=0.43; blend amount=0.75; } // Llama
+body 231 { repair fill=false; } // Cow (white patches)
+```
+
+This is an extract of the file after step 6. Step 4 ships only what the two old tables hold.
+
+- **`light` names the model.** `"calculated"` is the packer's calculation with the values of the nodes below it. With
+  `"none"` those nodes do nothing and the body costs no time. `specks` acts in both cases, as today.
+- **Layers, value by value:** the default, then `people` for their frames, then the body's own entry. Frames count as
+  people's when any body drawn with them plays sequence 400 or 666. There are no named groups of values: every set that
+  bodies share today is a single node.
+- **The order of the work is fixed,** whatever the order in an entry: specks, repair, averaging with the neighbouring
+  frames (only with `fill=true`, as today), evening (`white` moves the goal of pale paint before `strength` is applied),
+  darkening, blend.
+- **`body` takes one in-game id,** at most once, with the creature's name in a comment. The packer follows it to the
+  frames the client draws, and the entry speaks for every body drawn with them. Two entries that reach the same frames
+  with different results are an error.
+- **Warnings:** a body without frames, and values for a body whose light is `"none"`.
+- **Errors, naming the line:** an unknown node, property or model, a value outside its range, a wrong number of
+  arguments, a node twice in a block, a missing or second `default` or `people`, a second entry of a body, a node or
+  value missing in the default, an entry or a node that names nothing. The order of `from`, `full` and `brightness` is
+  checked on the values a body ends up with, and the error names the line of its entry.
+- **For the file's header:** in a block on one line every node ends with `;`, the last one too. A property written twice
+  in a node cannot be noticed: the KDL reader keeps the last one.
+
+| Value | Default | Allowed | Useful | What it does | Constant it replaces |
+|---|---|---|---|---|---|
+| `repair fill` | true | | | white burnt in all channels takes the skin's colour; false for real white markings | `CreatureLightChoice::fill` |
+| `repair brightest` | 2.2 | 1 to 6 | 1.5 to 2.2 | how many times brighter than white a repaired channel may be | `MAX_LN_ABOVE_WHITE` |
+| `evening strength` | 0.9 | 0 to 1 | 0.45 to 1 | how much of the painted light goes; near 0 white bodies turn grey | `EVENING_STRENGTH` |
+| `evening shade_left` | 0.4 | 0 to 1 | 0.2 to 0.7 | the shade that gives form: 0 is a flat cut-out, 1 leaves dirty rims on white bodies | `SHADE_LEFT` |
+| `white from`, `full` | 0.35, 0.60 | 0 < from < full ≤ brightness | from 0.20 to 0.35, full 1.7 times that | from which share of light on pale paint is drawn towards white, and where it is so fully | `WHITE_PAINT` |
+| `white brightness` | 0.90 | up to 1 | 0.9 | the share of light that white paint is evened towards | `WHITE_BRIGHTNESS` |
+| `darkening amount` | 0.28 | 0 to 1 | 0 to 0.3 | how much bright bodies are darkened; 0 is today's `darken=false` | `DARKENING` |
+| `darkening from`, `full` | 0.35, 0.50 | 0 < from < full ≤ 1 | as they are | from which mean lightness on a body is darkened, and where fully | `DARKENING_FROM`, `DARKENING_FULL` |
+| `blend amount` | 1.0 | 0 to 1 | 0.4 to 1 | 1 is the evened light; lower brings back the client's | new in step 5 |
+
+What each value changes, in figures, is in [the note](agent_notes/ec_creature_light.md#what-each-value-does). All other
+numbers (patch sizes and edges, motion search, solvers, table bins) stay constants: no creature was found that needs
+another, and `blend` does more cleanly what some of them could do.
+
+#### Steps
+
+Each is a commit of its own, in this order. The names are those of 2027-01-02.
+
+1. **Pack a few bodies only.** Today every pack holds all creatures (a shortened `EcMobileAnimations.kdl` does not
+   change that: it only names items). Give `udd-cli pack pack-ec-mobile-anims` an option `--bodies 76,1,50` with the ids
+   of `AnimationFrame` bodies, and drop the others right after `plan_animationframe_packages` (`mobile_anim_ec.rs`). It
+   serves to try values, and for the proof that steps 3 to 5 need:
+   - Pack with `udd-cli pack pack-ec-mobile-anims --raw --bodies 76,1,50,62,59,213,231,163,15,286,220,400,469 --ecdir
+     <Enhanced client> --output <scratch>/mobile_anim_ec.uddp`. Use the same client folder each time and a path where no
+     package lies, for the packer takes over the strides of the one it replaces. 15, 76, 400 and 469 are not evened
+     today, and 400 is a person. Dragon 12 has no frames of its own: it is drawn with 59's.
+   - Equal input gives an equal file, so `sha256sum` is the proof. Build the packers to be compared in the same way. A
+     trial with twelve bodies took 2 to 6 minutes and 0.9 GB. Keep the hash and delete the package.
+2. **Exact shares of light.** The file will hold shares of light, the code compares logarithms made by `ln_light`
+   (`colour.rs`), which adds `LOG_FLOOR`. Replace the rounded constants -1.05, -0.51 and -0.105 (`evening.rs`) and 0.8
+   (`repair.rs`) by `ln_light` of 0.35, 0.60, 0.90 and 2.2, worked out once per body. The picture moves a little, mostly
+   because 0.8 was 2.22 and not 2.2: on the dragon by up to 2 codes of 255, on the cow by up to 8, there with 0.06 % of
+   the texels by more than one. Then make the proof of step 1 again.
+3. **Constants become values of a body.** A struct `CreatureLightValues` (`Copy`, `PartialEq`) with the table's values
+   takes the place of `CreatureLightChoice` (`creature_light/table.rs`) and goes the same way:
+   `ResolvedCreatureLight::choice_for`, `CreatureLightPlan::new` and `BodyPlan` (`mobile_anim_ec/evened_frames.rs`),
+   `even_creature`, `body_light` and `even_clip` (`creature_light/mod.rs`), `Repair` and `at_white` (`repair.rs`),
+   `Evening`, `white_kept` and `darkening_of` (`evening.rs`). Convert shares to logarithms once per body, outside the
+   texel loops. Until step 4 the old file fills the struct: `fill` as it is, `darken=false` as a `darkening amount` of
+   0, all else from the constants. The hash must be that of step 2.
+4. **The file and its reader,** with today's behaviour. Write `animation/ec_adjustments_table.rs` after the pattern of
+   `creature_light/table.rs`. `uot_kdl::strict::check_document` finds unknown nodes and properties, nested ones too; the
+   other errors of the list above need code. Move `value_bool` (`creature_light/table.rs`) and `line_of`
+   (`frame_filter_table.rs`, with a copy in `prescale_table.rs`) into `uot_kdl::strict`. The hash must be that of step
+   2.
+   - **Entries:** the 18 bodies of the two old tables that differ from the default. Keep the list of bodies that were
+     looked at and stay with `highlight` as a comment. A `blend amount` other than 1 is an error until step 5.
+   - **What goes:** `MobileCreatureLight.kdl`, its reader and, in `frame_filter_table.rs`, the Enhanced rows and their
+     default. `FramePackage::Ec` stays, for the 2x tables use it (`prescale_table.rs`, `mobile_prescale.rs`).
+   - **Old files:** no compatibility. For the Enhanced pack, an old `MobileCreatureLight.kdl` in the folder of
+     `--tables` (or beside the file it names), or in the converter window's folder, is an error that names the new file.
+     So is a row with `package="ec"` in that folder's `MobileFrameFilters.kdl`, which the Enhanced pack opens for this
+     check only; the Classic pack gives the same error. A folder without the new file takes the shipped one.
+   - **Command line** (`tools/udd-conv-cli/src/pack_cli.rs`, `README.md`): `--ec-mobile-adjustments-kdl` replaces
+     `--creature-light-kdl`, and for the Enhanced pack also `--frame-filters-kdl`. `--no-creature-light` stays and may
+     now stand beside the new option: drop its `conflicts_with` and change the test of it. It sets `light "none"` for
+     every body. The file is still read, for `specks`, without the warning about values that do nothing.
+   - **Converter window** (`tools/udd-conv-gui/src/`: `models.rs`, `ui/assets.rs`, `ui/sources.rs`, `logic/tasks.rs`,
+     `logic/tasks/quick_convert.rs`; `README.md`). The box "Even painted light" stays.
+   - **Library and packaging:** `conversion_tables.rs`, `MobileAnimEcAtlasOptions` and `resolve_frame_filters`
+     (`mobile_anim_ec.rs`), `tests/integration/mobile_anim_custom_mul.rs`, which writes a default for `ec`, and
+     `app_assets_unread` in the `justfile`, or the app's package ships the file.
+   - **Texts:** the headers of `MobileFrameFilters.kdl` and `MobilePrescale.kdl`,
+     [ASSET_PIPELINE](dev_wiki/ASSET_PIPELINE.md#the-light-of-enhanced-creatures),
+     [UDDP_FORMATS](dev_wiki/UDDP_FORMATS.md), `ec_creature_light.md`, `ec_frame_quantization.md` and
+     `mobile_animation_motion.md` (`rg "MobileCreatureLight|MobileFrameFilters|creature_light"`).
+   - **Tests:** the 18 bodies, written out with what they get; each layer value by value; each error with its line; each
+     range and order; two entries on the same frames; people; the same result on any number of threads when bodies have
+     different values; a changed value that changes only its body; the error about old files.
+5. **Two improvements of the calculation.**
+   - **`blend`** (b), in `even_clip`, where the finished colour is set: `goal = light_of_ln((1 - b) * ln_light(client) +
+     b * ln_light(evened))`, then `at_luminance(light, goal)`. `client` is the texel's luminance before it is
+     overwritten, `evened` the result of `darkened_luminance`. If the brightest channel is then above 1, divide all
+     three by it, or it is cut off and the hue changes: at 0.5 this meets 5 % of the dragon's texels and 17 % of the
+     snow elemental's. At b = 1 skip all of it. Prove that before the next point: with `MIN_BURNT_CHANNELS` still 2, the
+     hash must be that of step 2. At b = 0 the picture is not the client's, for the repaired colours stay.
+   - **`MIN_BURNT_CHANNELS`** (`neighbours.rs`) from 2 to 1, which changes the picture and the hash. It ends the
+     sand-coloured frame of the dragon that walks away and changes 15 other bodies by 0.4 codes or less on average.
+     Correct the file's two comments that say why it is 2.
+6. **Values for the difficult creatures.** Start from these, found on standing and walking frames, without the limit on
+   the brightest channel:
+
+   ```kdl
+   body 1 { blend amount=0.5; } // Ogre
+   body 2 { blend amount=0.5; } // Ettin
+   body 12 { specks "median"; blend amount=0.75; } // Dragon (frames of body 59)
+   body 50 { blend amount=0.4; } // Skeleton
+   body 59 { specks "median"; blend amount=0.75; } // Dragon
+   body 62 { blend amount=0.5; } // Wyvern
+   body 76 { blend amount=0.5; } // Titan, instead of light "none"
+   body 213 { evening shade_left=0.6; blend amount=0.5; } // Polar Bear (its back stays flat)
+   body 220 { white from=0.25 full=0.43; blend amount=0.75; } // Llama
+   body 226 { blend amount=0.5; } // Horse (grey)
+   ```
+
+   Look at attack and death too, by day and by night, in all four styles. Show the user the client's picture, the old
+   and the new one as lossless flips, and ask about the default ([Open
+   Points](OPEN_POINTS.md#how-much-of-the-clients-light-enhanced-creatures-keep)). Then pack all creatures, compare the
+   counts with the package before (`udd-cli tool info`) and replace it.
+
+#### Afterwards
+
+- **The package does not say which table made it,** so one made from an old table cannot be told from a new one.
+  `tilemeta.uddp` shows the way: a digest of its table in the metadata, which `udd-cli tool validate` compares
+  (`check_tilemeta_overrides`, `tools/udd-conv-cli/src/package_validate.rs`).
+- **Neural models, only once the user has approved one.** The packer never runs a network. It would read maps made ahead
+  of time, named in the file, as in `body 9 { light "stable-normal" share=0.5; }`. The design and the candidates are in
+  [the note](agent_notes/ec_creature_light.md#if-a-neural-model-is-approved).
+
 ### EC Effects: Manual Checks
 
 These need a person at the GUI or in a running client:
