@@ -27,6 +27,9 @@ share where two are given, in the view where the change is largest.
   of the pixels). It keeps a weight of 0.2 in full sun, because under UOD-Painterly's sun the slopes turned away from
   the camera are the sunlit ones.
 - **`blur_radius` has a floor of half a pixel** (`BLUR_RADIUS_MIN_PIXELS`, in the shader, the presets and the slider).
+- **Texture Smoothness (`enable_linear_filtering`) reaches the land and the Enhanced item surfaces only.** Under the
+  Pixel art filter it softens no more than the seams between the land's texels. The Enhanced liquids and the snow's bump
+  and environment maps are filtered whatever it is, in every style (2027-01-01).
 - **`gloom_params.y` keeps the gloom on land at z 0 or below** at its preset value; 0 means gloom at every height.
 - **`enable_water_animation` keeps its live value on a preset switch.** The value in a slot matters only for the slot
   the program starts in.

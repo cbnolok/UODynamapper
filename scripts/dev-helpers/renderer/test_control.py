@@ -55,6 +55,7 @@ class SceneReadinessTests(unittest.TestCase):
                  'terrain': {'metadata_pending': False, 'metadata_revision': 8, 'submitted_metadata_revision': 8,
                              'unbuilt_chunks': 0, 'land_pages': {'pending': 0}},
                  'art': {'map_id': 1, 'visible_chunks': 16, 'atlas_misses': 0, 'pending_pages': 0},
+                 'effects': {'loading': False, 'requests_waiting': 0},
                  'control': {'frames_since_switch': 9, 'waiting_pipelines': 0,
                              'settings': {'land_texture_source': 'ec', 'art_texture_source': 'ec',
                                           'enable_statics': True},
@@ -63,11 +64,13 @@ class SceneReadinessTests(unittest.TestCase):
         busy = copy.deepcopy(ready)
         busy['terrain']['land_pages']['pending'] = 2
         busy['art'].update(pending_pages=3, visible_chunks=0)
+        busy['effects']['requests_waiting'] = 1
         busy['control'].update(frames_since_switch=1, waiting_pipelines=4)
         busy['control']['applied_sources']['art'] = 'cc'
         land = ['land_pages.pending 2', 'waiting_pipelines 4', 'frames_since_switch 1', 'the art source ec']
-        self.assertEqual(control.scene_waits(busy, position, empty_view=True), land + ['pending_pages 3'])
-        self.assertEqual(control.scene_waits(busy, position)[-1], 'visible statics chunks')
+        effects = 'effects.requests_waiting 1'
+        self.assertEqual(control.scene_waits(busy, position, empty_view=True), land + ['pending_pages 3', effects])
+        self.assertEqual(control.scene_waits(busy, position)[-2:], ['visible statics chunks', effects])
         self.assertEqual(control.scene_waits(busy, position, statics=False), land)
         self.assertEqual(control.scene_waits(ready, [1, 2, 3, 0])[0], f'position {position} instead of [1, 2, 3, 0]')
 

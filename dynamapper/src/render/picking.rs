@@ -1,6 +1,7 @@
 //! Picking: the statics drawn under the cursor (read back from the GPU), their highlight geometry, the hovered static
-//! and its outline, and the terrain cell under the cursor.
+//! and its outline, the placed mobile and the terrain cell under the cursor.
 pub(crate) mod gpu_picking;
+pub(crate) mod hovered_mobile;
 pub(crate) mod hovered_static;
 pub(crate) mod static_geometry;
 pub(crate) mod terrain_cursor;

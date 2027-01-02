@@ -101,6 +101,16 @@ NAME_PATTERN = re.compile(r'^[a-z0-9]+(-[a-z0-9]+)*$')
 MAX_FIXTURE_MOBILES = 8
 MAX_BODY = 0xFFFF
 FACINGS = 8
+# A fixture's placed items (place_item): a few per view. Graphics and hues are u16, hue 0 for none.
+MAX_FIXTURE_ITEMS = 16
+MAX_ITEM_ID = 0xFFFF
+# A fixture's effects: play_effect's numbers, each up to its packet field's largest, and cast_spell's.
+MAX_FIXTURE_EFFECTS = 16
+MAX_HOLD_SECONDS = 60
+EFFECT_KINDS = ('moving', 'lightning', 'at', 'on')
+EFFECT_NUMBERS = {'effect': 0xFFFF, 'speed': 0xFF, 'duration': 0xFF, 'explode': 3, 'hue': 0xFFFF, 'render_mode': 0xFF,
+                  'parteffect': 0xFFFF, 'explode_parteffect': 0xFFFF}
+MAX_SPELL_ID = 0xFFFF
 
 # A preview window two thirds of the screen or larger comes up maximized: keep at or under this size, or ask for the
 # maximized window, MAXIMIZED_WINDOW on this laptop.
@@ -119,7 +129,7 @@ LIVE_CHUNK_SECONDS = 60
 # overrides are all here shares the switching launches; any other override needs launches of its own.
 LIVE_SETTINGS = {
     'world_rendering': ('show_only_player_floor', 'player_floor_building_only', 'clip_mobiles_under_roofs', 'caves',
-                        'cave_surroundings', 'enable_statics', 'animate_static_items', 'effect_items_as_sprites',
+                        'cave_surroundings', 'enable_statics', 'animate_static_items', 'effect_display', 'effect_frames',
                         'enable_static_lights', 'show_hidden_multi_parts', 'mobile_in_between_frames',
                         'mobile_upscale'),
     'graphics': ('cc_terrain_transitions', 'ec_terrain_transitions'),
@@ -145,6 +155,9 @@ SETTLE_SECONDS = 1.0
 # their clips, in-betweens and 2x frames may take.
 MOBILE_DRAW_FRAMES = 3
 MOBILE_TIMEOUT_SECONDS = 120
+# How long the status may take to count a fixture's placed items and effects; the chunks that show the items and the
+# loading of the effects are waited for as any other.
+PLACED_TIMEOUT_SECONDS = 30
 # The zoom the app reports is an f32: compare it to the fixture's with this slack.
 ZOOM_TOLERANCE = 1e-4
 CAPTURE_TIMEOUT_SECONDS = 60
@@ -231,15 +244,25 @@ class Fixture:
     settings: dict
     reference: dict = None
     mobiles: tuple = ()    # dicts of spawn_mobile's x, y, z, body, mount, facing and clip_secs
+    items: tuple = ()      # dicts of place_item's graphic, x, y, z and hue
+    placed_effects: tuple = ()    # dicts of place_effect's fields
+    effects: tuple = ()    # dicts of play_effect's fields, or cast_spell's; an end may be a mobile above, by its index
     pose: dict = None      # free_camera_pose's position and turn or look_at; without it the camera follows the player
 
     def view(self):
-        """Everything a capture of this fixture depends on: a baseline taken with another view is stale. The mobiles
-        and the pose count only when the fixture has them, so the views without keep their hashes."""
+        """Everything a capture of this fixture depends on: a baseline taken with another view is stale. The mobiles,
+        the items, the effects and the pose count only when the fixture has them, so the views without keep their
+        hashes."""
         view = {'map': self.map, 'x': self.x, 'y': self.y, 'z': self.z, 'zoom': self.zoom, 'camera': self.camera,
                 'settings': self.settings}
         if self.mobiles:
             view['mobiles'] = list(self.mobiles)
+        if self.items:
+            view['items'] = list(self.items)
+        if self.placed_effects:
+            view['placed_effects'] = list(self.placed_effects)
+        if self.effects:
+            view['effects'] = list(self.effects)
         if self.pose:
             view['pose'] = self.pose
         return view
@@ -260,7 +283,7 @@ class Fixture:
 
 FIXTURE_REQUIRED = ('name', 'guards', 'tier', 'map', 'x', 'y', 'z')
 FIXTURE_OPTIONAL = ('tags', 'times', 'styles', 'sources', 'zoom', 'camera', 'tolerance', 'settings', 'reference',
-                    'mobiles', 'pose')
+                    'mobiles', 'items', 'placed_effects', 'effects', 'pose')
 DEFAULTS_REQUIRED = ('times', 'styles', 'zoom', 'camera', 'tolerance', 'sources', 'quick_sources')
 TOLERANCE_KEYS = ('pixel_threshold', 'changed_pct')
 SETTINGS_KEYS = ('world_rendering', 'graphics', 'style', 'preset')
@@ -268,6 +291,14 @@ REFERENCE_REQUIRED = ('path', 'note')
 REFERENCE_OPTIONAL = ('crop',)
 MOBILE_REQUIRED = ('x', 'y', 'z', 'body', 'facing')
 MOBILE_OPTIONAL = ('mount', 'clip_secs')
+ITEM_REQUIRED = ('graphic', 'x', 'y', 'z')
+ITEM_OPTIONAL = ('hue',)
+EFFECT_OPTIONAL = ('source', 'fixed_direction', 'hold_secs', *EFFECT_NUMBERS)
+SPELL_OPTIONAL = ('source', 'target', 'hold_secs')
+CELL_KEYS = ('x', 'y', 'z')
+PLACED_EFFECT_OPTIONAL = ('effect', 'parteffect', 'hue', 'duration', 'render_mode', 'flight')
+FLIGHT_REQUIRED = (*CELL_KEYS, 'speed')
+FLIGHT_OPTIONAL = ('explode_parteffect',)
 POSE_REQUIRED = ('position',)
 POSE_AIMS = ('turn', 'look_at')
 
@@ -361,6 +392,87 @@ class FixtureFile:
             out.append({'x': x, 'y': y, 'z': z, 'body': body, 'mount': mount, 'facing': facing,
                         'clip_secs': clip_secs})
         return tuple(out)
+
+    def item_list(self, value, where, line):
+        """The fixture's placed items, each as place_item takes it (hue 0 when left out)."""
+        self.typed(value, (list,), where, line, 'items')
+        if not 0 < len(value) <= MAX_FIXTURE_ITEMS:
+            raise self.error(line, f'{where}: "items" lists 1..{MAX_FIXTURE_ITEMS} items')
+        out = []
+        for index, item in enumerate(value):
+            at = f'{where}.items[{index}]'
+            self.typed(item, (dict,), where, line, f'items[{index}]')
+            self.check_keys(item, ITEM_REQUIRED, ITEM_OPTIONAL, at, line)
+            graphic, x, y, z = (self.typed(item[key], (int,), at, line, key) for key in ITEM_REQUIRED)
+            hue = self.typed(item.get('hue', 0), (int,), at, line, 'hue')
+            if not (0 <= graphic <= MAX_ITEM_ID and 0 <= x < MAX_COORD and 0 <= y < MAX_COORD and MIN_Z <= z <= MAX_Z
+                    and 0 <= hue <= MAX_ITEM_ID):
+                raise self.error(line, f'{at}: out of range (graphic and hue 0..{MAX_ITEM_ID}, x and y '
+                                       f'0..{MAX_COORD - 1}, z {MIN_Z}..{MAX_Z})')
+            out.append({'graphic': graphic, 'x': x, 'y': y, 'z': z, 'hue': hue})
+        return tuple(out)
+
+    def placed_effect_list(self, value, where, line):
+        """The fixture's placed effects, each as place_effect takes it. `every` is not among the keys: with the
+        items' animation off, as the harness has it, each stands still at one age."""
+        self.typed(value, (list,), where, line, 'placed_effects')
+        if not 0 < len(value) <= MAX_FIXTURE_EFFECTS:
+            raise self.error(line, f'{where}: "placed_effects" lists 1..{MAX_FIXTURE_EFFECTS} effects')
+        for index, effect in enumerate(value):
+            at = f'{where}.placed_effects[{index}]'
+            self.typed(effect, (dict,), where, line, f'placed_effects[{index}]')
+            self.check_keys(effect, CELL_KEYS, PLACED_EFFECT_OPTIONAL, at, line)
+            self.placed_effect_numbers({key: value for key, value in effect.items() if key != 'flight'}, at, line)
+            if 'flight' in effect:
+                self.typed(effect['flight'], (dict,), at, line, 'flight')
+                self.check_keys(effect['flight'], FLIGHT_REQUIRED, FLIGHT_OPTIONAL, f'{at}.flight', line)
+                self.placed_effect_numbers(effect['flight'], f'{at}.flight', line)
+        return tuple(value)
+
+    def placed_effect_numbers(self, numbers, where, line):
+        for key, number in numbers.items():
+            self.typed(number, (int,), where, line, key)
+            if key not in CELL_KEYS and not 0 <= number <= EFFECT_NUMBERS[key]:
+                raise self.error(line, f'{where}: "{key}" {number} is not in 0..{EFFECT_NUMBERS[key]}')
+
+    def effect_list(self, value, where, line, mobiles, held=True):
+        """Requested effects, each as play_effect takes it, or as cast_spell does when it names a spell. An end is
+        "player", a cell { x, y, z } or { mobile = N }, one of the view's `mobiles` by its place in their list. When
+        `held`, each needs hold_secs, the age it stands still at."""
+        self.typed(value, (list,), where, line, 'effects')
+        if not 0 < len(value) <= MAX_FIXTURE_EFFECTS:
+            raise self.error(line, f'{where}: "effects" lists 1..{MAX_FIXTURE_EFFECTS} effects')
+        for index, effect in enumerate(value):
+            at = f'{where}.effects[{index}]'
+            self.typed(effect, (dict,), where, line, f'effects[{index}]')
+            required, optional = ((('spell',), SPELL_OPTIONAL) if 'spell' in effect
+                                  else (('kind', 'target'), EFFECT_OPTIONAL))
+            self.check_keys(effect, required + (('hold_secs',) if held else ()), optional, at, line)
+            for key, number in effect.items():
+                if key in ('source', 'target'):
+                    self.effect_end(number, f'{at}.{key}', line, mobiles)
+                elif key == 'kind':
+                    if number not in EFFECT_KINDS:
+                        raise self.error(line, f'{at}: kind {number!r}; allowed: {", ".join(EFFECT_KINDS)}')
+                elif key == 'fixed_direction':
+                    self.typed(number, (bool,), at, line, key)
+                else:
+                    most = MAX_HOLD_SECONDS if key == 'hold_secs' else EFFECT_NUMBERS.get(key, MAX_SPELL_ID)
+                    self.typed(number, (int, float) if key == 'hold_secs' else (int,), at, line, key)
+                    if not 0 <= number <= most:
+                        raise self.error(line, f'{at}: "{key}" {number} is not in 0..{most}')
+        return tuple(value)
+
+    def effect_end(self, end, where, line, mobiles):
+        if end == 'player':
+            return
+        if not isinstance(end, dict):
+            raise self.error(line, f'{where}: an end is "player", {{ x, y, z }} or {{ mobile = N }}')
+        self.check_keys(end, ('mobile',) if 'mobile' in end else CELL_KEYS, (), where, line)
+        for key, number in end.items():
+            self.typed(number, (int,), where, line, key)
+        if 'mobile' in end and not 0 <= end['mobile'] < mobiles:
+            raise self.error(line, f'{where}: no mobile {end["mobile"]}: the view has {mobiles}, counted from 0')
 
     def pose(self, value, where, line):
         """The free camera's pose, three numbers each as free_camera_pose takes them: the position and one aim."""
@@ -480,6 +592,11 @@ def load_fixtures(path=FIXTURES, settings_files=None):
             settings={group: dict(sorted(values.items())) for group, values in sorted(settings.items())},
             reference=reference,
             mobiles=reader.mobile_list(table['mobiles'], where, line) if 'mobiles' in table else (),
+            items=reader.item_list(table['items'], where, line) if 'items' in table else (),
+            placed_effects=(reader.placed_effect_list(table['placed_effects'], where, line)
+                            if 'placed_effects' in table else ()),
+            effects=(reader.effect_list(table['effects'], where, line, len(table.get('mobiles', ())))
+                     if 'effects' in table else ()),
             pose=reader.pose(table['pose'], where, line) if 'pose' in table else None)
         if settings_files is not None:
             try:
@@ -1080,11 +1197,14 @@ class Launch:
             self.request({'command': POSE_COMMAND} | f.pose)
             switched = True
         self.wait_ready(capture)
-        placed = self.place_mobiles(capture)
+        # The placed objects first: clearing those of the view before clears its mobiles too.
+        placed = self.place_objects(capture)
+        placed |= self.place_mobiles(capture)
+        placed |= self.play_effects(capture.fixture.effects)
         time.sleep(SETTLE_SECONDS)
         status = self.wait_ready(capture)
         if switched or placed:
-            # As after a launch: the first frame after a switch, or with new mobiles, may be stale.
+            # As after a launch: the first frame after a switch, or with new items, mobiles or effects, may be stale.
             self.switches += 1
             self.capture_png(self.staging / f'0_discard.{self.switches}.png')
         path, attempts, stable, difference = self.capture_stable(capture)
@@ -1108,6 +1228,29 @@ class Launch:
         log(f'  {capture.key}  {result["seconds"]}s{flag}')
         return result
 
+    def place_objects(self, capture):
+        """Place the fixture's items and effects instead of those of the view before, unless they are the same, and
+        wait until the items are counted and the effects play. Returns whether anything changed."""
+        items, effects = objects = capture.fixture.items, capture.fixture.placed_effects
+        if objects == self.placed:
+            return False
+        self.request({'command': 'clear_placed'})
+        for command, rows in (('place_item', items), ('place_effect', effects)):
+            for row in rows:
+                self.request({'command': command} | row)
+        self.placed = objects
+        deadline = time.monotonic() + PLACED_TIMEOUT_SECONDS
+        while True:
+            status = self.request({'command': 'status'})
+            # A binary from before place_effect gives no count of them, and is asked for none.
+            counted = status['placed']['items'], (status.get('effects') or {}).get('placed', 0)
+            if counted == (len(items), len(effects)):
+                return True
+            if time.monotonic() > deadline:
+                raise HarnessError(f'{capture.key}: {counted[0]} placed items and {counted[1]} placed effects that '
+                                   f'play instead of {len(items)} and {len(effects)}')
+            time.sleep(SCENE_POLL_SECONDS)
+
     def place_mobiles(self, capture):
         """Clear the mobiles placed before and spawn the fixture's, each held at its clip time, then wait until they
         draw their final frames. Every capture spawns them afresh: a mobile kept across a source or preset switch
@@ -1116,8 +1259,7 @@ class Launch:
         if not (mobiles or self.spawned):
             return False
         self.request({'command': 'clear_mobiles'})
-        for mobile in mobiles:
-            self.request({'command': 'spawn_mobile'} | mobile)
+        self.mobile_ids = [self.request({'command': 'spawn_mobile'} | mobile)['id'] for mobile in mobiles]
         self.spawned = bool(mobiles)
         first = self.request({'command': 'status'}).get('total_frames', 0)
         deadline = time.monotonic() + MOBILE_TIMEOUT_SECONDS
@@ -1133,11 +1275,25 @@ class Launch:
                 raise HarnessError(f'{capture.key}: the mobiles never drew their final frames: {drawn}')
             time.sleep(SCENE_POLL_SECONDS)
 
+    def play_effects(self, effects):
+        """End the effects played before and play these, on the mobiles spawned last. wait_ready then waits for them to
+        load. Every capture plays them afresh, as they may follow its mobiles. Returns whether anything changed."""
+        if not (effects or self.played):
+            return False
+        self.request({'command': 'clear_effects'})
+        self.played = bool(effects)
+        for effect in effects:
+            ends = {key: {'id': self.mobile_ids[effect[key]['mobile']]} for key in ('source', 'target')
+                    if isinstance(effect.get(key), dict) and 'mobile' in effect[key]}
+            self.request({'command': 'cast_spell' if 'spell' in effect else 'play_effect'} | effect | ends)
+        return True
+
     def forget_view(self):
         """After a failed view the app's state is unknown: the next view sends every switch, and its teleport."""
         self.state = {'sources': None, 'preset': None, 'settings': {}, 'zoom': None, 'position': None}
         self.position = []
         self.spawned = True
+        self.placed = None
 
     def run(self):
         """Capture as many of the launch's captures as fit the budget, but at least the first; returns (results, the
@@ -1168,7 +1324,8 @@ class Launch:
                 # The startup settings are the first capture's (write_run_settings).
                 self.state = live_state(self.ctx.files, first)
                 self.switches = 0
-                self.spawned = False
+                self.spawned = self.played = False
+                self.placed = (), ()
                 for index, capture in enumerate(self.captures):
                     # The first is always taken: after a launch that was ready too late, the next would be as late.
                     if index and time.monotonic() - self.started > budget:
@@ -2273,7 +2430,7 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
 
             def request(self, command):
                 sent.append(command['command'])
-                return {'total_frames': next(frames), 'mobiles': {
+                return {'id': 1, 'total_frames': next(frames), 'mobiles': {
                     'mobiles': len(self.listed), 'instances': len(self.listed), 'waiting_layers': 0}}
 
         launch = FakeLaunch()
@@ -2295,6 +2452,125 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
         sent.clear()
         self.assertFalse(launch.place_mobiles(without))
         self.assertEqual(sent, [])
+
+    def test_items_read_strictly_and_count_in_the_view_only_when_listed(self):
+        listed = SAMPLE.replace('sources = ["ec/cc"]', 'sources = ["ec/cc"]\nitems = [{ ITEM }]')
+        fixtures = load_fixtures(self.write(listed.replace('ITEM', 'graphic = 0x19AB, x = 31, y = 40, z = -5')),
+                                 self.files)
+        plain = load_fixtures(self.write(SAMPLE), self.files)
+        self.assertEqual(fixtures[1].items, ({'graphic': 0x19AB, 'x': 31, 'y': 40, 'z': -5, 'hue': 0},))
+        self.assertNotIn('items', plain[1].view())
+        self.assertNotEqual(fixtures[1].view_hash(), plain[1].view_hash())
+        self.assertEqual(fixtures[0].view_hash(), plain[0].view_hash())
+        for item, words in (('graphic = 1, x = 1, y = 2', ('missing required key "z"',)),
+                            ('graphic = 65536, x = 1, y = 2, z = 0', ('out of range',)),
+                            ('graphic = 1, x = 1, y = 2, z = 0, hue = -1', ('out of range',)),
+                            ('graphic = 1, x = 1, y = 2, z = 0, body = 1', ('unknown key "body"',)),
+                            ('graphic = "1", x = 1, y = 2, z = 0', ('"graphic" must be int',))):
+            self.assert_rejected(listed.replace('ITEM', item), 'items[0]', *words)
+        self.assert_rejected(listed.replace('{ ITEM }', ''), f'1..{MAX_FIXTURE_ITEMS}')
+
+    def test_placed_effects_read_strictly_and_count_in_the_view_only_when_listed(self):
+        listed = SAMPLE.replace('sources = ["ec/cc"]', 'sources = ["ec/cc"]\nplaced_effects = [{ EFFECT }]')
+        fixtures = load_fixtures(self.write(listed.replace('EFFECT', 'x = 1, y = 2, z = -5, parteffect = 5030')),
+                                 self.files)
+        plain = load_fixtures(self.write(SAMPLE), self.files)
+        self.assertEqual(fixtures[1].placed_effects, ({'x': 1, 'y': 2, 'z': -5, 'parteffect': 5030},))
+        self.assertNotIn('placed_effects', plain[1].view())
+        self.assertNotEqual(fixtures[1].view_hash(), plain[1].view_hash())
+        self.assertEqual(fixtures[0].view_hash(), plain[0].view_hash())
+        cell = 'x = 1, y = 2, z = 0'
+        load_fixtures(self.write(listed.replace(
+            'EFFECT', f'{cell}, effect = 0x36D4, flight = {{ {cell}, speed = 7, explode_parteffect = 4019 }}')),
+            self.files)
+        for effect, words in (('x = 1, y = 2, effect = 1', ('missing required key "z"',)),
+                              (f'{cell}, every = 2', ('unknown key "every"',)),
+                              (f'{cell}, effect = 65536', ('"effect" 65536 is not in 0..65535',)),
+                              (f'{cell}, effect = "1"', ('"effect" must be int',)),
+                              (f'{cell}, effect = 1, flight = {{ {cell} }}',
+                               ('.flight', 'missing required key "speed"')),
+                              (f'{cell}, effect = 1, flight = {{ {cell}, speed = 256 }}',
+                               ('.flight', '"speed" 256 is not in 0..255'))):
+            self.assert_rejected(listed.replace('EFFECT', effect), 'placed_effects[0]', *words)
+        self.assert_rejected(listed.replace('{ EFFECT }', ''), f'1..{MAX_FIXTURE_EFFECTS}')
+
+    def test_placed_objects_stay_for_the_views_that_share_them_and_clear_after(self):
+        item = {'graphic': 0x19AB, 'x': 1, 'y': 2, 'z': 0, 'hue': 0}
+        effect = {'x': 3, 'y': 2, 'z': 0, 'parteffect': 5030}
+        sent = []
+
+        class FakeLaunch(Launch):
+            def __init__(self):
+                self.placed = (), ()
+
+            def request(self, command):
+                sent.append(command['command'])
+                return {'placed': {'items': sent.count('place_item')},
+                        'effects': {'placed': sent.count('place_effect')}}
+
+        launch = FakeLaunch()
+        fixture = load_fixtures(self.write(SAMPLE), self.files)[1]
+        without = Capture(fixture, 'classic', 'afternoon', 'cc', 'cc')
+        with_both = Fixture(**(fixture.__dict__ | {'items': (item,), 'placed_effects': (effect,)}))
+        styles = [Capture(with_both, style, 'afternoon', 'cc', 'cc') for style in ('classic', 'enhanced')]
+        self.assertFalse(launch.place_objects(without))
+        self.assertTrue(launch.place_objects(styles[0]))
+        self.assertFalse(launch.place_objects(styles[1]))
+        self.assertEqual(sent, ['clear_placed', 'place_item', 'place_effect', 'status'])
+        sent.clear()
+        self.assertTrue(launch.place_objects(without))
+        self.assertEqual(sent, ['clear_placed', 'status'])
+
+    def test_effects_read_strictly_and_count_in_the_view_only_when_listed(self):
+        mobiles = 'mobiles = [{ x = 1, y = 2, z = 0, body = 9, facing = 4 }]\n'
+        listed = SAMPLE.replace('sources = ["ec/cc"]', f'sources = ["ec/cc"]\n{mobiles}effects = [{{ EFFECT }}]')
+        fixtures = load_fixtures(self.write(listed.replace('EFFECT', 'kind = "on", target = { mobile = 0 }, '
+                                                           'parteffect = 5030, hold_secs = 0.5')), self.files)
+        self.assertEqual(fixtures[1].effects, ({'kind': 'on', 'target': {'mobile': 0}, 'parteffect': 5030,
+                                                'hold_secs': 0.5},))
+        plain = load_fixtures(self.write(SAMPLE), self.files)
+        self.assertNotIn('effects', plain[1].view())
+        self.assertNotEqual(fixtures[1].view_hash(), plain[1].view_hash())
+        self.assertEqual(fixtures[0].view_hash(), plain[0].view_hash())
+        load_fixtures(self.write(listed.replace('EFFECT', 'spell = 29, target = { x = 1, y = 2, z = 0 }, '
+                                                'hold_secs = 1')), self.files)
+        for effect, words in (('kind = "on", target = "player"', ('missing required key "hold_secs"',)),
+                              ('kind = "on", hold_secs = 1', ('missing required key "target"',)),
+                              ('kind = "by", target = "player", hold_secs = 1', ("kind 'by'", 'lightning')),
+                              ('kind = "on", target = "npc", hold_secs = 1', ('.target', 'an end is "player"')),
+                              ('kind = "on", target = { mobile = 1 }, hold_secs = 1', ('no mobile 1',)),
+                              ('kind = "at", target = { x = 1, y = 2 }, hold_secs = 1', ('key "z"',)),
+                              ('kind = "at", target = "player", hold_secs = 61', ('"hold_secs" 61',)),
+                              ('kind = "at", target = "player", effect = 65536, hold_secs = 1', ('"effect" 65536',)),
+                              ('kind = "at", target = "player", item = 5, hold_secs = 1', ('unknown key "item"',)),
+                              ('spell = 29, hue = 3, hold_secs = 1', ('unknown key "hue"',))):
+            self.assert_rejected(listed.replace('EFFECT', effect), 'effects[0]', *words)
+
+    def test_effects_play_afresh_on_the_mobiles_and_clear_after(self):
+        sent = []
+
+        class FakeLaunch(Launch):
+            def __init__(self):
+                self.played, self.mobile_ids = False, [70, 71]
+
+            def request(self, command):
+                sent.append(command)
+
+        launch = FakeLaunch()
+        self.assertFalse(launch.play_effects(()))
+        self.assertEqual(sent, [])
+        self.assertTrue(launch.play_effects((
+            {'kind': 'moving', 'source': {'mobile': 1}, 'target': {'x': 1, 'y': 2, 'z': 0}, 'hold_secs': 1},
+            {'spell': 29, 'hold_secs': 1})))
+        self.assertEqual(sent, [
+            {'command': 'clear_effects'},
+            {'command': 'play_effect', 'kind': 'moving', 'source': {'id': 71}, 'target': {'x': 1, 'y': 2, 'z': 0},
+             'hold_secs': 1},
+            {'command': 'cast_spell', 'spell': 29, 'hold_secs': 1}])
+        sent.clear()
+        self.assertTrue(launch.play_effects(()))
+        self.assertEqual(sent, [{'command': 'clear_effects'}])
+        self.assertFalse(launch.play_effects(()))
 
     def posed(self, name, pose, more=''):
         """A [[fixture]] for SAMPLE with a pose, captured in Classic."""
@@ -2354,7 +2630,7 @@ settings = { preset = { "effects.light_decal_intensity" = 0.5 } }
                 self.staging = Path('staging')
                 self.control = Mock(wait_for_scene=lambda *args: sent.append(f'wait, empty {args[-1]}') or {})
                 self.forget_view()
-                self.spawned = False
+                self.spawned, self.played, self.placed = False, False, ((), ())
 
             def request(self, command):
                 sent.append(command.get('key', command['command']))

@@ -30,6 +30,7 @@ Two more parts:
 - `AtlasCacheOptions` turns the cache of whole decoded pages on. It is off by default.
 - An Enhanced package can hold a Kingdom Reborn package of the same layout. `common::open_kr_section` opens it in place.
 - A package of another version does not open; the message says to repack it.
+- `effects_ec` leaves some of the work to its reader, such as which systems an entry plays and the seconds of simulation before the first picture ([what and why](../../docs/dev_wiki/UDDP_FORMATS.md#105-what-the-package-leaves-to-the-reader)). [`effect-player`](../ec-effects/effect-player/README.md) does that work for Dynamapper and the inspector.
 - The feature `bc7-encode` passes on the BC7 encoder of `uot-texture-codecs`. Reading needs no feature.
 
 ## Tests

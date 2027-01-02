@@ -100,13 +100,12 @@ What the user sees, or loses:
   `dynamapper/assets/settings/core.toml` the first log filter matches before the ones meant to silence; no order is set
   between the saved zoom (`sys_apply`, `settings.rs`) and the camera's setup.
 - **Wrong texts and names in the programs:** the BLUR tooltip says "On in UOD-Painterly", and every preset has it off
-  (`ui/dialogs/shading/tips.rs`); the scene folder's tip leaves out the lights (`ui/dialogs/world_scene.rs`); several
-  texts and table headers call the Options window "Preferences". The editor's "copy as CLI" writes filter names that
-  `udd-cli` refuses, such as `scalefx2x` for `scale-fx2x` (`tools/uocf-editor-gui/src/app.rs`). The dictionary builder
-  opens with table names that TOML reads as nested tables, so its own default text is refused
-  (`tools/uop-dict-populator-gui/src/app.rs`). The converter's tooltips call RGBA8 the default for
-  effects and leave out that animations default to Zstd 17 (`tools/udd-conv-gui/src/ui/assets.rs`). F1 names the wrong
-  keybindings file and leaves out Ctrl+T, I and the zoom keys (`ui/dialogs/keybindings_help.rs`).
+  (`ui/dialogs/shading/tips.rs`); several texts and table headers call the Options window "Preferences". The editor's
+  "copy as CLI" writes filter names that `udd-cli` refuses, such as `scalefx2x` for `scale-fx2x`
+  (`tools/uocf-editor-gui/src/app.rs`). The dictionary builder opens with table names that TOML reads as nested tables,
+  so its own default text is refused (`tools/uop-dict-populator-gui/src/app.rs`). The converter's tooltips call RGBA8
+  the default for effects and leave out that animations default to Zstd 17 (`tools/udd-conv-gui/src/ui/assets.rs`). F1
+  names the wrong keybindings file and leaves out Ctrl+T, I and the zoom keys (`ui/dialogs/keybindings_help.rs`).
 - **The tools can write over a file the user meant to keep.** `uocf-cli facet patch-cell` accepts its source as the
   output (`tools/uocf-cli/src/facet.rs`; `patch-def` refuses). When the dictionary builder cannot load the chosen
   dictionary, the path stays selected and the end of the run saves over that file
@@ -221,10 +220,9 @@ Left:
   another continues it.
 - Past four statics of one cell and priority z the draw order is shared (246 statics of map 1); more levels do not fit
   the depth's precision.
-- **Animated statics:** for the user to judge, whether waterfalls and swamp ripples take their painted Enhanced pictures
-  too (`STAND_INS_KEPT_CLASSIC`, `render/statics/static_source.rs`). 187 statics that are later frames of effect items,
-  such as 26 of the fire 0x19AC, show nothing in Enhanced art, as in the client. The 26 graphics flagged to play once
-  (0x9F42-0xB075, none on the maps) loop.
+- **Animated statics:** statics that are later frames of effect items drawn from Classic art, such as 26 of the fire
+  0x19AC, show nothing in Enhanced art, as in the client. The 26 graphics flagged to play once (0x9F42-0xB075, none on
+  the maps) loop.
 - Some animated items hop by one to three pixels, as their frames differ in size: 0x1858, 0x34B0, 0x34B1 and 0x34B4 (54
   statics), 0x3486-0x3489 and 0x34AC-0x34AF (48), 0x119B, 0x11A1 and 0x11AD (5). Unread: where the client's quad holds a
   smaller picture.
@@ -254,15 +252,20 @@ Left:
   ([controls](agent_notes/classic_static_translucency.md)).
 - Remaining material and reflection parity, apart from the packages' sources, which are settled
   ([tex_aux_ec_coverage.md](agent_notes/tex_aux_ec_coverage.md)).
-- The swamp tile 0x3241 shows as a lighter diamond on swamp land in the Enhanced and KR-like styles (map 4 269,1125 and
-  270,1126); 585 of its 603 placements lie on liquid land within 1 z. Unread: how the Enhanced Client draws it. If it
-  shows no diamond, draw the tile from the land's liquid, as the water statics are.
-- Snow's environment map (`sample_ec_bump_environment`, land/sampling.wesl): where the glints fall is unchecked against
-  an Enhanced capture of known framing; the KR client's bump layer is untraced; the add sits after the light decals and
-  before the KR colour wash, which the client does not have. Measure what it costs on land without snow, now that the
-  shader needs 64 VGPRs in Enhanced and 72 in KR-like and UOD-Painterly
-  ([registers](agent_notes/shader_compile_progress.md#the-land-pipelines-registers-again)); the lever left is a second
-  land pipeline for the chunks that can reach such a material.
+- Unread: how the Enhanced Client draws the swamp tiles 0x3241 and 0x3236 on the swamp's land, as at map 4 269,1125 and
+  270,1126. We leave them out there, as they showed as lighter diamonds
+  ([places](agent_notes/effect_item_pictures.md#swamp-tiles-with-a-picture-of-their-own)).
+- A line one pixel wide, the colour of the sand, shows where an item drawn as water meets water land and the land under
+  the item slopes from z -15 to -5: map 0 1445,1791 (item 0x179C) beside 1445,1792 (land 0x00AB), at zoom 1.1247, in all
+  four styles. The free camera from above shows wide strips there. Found 2027-01-01, cause unread.
+- The swamp's blend with its bank ends in a step at the cell's border, seen where the bright reflection lies on it
+  (fixture `open-swamp-tile-left-out`). Older than the liquids' correction of 2027-01-01, cause unread.
+- Snow's environment map (`sample_ec_bump_environment`, land/sampling.wesl): its coordinates are the client's since
+  2027-01-01, but where the glints fall is unchecked against an Enhanced capture of known framing; the KR client's bump
+  layer is untraced; the add sits after the light decals and before the KR colour wash, which the client does not have.
+  Measure what it costs on land without snow, now that the shader needs 64 VGPRs in Enhanced and 72 in KR-like and
+  UOD-Painterly ([registers](agent_notes/shader_compile_progress.md#the-land-pipelines-registers-again)); the lever left
+  is a second land pipeline for the chunks that can reach such a material.
 - Waiting for the user: a KR water texture that is darker than the reference shots ([KR-like
   tuning](agent_notes/krlike_reference_tuning.md#open-questions)), and the draw order's small gaps ([open
   items](dev_wiki/rendering/DEPTH_SCALE_AND_KR_CLIENT.md#open-items)).
@@ -439,13 +442,16 @@ In part, left to validate with screenshots and tune per material family:
 
 ### Effects, Sound
 
-- Draw the Enhanced Client's particle effects in the world: nothing in `dynamapper/src` loads `effects_ec.uddp` or the
-  simulator (`lib/ec-effects/particle-sim`), so items whose tileart names an effect show no smoke, sparks or flames; the
-  items that are nothing but their effect are drawn from Classic art or painted stand-ins meanwhile
-  (`world_rendering.effect_items_as_sprites`, on by default). Whether the format they are stored in
-  (`effects_ec.uddp`) should change first (the user, 2026-12-23) is studied: the proposal is to keep it, and it lays out
-  the phases of the drawing ([the study](agent_notes/proposals/2026-12-23-effects-storage-format.md)); it waits for the
-  user's word.
+- Particle effects: with "Show Effects As" on "Particle Effects" or "Both" (the default is "Animation Frames") the map
+  statics and placed items play the Enhanced Client's, and so do requested effects and spells
+  ([Particle effects](dev_wiki/rendering/PARTICLE_EFFECTS.md)). Open:
+  - the effects of mobiles and their equipment are not drawn;
+  - the CPU takes more than its target: 0.5 to 0.8 ms a frame at zoom 1 against 0.3, and 1.6 ms at zoom 5 against 1.0,
+    on the laptop at 2.0 GHz. Sprites that the GPU expands from one record each, or 4 simulations for each effect in
+    place of 8, would take off a part; both have a price, which the page names. The GPU meets its targets.
+- Spells that play the effect named after them although it sits badly (`runtime_specs/effects/Spells.kdl`): Evil Omen
+  (105) ends in a hard white disc, which is what the client's file makes; the cloud of Dispel (41), which Dispel Field
+  (34) plays too, begins below the feet; Summon Fiend (608) and Dryad Allure (612) play around them.
 - Sound and music: the clients' formats and playback rules are documented
   ([ec_audio_formats.md](agent_notes/ec_audio_formats.md)); the app has no audio at all.
 
@@ -530,6 +536,9 @@ In part, left to validate with screenshots and tune per material family:
 ## Validation
 
 - Fill gaps in the tests of metadata packing, isometric draw order, subtile precision and hue lookup.
+- The ignored tests that read the installed packages take their folder from two variables: the older ones of
+  `dynamapper` from `DYNAMAPPER_TEST_PACKAGES`, those of the effects and spells, the other crates and the scripts from
+  `UDD_PACKAGE_DIR`. Move the older ones over.
 - Validate fixture families, not single ids, with structural tests and screenshots both: marble floors, cave floors,
   marsh water, lava, blood stains, waterfalls and snow, roads and plazas, grass to sand.
 

@@ -6,9 +6,12 @@ use crate::render::statics::static_source::{
 };
 use crate::render::statics::item_frames::{ItemFrameTable, static_animation};
 use crate::render::statics::static_chunk_cache::StaticChunkRenderCache;
-use crate::render::statics::static_batches::{StaticPickTile, RenderStaticInstances, RenderStaticLandInstances};
+use crate::render::statics::static_batches::{
+    StaticPickTile, StaticRenderTile, RenderStaticInstances, RenderStaticLandInstances,
+};
 use crate::render::assets::ec_item_surface::KR_ITEM_RECORD_BASE;
 use crate::settings::ClientTextureSource;
+use crate::world::effect_request::EffectFrameArt;
 use crate::render::view::camera::RenderZoom;
 use crate::render::assets::tile_atlas::TileAtlas;
 use crate::content::{
@@ -106,7 +109,12 @@ impl<'w> StaticPickingResources<'w> {
         self.source.active_source
     }
 
-    pub(crate) fn resolve(&mut self, graphic: u16, x: f32, y: f32, z: i16) -> Option<StaticArtGeometry> {
+    /// `StaticChunkRenderCache::draws_map_static` of the map in view.
+    pub(crate) fn draws_map_static(&self, tile: StaticRenderTile) -> bool {
+        self.chunks.draws_map_static(tile)
+    }
+
+    pub(crate) fn resolve(&mut self, tile: StaticRenderTile) -> Option<StaticArtGeometry> {
         // Dot mode uses a separate radar representation, not these textured quads.
         if self.zoom.0 >= RADAR_DOT_MIN_ZOOM { return None; }
         let source = self.source.active_source?;
@@ -120,8 +128,9 @@ impl<'w> StaticPickingResources<'w> {
             // As statics collection: under the Kingdom Reborn land only.
             kr: self.kr.sources().filter(|_| self.source.land_style == StaticLandStyle::KingdomReborn),
         };
-        resolve_static_art_geometry(packages, source, self.source.land_style, self.source.effect_items_as_sprites,
-            &self.atlas, &mut self.cache, &self.item_frames, graphic, x, y, z)
+        let effect_picture = self.source.effect_picture(tile.graphic, tile.hue);
+        resolve_static_art_geometry(packages, source, self.source.land_style, effect_picture, &self.atlas,
+            &mut self.cache, &self.item_frames, tile.graphic, tile.world_x, tile.world_z, tile.z)
     }
 }
 
@@ -141,15 +150,16 @@ struct StaticPickPackages<'a> {
 
 /// The highlight geometry of a static of `graphic` at `x`, `y`, `z`, drawn with art `source` over land `land_style`,
 /// as statics collection draws it (`emit_static_render_tile`): from the art and by the tile data it is drawn from,
-/// Kingdom Reborn's for the statics that continue the Kingdom Reborn land and, with `effect_items_as_sprites`, the
-/// stand-in or Classic art for the items an effect alone shows (`static_source::static_visual_kind`,
-/// `static_source::drawn_tile_data`), with the quad of the frame it shows of its animation (`item_frames`).
+/// Kingdom Reborn's for the statics that continue the Kingdom Reborn land and, with `effect_picture`, the frames of
+/// that art for the items with an effect (`static_source::static_visual_kind`, `static_source::drawn_tile_data`), with
+/// the quad of the frame it shows of its animation (`item_frames`).
 fn resolve_static_art_geometry(packages: StaticPickPackages<'_>, source: ClientTextureSource,
-    land_style: StaticLandStyle, effect_items_as_sprites: bool, atlas: &TileAtlas,
+    land_style: StaticLandStyle, effect_picture: Option<EffectFrameArt>, atlas: &TileAtlas,
     cache: &mut StaticSurfaceLikeResolutionCache, item_frames: &ItemFrameTable, graphic: u16, x: f32, y: f32, z: i16)
     -> Option<StaticArtGeometry> {
     let StaticPickPackages { cc, ec, aux, land, meta: enhanced_package, cc_art_meta, kr } = packages;
-    let kind = static_source::static_visual_kind(source, land_style, effect_items_as_sprites, graphic,
+    let graphic = static_source::shown_item(graphic, Some(source));
+    let kind = static_source::static_visual_kind(source, land_style, effect_picture, graphic,
         enhanced_package, cc, ec, land, kr, cache);
     let (package, meta) = static_source::drawn_tile_data(Some(kind), graphic, enhanced_package, cc_art_meta,
         kr);
@@ -298,14 +308,17 @@ mod tests {
     }
 
     /// Under the Kingdom Reborn land, a static that continues it is picked as it is drawn: by Kingdom Reborn's tile
-    /// data and from the Kingdom Reborn art.
+    /// data and from the Kingdom Reborn art. Over that land and the Enhanced one the swamp tile 0x3236 is picked as
+    /// 0x3241, whose picture it shows (`static_source::shown_item`).
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
     fn canonical_kingdom_reborn_statics_are_picked_as_drawn() {
         /// Rotated (a camera quad) in Kingdom Reborn's tileart only.
-        const KR_ONLY_ROTATED_SURFACE: u16 = 0x3236;
+        const KR_ONLY_ROTATED_SURFACE: u16 = 0x3237;
         /// A sprite in Kingdom Reborn, whose art has its own size and draw offset; a land liquid in the Enhanced Client.
         const KR_SPRITE_WATER: u16 = 0x34D2;
+        const SWAMP: u16 = 0x3241;
+        const TEAL_SWAMP: u16 = 0x3236;
         let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
             .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
         let ec = udd_assets::tex_art_ec::TexArtEcPackage::load(root.join("tex_art_ec.uddp")).unwrap();
@@ -321,7 +334,7 @@ mod tests {
         let packages = StaticPickPackages { cc: None, ec: Some(&ec), aux: None, land: Some(&land), meta: Some(&meta),
             cc_art_meta: Some(&meta), kr: None };
         let resolve = |packages: StaticPickPackages<'_>, land_style, graphic| resolve_static_art_geometry(packages,
-            ClientTextureSource::Ec, land_style, false, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
+            ClientTextureSource::Ec, land_style, None, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
             &ItemFrameTable::still(Some(&meta)), graphic, 0.0, 0.0, 0).expect("drawn");
         let kingdom_reborn = |graphic| resolve(StaticPickPackages { kr: Some(kr), ..packages },
             StaticLandStyle::KingdomReborn, graphic);
@@ -337,6 +350,11 @@ mod tests {
         assert_eq!((water.flat_quad, water.local_min, water.local_max), (0,
             Vec2::new(bounds.local_min_x, bounds.local_min_y), Vec2::new(bounds.local_max_x, bounds.local_max_y)));
         assert!(matches!(resolve(packages, StaticLandStyle::Enhanced, KR_SPRITE_WATER).route, StaticArtRoute::EcLand(_)));
+        // The whole geometry: the route, the quad and its bounds.
+        let [swamp, teal_swamp] = [SWAMP, TEAL_SWAMP].map(|graphic| [
+            resolve(packages, StaticLandStyle::Enhanced, graphic), kingdom_reborn(graphic),
+        ].map(|geometry| format!("{geometry:?}")));
+        assert_eq!(teal_swamp, swamp);
     }
 
     /// The hover outlines an item the Enhanced Client shows by an effect alone as what is drawn for it: its Classic
@@ -344,8 +362,8 @@ mod tests {
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
     fn canonical_effect_items_are_picked_as_the_sprites_they_show() {
-        const WATERFALL: u16 = 0x3517;
-        const LAVA_FALL: u16 = 0x1A47;
+        const FIRE: u16 = 0x19AB;
+        const FALLS: [u16; 2] = [0x3517, 0x1A47];
         let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
             .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
         let cc = udd_assets::tex_art_cc::TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap();
@@ -355,29 +373,36 @@ mod tests {
         let atlas = TileAtlas::new(Default::default(), 0);
         let packages = StaticPickPackages { cc: Some(&cc), ec: Some(&ec), aux: None, land: Some(&land),
             meta: Some(&meta), cc_art_meta: Some(&meta), kr: None };
-        let resolve_item = |item, source, land_style, effect_items_as_sprites| resolve_static_art_geometry(packages,
-            source, land_style, effect_items_as_sprites, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
+        let resolve_item = |item, source, land_style, effect_picture| resolve_static_art_geometry(packages,
+            source, land_style, effect_picture, &atlas, &mut StaticSurfaceLikeResolutionCache::default(),
             &ItemFrameTable::still(Some(&meta)), item, 3.0, 4.0, 5).expect("drawn");
-        let resolve = |source, land_style, effect_items_as_sprites| resolve_item(WATERFALL, source, land_style,
-            effect_items_as_sprites);
-        let classic = resolve(ClientTextureSource::Cc, StaticLandStyle::Classic, false);
-        let shown = resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, true);
-        assert!(matches!(shown.route, StaticArtRoute::CcArt(_)));
-        assert_eq!((shown.origin, shown.local_min, shown.local_max, shown.flat_quad),
-            (classic.origin, classic.local_min, classic.local_max, classic.flat_quad));
-        assert!(matches!(resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, false).route,
+        let resolve = |source, land_style, effect_picture| resolve_item(FIRE, source, land_style, effect_picture);
+        let classic = resolve(ClientTextureSource::Cc, StaticLandStyle::Classic, None);
+        for frame_art in EffectFrameArt::ALL {
+            let shown = resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, Some(frame_art));
+            assert!(matches!(shown.route, StaticArtRoute::CcArt(_)));
+            assert_eq!((shown.origin, shown.local_min, shown.local_max, shown.flat_quad),
+                (classic.origin, classic.local_min, classic.local_max, classic.flat_quad));
+        }
+        assert!(matches!(resolve(ClientTextureSource::Ec, StaticLandStyle::Enhanced, None).route,
             StaticArtRoute::EcArt(_)));
-        let fall = resolve_item(LAVA_FALL, ClientTextureSource::Ec, StaticLandStyle::Enhanced, true);
-        match ec.effect_stand_in(LAVA_FALL.into()).map(|slot| ec.present_slot(slot).expect("a stand-in's slot")) {
-            Some(picture) => {
-                assert!(matches!(fall.route, StaticArtRoute::EcArt(slot) if slot == picture.art_id));
-                let geometry = ec.sprite_geometry(picture.art_id).expect("a stand-in's geometry");
-                let bounds = static_placement::resolve_static_billboard_bounds(geometry.legacy_pixel_ratio(),
-                    picture.draw_offset_x, picture.draw_offset_y, picture.logical_width(), picture.logical_height());
-                assert_eq!((fall.local_min, fall.local_max), (Vec2::new(bounds.local_min_x, bounds.local_min_y),
-                    Vec2::new(bounds.local_max_x, bounds.local_max_y)));
+        for item in FALLS {
+            let picture = |frame_art| resolve_item(item, ClientTextureSource::Ec, StaticLandStyle::Enhanced,
+                Some(frame_art));
+            assert!(matches!(picture(EffectFrameArt::Classic).route, StaticArtRoute::CcArt(_)));
+            let fall = picture(EffectFrameArt::Enhanced);
+            match ec.effect_stand_in(item.into()).map(|slot| ec.present_slot(slot).expect("a stand-in's slot")) {
+                Some(picture) => {
+                    assert!(matches!(fall.route, StaticArtRoute::EcArt(slot) if slot == picture.art_id));
+                    let geometry = ec.sprite_geometry(picture.art_id).expect("a stand-in's geometry");
+                    let bounds = static_placement::resolve_static_billboard_bounds(geometry.legacy_pixel_ratio(),
+                        picture.draw_offset_x, picture.draw_offset_y, picture.logical_width(),
+                        picture.logical_height());
+                    assert_eq!((fall.local_min, fall.local_max), (Vec2::new(bounds.local_min_x, bounds.local_min_y),
+                        Vec2::new(bounds.local_max_x, bounds.local_max_y)));
+                }
+                None => assert!(matches!(fall.route, StaticArtRoute::CcArt(_))),
             }
-            None => assert!(matches!(fall.route, StaticArtRoute::CcArt(_))),
         }
     }
 
@@ -394,7 +419,7 @@ mod tests {
         let packages = StaticPickPackages { cc: Some(&cc), ec: None, aux: None, land: None, meta: Some(&meta),
             cc_art_meta: Some(&meta), kr: None };
         let resolve = |table: &ItemFrameTable| resolve_static_art_geometry(packages, ClientTextureSource::Cc,
-            StaticLandStyle::Classic, false, &atlas, &mut StaticSurfaceLikeResolutionCache::default(), table, FIRE, 3.0,
+            StaticLandStyle::Classic, None, &atlas, &mut StaticSurfaceLikeResolutionCache::default(), table, FIRE, 3.0,
             4.0, 5)
             .expect("drawn");
         let own = resolve(&ItemFrameTable::still(Some(&meta)));

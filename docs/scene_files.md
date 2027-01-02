@@ -1,8 +1,8 @@
 # Scene files
 
-A scene places items, multis, mobiles and lights over the maps, from hand-written text files. It is a folder with up
-to six files, `map0.kdl` to `map5.kdl`: the file's name gives the map (0 Felucca, 1 Trammel, 2 Ilshenar, 3 Malas,
-4 Tokuno, 5 Ter Mur). Other files in the folder are ignored, so a README can sit next to them.
+A scene places items, multis, mobiles, lights and effects over the maps, from hand-written text files. It is a folder
+with up to six files, `map0.kdl` to `map5.kdl`: the file's name gives the map (0 Felucca, 1 Trammel, 2 Ilshenar,
+3 Malas, 4 Tokuno, 5 Ter Mur). Other files in the folder are ignored, so a README can sit next to them.
 
 An example ships in [scene_example/map0.kdl](scene_example/map0.kdl).
 
@@ -42,13 +42,13 @@ The files are [KDL](https://kdl.dev), read strictly: anything the format does no
 and column.
 
 ```kdl
-// map0.kdl: placed on Felucca, around the Britain bank
+// map0.kdl: placed on Felucca, in the street south of the Britain bank
 base "world"
 items {
-    - 0x0EED 1410 1600 0               // gold coins
-    - 0x09D0 1411 1600 0 0x0021 0x20   // an apple, hued, movable
-    fill 0x0519 1400 1590 1405 1595 0  // a floor: 36 tiles
-    stack 0x0E3D 1420 1600 0 9 3       // crates at z 0, 3, 6 and 9
+    - 0x0EED 1426 1694 0               // gold coins
+    - 0x09D0 1427 1694 0 0x0021 0x20   // an apple, hued, movable
+    fill 0x0519 1440 1693 1445 1698 0  // a floor: 36 tiles
+    stack 0x0E3D 1436 1694 0 9 3       // crates at z 0, 3, 6 and 9
     at 1500 1600 10 {
         - 0x0E3D 0 0 0                 // at 1500,1600,10
         - 0x09D0 0 0 6                 // at 1500,1600,16
@@ -63,20 +63,25 @@ multis {
     }
 }
 mobiles {
-    - 0x0190 1412 1600 0               // a man facing north, on foot
-    - 0x0190 1413 1600 0 4 0x00C8      // a man facing south, riding a horse
+    - 0x0190 1428 1694 0               // a man facing north, on foot
+    - 0x0190 1430 1694 0 4 0x00C8      // a man facing south, riding a horse
     at 1520 1620 7 {
         - 0x0191 1 1 0 2 0 0x0021      // a woman on the first house's floor, at 1521,1621,7, facing east, hued
     }
 }
 lights {
-    - 1 1414 1600 0                    // a lamp's warm glow
-    - 1 1416 1600 0 0x0021             // the same, hued
-    - 1 1418 1600 0 0 2                // the same, twice as bright
-    - 29 1420 1604 0 texture=28 scale=1.5  // a candle's light drawn as a green lantern's in the sprite styles
+    - 1 1430 1698 0                    // a lamp's warm glow
+    - 1 1432 1698 0 0x0021             // the same, hued
+    - 1 1434 1698 0 0 2                // the same, twice as bright
+    - 29 1440 1702 0 texture=28 scale=1.5  // a candle's light drawn as a green lantern's in the sprite styles
     at 1520 1620 7 {
         - 2 1 2 10                     // a lamp in the first house, at 1521,1622,17
     }
+}
+effects {
+    - 1436 1698 0 effect=0x19AB        // a fire, for as long as the scene is loaded
+    - 1438 1698 0 parteffect=5005 every=5  // a healing's particles, every 5 seconds
+    to 1438 1700 0 1446 1700 0 effect=0x36D4 speed=7 every=3 explode-parteffect=4019  // a fireball
 }
 ```
 
@@ -175,6 +180,46 @@ One row per light, a light with no item to give it, standing on its cell:
   they cover a lamp's light.
 - There are no flags, `fill` or `stack` for lights, and no properties on `at`.
 
+### `effects`
+
+One row per effect: a fire, a healing's sparkles, a fireball that flies from one place to another.
+
+| Row | Values | Places |
+|---|---|---|
+| `-` | `x y z` and what it plays | one effect, standing at `x y z` |
+| `to` | `x y z x2 y2 z2` and what it plays | one that flies from `x y z` to `x2 y2 z2` |
+| `at` | `x y z { rows }` | the rows inside, their cells and z counted from `x y z`, a flight's end too |
+
+What it plays is written after the numbers, as `name=value` in any order:
+
+| Name | Row | Meaning | Left out |
+|---|---|---|---|
+| `effect` | both | the animated item, as tiledata numbers it: 0x19AB a fire, 0x3709 a flame strike, 0x36D4 a fireball | no item |
+| `parteffect` | `-` | the particle effect of the Enhanced client, as servers number it: 5005, 5052 | the item's own particles, if it has any |
+| `hue` | both | the hue it is drawn in | 0, its own colours |
+| `duration` | `-` | how long it lasts, 1 to 255 ticks of 1/20 second | as long as it goes by itself, see below |
+| `mode` | both | how the item's pictures blend with what is behind them, 0 to 7 | 0, they cover it |
+| `every` | both | the seconds from one start to the next, 0.1 to 3600 | see below |
+| `speed` | `to` | how fast it flies, 0 to 255: most spells have 5 | must be given |
+| `explode-parteffect` | `to` | an explosion at the end of the flight, with this particle effect | no explosion |
+
+- A `-` row needs `effect`, `parteffect` or both; a `to` row needs `effect`, as the clients let only items fly.
+- The styles show the two differently, as the settings "Show Effects As" and "Effect Frames" say: Classic draws the
+  pictures of the item, the other styles those, the particles or both. Arrows and bolts always fly as their picture. A
+  row with `parteffect` alone shows its particles in every style but Classic, where it shows nothing.
+- **How often it plays.** With `every` it starts anew at each interval; a start that is still going then plays to its
+  end beside the new one, at most four at once. Without `every` an effect that goes on by itself, such as a fire, burns
+  for as long as the scene is loaded, and one that ends, such as an explosion or a flight, starts again as soon as it is
+  over. With `every` a fire burns for one pass of its pictures, about a second, unless `duration` says longer; leave
+  `every` out for one that burns on.
+- An effect plays only while it is near the view, and starts anew when the view comes back. A flight counts as near by
+  the cell it starts from. Of more than 64 near the view, the 64 nearest to its middle play.
+- With "Animate Them" off in Options every row shows one still picture, a flight halfway.
+- "Show Only the Player's Floor" hides the effects of the floors it cuts away, a flight while it is over one.
+- A `parteffect` that the effects package lacks is no error: the row shows its item, or nothing without one, and the
+  log says so once. Where the particles would show nothing, as with a hue they are not made for, the item shows too.
+- There are no flags, `fill` or `stack` for effects, and no properties on `at`. A row gives no light and no sound.
+
 ### Checks
 
 A file is refused, and the map keeps what it showed, when:
@@ -192,10 +237,14 @@ A file is refused, and the map keeps what it showed, when:
   no shape 43"), or no `world_lights.uddp` is loaded; its `intensity` is 0 or less or above 4; its `texture` is not
   one of the 30 light textures (checked when `tex_aux_ec.uddp` is loaded, which the sprite styles draw them from); its
   `scale` lies outside 0.25 to 8; the error points at the value refused;
-- it places more than 65,536 objects, items, multis, mobiles and lights together, a multi counting as one;
+- an effect has neither `effect` nor `parteffect` ("an effect needs `effect`, an animated item, or `parteffect`, a
+  particle effect"); its `effect` lies past tiledata's items; its `duration` is 0, its `mode` past 7 or its `every`
+  outside 0.1 to 3600 ("`every` 0 is not 0.1 to 3600 seconds"); a flight has no `effect` or no `speed`, or ends where
+  it starts; the error points at the value refused, else at the row;
+- it places more than 65,536 objects, items, multis, mobiles, lights and effects together, a multi counting as one;
 - its objects make more than 2,097,152 tiles, the most a map holds, an item counting as one tile and a multi as one per
-  part, a mobile or a light as none ("map 0 would hold more than 2097152 placed tiles"); the error points at the row
-  that crosses it.
+  part, a mobile, a light or an effect as none ("map 0 would hold more than 2097152 placed tiles"); the error points at
+  the row that crosses it.
 
 The control channel's commands make the same checks, with the same messages. The tiles are counted for the map, not
 the file: the objects the control channel placed on it count too, so a file within the bound can still be refused when
@@ -236,5 +285,8 @@ Placed lights draw in every style, at night, in caves and wherever the lights sh
   and in caves, not by day.
 
 An edited `lights` row changes that light alone, as for the other sections.
+
+Placed effects are drawn over the frame as spells are, in the order of their cell. An edited `effects` row starts that
+effect anew, and the others play on. Clear in the Effects window (F5) leaves them.
 
 Not yet: a mobile's hue; caves that a placed roof makes.

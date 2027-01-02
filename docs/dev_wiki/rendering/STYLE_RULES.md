@@ -159,32 +159,81 @@ the style.
   - Code: `art/item_frames.rs`, `resolve_animated_item` (`art/statics_collect.rs`), `sh/art/item_frames.wesl`. Tests:
     `classic_frames_follow_the_clients_ticks`, `the_client_of_the_art_decides_which_statics_animate`,
     `a_frame_lies_where_a_static_of_its_item_would`, `canonical_enhanced_items_play_in_their_place`.
-- **Items the EC client shows by a particle effect alone are drawn as sprites** in EC art until we draw the effects: most
-  waterfalls, lava falls, fires, fields of fire and swamp bubbles. Source: user, 2026-12-23.
-  `world_rendering.effect_items_as_sprites` ("Sprites Instead of Particle Effects") turns it off: they show nothing, but
-  for 12, mostly magic fields, whose EC art has a still picture.
-  - **Which:** the EC art is blank (its own picture or most of its frames) **and** the tileart record holds an effect, and it
-    is not a HoverOver item: 143 items, 78 of them on the six maps with 9,767 statics (2026-12-23). A blank item with no
-    effect stays empty as in the client (651 of 783): mostly parts of trees, sails and lighthouses that the part beside
-    them draws, which would show twice.
-  - **Drawn from:** its Classic art, tile data and frames; or, for the 17 lava falls 0x1A19-0x1A71, the lava bubbles 0x1A75
-    and 0x3459, the swamp bubbles 0x322C and 0x352D, 0x1A7C, 0x1A4D-0x1A50, painted EC pictures packed as stand-ins
-    ([UDDP_FORMATS](../UDDP_FORMATS.md#73-tex_art_ecuddp) §7.3). The waterfalls and the swamp ripples 0x3213 have stand-ins too and keep
-    Classic art: each tile of the painted falls shows, and the ripples are paler than the swamp land.
-    `STAND_INS_KEPT_CLASSIC` is the one list of those exceptions. Under KR land the lava 0x343B takes its KR texture.
-  - **A whole Wet tile of liquid is left out** (map statics only, neither drawn nor hovered) where the style draws liquid
-    on its cell within 1 z: the client shows the effect over the seamless liquid, which the tile would cover with a diamond
-    of another colour. Elsewhere it is the pool itself and is drawn. Known leftovers: the swamp 0x3213 at map 4 266,1129
-    and the whirlpool 0x34B5 at map 3 358,1959.
-  - **They cast no shadow** of either kind (`client_shadow_flags`), as the effect they stand in for casts none.
-  - Code: `static_visual_kind`, `effect_shows_enhanced_item`, `STAND_INS_KEPT_CLASSIC` (`art/static_source.rs`),
-    `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid` (`art/statics_collect.rs`),
-    `shown_by_effect_alone` (`art/item_frames.rs`), `conv/effect_stand_ins.rs`. Tests:
+- **Items the EC client shows by a particle effect alone are drawn as animation frames** in EC art while
+  `world_rendering.effect_display` ("Show Effects As") is `frames`, the default, or `both`: most waterfalls, lava falls,
+  fires, fields of fire and swamp bubbles. Source: user, 2026-12-23. Counts, places and reasons: [effect item
+  pictures](../../agent_notes/effect_item_pictures.md).
+  - **Which:** the EC art is blank (its own picture or most of its frames) **and** the tileart record holds an effect,
+    and it is not a HoverOver item: 143 items, 78 of them on the six maps with 9,767 statics. A blank item with no
+    effect stays empty as in the client: mostly parts of trees, sails and lighthouses that the part beside them draws.
+    With `particles` those whose effect we draw give their frames up (next rule), and the others keep them.
+  - **Drawn from:** its Classic art, tile data and frames; or, for the 38 of the falls, ripples, bubbles and bursts of
+    water, lava and swamp, painted EC pictures packed as stand-ins ([UDDP_FORMATS](../UDDP_FORMATS.md#73-tex_art_ecuddp)
+    §7.3), which the packer repairs so that they join and blend into the land's liquid. Under KR land the lava 0x343B
+    takes its KR texture.
+  - **`world_rendering.effect_frames` on `classic`** ("Effect Frames") draws all of them from Classic art, and with them
+    the upright items that the EC art animates beside an effect, such as wall torches and braziers.
+  - **Stand-ins** blend by their own alpha, are graded as the land is and shaded evenly, take
+    `STAND_IN_LIGHT_OVER_KR_LAND` over KR land, and are left out of the light scene, or a light would be cut along the
+    wall behind them. A wall of a fall is drawn once more where the next piece begins 11 to 13 z over it. A foot sunk 2
+    to 8 z under its cell's liquid land is left out.
+  - **Still liquid of the land** (water 0x3494, lava 0x12EE, swamp 0x326A) lies under a foot, stirred water and ripples
+    where the style draws no liquid on their cell, unless the way ahead is open and dry.
+  - **A whole Wet tile of liquid is left out** (map statics only, neither drawn nor hovered) where it would be drawn
+    from Classic art and the style draws liquid on its cell within 1 z: the client shows the effect over the seamless
+    liquid, which the tile would cover with a diamond of another colour. Elsewhere it is the pool itself and is drawn.
+    Known leftovers: the swamp 0x3213 at map 4 266,1129 and the whirlpool 0x34B5 at map 3 358,1959.
+  - **They cast no shadow** of either kind (`client_shadow_flags`), as the effect they stand in for casts none, and do
+    not darken what lies under them (`chunk_covers`).
+  - Code: `static_visual_kind`, `effect_shows_enhanced_item`, `stand_in_light`, `liquid_under_stand_in`
+    (`art/static_source.rs`), `stands_in_for_effect`, `is_effect_liquid_tile`, `lies_on_drawn_liquid`,
+    `still_liquid_under`, `stands_in_liquid`, `walls_up_to_next_piece`, `STAND_IN_FLAGS` (`art/statics_collect.rs`),
+    `shown_by_effect_alone` (`art/item_frames.rs`), `light_scene_fragment` (`sh/art/main.wesl`),
+    `conv/effect_stand_ins.rs`, `conv/stand_in_repair.rs`. Tests:
     `an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art`,
-    `canonical_items_an_effect_alone_shows_take_sprites`,
+    `an_item_animated_beside_its_effect_has_classic_frames_too`, `canonical_items_an_effect_alone_shows_take_sprites`,
     `canonical_effect_items_are_picked_as_the_sprites_they_show`,
     `a_tile_of_classic_liquid_lies_on_the_liquid_land_at_its_height`,
-    `a_real_client_paints_its_lava_waterfalls_and_swamps`.
+    `still_liquid_lies_under_what_is_seen_through_where_none_is_drawn`, `a_wall_reaches_up_to_the_piece_above_it`,
+    `canonical_still_liquid_is_that_of_the_land_and_lies_under_the_foot`,
+    `a_real_client_paints_its_lava_waterfalls_and_swamps`, `neighbouring_tiles_of_a_fall_join`.
+- **With `effect_display` on `particles` or `both` the map's statics and placed items play the EC client's effects** in
+  the styles with EC art; Classic art never does. Source: EC client ([study](../../client_research/README.md)); user,
+  2026-12-23; the still liquid and the order of a fall: Dynamapper, 2026-12-31. Places and reasons: [effect item
+  pictures](../../agent_notes/effect_item_pictures.md#where-the-effects-play).
+  - **Which:** the effects of the item's tileart record that loop, for 250 items, beside the item's own picture. The hue
+    picks the case of an effect that has any. With no case for it, or an effect that never shows anything, the item
+    keeps its frames and plays nothing.
+  - **Where:** at the item's base, ordered as an upright picture there and hidden by what stands in front. What reaches
+    below the ground lies on it and fades out over three rows of cells. A foot of a fall placed in liquid behind the
+    slope of its cell plays none.
+  - **Still liquid lies under these effects too**, and under the tops of the falls, or the rock and the black floor of a
+    dungeon show through them.
+  - **With `both`** the effect of a crest or a wall plays over the pictures of its own fall around it, or dark bands
+    cross the fall; the foot has no such order.
+  - The night darkens an effect, the fog covers it, the tone outside the player's cave holds for it (section 4), and it
+    casts no shadow. With `animate_static_items` off all stand still at one moment of their play. From
+    `RADAR_DOT_MIN_ZOOM` on, where statics are dots, none is drawn.
+  - How they get into the frame, and those asked for one by one: [Particle effects](PARTICLE_EFFECTS.md).
+  - Code: `EffectItems` (`render/effects/items.rs`), `sys_update_effects` (`render/effects/world.rs`), `effect_picture`,
+    `liquid_under_effect` (`art/static_source.rs`), `emit_effect_anchor`, `effect_place`, `over_fall_pictures`,
+    `seen_through_to`, `still_liquid_under`, `liquid_over_top`, `PLAYED_WALL_GAP_Z` (`art/statics_collect.rs`),
+    `LAVA_WITHOUT_EFFECT` (`world/effect_request.rs`), `effect_ground_cover`, `effect_view_z`
+    (`sh/effects/particle_effects.wesl`). Tests: `an_item_keeps_its_picture_unless_its_effect_lasts`,
+    `an_effect_plays_over_the_pictures_of_its_fall`, `the_hue_of_an_item_picks_its_effect_or_leaves_it_its_picture`,
+    `an_anchor_goes_with_its_static`, `classic_art_draws_no_effects`, `an_effect_lies_over_the_slope_of_its_cell`,
+    `still_liquid_lies_under_what_is_seen_through_where_none_is_drawn`,
+    `the_pool_behind_a_low_fall_runs_on_over_its_top`, `an_effect_is_drawn_at_every_depth`,
+    `the_effects_in_view_are_drawn_from_the_farthest_on`, `an_effect_lies_over_its_item_and_under_the_row_in_front`;
+    fixtures `effects-*`.
+- **A whole tile of swamp with an EC or KR picture of its own (0x3241, 0x3236 and the further frames) is left out**
+  where the style draws the swamp on its cell, whatever `effect_display` is set to: there it was a diamond of an even
+  green. It stays where it joins the pieces of a pool (0x3258–0x326F) beside it, which would have a hole without it
+  ([places](../../agent_notes/effect_item_pictures.md#swamp-tiles-with-a-picture-of-their-own)). Source: Dynamapper,
+  2026-12-24; how the client draws it there is unread. Code: `is_pictured_liquid_tile`, `joins_a_swamp_pool`
+  (`art/statics_collect.rs`), `SWAMP_PIECE_REACH_Z` (`art/static_surface.rs`). Tests:
+  `a_pictured_swamp_tile_is_left_out_on_drawn_liquid_unless_it_joins_a_pool`,
+  `canonical_swamp_tiles_are_left_out_on_liquid_land_but_in_a_pool`; fixture `open-swamp-tile-left-out`.
 - **Classic Translucent art is drawn at 3/4 source, and at 1/4 when it is also Foliage**; EC world art is not
   ([evidence](../../agent_notes/classic_static_translucency.md)). Source: CC client 0x0044e3a0, 0x005d8000, 0x005d8050.
   Code: `static_sprite_opacity` (`art/static_batches.rs`). Test:
@@ -226,6 +275,7 @@ removed rules and benchmarks: [`DEPTH_SCALE_AND_KR_CLIENT.md`](DEPTH_SCALE_AND_K
 | Land priority z = its average z − 2. The average z is CUO's `Land.AverageZ`: the mean of the corner pair along the diagonal that rises less. | CUO | `LAND_PRIORITY_Z_OFFSET`, `land_cell_average_z` (`sh/land/main.wesl`); `average_land_z` (`world/z_view.rs`) | Test `average_land_z_takes_the_flatter_diagonal`; fixtures `hill-tree-line-rising-ground`, `slope-fallen-logs` |
 | Tie levels: 0 for land, flat quads (1, 2) and ground art; upright sprites 1 + 2 × min(rank, 3) + (x mod 2), the later static of a cell and priority z nearer. A KR client shadow takes its caster's level − 1. | CUO (later wins) | `assign_sprite_tie_levels`, `SPRITE_TIE_CELL_RANKS` | Tests `later_statics_of_one_cell_and_priority_z_draw_nearer`, `equal_statics_of_neighbouring_cells_differ_by_x_parity_across_chunks`, `flat_quads_keep_tie_level_zero` |
 | One depth per cell: the land, the flat quads, the ground art and the projected shadows take their cell's anchor, corner + (1, 1), for every fragment. EC camera quads take the EC anchor. | CUO draws a cell's objects whole in its row | `CELL_DEPTH_ANCHOR`, `cell_priority_view_z` (`depth.wesl`); `cell_depth_anchor`, `sprite_depth_anchor` | Tests `a_cells_surfaces_share_its_anchor_row_ahead_of_its_land`, `ec_camera_quads_take_the_ec_art_anchor_row`; fixtures `britain-upper-floors-flat-roofs`, `minoc-hall-tables-zview` |
+| In a view turned toward the map's x axis (the free camera) upright Enhanced art and the EC camera quads take their cell's anchor too, so the land of their own cell never covers them: their own anchor, (0.5, 1.5), shares the cell's row in the isometric view alone, and lies farther there. Turned toward the y axis it lies nearer, and stays. | Dynamapper (2026-12-25) | `upright_depth_anchor` (`depth.wesl`), `sprite_depth_anchor` (`sh/art/main.wesl`) | Test `gpu_the_land_of_its_own_cell_never_covers_an_upright_sprite_in_a_turned_view`; fixture `britain-steps-free-camera-turned-to-x` |
 | The land writes its depth per fragment from a flat varying of its cell and average z (`depth_cell`); fragments of another cell (coarse LODs, banks) read the corners from the tile atlas. | 2026-11-16 (4616c17c) | `sh/land/main.wesl` | Test `gpu_depth_follows_the_cpu_draw_order_in_both_cameras` |
 | A fragment of a coarser land mesh (zoom 4 and beyond) shows the full-detail surface's point on its line of sight, the first crossing seen from the camera, on the triangle the full-detail mesh's rounded corners give its pixel: its cell, colour and depth are that point's, so the static sea joins the terrain's sea as at full detail. | Dynamapper (2026-12-07, 2026-12-08) | `land_full_detail_point`, `land_full_detail_pixel_point`, `land_full_detail_plane` (`sh/land/main.wesl`) | Fixtures `britain-bay-static-sea-meets-terrain-sea-zoom-4`, `britain-bay-static-sea-meets-terrain-sea-zoom-18` |
 | Under MSAA the land's world position is interpolated at the centroid of the samples a fragment covers, so an edge fragment takes its own cell's colour, height and depth, not the next cell's. | Dynamapper (MSAA) | `LandVertexOutput.world_position` (`sh/land/main.wesl`) | Fixture `minoc-river-water-msaa` |
@@ -252,7 +302,7 @@ Open items (full list in [DEPTH_SCALE_AND_KR_CLIENT.md § Open items](DEPTH_SCAL
 |---|---|---|---|
 | Surface-like: an item authored SurfaceLike, with the Surface flag, or rendered wet (CC art: the Wet flag; EC art: the water shader where the item has an EC material). Surface-like items without Bridge take the `SurfaceLikeFloor` depth class; Bridge is walkable volume and stays Regular. | CC tiledata, EC tileart | `static_tile_is_surface_like`, `static_tile_renders_wet`, `resolve_static_depth_class` (`art/statics_collect.rs`) | Tests `depth_class_promotes_surface_like_floor_tiles`, `bridge_stone_and_stairs_retain_volume_depth_and_height_priority`, `wet_surface_like_tiles_keep_surface_depth_and_land_redirection`; fixture `britain-stacked-stairs` |
 | A floor's top for caves and wall caps: a Surface or Bridge, not a Roof nor impassable; z plus its height, half of it for a Bridge. | Dynamapper | `surface_top` (`world/caves.rs`), `client_shadow_surface_tops` | Test `surface_tops_skip_roofs_and_impassables_and_halve_bridges` |
-| Ground patches fade into the map at their open sides while the EC transitions are on, wherever Enhanced art (or Classic art under Enhanced land) is drawn. A patch is a height-0 Rotated item at the map's height with a world-UV base, and not Bridge, Wet, Foliage, Roof, NoDraw or Impassable. A side is closed by the same patch, by a Wall, Surface, Door or Transparent static reaching its Z, or by land that meets the patch cell's with a hard edge (the upper EC material's coverage exponent 0). | Dynamapper; KR Minoc yard (`Schermata_20261114_072854`), KR lava trench (`073402`) | `source_key`, `ClosingStatics`, `CLOSING_STATIC_FLAGS`, `land_terrain` (`art/static_surface.rs`); `EcTerrainParams::meets_with_hard_edge` (`render/terrain/coverage.rs`); `surface_blend.wesl` | Tests `walls_and_floors_beside_a_patch_close_its_side`, `doors_gates_and_signposts_beside_a_patch_close_its_side`, `impassable_lava_rims_are_not_patches`, `floor_land_meeting_a_patch_with_a_hard_edge_closes_its_side`, `the_upper_material_decides_whether_an_edge_is_hard`; fixtures `minoc-signpost-cobblestones`, `minoc-yard-floor-land-edges`, `minoc-hall-wall-feet-floor-land`, `lava-rim-crust` |
+| Ground patches fade into the map at their open sides while the EC transitions are on, wherever Enhanced art (or Classic art under Enhanced land) is drawn. A patch is a height-0 Rotated item at the map's height with a world-UV base, and not Bridge, Wet, Foliage, Roof, NoDraw or Impassable. A side is closed by the same patch (the pieces of a swamp, those of its water, 2000700, and of its plants, 2000480, are one patch, up to 1 z apart), by a Wall, Surface, Door or Transparent static reaching its Z, or by land that meets the patch cell's with a hard edge (the upper EC material's coverage exponent 0). | Dynamapper; KR Minoc yard (`Schermata_20261114_072854`), KR lava trench (`073402`) | `source_key`, `SWAMP_KEY`, `ClosingStatics`, `CLOSING_STATIC_FLAGS`, `land_terrain` (`art/static_surface.rs`); `EcTerrainParams::meets_with_hard_edge` (`render/terrain/coverage.rs`); `surface_blend.wesl` | Tests `walls_and_floors_beside_a_patch_close_its_side`, `doors_gates_and_signposts_beside_a_patch_close_its_side`, `impassable_lava_rims_are_not_patches`, `the_pieces_of_a_swamp_are_one_ground`, `floor_land_meeting_a_patch_with_a_hard_edge_closes_its_side`, `the_upper_material_decides_whether_an_edge_is_hard`; fixtures `minoc-signpost-cobblestones`, `minoc-yard-floor-land-edges`, `minoc-hall-wall-feet-floor-land`, `lava-rim-crust`, `deceit-swamp-pool-closed` |
 
 ### Show Only the Player's Floor (z-view)
 
@@ -272,7 +322,7 @@ Open items (full list in [DEPTH_SCALE_AND_KR_CLIENT.md § Open items](DEPTH_SCAL
 | Caves drawn over the map (`world_rendering.caves`): buried floors connected to a mouth by walking steps (2 z) show through the land; basements (stairs) and sealed floors stay hidden. | Dynamapper | `CaveMap`, `CaveMap::floor_z`, `WALK_STEP_Z` | Tests `cave_with_a_mouth_shows`, `basement_stays_hidden`, `sealed_floor_stays_hidden`, `cave_map_hides_and_lifts`; fixtures `minoc-mine-entrance-zview-cave`, `minoc-mine-inside-zview-cave` |
 | The player's cave: with the z-view on and the player on a buried floor, the cave (one 20-z level, walked to) is drawn whole with its rock walls, in place of both z-view rules. Outside it: dimmed (default) under CUO's cut, or black as the KR client shows a cave. | KR client (black); user decisions 0e0839cd, 72c19f3f, 1331d0bb | `PlayerCave`, `CaveSurroundings`, `player_cave_z_view_cut` | Tests `the_players_cave_is_the_floors_walked_to`, `the_players_cave_keeps_to_one_level`, `the_players_cave_draws_its_rock_walls`, `black_surroundings_hide_what_is_outside_the_players_cave`; fixtures `minoc-mine-mouth-player-cave-dimmed`, `minoc-mine-mouth-player-cave-black`, `yew-crypt-player-cave-dimmed`, `yew-crypt-player-cave-black` |
 | Mobiles take the caves' static rules at their cell and z: one on a cave's floor (the player on a mine floor, mounted or not) is lifted with the floor, which would otherwise cover it whole; one outside the player's cave is dimmed with what is around it, and one the player's cave would hide still draws, dimmed. | Dynamapper (player-floors fix, 2026-11-26) | `CavesRes::mobile_view` (`world/caves.rs`), `cave_instance_flags` (`art/static_batches.rs`), `mobile_cave_flags` (`mobiles/draw.rs`) | Tests `a_mobile_on_a_caves_floor_is_lifted_with_it`, `a_mobile_takes_the_cave_bits_of_where_it_stands`. No fixture: the harness cannot show the player body (`core.toml` is not among its overrides) |
-| Outside the player's cave, land and statics keep `CAVE_OUTSIDE_SHADE` (0.3) of their brightness and `CAVE_OUTSIDE_SATURATION` (0.6) of their colour. | user, 2026-11-16 (1331d0bb) | `cave_outside_tone`, `STATIC_FLAG_CAVE_OUTSIDE` (`depth.wesl`) | Tests `the_cave_outside_tone_is_the_rules`, `gpu_cave_outside_tone_keeps_the_rules_share_of_brightness_and_colour`; fixture `minoc-mine-mouth-player-cave-dimmed` |
+| Outside the player's cave, land and statics keep `CAVE_OUTSIDE_SHADE` (0.3) of their brightness and `CAVE_OUTSIDE_SATURATION` (0.6) of their colour. A particle effect's light covers the ground there instead of adding to it, so it never outshines the tone's white. | user, 2026-11-16 (1331d0bb) | `cave_outside_tone`, `STATIC_FLAG_CAVE_OUTSIDE` (`depth.wesl`); effects: `cave_outside_cover` (`sh/effects/particle_effects.wesl`) | Tests `the_cave_outside_tone_is_the_rules`, `gpu_cave_outside_tone_keeps_the_rules_share_of_brightness_and_colour`, `no_effect_outside_the_cave_is_brighter_than_its_tone`; fixtures `minoc-mine-mouth-player-cave-dimmed`, `effects-outside-player-cave` |
 | The cave mouth is the cave's: the land rising from an exit over the floor is drawn whole, undimmed, in front of the floor; what stands on the exit (the entrance arches) is lifted with the cave. A floor static on the land's face makes it a doorway, not a mouth. | Dynamapper (a7de9a29, 71afddf7) | `PlayerCave::owns_land` | Test `the_players_cave_owns_its_mouth`; fixtures `britain-north-cave-arch-player-cave`, `covetous-west-cave-arch-player-cave`, `shame-coast-cave-arch-player-cave`, `pentagram-alcove-player-cave` |
 | The mouth's black opening is see-through: the cave mouth veil draws it over what lies behind at `CAVE_MOUTH_OPENING_OPACITY` (0.65) at the land cut, 0.35 toward the cave and 0.9 toward the outside over 12 z, feathered over half a tile at its border. | user decisions (40369f15, b85fa051) | `cave_mouth_opening`, `cave_mouth_tunnel_opacity`, `cave_mouth_feather` (`sh/land/main.wesl`); `terrain/cave_mouth_veil.rs` | Fixtures `minoc-mine-mouth-opening-see-through-perspective`, `minoc-north-cave-mouth-opening-see-through-close`, `britain-north-cave-arch-mouth-edge-player-cave` |
 | Classic darkness key: the veil's opacity ramps from black to rock between luminance 0.006 and 0.02, so a Classic frame texmap's rock stays solid around a see-through opening (its opening is at most 0.0044, its rock from 0.02); EC and KR frames are black throughout. | measured on the Classic texmaps | `cave_mouth_veil_opacity`, `CAVE_MOUTH_KEY_BLACK_LUMINANCE`, `CAVE_MOUTH_KEY_ROCK_LUMINANCE` | Tests `the_darkness_key_lies_between_a_classic_frames_opening_and_its_rock`, `classic_cave_exit_frames_paint_their_opening_and_rock_apart` (packages); fixture `minoc-mine-mouth-player-cave-dimmed` (cc/cc in Classic). The EC and KR frames' black is not tested |
@@ -297,6 +347,8 @@ comments of `world/caves.rs` and `world/z_view.rs`.
 | Lava, water and swamp of the EC land stop at a rising bank: the liquid's coverage fades out at its own level, and bank vertices ease toward it. An intentional improvement over the client's ownership masks. | Dynamapper ([rules and reasons](../../agent_notes/ec_liquid_bank_transitions.md)) | `sh/land/liquid_bank.wesl`; its CPU copy `bank_vertex` (`dynamapper/src/render/picking/terrain_cursor.rs`) | Test `terrain_cursor_bank_relaxation_is_view_facing_and_keeps_liquid_level` |
 | The KR material grain (UOD-Painterly's micro-contrast) is seeded by world position alone, never by atlas page, layer or texture payload; the land blur reads blurred copies of each texture made once (`uot-gpu-compute` `tile_levels`). | d49b3366, 84b61085 | `apply_kr_material_micro_contrast`, `KR_MATERIAL_GRAIN_CELLS_PER_TILE` (`sh/land/main.wesl`); `blurred_albedo` (`sh/land/sampling.wesl`) | Test `the_kr_land_grain_is_seeded_by_the_world_position_alone` (it reads the shader source: the land shader does not compose in a test); fixture `painterly-kr-land-blur-layout` |
 | Land texture variation breaks up listed materials' repetition in Enhanced, KR-like and UOD-Painterly; Classic draws no EC materials. | user (279ee9d3, 085e2b6c) | `preset_group_has_land_texture_variation` | Test `bundled_presets_turn_the_land_texture_variation_on_in_every_style_but_classic`; fixture `yew-forest-canopy` |
+| The EC liquids (land, ground statics, item water, foam) are filtered in every style that draws them, whatever Texture Smoothness is. The client filters the land's and takes single texels for the item water's environment and its foam; ours are filtered too, or a pool of both would show a border. The snow's glints, its bump and environment maps, are filtered likewise, as the client does. Texture Smoothness keeps acting on the other land, the snow's own colour included, and on the item surfaces. | EC client 4.0.102.3, 0x461590 (land), 0x45e231 (items); KR client 2.58.0.6, 0x41f894 (land); user, 2027-01-01 | `sample_ec_liquid` (`sh/ec_liquid.wesl`), `sample_ec_item_water` (`sh/ec_item_water.wesl`), `apply_ec_item_liquid` (`sh/ec_item_liquid.wesl`), `sample_ec_bump_environment` (`sh/land/sampling.wesl`) | Tests `the_liquids_and_the_snows_glints_take_no_texture_smoothness`, `liquid_sampling_gpu_preserves_data_and_source_edges` (ignored, Vulkan); fixtures `swamp-reflection-smooth`, `open-sea-reflection-smooth`, `acid-pools`, `sea-shore-foam-over-land`, `dagger-isle-snow-environment-map` |
+| The reflecting EC liquids (water, swamp, stars, void) and the snow's environment map read their environment at `(R.x / stretch, R.z − R.y / stretch)`, R the camera-space reflection vector of unit length: the constant of the client's texture matrix multiplies the vector's third component. | EC client 4.0.102.3, 0x58e120–0x58e173, KR client 2.58.0.6, 0x543e80 ([study](../../client_research/ghidra-terrain-layers/README.md#liquid-coordinates-and-filters)); its screenshots of the swamp and the sea | `ec_liquid_environment_uv` (`sh/ec_liquid.wesl`), `sample_ec_bump_environment` (`sh/land/sampling.wesl`) | Test `liquid_sampling_gpu_preserves_data_and_source_edges` (ignored, Vulkan); fixtures `swamp-reflection-smooth`, `open-sea-reflection-smooth`, `dagger-isle-snow-environment-map` |
 | The EC water, terrain and statics alike, fades its bump and the reflection to its calm colour as a pixel comes to span one to four of the bump's texels, or it aliases into bright specks. Zoom 1 is unchanged; from about zoom 5.5 the water is calm. | user (2026-12-08) | `ec_liquid_detail`, `EC_LIQUID_DETAIL_FULL_TEXELS`, `EC_LIQUID_DETAIL_NONE_TEXELS`, `ec_liquid_bump_mean` (`sh/ec_liquid.wesl`); `sample_ec_item_water` (`sh/ec_item_water.wesl`); the mean made once a bump when its atlas is packed, `liquid_bump_mean` (`dynamapper/src/render/assets/land/liquid_bump_mean.rs`) | Fixture `britain-bay-water-calm-zoom-7`; tests `ec_rows_hold_their_bump_means`, `item_water_graphs_hold_their_bump_means`, `liquid_bump_mean_matches_the_shader_taps_gpu` |
 
 Details: [`LAND_TEXTURES_AND_TRANSITIONS.md`](LAND_TEXTURES_AND_TRANSITIONS.md).
@@ -365,6 +417,15 @@ applied when `tilemeta.uddp` is packed, each from a KR-values comparison of 2026
 Code: `lib/udd-assets/src/overrides/tilemeta_overrides.rs` (strict KDL), `lib/udd-conv/src/metadata/tilemeta_overrides.rs`.
 Tests `the_bundled_file_parses`, `applies_flags_and_kr_lights_and_records_what_it_replaced`, `rejects_what_it_does_not_know`.
 
+**One colour for a pool of swamp.** With EC or KR art the swamp tile 0x3236 is drawn by the record of 0x3241, with its
+picture, and picked as itself. The EC record gives 0x3236 a teal picture of its own, which stood out as a diamond among
+the green pieces of a pool; the KR record gives it the picture of 0x3241. Its further frames 0x3237–0x323F keep their
+own records: no map places them, and KR gives them the pictures of the further frames of 0x3241. Source: Dynamapper
+(2026-12-24), after the KR records. Code `shown_item` (`art/static_source.rs`). Tests
+`the_teal_swamp_tile_shows_the_picture_of_the_other_in_enhanced_art`,
+`canonical_kingdom_reborn_gives_one_teal_swamp_tile_the_picture_of_the_other`; fixtures `deceit-swamp-pool-closed`,
+`deceit-swamp-rotated`.
+
 **KR delta threshold.** A KR texture counts as the EC one re-encoded, and is not packed, when it differs by at most
 `KR_SPRITE_EQUIVALENCE_THRESHOLD` (17 levels, `visible_difference`, measured through the windows the items draw) for
 sprites, or `KR_IMAGE_EQUIVALENCE_THRESHOLD` (8, `image_difference`, whole image) for terrain, material, land and light
@@ -381,7 +442,16 @@ tables (`TileMetaPackageRes::for_world_analyses`) whatever the art source. No vi
 |---|---|---|---|---|
 | KR and EC lights shown off their item: the tileart's default offsets ((−5, −4) on 378 items) throw the glow 4.78 tiles or more away. | user, 2026-11-14 | centre on items, on by default | `client_light_sprite_centred` | Fixture `britain-candelabra-light-centring` |
 | Lights through floors and roofs: the clients draw light sprites with no depth test, and their bands keep a light under a floor just above it in its band. | user, 2026-11-14 | `uod` light cover by default; `clients` also applies `floor_covers_light` | `lighting/light_scene.rs`, `floor_covers_light` | Fixtures `britain-windows-light-cover`, `keep-z50-zview-lights` |
-| Particles through floors (KR). | user, 2026-11-14 | no rule yet: the world view draws no particle effects | none | none: nothing is drawn to guard |
+| Particles through floors (KR). | user, 2026-11-14 | an effect is hidden by what stands or lies in front of it, as its item is | `effects/pass.rs`, `sh/effects/particle_effects.wesl` | Test `a_nearer_depth_hides_the_effects` |
+| Drops of a fall cut off in a hard line where they meet the ground or the pool (EC): they are longer than the cliff. | 2026-12-30 | what reaches below the ground lies on it and fades out over three rows of cells | `effect_ground_cover` (`sh/effects/particle_effects.wesl`) | Fixture `effects-waterfall` |
+| The jets of the fountains cut off in the air, half of a poison field and some sparkles missing (EC): they lie before the near plane of its camera. | 2026-12-30 | drawn whole | `FlatFrame::append` (`effect-player`) | Test `an_effect_is_drawn_at_every_depth`; fixture `effects-fountain` |
+| Black squares around the stars, sparks and glows of eleven effects (EC): their layers have no base map, and only that gives a transparency. | 2026-12-25 | the transparency of their detail map counts | `combine_textures` (`particle-sim`, its README, difference 28) | Test `texture_stages_combine_like_the_standard_material` |
+| Flights pass over the heads of the people they are sent at (EC): it aims 15 z above their feet. | 2026-12-30 | aimed at 4 z, the chest; the Classic client aims at the middle of the picture too | `MOBILE_AIM_Z` (`world/effect_request.rs`) | Test `a_mobile_is_aimed_at_above_its_cell` |
+| Lines of foam across an open pool (EC): feet of falls placed in the liquid behind the slope of their cells. | 2026-12-30 | such a foot plays no effect | `effect_place` | Fixture `effects-waterfall-foot-on-slope` |
+| Bare rock, sand or black floor under ripples, whirlpools, swamp bubbles and the feet of falls in the pools of the dungeons (EC, by its data): the effects are seen through, and nothing lies under them. | 2026-12-31 | still liquid of the land lies there | `still_liquid_under`, `liquid_over_top` | Fixtures `effects-swamp-pool`, `effects-lava-cave`, `effects-pool-ripples`, `effects-fall-between-tiers`, `effects-fall-over-tiers` |
+| Arrows and bolts fly as a thin streak, without their picture (EC). | user, 2027-01-01 | their picture flies alone, also where particles are chosen | `resolve_request`, `EffectPackage::only_repeats_flying_item` | Test `resolve_request_follows_the_table`; fixture `effects-arrow-in-flight` |
+| No waterfall where the map dyes one in a hue that its effect has no case for (EC, map 1 at 6333,470): the client shows nothing. | 2026-12-31 | the painted picture stands there, dyed | `EffectItems::parts` (`effects/items.rs`) | Fixture `effects-hues-of-a-fall` |
+| Holes in two lava falls (EC): two pieces name effect files that no client has. | 2026-12-30 | they play the effects of the pieces beside them | `LAVA_WITHOUT_EFFECT` (`world/effect_request.rs`) | Test `placed_items_that_draw` |
 | CC client's coloured lights read their colour table before its start at a negative light.mul value, brightening the pixels the white lights darken. | 2026-11-16 (857e4c1f) | negative values darken, whatever the colour | `lighting/static_lights.rs` | Test `a_light_texture_signs_its_darkening_pixels_whatever_the_hue` |
 | KR counts each object's height layer from its own cell's land, dropping whole walls of a building on uneven land. | user (44e4212a) | layers counted from the player's cell; roofs keep KR's own count | `kr_layer_cut_z` | Test `kr_layers_count_from_the_players_cell`; fixture `britain-house-z30-zview-kr-rule` |
 | EC tileart data: copied legacy windows that cut 215 statuettes; Surface dropped from lava and swamp pieces; the ankh's light missing. | user, 2026-11-17 (70e54459, 8e214282) | KR's windows adopted; `TilemetaOverrides.kdl` | `adopt_kr_world_windows`, overrides | Section 2 and 7 guards |

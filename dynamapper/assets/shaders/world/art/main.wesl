@@ -73,7 +73,7 @@ import package::shaders::world::ec_item_liquid::SHORELINE_FILTER_TAPS_PER_AXIS;
 import package::shaders::world::art::depth::{sprite_priority_view_z, cell_priority_view_z, view_z_depth,
     cave_lifted_view_z, cave_outside_rgb, wall_cap_may_move, wall_cap_may_come_nearer, wall_cap_row_shift,
     wall_cap_priority_z, WALL_CAP_TIE_LEVEL, mobile_fragment_view_z, clip_with_depth_bound, NEAREST_DEPTH,
-    perspective_view, isometric_view};
+    perspective_view, isometric_view, upright_depth_anchor};
 import package::shaders::world::art::mobile_ground::mobile_ground_hit;
 import package::shaders::world::projection::camera_relative_world_to_clip;
 import package::shaders::world::srgb::decode_srgb;
@@ -124,16 +124,21 @@ const EC_SURFACE_EDGE_FADE_PIXELS: f32 = 1.5;
 // texels span about a screen pixel each.
 const ART_LEVELS_START_ZOOM: f32 = 4.0;
 
+// The anchor the active camera orders `inst` at (art/depth.wesl).
+fn sprite_depth_anchor(inst: SpriteInstance) -> vec2<f32> {
+    return upright_depth_anchor(vec2<f32>(inst.tile_x, inst.tile_y), view.world_from_view[2].xyz);
+}
+
 // The view z of an upright sprite's logical point: its anchor at its priority z and tie level (art/depth.wesl).
 fn sprite_logical_view_z(inst: SpriteInstance) -> f32 {
-    return sprite_priority_view_z(vec2<f32>(inst.tile_x, inst.tile_y), inst.priority_z_units,
+    return sprite_priority_view_z(sprite_depth_anchor(inst), inst.priority_z_units,
         f32(sprite_sort_bias_ordinal(inst)));
 }
 
 // The client shadow's: its caster's anchor, moved with a wall's shift, one tie level behind the caster
 // (client_shadow.wesl).
 fn client_shadow_logical_view_z(inst: SpriteInstance) -> f32 {
-    let anchor = vec2<f32>(inst.tile_x, inst.tile_y) + client_shadow_logical_offset(inst).xz;
+    let anchor = sprite_depth_anchor(inst) + client_shadow_logical_offset(inst).xz;
     return sprite_priority_view_z(anchor, inst.priority_z_units,
         f32(sprite_sort_bias_ordinal(inst)) - CLIENT_SHADOW_TIE_LEVEL_OFFSET);
 }
@@ -672,7 +677,7 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         if (row_shift != 0.0) {
             let top_z = round(inst.base_world_y / HEIGHT_SCALE) + f32(cap_height_z);
             out.depth = view_z_depth(cave_lifted_view_z(sprite_priority_view_z(
-                vec2<f32>(inst.tile_x + row_shift, inst.tile_y),
+                sprite_depth_anchor(inst) + vec2<f32>(row_shift, 0.0),
                 wall_cap_priority_z(inst.priority_z_units, top_z), WALL_CAP_TIE_LEVEL), inst.is_wet_flags,
                 scene.cave_lift_z), scene_frame.perspective_depth);
         }
@@ -799,8 +804,10 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
         if (!light_scene_drawn(in.position, out.depth, scene_frame.perspective_depth)) {
             discard;
         }
-        if (sprite_flat_quad(inst) < 2u && sprite_page_tap(page,
-            clamp(uv, inst.uv_min, inst.uv_max), in.instance_index).a < LIGHT_SCENE_MIN_ALPHA) {
+        // An upright picture that blends stands in for an effect: no static to the lights, which light all of it.
+        if (sprite_flat_quad(inst) < 2u && ((inst.is_wet_flags & STATIC_FLAG_GROUND_BLEND) != 0u
+            || sprite_page_tap(page, clamp(uv, inst.uv_min, inst.uv_max), in.instance_index).a
+                < LIGHT_SCENE_MIN_ALPHA)) {
             discard;
         }
         let lies_flat = sprite_flat_quad(inst) != 0u || (inst.is_wet_flags & STATIC_FLAG_FLAT_ART) != 0u;
@@ -855,8 +862,9 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
     let sample_uv = pixel_art_atlas_nearest_uv(uv, inst.uv_min, inst.uv_max, atlas_size);
     // The alpha test's cutoff (below), taken before the sampling so that the pixel-art box can skip the texels the
     // test discards.
+    // Without the Enhanced transitions the patches of ground keep hard edges, not the upright stand-ins for an effect.
     let blend_surface = (inst.is_wet_flags & STATIC_FLAG_GROUND_BLEND) != 0u
-        && (effects.terrain_transition_flags & 2u) == 0u;
+        && (sprite_flat_quad(inst) < 2u || (effects.terrain_transition_flags & 2u) == 0u);
     let alpha_cutoff = select(sprite_params.alpha_cutoff, 0.9999,
         surface_header.x != 0u || blend_surface || filter_wide_water
             || inst.color_rgba.a < OPAQUE_INSTANCE_MIN_ALPHA);
@@ -880,8 +888,8 @@ fn shade_fragment(in: ArtVertexOutput, sample_index: u32) -> ArtFragmentOutput {
             + global_light.land_diffuse_strength * water_flat_wrapped_lambert(scene.light_direction);
         color = sample_ec_item_water(item_surface_atlas, item_surface_lookup,
             item_surface_sampler, surface_header, uv_in_tile_for_shading, in.world_pos.xz,
-            in.reflection_uv, globals.time, effects.enable_water_animation == 1u,
-            effects.enable_linear_filtering == 1u, energy, max(surface_footprint.x, surface_footprint.y));
+            in.reflection_uv, globals.time, effects.enable_water_animation == 1u, energy,
+            max(surface_footprint.x, surface_footprint.y));
     } else if (filter_wide_water) {
         // The Classic atlas has no mip levels. Average the authored diamond and
         // foam in premultiplied space over the screen pixel, bounded to this art.

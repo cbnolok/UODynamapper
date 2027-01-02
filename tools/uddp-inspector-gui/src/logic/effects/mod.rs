@@ -9,6 +9,7 @@ pub mod texture;
 pub mod worker;
 
 #[cfg(test)]
-mod real_package_tests;
+pub use effect_player::test_package;
+
 #[cfg(test)]
-pub mod test_package;
+mod real_package_tests;

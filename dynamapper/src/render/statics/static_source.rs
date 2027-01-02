@@ -9,22 +9,17 @@ use crate::content::{
     KrItemPackagesRes, TexLandKrPackageRes, TexArtCcPackageRes, TexArtEcPackageRes, TexLandEcPackageRes, TileMetaPackageRes,
 };
 use crate::prelude::*;
+use crate::render::effects::items::EffectItems;
+use crate::render::effects::load::PlayableEffects;
+use crate::world::effect_request::{EffectDisplay, EffectFrameArt, EffectStyle};
 use bevy::prelude::*;
 use bevy::platform::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use super::item_frames::{enhanced_art_is_blank, shown_by_effect_alone, static_animation};
 use super::static_batches::STATIC_FLAG_LAND_GRADE;
 use uocf::enhanced::tileart::TaeFlag;
 
-pub(super) const CLASSIC_STATIC_ART_ID_OFFSET: u32 = 0x4000;
-
-/// The items that keep their Classic art although `tex_art_ec.uddp` holds painted pictures that stand in for their
-/// effect (`TexArtEcPackage::effect_stand_in`): the whole policy. A line taken out gives its items their pictures.
-const STAND_INS_KEPT_CLASSIC: &[std::ops::RangeInclusive<u16>] = &[
-    // The waterfalls: each tile of the painted ones shows, and a few frames are only the faded backing of the effect.
-    0x34ED..=0x3528,
-    // The swamp's ripples: the painted ones are paler than the Enhanced and Kingdom Reborn swamp land.
-    0x3213..=0x3213,
-];
+pub(crate) const CLASSIC_STATIC_ART_ID_OFFSET: u32 = 0x4000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum StaticVisualKind {
@@ -287,14 +282,19 @@ pub(super) fn present_classic_static_visual_kind(
 }
 
 /// What a static of `graphic` is drawn as from the art of `art_source` over the land of `land_style`, for all that draw
-/// or pick statics: Kingdom Reborn's (`kr`) where it continues that land, and with `effect_items_as_sprites`, where the
-/// Enhanced art leaves it to an effect (`StaticSurfaceLikeResolutionCache::effect_shows_item`), the painted picture
-/// that stands in for the effect (`effect_stand_in_visual_kind`), or else its Classic art, as for an item Enhanced art
-/// has no image of.
+/// or pick statics: Kingdom Reborn's (`kr`) where it continues that land, and with `effect_picture` the frames of that
+/// art where they show in an effect's place or beside it.
+///
+/// The Enhanced ones are the painted picture that stands in for an effect (`effect_stand_in_visual_kind`), or else the
+/// Classic art where the Enhanced art leaves the item to an effect
+/// (`StaticSurfaceLikeResolutionCache::effect_shows_item`), as for an item Enhanced art has no image of. The Classic
+/// ones are the Classic art of the same items, and of an upright one that is animated beside its effect
+/// (`StaticSurfaceLikeResolutionCache::animates_beside_effect`): the flame of a brazier would be painted beside Classic
+/// fires. A still picture beside an effect is no frame of it, nor is a surface.
 pub(crate) fn static_visual_kind(
     art_source: ClientTextureSource,
     land_style: StaticLandStyle,
-    effect_items_as_sprites: bool,
+    effect_picture: Option<EffectFrameArt>,
     graphic: u16,
     tilemeta_package: Option<&udd_assets::tilemeta::TileMetaPackage>,
     tex_art_cc: Option<&udd_assets::tex_art_cc::TexArtCcPackage>,
@@ -308,24 +308,180 @@ pub(crate) fn static_visual_kind(
         tex_art_cc, tex_art_ec, tex_land_ec, cache);
     let kind = kr.and_then(|kr| kingdom_reborn_static_visual_kind(graphic, tilemeta_package, tilemeta, tex_art_ec,
         tex_land_ec, kr, cache)).unwrap_or(kind);
-    if effect_items_as_sprites && cache.effect_shows_item(kind, graphic, tilemeta_package, tex_art_ec) {
-        effect_stand_in_visual_kind(graphic, tex_art_ec)
-            .or_else(|| present_classic_static_visual_kind(graphic, tilemeta, tex_art_cc))
-            .unwrap_or(kind)
+    let Some(frame_art) = effect_picture.filter(|_| kind.is_enhanced_item_art()) else { return kind };
+    let by_effect_alone = cache.effect_shows_item(graphic, tilemeta_package, tex_art_ec);
+    // A frame the map places by itself has no effect. One that is a surface continues the liquid round it as it is.
+    let is_upright = matches!(kind, StaticVisualKind::EcRegular { .. });
+    let stand_in =
+        (by_effect_alone || is_upright).then(|| effect_stand_in_visual_kind(graphic, tex_art_ec)).flatten();
+    let shows_classic = match (frame_art, stand_in) {
+        (EffectFrameArt::Enhanced, Some(stand_in)) => return stand_in,
+        (EffectFrameArt::Enhanced, None) => by_effect_alone,
+        (EffectFrameArt::Classic, stand_in) => by_effect_alone || stand_in.is_some()
+            || is_upright && cache.animates_beside_effect(graphic, tilemeta_package),
+    };
+    if shows_classic {
+        present_classic_static_visual_kind(graphic, tilemeta, tex_art_cc).unwrap_or(kind)
     } else {
         kind
     }
 }
 
+/// The art of the frames that a static of `graphic` and `hue` shows for its effect, or `None` when the effect plays in
+/// their place. They show with `display`, and where the effect draws nothing that lasts (`EffectItems::draws`).
+pub(crate) fn effect_picture(
+    display: EffectDisplay,
+    frame_art: EffectFrameArt,
+    effects: Option<&EffectItems>,
+    graphic: u16,
+    hue: u16,
+) -> Option<EffectFrameArt> {
+    let is_without_effect = effects.is_some_and(|effects| !effects.draws(graphic, hue));
+    (display.shows_frames() || is_without_effect).then_some(frame_art)
+}
+
 /// The painted picture that stands in for the effect of the item `graphic`, when the package has one for each of its
-/// frames and `STAND_INS_KEPT_CLASSIC` lets it be drawn.
+/// frames; or that of the frame `graphic`, which the map also places by itself, among the items it is a frame of.
 fn effect_stand_in_visual_kind(
     graphic: u16,
     tex_art_ec: Option<&udd_assets::tex_art_ec::TexArtEcPackage>,
 ) -> Option<StaticVisualKind> {
     let slot = tex_art_ec?.effect_stand_in(u32::from(graphic))?;
-    let kept_classic = STAND_INS_KEPT_CLASSIC.iter().any(|items| items.contains(&graphic));
-    (!kept_classic).then_some(StaticVisualKind::EffectStandIn { slot })
+    Some(StaticVisualKind::EffectStandIn { slot })
+}
+
+/// The slots of the painted pictures that show the frames `items` of a requested effect: that which stands in for the
+/// effect of a frame, else its own, unless that shows nothing without the effect. `None` when a frame has neither, as
+/// the two arts do not mix in one animation.
+pub(crate) fn painted_effect_pictures(
+    items: &[u32],
+    tex_art_ec: &udd_assets::tex_art_ec::TexArtEcPackage,
+) -> Option<Vec<u32>> {
+    let own_picture = |item| tex_art_ec.present_slot(item)
+        .filter(|slot| slot.is_static() && !enhanced_art_is_blank(tex_art_ec, item))
+        .map(|slot| slot.art_id);
+    items.iter().map(|&item| tex_art_ec.effect_stand_in(item).or_else(|| own_picture(item))).collect()
+}
+
+/// The items, with their frames, whose stand-ins are painted for the liquid of the Enhanced land (udd-conv
+/// `stand_in_repair`), and the light, linear, that brings them to that of the Kingdom Reborn land.
+const STAND_IN_LIGHT_OVER_KR_LAND: &[(std::ops::RangeInclusive<u16>, [f32; 3])] = &[
+    // The waterfalls and the burst of water: that water is darker.
+    (0x34ED..=0x3530, [0.5, 0.5, 0.5]),
+    // The lava falls: that lava is a darker red, and the grade of the land pales the fall's yellow, the more the
+    // brighter it is.
+    (0x1A19..=0x1A74, [0.7, 0.25, 0.3]),
+];
+
+/// The light a static of `graphic` drawn as `drawn` is multiplied by to match the land of `land_style`: other than 1
+/// only for a picture that stands in for an effect.
+pub(super) fn stand_in_light(drawn: Option<StaticVisualKind>, land_style: StaticLandStyle, graphic: u16) -> [f32; 3] {
+    let matched = matches!(drawn, Some(StaticVisualKind::EffectStandIn { .. }))
+        && land_style == StaticLandStyle::KingdomReborn;
+    STAND_IN_LIGHT_OVER_KR_LAND.iter().find(|(items, _)| matched && items.contains(&graphic))
+        .map_or([1.0; 3], |&(_, light)| light)
+}
+
+/// The two whole, animated tiles of swamp the maps place.
+const SWAMP_TILE: u16 = 0x3241;
+const TEAL_SWAMP_TILE: u16 = 0x3236;
+/// All the whole tiles of swamp, with their further frames.
+pub(super) const SWAMP_TILES: std::ops::RangeInclusive<u16> = 0x320D..=0x324A;
+
+/// The item whose picture a static of `graphic` shows in the art of `art_source`: its own, but the swamp tile 0x3236
+/// shows that of 0x3241 in Enhanced art, as in Kingdom Reborn's records. The Enhanced ones give it a teal picture,
+/// which nothing else in a pool has. Its further frames 0x3237-0x323F keep theirs: no map places them, and Kingdom
+/// Reborn gives them the pictures of the further frames of 0x3241, not that of 0x3241.
+pub(crate) fn shown_item(graphic: u16, art_source: Option<ClientTextureSource>) -> u16 {
+    if graphic == TEAL_SWAMP_TILE && art_source == Some(ClientTextureSource::Ec) { SWAMP_TILE } else { graphic }
+}
+
+/// Statics of still liquid that draw the land's own. The water has a height, unlike 0x1798 that looks the same, so in the
+/// draw order it lies over a floor at its z, such as the pavers of a basin (map 0 at 5447,3121). The lava has none: the
+/// one with a height, 0x3296, has a crust of rock and would lie over the foot of a fall, and no map has a floor there.
+const STILL_WATER: u16 = 0x3494;
+pub(super) const STILL_LAVA: u16 = 0x12EE;
+const STILL_SWAMP: u16 = 0x326A;
+/// What is seen through to the ground of its cell: an effect, or the painted picture that stands in for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SeenThrough {
+    /// The foot of a waterfall or of a lava fall, which faces this way, by cell.
+    Foot(IVec2),
+    /// The stirred water before a waterfall that faces this way, by cell.
+    StirredWater(IVec2),
+    /// The top of a waterfall or of a lava fall that faces this way, by cell.
+    Crest(IVec2),
+    /// The ripples, bubbles or whirl on a pool.
+    Ripples,
+}
+
+/// The items, with their frames, whose stand-ins are seen through, and the still liquid they belong on.
+const STAND_INS_OVER_LIQUID: &[(std::ops::RangeInclusive<u16>, u16, SeenThrough)] = &[
+    (0x34FF..=0x3504, STILL_WATER, SeenThrough::Foot(IVec2::X)),
+    (0x3505..=0x350A, STILL_WATER, SeenThrough::StirredWater(IVec2::X)),
+    (0x351D..=0x3522, STILL_WATER, SeenThrough::Foot(IVec2::Y)),
+    (0x3523..=0x3528, STILL_WATER, SeenThrough::StirredWater(IVec2::Y)),
+    (0x1A37..=0x1A42, STILL_LAVA, SeenThrough::Foot(IVec2::X)),
+    (0x1A65..=0x1A70, STILL_LAVA, SeenThrough::Foot(IVec2::Y)),
+    (0x3213..=0x3213, STILL_SWAMP, SeenThrough::Ripples),
+];
+
+/// The further items whose effects are seen through, and the still liquid they belong on. The pictures that stand in
+/// for them cover their cell: whole tiles of liquid (`is_effect_liquid_tile`), and the tops of the falls.
+const EFFECTS_OVER_LIQUID: &[(std::ops::RangeInclusive<u16>, u16, SeenThrough)] = &[
+    (0x34ED..=0x34F8, STILL_WATER, SeenThrough::Crest(IVec2::X)),
+    (0x350B..=0x3516, STILL_WATER, SeenThrough::Crest(IVec2::Y)),
+    (0x1A19..=0x1A1D, STILL_LAVA, SeenThrough::Crest(IVec2::X)),
+    (0x1A47..=0x1A4B, STILL_LAVA, SeenThrough::Crest(IVec2::Y)),
+    (0x34D1..=0x34D1, STILL_WATER, SeenThrough::Ripples),
+    // The whirlpools.
+    (0x3490..=0x3490, STILL_WATER, SeenThrough::Ripples),
+    (0x34B5..=0x34B5, STILL_WATER, SeenThrough::Ripples),
+    (0x320D..=0x320D, STILL_SWAMP, SeenThrough::Ripples),
+    (0x321A..=0x321A, STILL_SWAMP, SeenThrough::Ripples),
+    (0x3220..=0x3220, STILL_SWAMP, SeenThrough::Ripples),
+    (0x3226..=0x3226, STILL_SWAMP, SeenThrough::Ripples),
+    (0x2B5C..=0x2B5C, STILL_LAVA, SeenThrough::Ripples),
+    (0x343B..=0x343B, STILL_LAVA, SeenThrough::Ripples),
+    (0x3447..=0x3447, STILL_LAVA, SeenThrough::Ripples),
+];
+
+/// The static of still liquid the stand-in of `graphic` belongs on, where nothing below it draws that liquid, as on
+/// the tiers of a fall and in the pools of the dungeons; and what the stand-in is.
+pub(super) fn liquid_under_stand_in(graphic: u16) -> Option<(u16, SeenThrough)> {
+    STAND_INS_OVER_LIQUID.iter().find(|(items, ..)| items.contains(&graphic)).map(|&(_, liquid, kind)| (liquid, kind))
+}
+
+/// As `liquid_under_stand_in`, for the effect of `graphic` itself.
+pub(super) fn liquid_under_effect(graphic: u16) -> Option<(u16, SeenThrough)> {
+    liquid_under_stand_in(graphic).or_else(|| EFFECTS_OVER_LIQUID.iter()
+        .find(|(items, ..)| items.contains(&graphic)).map(|&(_, liquid, kind)| (liquid, kind)))
+}
+
+/// A fall that faces one way: its pieces, the crests, the walls, the feet and the water before them, and the walls
+/// among them, all with their frames.
+pub(super) struct Fall {
+    pub(super) pieces: std::ops::RangeInclusive<u16>,
+    pub(super) walls: std::ops::RangeInclusive<u16>,
+}
+
+/// The waterfall and the lava fall that face south-east, then those that face south-west.
+const FALLS: [Fall; 4] = [
+    Fall { pieces: 0x34ED..=0x350A, walls: 0x34F9..=0x34FE },
+    Fall { pieces: 0x1A19..=0x1A42, walls: 0x1A1E..=0x1A36 },
+    Fall { pieces: 0x350B..=0x3528, walls: 0x3517..=0x351C },
+    Fall { pieces: 0x1A47..=0x1A70, walls: 0x1A4C..=0x1A64 },
+];
+
+/// The fall `graphic` is a piece of.
+pub(super) fn fall_of(graphic: u16) -> Option<&'static Fall> {
+    FALLS.iter().find(|fall| fall.pieces.contains(&graphic))
+}
+
+/// Whether `graphic` is a piece of a fall, a tile of swamp or another item with still liquid under its effect
+/// (`liquid_under_effect`).
+pub(super) fn is_fall_piece_or_liquid_tile(graphic: u16) -> bool {
+    fall_of(graphic).is_some() || SWAMP_TILES.contains(&graphic) || liquid_under_effect(graphic).is_some()
 }
 
 /// Whether the Enhanced Client shows the item `graphic` by an effect alone: its Enhanced art is blank
@@ -343,7 +499,14 @@ fn effect_shows_enhanced_item(
     let animation = static_animation(StaticVisualKind::EcRegular { art_id: item }, graphic, false, tile,
         Some(tilemeta_package));
     shown_by_effect_alone(item, animation.map_or(&[], |animation| animation.frames), blank)
-        && tile.is_none_or(|tile| tile.flags & TaeFlag::HoverOver.bits() == 0)
+        && enhanced_item_has_effect(graphic, tilemeta_package)
+}
+
+/// Whether the tileart record of the item `graphic` has an effect that the Enhanced Client draws, which it does not for
+/// a HoverOver item.
+fn enhanced_item_has_effect(graphic: u16, tilemeta_package: &udd_assets::tilemeta::TileMetaPackage) -> bool {
+    let item = u32::from(graphic);
+    tilemeta_package.item_tile(item).is_none_or(|tile| tile.flags & TaeFlag::HoverOver.bits() == 0)
         && tilemeta_package.tileart_records().parse(item)
             .is_some_and(|record| record.is_ok_and(|record| !record.effects.is_empty()))
 }
@@ -420,6 +583,11 @@ impl StaticVisualKind {
             },
             kind @ (Self::CcRegular { .. } | Self::EffectStandIn { .. } | Self::Missing) => kind,
         }
+    }
+
+    /// Whether this is the item's own Enhanced art, neither a land texture nor Kingdom Reborn's, which has no effect.
+    fn is_enhanced_item_art(self) -> bool {
+        matches!(self, Self::EcRegular { .. } | Self::EcSurface { .. }) && !self.is_kingdom_reborn()
     }
 
     pub(super) fn is_kingdom_reborn(self) -> bool {
@@ -642,8 +810,24 @@ pub struct StaticArtSourceState {
     /// The style of the land page atlas (`LandRoutes::atlas`), which the statics that continue the land take
     /// (`static_continues_land`).
     pub land_style: StaticLandStyle,
-    /// `world_rendering.effect_items_as_sprites` (`static_visual_kind`).
-    pub effect_items_as_sprites: bool,
+    /// The effects the statics play, once they can be drawn; `None` while they are not to play.
+    pub(crate) effect_items: Option<Arc<EffectItems>>,
+    /// How they are drawn once they can be.
+    chosen_effect_display: EffectDisplay,
+    /// The art of their frames.
+    pub(crate) effect_frames: EffectFrameArt,
+}
+
+impl StaticArtSourceState {
+    /// `effect_picture` for a static of `graphic` and `hue`.
+    pub(crate) fn effect_picture(&self, graphic: u16, hue: u16) -> Option<EffectFrameArt> {
+        effect_picture(self.effect_display(), self.effect_frames, self.effect_items.as_deref(), graphic, hue)
+    }
+
+    /// How the effects of the statics are drawn at present: as frames until their particles can be drawn.
+    pub(crate) fn effect_display(&self) -> EffectDisplay {
+        if self.effect_items.is_some() { self.chosen_effect_display } else { EffectDisplay::Frames }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -665,6 +849,8 @@ pub struct StaticSurfaceLikeResolutionCache {
     kingdom_reborn_terrain_textures: Option<HashSet<u32>>,
     /// `effect_shows_enhanced_item` by item.
     effect_items: HashMap<u16, bool>,
+    /// `animates_beside_effect` by item.
+    items_animated_beside_effects: HashMap<u16, bool>,
 }
 
 impl StaticSurfaceLikeResolutionCache {
@@ -685,23 +871,29 @@ impl StaticSurfaceLikeResolutionCache {
         draws
     }
 
-    /// Whether `kind` draws the item `graphic` from its own Enhanced art while the Enhanced Client shows it by an
-    /// effect alone (`effect_shows_enhanced_item`). A land texture is never blank, nor is Kingdom Reborn's art of an
-    /// item with an effect.
+    /// Whether the Enhanced Client shows the item `graphic`, drawn from its own Enhanced art
+    /// (`StaticVisualKind::is_enhanced_item_art`), by an effect alone (`effect_shows_enhanced_item`).
     fn effect_shows_item(
         &mut self,
-        kind: StaticVisualKind,
         graphic: u16,
         tilemeta_package: Option<&udd_assets::tilemeta::TileMetaPackage>,
         tex_art_ec: Option<&udd_assets::tex_art_ec::TexArtEcPackage>,
     ) -> bool {
-        if !matches!(kind, StaticVisualKind::EcRegular { .. } | StaticVisualKind::EcSurface { .. })
-            || kind.is_kingdom_reborn() {
-            return false;
-        }
         let (Some(tilemeta_package), Some(tex_art_ec)) = (tilemeta_package, tex_art_ec) else { return false; };
         *self.effect_items.entry(graphic)
             .or_insert_with(|| effect_shows_enhanced_item(graphic, tilemeta_package, tex_art_ec))
+    }
+
+    /// Whether the Enhanced picture of the item `graphic` is animated, and has an effect beside it.
+    fn animates_beside_effect(
+        &mut self,
+        graphic: u16,
+        tilemeta_package: Option<&udd_assets::tilemeta::TileMetaPackage>,
+    ) -> bool {
+        let Some(tilemeta_package) = tilemeta_package else { return false; };
+        *self.items_animated_beside_effects.entry(graphic).or_insert_with(||
+            tilemeta_package.item_tile(graphic.into()).is_some_and(|tile| tile.ec_animated())
+                && enhanced_item_has_effect(graphic, tilemeta_package))
     }
 
     fn resolve_surface_like_tex_land_ec_slot_id(
@@ -797,24 +989,34 @@ pub(super) fn resolve_effective_art_source(
     })
 }
 
-pub fn sys_sync_static_art_source(
+/// The effects the statics play with `display`, those they play now being `present`: none where that shows no
+/// particles, else those `loaded`. They stay once there, even while the pass compiles its pipelines again.
+pub(super) fn played_effects(
+    present: Option<&Arc<EffectItems>>,
+    display: EffectDisplay,
+    loaded: impl FnOnce() -> Option<Arc<EffectItems>>,
+) -> Option<Arc<EffectItems>> {
+    if !display.shows_particles() {
+        return None;
+    }
+    present.cloned().or_else(loaded)
+}
+
+pub(crate) fn sys_sync_static_art_source(
     settings: Res<Settings>,
     tex_art_cc_res: Option<Res<TexArtCcPackageRes>>,
     tex_art_ec_res: Option<Res<TexArtEcPackageRes>>,
     tex_land_ec_res: Option<Res<TexLandEcPackageRes>>,
     tilemeta_res: Option<Res<TileMetaPackageRes>>,
     land_cache: Option<Res<crate::render::assets::land::cache::LandTextureCache>>,
+    effects: PlayableEffects,
     mut source_state: ResMut<StaticArtSourceState>,
 ) {
     let land_style = land_cache.map_or(StaticLandStyle::Unknown,
         |cache| StaticLandStyle::of_land_atlas(cache.routes().atlas()));
-    // These two are written only on a change, like `warned_unavailable_source` below.
+    // This and the effects are written only on a change, like `warned_unavailable_source` below.
     if source_state.land_style != land_style {
         source_state.land_style = land_style;
-    }
-    let effect_items_as_sprites = settings.world_rendering.effect_items_as_sprites;
-    if source_state.effect_items_as_sprites != effect_items_as_sprites {
-        source_state.effect_items_as_sprites = effect_items_as_sprites;
     }
 
     let requested_source = settings.graphics.art_texture_source;
@@ -825,6 +1027,15 @@ pub fn sys_sync_static_art_source(
         tex_land_ec_res.as_ref(),
         tilemeta_res.as_ref(),
     );
+
+    let EffectStyle { display, frame_art, .. } = settings.world_rendering.effect_style(effective_source);
+    let effect_items = played_effects(source_state.effect_items.as_ref(), display, || effects.items());
+    if source_state.effect_items.is_some() != effect_items.is_some() {
+        source_state.effect_items = effect_items;
+    }
+    if (source_state.chosen_effect_display, source_state.effect_frames) != (display, frame_art) {
+        (source_state.chosen_effect_display, source_state.effect_frames) = (display, frame_art);
+    }
 
     if effective_source != Some(requested_source)
         && source_state.warned_unavailable_source != Some(requested_source)

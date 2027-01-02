@@ -954,6 +954,26 @@ blends with the same factors as colour.
 
 `lib/ec-effects/particle-sim` (`keys.rs` `ComputeScaledTime`, `instance.rs` elapsed %= duration) matches.
 
+## World-space particle systems
+
+**Confirmed.** `NiParticleSystem::UpdateWorldData` 0x008116f0 (`UOKR.exe` 2.58.0.6: the code at 0x009d28e1) computes
+the world transform of the node (+0x60 rotation, +0x84 translation, +0x90 scale) as for any node, and copies it to
++0x100..+0x130. When the system is in world space (+0xe4, read from the file by `LoadBinary` 0x00811d40; +0xe0 in
+`UOKR.exe`), 0x0081177a..0x008117a7 then overwrites the translation with the global zero vector and the nine floats of
+the rotation with the global identity. **The scale at +0x90 stays**, that of the definition times those of the nodes.
+
+- The particles' positions, speeds, forces and radii are therefore in units of that scale also for a system in world
+  space: the emitters and the gravity objects reach them through the inverse of the transform (0x00811f80), and drawing
+  multiplies by it.
+- The bound of such a system (0x008117f0): with a bound update modifier (+0xfd), the box of the particles times the
+  scale; without one (0x00811883), the bound of the file under the copied transform, that is where the node stands.
+- Seen in the client: the braziers 0x0E33 of the Kingdom Reborn client at facet 0 (5311,105), (5315,109) and
+  (5319,105) play `00003556_FireBrazier.nif` (scale 1.5, the systems' nodes 0.2364, all in world space; the file
+  and the entry are the same in both clients). Their flames, smoke and sparks have the size, the spacing and the
+  height of the simulation with the scale kept; without it they are about three times as wide and as high.
+
+`lib/ec-effects/particle-sim` (`nif/scene.rs` `update_world`, `nif/instance.rs` `system_bound_center`) matches.
+
 ## Unreferenced marker NIFs
 
 **Probable (high).** The eight hash-only NIFs of `EffectTexture.uop` (`0bb3e38a43964673`, `11b3e30c743b0256`,

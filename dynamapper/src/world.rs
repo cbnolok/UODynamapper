@@ -5,6 +5,9 @@
 pub mod block_change_log;
 pub mod caves;
 pub mod coords;
+pub mod effect_package;
+pub mod effect_request;
+pub mod spells;
 pub mod maps;
 pub mod multis;
 pub mod placed;

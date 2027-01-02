@@ -215,9 +215,9 @@ A world setting the control socket can switch needs no tree: `--toggle enable_st
    second.
 
 3. **Per function: perf.** Build the `profiling` cargo profile (release with line tables, no LTO; `[profile.profiling]`
-   in `Cargo.toml`) and run it with `--perf DIR`. A wrapper starts the app under `perf record -e cpu-clock:u
-   --user-callchains --call-graph dwarf` with counting off, and the script turns it on only while sampling (Yama's
-   ptrace scope keeps perf from attaching to a running app).
+   in `Cargo.toml`) and run it with `--perf DIR`. A wrapper starts `perf record -e cpu-clock:u
+   --user-callchains --call-graph dwarf` on its own PID, with counting off, and then becomes the app, whose window the
+   preview helper knows by that PID. The script turns the counting on only while sampling.
 
    ```sh
    S="${UODYNAMAPPER_SCRATCH:-$HOME/rust-target/uodynamapper-scratch}/renderer-profiling"

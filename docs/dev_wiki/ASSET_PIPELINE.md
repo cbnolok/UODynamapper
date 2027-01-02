@@ -30,7 +30,7 @@ added without that client; see [below](#kingdom-reborn-sections).
 | `mobile_anim_ec.uddp` | Enhanced creatures and characters | `pack-ec-mobile-anims` | draws them from the Classic package |
 | `gumps_ec.uddp` | Enhanced gumps and gump paperdoll | `pack-ec-gumps` | shows the Classic gumps for both choices |
 | `paperdoll_ec.uddp` | Frames of the Enhanced 3D paperdoll | `pack-ec-paperdoll` | shows the gump paperdoll |
-| `effects_ec.uddp` | Enhanced particle effects | `pack-ec-effects` | is not affected: only [uddp-inspector-gui](../../tools/uddp-inspector-gui/README.md) reads it so far |
+| `effects_ec.uddp` | Enhanced particle effects | `pack-ec-effects` | draws no particle effects: items and spells show their animation frames |
 
 Two more files belong to the tools. `kr_delta.uddp` is the KR data the packers start from
 ([its page](../../lib/uocf/assets/kr/README.md)). `pack-radar` writes an overview picture of a facet (`facet0N.dds`),
@@ -119,7 +119,10 @@ Keep the old animation package at the output path when you repack: its measured 
   picture exists, then the Classic art, then the magenta "missing" picture. The client's own Classic-style copy
   (`LegacyTexture.uop`) is not packed.
 - **Items shown only by an effect.** For waterfalls and similar items the Enhanced records name a blank texture.
-  `pack-ec-textures` packs the painted pictures the client still ships for them, where there is one.
+  `pack-ec-textures` packs the painted pictures the client still ships for them, where there is one. Unlike all other
+  pictures they are repaired on the way, so that the tiles of a fall join and blend into the Enhanced land: waterfalls,
+  lava falls, bursts and swamp ripples, but not the bubbles (`lib/udd-conv/src/textures/stand_in_repair.rs`). A
+  `tex_art_ec` packed before 2026-12-24 has the unrepaired ones; pack it again.
 
 ### The light of Enhanced creatures
 

@@ -36,6 +36,12 @@ map, since every plane in `udd_path` is open from the start ([map_switch.md](map
   proves neither a visible light nor a finished upload.
 - **`z_view`** under the KR rule: `max_z` is the bottom of the layer above the player's, and `roof_layer` the player's
   layer, against which each roof is counted from its own cell's land.
+- **`effects`** (`EffectCounts`, `render/effects/world.rs`): `loading` is true from the moment particle effects are
+  wanted (`effect_display` not on `frames`, Enhanced art) until their package is read and the items' effects are
+  prepared. `playing` follows `animate_static_items`. `requests` counts the [requested](#requested-effects) effects,
+  `placed` the placed ones that play near the view, `requests_waiting` those of both that are not loaded yet. The rest
+  counts the last frame: `anchors` the statics of the chunks in view that play one, `variants` and `simulations` those
+  of them in the view, `copies`, `draws` and `triangles` what is drawn.
 - **`player_cave`** is null out of a cave, and also with Show Only the Player's Floor off.
 - **`terrain_cursor`** gives both heights of a hit, which differ on slopes and eased banks: `logical` is the map cell
   and its original z, `world_position` the point on the triangle drawn. A null hit means no terrain only once the scene is
@@ -60,6 +66,8 @@ map, since every plane in `udd_path` is open from the start ([map_switch.md](map
 - the land draws the view's chunks alone, each with the view's mesh, and no land page loads;
 - the statics have no missing or pending page and no build in the background;
 - no mobile layer waits (`mobiles.waiting_layers`);
+- the particle effects wanted are loaded, and so are the requested and placed ones (`effects.loading`,
+  `effects.requests_waiting`);
 - after a switch: 5 frames have passed (`MIN_FRAMES_AFTER_SWITCH`), no pipeline compiles (`control.waiting_pipelines`),
   no uniform is unsent (`render.uniforms_dirty`), and the sources in use are the ones asked for.
 
@@ -138,18 +146,22 @@ wait until `total_frames` has moved on and `mobiles` counts the new ones, then d
 
 ## Placed objects
 
-Items, multis, mobiles and lights go through the one store every source shares (`world::placed`), so the commands are checked and
-refused as a scene file's rows are.
+Items, multis, mobiles, lights and effects go through the one store every source shares (`world::placed`), so the
+commands are checked and refused as a scene file's rows are.
 
 - **Ids** of this channel count up from 2^32, past those a server gives. `move` and `remove` take an object of any source.
 - **Order.** Of equal tiles on one cell and z, the one placed or moved last draws on top, even when moved to where it was.
   A multi's parts come before the map's statics of their block, items after them.
+- **A placed effect** has no tiles. It plays again and again while it is near the view, as a scene file's
+  [`effects` row](../scene_files.md#effects) does. `parteffect` is a packet's number, but `hue` is the one drawn, unlike
+  `play_effect`'s. `parteffect` and `duration` change nothing for a flight, and a `move` takes the flight's end along.
 - **Parts the client never draws** show only with `show_hidden_multi_parts`. Every part, drawn or not, must land inside the
   map and its z band.
 - **Refusals** change nothing: map data still loading, a map not open or without statics, a cell or z outside the map
   (`z 128 is outside map 0's -128..=127`), an unknown graphic, multi or id, a body of 0, a facing past 7, a negative
-  `clip_secs`, a light that `world_lights.uddp` lacks, an intensity, texture or scale outside its range, or more than 2,097,152 placed tiles on a map (`MAX_PLACED_TILES_PER_MAP`: one an item, one a multi's part,
-  all sources together).
+  `clip_secs`, a light that `world_lights.uddp` lacks, an intensity, texture or scale outside its
+  range, an effect with nothing to show or a value outside its range, or more than 2,097,152 placed tiles on a map
+  (`MAX_PLACED_TILES_PER_MAP`: one an item, one a multi's part, all sources together).
 - **The inspector** lists the tiles as `placed #<id> <source> flags 0x<byte>`, and names a picked part's multi, in
   `status.cursor_inspect` too.
 
@@ -162,7 +174,31 @@ a refused load shows only in its reply.
 then a moved one can show in both places or in neither. Wait for the new `status.placed.revision`, then for `wait-ready`.
 A scene's `base`, switched by a save, moves no revision: wait for the map's `base` in `status.scene.maps`. A mobile shows
 from the next frame's mirror: wait as after a spawn. Its changes move the store's revision and rebuild nothing else. A light's
-change marks its block as an item's does: wait as for an item.
+change marks its block as an item's does: wait as for an item. An effect's marks none: it shows from the next frame, once
+it is loaded. Wait for `status.effects.placed`, then for `wait-ready`. The effects move, so two captures are equal only
+with `animate_static_items` off, which holds each at one age.
+
+## Requested effects
+
+`play_effect` and `cast_spell` play effects once, as a server asks for them with the packets 0x70, 0xC0 and 0xC7
+(`world::effect_request`, `render::effects::requests`), on the player's map.
+
+- **The numbers are a packet's**: `parteffect` is one more than the entry of `effects_ec.uddp`, `hue` one less than the
+  hue drawn. `effect` is the animated item, which the packets call the item.
+- **What shows** depends on the art and on `effect_display`
+  ([every case](../dev_wiki/rendering/PARTICLE_EFFECTS.md#what-shows-for-a-request)). The reply has a `note` when the
+  effect shows nothing.
+- **Held still.** With `hold_secs` (0 to 60) the effect stands at that age until it is cleared, and equal requests give
+  equal pictures. A flight, what follows it and a spell's delay count in the age: hold a fireball at several ages to see
+  it on its way and exploding.
+- **Playing.** Without `hold_secs` an effect has its own clock, which runs also with `animate_static_items` off, and it
+  goes when its last particle is gone. One that loops goes after its `duration`, or stays until it is cleared or its
+  object is removed. A flight whose target is removed ends where that last was, and explodes there.
+- **At most 64 play at once** (`MAX_ACTIVE_EFFECTS`); the oldest goes for a new one.
+- **A teleport** on the same map leaves them, one to another map takes them away. A change of style starts them over.
+- **The first effect that needs particles loads the package.** What it asks for starts when that is done.
+
+The harness's fixtures and the scripted capture's plans take a list of `effects`, played through these commands.
 
 ## Free camera poses
 

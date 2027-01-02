@@ -19,8 +19,8 @@ use crate::render::assets::art::ART_STATS_NONE;
 use crate::render::lighting::static_lights::RenderStaticLightInstances;
 use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
 use crate::render::statics::statics_collect::static_art_billboard_local_light_corners;
-use crate::render::statics::static_placement::{apply_cc_static_world_anchor_translation, StaticDepthClass,
-    STATIC_ART_Y_BIAS};
+use crate::render::statics::static_placement::{apply_cc_static_world_anchor_translation, StaticBillboardBounds,
+    StaticDepthClass, STATIC_ART_Y_BIAS};
 use crate::settings::Settings;
 use crate::render::statics::statics_draw::{build_art_batch_mesh, ArtSpriteMaterial, ArtSpriteRenderAssets};
 use crate::world::caves::CavesRes;
@@ -118,7 +118,7 @@ impl MobileCrowding {
     }
 }
 /// A mobile's priority over its cell's z: ClassicUO's mobile `PriorityZ` is its z plus one.
-const MOBILE_PRIORITY_Z_OFFSET: f32 = 1.0;
+pub(crate) const MOBILE_PRIORITY_Z_OFFSET: f32 = 1.0;
 /// The tie levels of a mount and of its rider, over the statics of the same cell and priority (1..8 there; the
 /// Classic client adds a mobile after the items of its cell): the rider over its mount.
 const MOUNT_TIE_LEVEL: u32 = 7;
@@ -281,6 +281,24 @@ pub struct MobileShownLayers {
     upscales: MobileUpscaleSwitches,
 }
 
+impl MobileShownLayers {
+    /// The layer of the clip `key` alone.
+    #[cfg(test)]
+    pub(crate) fn of(key: ClipKey) -> Self {
+        Self { layers: vec![DrawnFrame { key, tie_level: 0, offset_px: (0.0, 0.0) }], ..default() }
+    }
+
+    /// The cards of the layers, from the anchor of the mobile right along the plane of upright art and up, each as the
+    /// first frame of its clip has it.
+    pub(crate) fn cards(&self, clips: &MobileClips) -> impl Iterator<Item = StaticBillboardBounds> {
+        self.layers.iter().filter_map(|layer| {
+            let clip = clips.resident(layer.key)?;
+            let frame = clip.frames.first()?.placement;
+            Some(mobile_card_bounds(frame, clip.mirrored, layer.offset_px, MOBILE_PIXEL_RATIO))
+        })
+    }
+}
+
 /// A mobile held at one point of its clip, whose clock never runs: the placed objects' mobiles (`mirror`), which a
 /// scene file or `spawn_mobile` places. A held clip never starts over, so each of its layers shows its 2x frames as
 /// soon as they are ready, where a playing one switches only as its sequence starts over (`UpscaleSwitch::next`).
@@ -377,10 +395,8 @@ pub fn sys_draw_mobiles(
     upscales.forget(&evicted);
     let upscaling = settings.world_rendering.mobile_upscale != MobileUpscale::Off && upscale_gate.open;
     let player = player_q.iter().next().map(|transform| transform.translation);
-    // The player is drawn as far as the camera's drawn view stands from its pose: where the follow puts it on the
-    // screen. The free camera does not follow it, so it stays on its place on the ground.
-    let player_shift = drawn_camera.single().ok().filter(|_| !settings.app.window.free_camera)
-        .map_or(Vec2::ZERO, |shift| shift.0);
+    // The player is drawn as far as the camera's drawn view stands from its pose.
+    let player_shift = drawn_camera.single().map_or(Vec2::ZERO, |shift| shift.of_player(settings.app.window.free_camera));
     if packages.is_changed() {
         sharpening.set_packages();
     }
@@ -547,7 +563,7 @@ pub fn sys_draw_mobiles(
 /// The cave bits of the instances of a mobile at `translation` (`cave_instance_flags`), from the cell it is ordered
 /// from: on a cave's floor it is lifted with the floor, which would otherwise be drawn in front of it and cover it
 /// whole; outside the player's cave it is darkened with what is around it.
-fn mobile_cave_flags(caves: &CavesRes, translation: Vec3) -> u32 {
+pub(crate) fn mobile_cave_flags(caves: &CavesRes, translation: Vec3) -> u32 {
     let (x, y) = mobile_depth_cell(translation.x, translation.z);
     let z = uocf::world_z::clamp_world_z(crate::world::coords::scale_bevy_units_to_uo_z(translation.y).round() as i32);
     cave_instance_flags(caves.mobile_view(x as i32, y as i32, z), caves.player().is_some())
@@ -618,7 +634,7 @@ fn mobile_instance(
 /// takes the next cell east and south of its step's origin, the origin north and west). Ordered from the cell it
 /// slides out of, or from its fractional position, the land of the cells in front would cover its lower half
 /// until the step ends.
-pub(super) fn mobile_depth_cell(x: f32, z: f32) -> (f32, f32) {
+pub(crate) fn mobile_depth_cell(x: f32, z: f32) -> (f32, f32) {
     ((x - DEPTH_CELL_SLIDE_EPSILON).ceil(), (z - DEPTH_CELL_SLIDE_EPSILON).ceil())
 }
 

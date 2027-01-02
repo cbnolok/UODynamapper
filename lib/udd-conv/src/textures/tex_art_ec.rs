@@ -20,7 +20,7 @@
 //! - runtime loading: expose a page table and sparse slot table that the renderer
 //!   can query without needing to understand any of the original EC source files.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{Cursor, Read};
@@ -56,6 +56,7 @@ use crate::page_compression::{atlas_page_compression, BC7_PAGE_COMPRESSION};
 use crate::rgba_bounds::nonzero_alpha_bounds_in_rect;
 use crate::source_paths::{find_first_existing_file, source_path_label};
 use crate::textures::effect_stand_ins::{effect_stand_ins, stand_in_window};
+use crate::textures::stand_in_repair::{self, Picture};
 use udd_assets::common::EcOverlayTable;
 use udd_assets::tex_art_cc::{page_entry_path, PagePixelFormat};
 use udd_assets::tex_art_ec::{
@@ -434,16 +435,18 @@ fn convert_loaded_sources(
         "Using Texture.uop: {}", source_file_label(&sources.texture_uop_path));
 
     // An overlay leaves them to its base, whose client has the same pictures.
-    let stand_ins = if overlay.is_none() { effect_stand_ins(sources)? } else { Vec::new() };
+    let mut stand_ins = if overlay.is_none() { effect_stand_ins(sources)? } else { Vec::new() };
     let slot_count = TEX_ART_EC_SLOT_COUNT + stand_ins.len() as u32;
-    let (decoded_tiles, aliases, crop_adjustments, ec_crop_adjustments) = decode_present_tiles(
+    let (mut decoded_tiles, mut aliases, crop_adjustments, ec_crop_adjustments) = decode_present_tiles(
         &sources.art_definition,
-        &stand_ins,
         &sources.terrain_source_texture_ids,
         &sources.world_textures,
         options,
         &payload_progress,
     )?;
+    let (stand_in_tiles, stand_in_aliases) = decode_stand_ins(&mut stand_ins, &sources.world_textures, options)?;
+    decoded_tiles.extend(stand_in_tiles);
+    aliases.extend(stand_in_aliases);
 
     let (pages, mut slot_records) =
         pack_tiles_into_pages(decoded_tiles, slot_count, options, &payload_progress)?;
@@ -723,7 +726,6 @@ pub fn compute_tex_art_ec_crop_adjustments_from_loaded_sources(
 ) -> eyre::Result<Vec<Option<TexArtEcCropAdjustment>>> {
     let (_decoded_tiles, _aliases, _canonical_adjustments, ec_crop_adjustments) = decode_present_tiles(
         &sources.art_definition,
-        &[],
         &sources.terrain_source_texture_ids,
         &sources.world_textures,
         &TexArtEcAtlasOptions::default(),
@@ -891,10 +893,79 @@ fn base_draw_offset(art_id: u32, texture: &ArtTexture) -> eyre::Result<(i16, i16
     adjusted_draw_offset(art_id, texture, TexArtEcCropAdjustment::default())
 }
 
-/// Decodes the art ids' pictures, and `stand_ins` for the slots after theirs.
+/// The item or frame `stand_in` stands in for.
+fn shown_item(stand_in: &TexArtEcSpriteGeometry) -> eyre::Result<u32> {
+    stand_in.stands_in_for.context("a stand-in without the item it stands in for")
+}
+
+/// The client's pictures of `stand_ins`, by the item or frame each stands in for.
+pub(super) fn client_pictures(
+    stand_ins: &[TexArtEcSpriteGeometry],
+    world_textures: &Textures,
+) -> eyre::Result<BTreeMap<u32, Picture>> {
+    let mut pictures = BTreeMap::new();
+    for (slot, stand_in) in (TEX_ART_EC_SLOT_COUNT..).zip(stand_ins) {
+        let window = stand_in_window(stand_in);
+        let image = world_textures.get_from_id(stand_in.texture_id)?
+            .with_context(|| format!("Texture.uop lost picture {}", stand_in.texture_id))?
+            .decode_to_rgba8()?;
+        let (width, height) = (image.width() as u16, image.height() as u16);
+        let clip = normalized_source_clip_rect(width, height, &window);
+        let (width, height, rgba, crop) = crop_rgba_tile_to_bounds_from_slice(width, height, image.as_raw(), clip)?;
+        let (offset_x, offset_y) = adjusted_draw_offset(slot, &window, crop)?;
+        pictures.insert(shown_item(stand_in)?, Picture {
+            width: width.into(), height: height.into(), offset_x: offset_x.into(), offset_y: offset_y.into(), rgba,
+        });
+    }
+    Ok(pictures)
+}
+
+/// The pictures of `stand_ins` for the slots after the art ids', repaired (`stand_in_repair`), and the slots that show
+/// the same one as another; each stand-in gets the window of its repaired picture. An ordinary item that names the same
+/// texture keeps it as it is.
+fn decode_stand_ins(
+    stand_ins: &mut [TexArtEcSpriteGeometry],
+    world_textures: &Textures,
+    options: &TexArtEcAtlasOptions,
+) -> eyre::Result<(Vec<DecodedArtTile>, Vec<SlotAlias>)> {
+    let mut pictures = client_pictures(stand_ins, world_textures)?;
+    stand_in_repair::repair(&mut pictures);
+
+    let mut tiles = Vec::new();
+    let mut aliases = Vec::new();
+    let mut slot_of_picture: HashMap<&Picture, u32> = HashMap::new();
+    for (slot, stand_in) in (TEX_ART_EC_SLOT_COUNT..).zip(stand_ins) {
+        let picture = &pictures[&shown_item(stand_in)?];
+        let (width, height) = (picture.width as u32, picture.height as u32);
+        let (draw_offset_x, draw_offset_y) = (i16::try_from(picture.offset_x)?, i16::try_from(picture.offset_y)?);
+        stand_in.descriptor.world_window =
+            [0, 0, width as i32 - 1, height as i32 - 1, picture.offset_x, picture.offset_y];
+        if let Some(&canonical_art_id) = slot_of_picture.get(picture) {
+            aliases.push(SlotAlias { art_id: slot, canonical_art_id, draw_offset_x, draw_offset_y });
+            continue;
+        }
+        slot_of_picture.insert(picture, slot);
+        let upscale_passes = art_upscale_passes_for(options, UpscaleImageType::ArtItems, slot);
+        let (width, height, rgba, upscale_factor, upscale_filter) =
+            apply_upscale_passes(width, height, &picture.rgba, &upscale_passes);
+        tiles.push(DecodedArtTile {
+            art_id: slot,
+            kind: ArtTileKind::Static,
+            width: width as u16,
+            height: height as u16,
+            upscale_factor: upscale_factor as u16,
+            upscale_algorithm: upscale_algorithm_code(upscale_filter),
+            draw_offset_x,
+            draw_offset_y,
+            rgba,
+        });
+    }
+    Ok((tiles, aliases))
+}
+
+/// Decodes the art ids' pictures.
 fn decode_present_tiles(
     art_definition: &ArtDefinition,
-    stand_ins: &[TexArtEcSpriteGeometry],
     terrain_source_texture_ids: &HashSet<u32>,
     world_textures: &Textures,
     options: &TexArtEcAtlasOptions,
@@ -1044,27 +1115,6 @@ fn decode_present_tiles(
                 alias_art_ids: Vec::new(),
             });
         }
-    }
-    for (slot, stand_in) in (TEX_ART_EC_SLOT_COUNT..).zip(stand_ins) {
-        let source = TextureSourceKey::World(stand_in.texture_id);
-        let texture_bounds = stand_in_window(stand_in);
-        let canonical_key = CanonicalTileKey { source, window: requested_source_window(&texture_bounds) };
-        if let Some(&group_index) = canonical_by_source.get(&canonical_key) {
-            let (draw_offset_x, draw_offset_y) = base_draw_offset(slot, &texture_bounds)?;
-            decode_groups[group_index].alias_art_ids.push((slot, draw_offset_x, draw_offset_y));
-            continue;
-        }
-        let file = world_textures.get_from_id(stand_in.texture_id)?.map(Arc::new)
-            .with_context(|| format!("Texture.uop lost picture {}", stand_in.texture_id))?;
-        canonical_by_source.insert(canonical_key, decode_groups.len());
-        decode_groups.push(PreparedArtDecodeGroup {
-            canonical_art_id: slot,
-            kind: ArtTileKind::Static,
-            source,
-            texture_bounds,
-            file,
-            alias_art_ids: Vec::new(),
-        });
     }
     resolve_pb.finish_with_message("EC art tile sources extracted");
     tracing::info!(

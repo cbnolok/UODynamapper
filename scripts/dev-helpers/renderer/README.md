@@ -1,8 +1,8 @@
 # Driving a running preview
 
 Scripts that steer a running Dynamapper over a local socket, compare its captures and time it. `control.py` moves
-the player, switches styles and settings, places items, multis, mobiles and lights, sends keys and clicks and captures PNGs,
-all without activating the window. This file lists every command; the
+the player, switches styles and settings, places items, multis, mobiles, lights and effects, plays spells, sends keys
+and clicks and captures PNGs, all without activating the window. This file lists every command; the
 [control channel note](../../../docs/agent_notes/renderer_control_channel.md) explains what the replies prove and
 where they mislead.
 
@@ -101,7 +101,9 @@ working directory. The reply's `changed` is false when the value was already in 
 | `zoom` | 0.25 to 50; refused with the free perspective camera |
 | `hide_player` | true, false |
 | `player_body`, `player_mount_body` | a body number, 0 for none |
-| `enable_statics`, `animate_static_items`, `effect_items_as_sprites`, `enable_static_lights`, `show_hidden_multi_parts` | true, false |
+| `enable_statics`, `animate_static_items`, `enable_static_lights`, `show_hidden_multi_parts` | true, false |
+| `effect_display` | `frames`, `particles`, `both`: how effects are drawn with Enhanced art |
+| `effect_frames` | `classic`, `enhanced`: whose pictures those frames are |
 | `show_only_player_floor`, `player_floor_building_only`, `clip_mobiles_under_roofs` | true, false |
 | `caves` | `hidden_until_entered`, `drawn_over_map` |
 | `cave_surroundings` | `dimmed`, `black` |
@@ -121,7 +123,7 @@ working directory. The reply's `changed` is false when the value was already in 
 
 A wrong key, type or range is refused, and the error names what is allowed.
 
-### Place items, multis, mobiles and lights
+### Place items, multis, mobiles, lights and effects
 
 Placed objects draw over the map until they are removed. `map` is the player's when left out, `hue` 0 for none.
 
@@ -131,6 +133,7 @@ Placed objects draw over the map until they are removed. `map` is the player's w
 | `place_multi` `id x y z hue? map?` | JSON only | places a multi of `multis.uddp`, anchored at the cell |
 | `spawn_mobile` `x y z body mount facing clip_secs? hue? map?` | `spawn-mobile X Y BODY [--z Z] [--mount BODY] [--facing 0..7] [--clip-secs S]` | places a standing mobile; `mount` 0 for none, `facing` 0 north, clockwise to 7 north-west; `hue` is kept but not drawn yet |
 | `place_light` `light_id x y z hue? intensity? texture? scale? map?` | JSON only | places a `light.mul` light; the fields are those of a [scene file's `lights` row](../../../docs/scene_files.md#lights) |
+| `place_effect` `x y z effect? parteffect? hue? duration? render_mode? every? flight? map?` | JSON only | places an effect that plays again and again: the animated item `effect`, the particle effect `parteffect`, or both. The fields are those of a [scene file's `effects` row](../../../docs/scene_files.md#effects), where `render_mode` is called `mode`; `flight` is `{"x","y","z","speed","explode_parteffect"?}` |
 | `move` `id x y z map?` | JSON only | moves an object of any kind; `map` is its own when left out |
 | `remove` `id` | JSON only | removes an object of any kind |
 | `clear_mobiles` | `clear-mobiles` | removes the mobiles this channel placed |
@@ -143,6 +146,25 @@ they `removed`; `load_scene` replies with each map file's objects, or its error.
 [Placed objects](../../../docs/agent_notes/renderer_control_channel.md#placed-objects) and
 [Test mobiles](../../../docs/agent_notes/renderer_control_channel.md#test-mobiles) for the limits, the draw order and
 when a change shows.
+
+### Play effects and spells
+
+These play once, as a server's effects do. Placed effects stay when they are cleared.
+
+| Command | `control.py` | What it does |
+|---|---|---|
+| `play_effect` `kind target source? effect? parteffect? speed? duration? explode? hue? render_mode? explode_parteffect? fixed_direction? hold_secs?` | JSON only | plays one effect; `kind` is `on` (an object, which it follows), `at` (a cell, or where an object stands now), `moving` (from `source` to `target`; the other kinds take no `source`) or `lightning` |
+| `cast_spell` `spell source? target? hold_secs?` | JSON only | plays a spell of `runtime_specs/effects/Spells.kdl`, the caster's hands first; the caster is the player, and the target the caster, when left out |
+| `clear_effects` `id?` | JSON only | takes away that effect at once, or all of them |
+
+- `source` and `target` are `"player"`, `{"id":N}` for a placed mobile, or `{"x","y","z"}`.
+- `play_effect` takes a packet's numbers: `duration` in ticks of 50 ms, `explode` 1 to explode and 2 to fly back. What is
+  left out is 0.
+- `hold_secs`, 0 to 60, shows the effect as it is at that age, still, until it is cleared: for captures.
+
+`play_effect` replies with the `id` that `clear_effects` takes, and a `note` when it shows nothing; `cast_spell` with the
+spell's `name` and the `ids` of its effects; `clear_effects` with how many it `removed`. See
+[Requested effects](../../../docs/agent_notes/renderer_control_channel.md#requested-effects).
 
 ### Keys and pointer
 
@@ -179,6 +201,7 @@ before using the window by hand.
 | `terrain` | land chunks, uploads and pages still on their way |
 | `art` | statics in view, builds and pages still on their way, and a `digest` that is equal for equal statics |
 | `placed`, `scene`, `mobiles` | placed objects of each kind with the store's `revision`, the scene folder loaded, mobiles drawn and left out |
+| `effects` | the particle effects: whether their package still loads, those requested and placed, and what the last frame drew |
 | `render` | the active preset and the values its effects have now |
 | `static_lights`, `client_light_sprites`, `z_view` | lights collected, light sprites left after the light cover, the height limits of the player's floor |
 | `cave_surroundings`, `player_cave` | the setting, and the cave the player is in |

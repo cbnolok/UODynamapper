@@ -15,6 +15,7 @@
 //!   that of all these pictures ([`PICTURE_SCALE`]).
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use color_eyre::eyre::{self, WrapErr};
 use log::info;
@@ -40,6 +41,13 @@ const WINDOW_SLACK: i32 = 1;
 const PICTURE_SCALE: f32 = 1.0;
 const RGBA_BYTES: usize = 4;
 const ALPHA: usize = 3;
+/// Parts of the lava falls whose records name their painted pictures, unlike the others': the two lower walls that
+/// face south-east, and a tile of burst lava. They have stand-ins as well, which are repaired to join the rest of the
+/// fall (`stand_in_repair`), while the item's own picture stays as the client has it.
+const PAINTED_PARTS_OF_FALLS: [u16; 3] = [0x1A2D, 0x1A32, 0x1A43];
+/// The pictures of the small crest of the water and of the stirred water, which the client does not play as frames. The
+/// maps place some of the later ones beside the first, so all of them are one item here, as those of the big crest are.
+const UNPLAYED_FRAMES: [RangeInclusive<u16>; 2] = [0x34ED..=0x34F2, 0x3505..=0x350A];
 
 /// The side of a picture that keeps to one line, by which it stands: a waterfall's other side is ragged and wider than
 /// the Classic picture's.
@@ -124,7 +132,7 @@ impl ClassicPlace {
 trait StandInSources {
     /// The picture of a world texture, `None` for an absent or blank one.
     fn picture(&self, texture_id: u32) -> eyre::Result<Option<Picture>>;
-    /// The items the animation of `item` draws in turn, empty for a still one.
+    /// The items the animation of `item` draws in turn, or could ([`UNPLAYED_FRAMES`]); empty for a still one.
     fn frames(&self, item: u16) -> Vec<u16>;
     /// Where the Classic picture of `item` stands, `None` without one.
     fn classic_place(&self, item: u16) -> eyre::Result<Option<ClassicPlace>>;
@@ -144,6 +152,9 @@ impl StandInSources for ClientSources<'_> {
     }
 
     fn frames(&self, item: u16) -> Vec<u16> {
+        if let Some(frames) = UNPLAYED_FRAMES.into_iter().find(|frames| *frames.start() == item) {
+            return frames.collect();
+        }
         self.animations.entries.get(&u32::from(item)).into_iter()
             .flat_map(|definition| &definition.sets[&definition.start_set].frames)
             .filter_map(|frame| u16::try_from(frame.tile_id).ok())
@@ -170,9 +181,9 @@ impl StandInSources for ClientSources<'_> {
     }
 }
 
-/// The stand-ins of the items of `sources` an effect alone shows: the texture, scales and world window of each, by the
-/// item or frame it stands in for (`TexArtEcSpriteGeometry::stands_in_for`). None without the client's
-/// `AnimationDefinition.uop` and `LegacyTexture.uop`.
+/// The stand-ins of the items of `sources` an effect alone shows, and of [`PAINTED_PARTS_OF_FALLS`]: the texture,
+/// scales and world window of each, by the item or frame it stands in for (`TexArtEcSpriteGeometry::stands_in_for`).
+/// None without the client's `AnimationDefinition.uop` and `LegacyTexture.uop`.
 pub(crate) fn effect_stand_ins(sources: &TexArtEcLoadedSources) -> eyre::Result<Vec<TexArtEcSpriteGeometry>> {
     let (Some(animations), Some(legacy_textures)) =
         (&sources.animation_definition_path, &sources.legacy_texture_uop_path) else {
@@ -204,6 +215,7 @@ fn find_stand_ins(art: &ArtDefinition, sources: &impl StandInSources) -> eyre::R
         .filter(|(_, record)| !record.effects.is_empty()
             && record.ec_texture.as_ref().is_some_and(|texture| texture.texture_id == BLANK_WORLD_ART_TEXTURE))
         .map(|(&item, _)| item)
+        .chain(PAINTED_PARTS_OF_FALLS)
         .collect();
     items.sort_unstable();
     let mut stand_ins = BTreeMap::new();
@@ -260,11 +272,13 @@ fn item_stand_ins(item: u16, art: &ArtDefinition, sources: &impl StandInSources)
 }
 
 /// Whether the record of another item than `frame` draws only a part of `picture`, as those of items that share one
-/// texture do. The frame's own may have the window of the blank texture beside a whole picture (the waterfalls).
+/// texture do. The frame's own may have the window of the blank texture beside a whole picture (the waterfalls), and
+/// one with the same window draws the same picture.
 fn is_sheet(picture: &Picture, frame: u16, art: &ArtDefinition) -> bool {
-    art.definitions.iter().any(|(&id, record)| {
-        id != frame && record.ec_texture.as_ref().is_some_and(|texture| texture.texture_id == picture.texture_id)
-            && art.sprite_descriptors.get(&id).is_some_and(|sprite| !picture.fits(sprite.world_window))
+    let window = |id: &u16| art.sprite_descriptors.get(id).map(|sprite| sprite.world_window);
+    art.definitions.iter().any(|(id, record)| {
+        record.ec_texture.as_ref().is_some_and(|texture| texture.texture_id == picture.texture_id)
+            && window(id).is_some_and(|other| !picture.fits(other) && window(&frame) != Some(other))
     })
 }
 
@@ -514,12 +528,12 @@ mod tests {
     #[test]
     #[ignore = "needs a real Enhanced Client: set UO_EC_CLIENT_DIR and run with --ignored"]
     fn a_real_client_paints_its_lava_waterfalls_and_swamps() {
-        const LAVA_FALLS: [u16; 17] = [0x1A19, 0x1A1E, 0x1A23, 0x1A28, 0x1A37, 0x1A3B, 0x1A3F, 0x1A47, 0x1A4C, 0x1A51,
-            0x1A56, 0x1A5B, 0x1A60, 0x1A65, 0x1A69, 0x1A6D, 0x1A71];
+        const LAVA_FALLS: [u16; 20] = [0x1A19, 0x1A1E, 0x1A23, 0x1A28, 0x1A2D, 0x1A32, 0x1A37, 0x1A3B, 0x1A3F, 0x1A43,
+            0x1A47, 0x1A4C, 0x1A51, 0x1A56, 0x1A5B, 0x1A60, 0x1A65, 0x1A69, 0x1A6D, 0x1A71];
         const BUBBLES: [u16; 3] = [0x1A75, 0x322C, 0x3459];
         const WATERFALLS: [u16; 8] = [0x34F3, 0x34F9, 0x34FF, 0x350B, 0x3511, 0x3517, 0x351D, 0x3523];
         const RIPPLES: u16 = 0x3213;
-        const STILLS: [u16; 8] = [0x1A4D, 0x1A4E, 0x1A4F, 0x1A50, 0x1A7C, 0x34ED, 0x3505, 0x3513];
+        const STILLS: [u16; 6] = [0x1A4D, 0x1A4E, 0x1A4F, 0x1A50, 0x1A7C, 0x3513];
         const UNPLACED: u16 = 0x352D;
         /// How far the steadier side of an item's frames moves, in texels, by the lava's own records.
         const MAX_PLAY: i32 = 2;
@@ -531,7 +545,7 @@ mod tests {
             .map(|stand_in| (stand_in.stands_in_for.unwrap(), stand_in))
             .collect();
 
-        let mut expected: Vec<u32> = Vec::new();
+        let mut expected: Vec<u32> = UNPLAYED_FRAMES.into_iter().flatten().map(u32::from).collect();
         let animated = LAVA_FALLS.iter().chain(&BUBBLES).chain(&WATERFALLS).chain([&RIPPLES, &UNPLACED]);
         for &item in animated.chain(&STILLS) {
             expected.push(item.into());
@@ -563,7 +577,9 @@ mod tests {
         for (item, stand_in) in &stand_ins {
             let picture = client.picture(stand_in.texture_id).unwrap().unwrap();
             assert!(picture.painted && picture.fits(stand_in.descriptor.world_window), "{item:#06x}");
-            for (id, record) in &sources.art_definition.definitions {
+            // Its own record may cut a frame of it (`is_sheet`), as that of 0x1A31 does.
+            let others = sources.art_definition.definitions.iter().filter(|&(&id, _)| u32::from(id) != *item);
+            for (id, record) in others {
                 if record.ec_texture.as_ref().is_some_and(|texture| texture.texture_id == stand_in.texture_id) {
                     let sprite = &sources.art_definition.sprite_descriptors[id];
                     assert!(picture.fits(sprite.world_window), "{id:#06x} draws a part of {}", stand_in.texture_id);

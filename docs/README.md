@@ -5,7 +5,7 @@
 - [Quick start](../README.md#quick-start): download, convert your client's files, run.
 - [User guide](USER_GUIDE.md): moving around, the windows, what the settings are for, and the files behind them.
 - [Keybindings](keybindings.md): every key, and how to change some.
-- [Scene files](scene_files.md): place items, houses, boats, creatures and lights over the map from text files.
+- [Scene files](scene_files.md): place items, houses, boats, creatures, lights and effects over the map from text files.
 - [Troubleshooting](USER_TROUBLESHOOTING.md): first-start problems, and how to report a bug.
 - [Showcase](SHOWCASE.md): the styles and features in pictures, side by side.
 

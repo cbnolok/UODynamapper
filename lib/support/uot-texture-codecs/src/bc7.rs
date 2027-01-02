@@ -762,6 +762,30 @@ pub fn encode_to_bc7(
     encode_to_bc7_with_rdo_lambda(pixels, extent, input_format, backend, 0.0)
 }
 
+/// [`encode_to_bc7`] of RGBA8888 pixels in which every clear texel (alpha 0) decodes to alpha 0 exactly. The encoder
+/// alone may give it an alpha of a few levels, which shows where an alpha test drops only alpha 0. A block that lost a
+/// clear texel is packed again with `analytical::pack_clear_texels`; the others stay as the encoder wrote them.
+#[cfg(feature = "bc7-encode")]
+pub fn encode_to_bc7_keeping_clear_texels(
+    rgba_pixels: &[u8],
+    extent: ImageExtent,
+    backend: Bc7EncoderBackend,
+) -> Result<Bc7TextureData, TextureError> {
+    let mut blocks = encode_to_bc7(rgba_pixels, extent, RawImageFormat::Rgba8888, backend)?.into_blocks();
+    let decoded = decode_bc7_to_rgba8888(&blocks, extent)?;
+    let (width, height) = (extent.width() as usize, extent.height() as usize);
+    let blocks_wide = extent.blocks_wide() as usize;
+    let texels = |rgba, index| analytical_wide::block_texels(rgba, width, height, blocks_wide, index);
+    for (index, block) in blocks.as_chunks_mut::<BC7_BLOCK_BYTES>().0.iter_mut().enumerate() {
+        let source = texels(rgba_pixels, index);
+        let is_lost = |(source, decoded): (&analytical::Pixel, &analytical::Pixel)| source[3] == 0 && decoded[3] != 0;
+        if source.iter().zip(&texels(&decoded, index)).any(is_lost) {
+            analytical::pack_clear_texels(block, &source);
+        }
+    }
+    Bc7TextureData::new(extent, blocks)
+}
+
 #[cfg(feature = "bc7-encode")]
 pub fn encode_to_bc7_with_rdo_lambda(
     pixels: &[u8],
@@ -1749,6 +1773,50 @@ mod tests {
                 "the block alpha's own plane encodes closer to {pixels:?}"
             );
         }
+    }
+
+    /// Clear texels stay clear on blocks and on the partial blocks of the last mip levels, whatever stands beside them,
+    /// and a picture that loses none comes out as the encoder wrote it.
+    #[test]
+    fn clear_texels_stay_clear() {
+        const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+        const CLEAR_ONE_IN: u64 = 3;
+        const FAINT_ALPHA: u64 = 48;
+        const LARGEST_EDGE: u32 = 128;
+        const ALPHA: usize = 3;
+
+        let backend = preferred_bc7_encoder_backend();
+        let mut state = SEED;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut lost_by_the_encoder = 0;
+        for edge in (0..=LARGEST_EDGE.ilog2()).map(|level| LARGEST_EDGE >> level) {
+            let extent = ImageExtent::new(edge, edge).unwrap();
+            let mut rgba: Vec<u8> = (0..edge * edge).flat_map(|_| (next() as u32).to_le_bytes()).collect();
+            for texel in rgba.chunks_exact_mut(4) {
+                let is_clear = next() % CLEAR_ONE_IN == 0;
+                texel[ALPHA] = if is_clear { 0 } else { (next() % FAINT_ALPHA) as u8 };
+            }
+            let lost = |blocks: &[u8]| {
+                let decoded = decode_bc7_to_rgba8888(blocks, extent).unwrap();
+                let texels = rgba.chunks_exact(4).zip(decoded.chunks_exact(4));
+                texels.filter(|(source, decoded)| source[ALPHA] == 0 && decoded[ALPHA] != 0).count()
+            };
+            let plain = encode_to_bc7(&rgba, extent, RawImageFormat::Rgba8888, backend).unwrap();
+            let kept = encode_to_bc7_keeping_clear_texels(&rgba, extent, backend).unwrap();
+            assert_eq!(lost(kept.blocks()), 0, "{edge} by {edge}");
+            lost_by_the_encoder += lost(plain.blocks());
+
+            rgba.chunks_exact_mut(4).for_each(|texel| texel[ALPHA] = texel[ALPHA].max(1));
+            let plain = encode_to_bc7(&rgba, extent, RawImageFormat::Rgba8888, backend).unwrap();
+            let kept = encode_to_bc7_keeping_clear_texels(&rgba, extent, backend).unwrap();
+            assert!(plain.blocks() == kept.blocks(), "{edge} by {edge}: no clear texel, no block of its own");
+        }
+        assert!(lost_by_the_encoder > 0, "the encoder alone keeps them: the pass has nothing to do");
     }
 
     #[test]

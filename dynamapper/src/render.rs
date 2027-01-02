@@ -1,5 +1,6 @@
 pub(crate) mod assets;
 pub mod early_depth_test;
+pub(crate) mod effects;
 pub mod lighting;
 pub mod mobiles;
 pub mod terrain;
@@ -40,6 +41,9 @@ impl Plugin for RenderPlugin {
                 registered_by: "RenderPlugin",
             },
             postprocess::fog_pass::FogPostProcessPlugin {
+                registered_by: "RenderPlugin",
+            },
+            effects::EffectsPlugin {
                 registered_by: "RenderPlugin",
             },
             lighting::client_night::ClientNightLightingPlugin {

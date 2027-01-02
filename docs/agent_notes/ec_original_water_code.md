@@ -87,8 +87,22 @@ u_out = u_in / repetition + translation_x
 v_out = 1 - v_in / repetition - translation_y
 ```
 
-- There is no `reflection.xy * 0.5 + 0.5`: the reflection vector enters this transform as it is. A bump source's scroll
-  changes the translation, before the vertical reversal.
+- **A reflection vector multiplies the constants.** The copier puts them in the matrix's **third** row
+  (`0x58e12e`-`0x58e14d`) and leaves the fourth row zero. A set of two coordinates has 1 as its third component; a
+  generated reflection vector R has its own, which depends on the other two because R has unit length. Until
+  2027-01-01 the shader added 1 instead. In `ec_liquid_environment_uv`:
+
+  ```text
+  u_out = R.x / repetition
+  v_out = R.z - R.y / repetition      R.z = sqrt(1 - R.x² - R.y²)
+  ```
+
+  R.z is 1 at the reflection's centre and less away from it. This moves the bright patch of the swamp and the sea to
+  where the client's screenshots have it: the correlation of the luminance over the water rises from 0.07 to 0.98 in the
+  swamp and from 0.05 to 0.82 at sea
+  ([evidence](../client_research/ghidra-terrain-layers/README.md#liquid-coordinates-and-filters)).
+- There is no `reflection.xy * 0.5 + 0.5`: the reflection vector enters this transform as it is, with all three
+  components. A bump source's scroll changes the translation, before the vertical reversal.
 - **Addressing.** Source 2 is forced to mode 3 at `0x59c28d`; `0x58dfc0` passes the bits to `0x74d4e0`. By the
   initialization at `0x756b38`-`0x756b72`, mode 0 clamps both axes and mode 3 wraps both. Item masks of repetition 1 clamp;
   the loader wraps other repetitions, or a set bit 3 of its geometry flags.
@@ -247,7 +261,7 @@ own UV set) and `0x59c322` (2: TEXCOORDINDEX set to zero, `0x59c334`). Terrain's
 | Stream 0, chosen by Technique 2 | signed world `(x,-y)` | local art `(u,1-v)` |
 | World stream of the liquid sources | signed world `(x,-y)` | signed world plane |
 | Generated coverage | chunk-local `(x/32,y/32)` | none |
-| Reflection | camera-space reflection vector XY | the same |
+| Reflection | camera-space reflection vector, XYZ | the same |
 
 Acid item 11778 (`[2,1,0,0]`) shows the difference: sharing material 49's images must not replace its local stream 0 with
 the terrain's.
@@ -263,9 +277,15 @@ the terrain's.
 - An item's other sources start from `0x3100` too, but the authored-source branch clears the filter with `AND ECX,0xf0ff` at
   `0x45e231`: point. Do not read their filter from the constructor.
 
-Dynamapper filters all liquid sources by the user's filtering setting instead. In its sampler, colors and bump data are
-interpolated as the encoded values, wrapped borders of a packed image need explicit taps inside its slot, and unit masks
-clamp. The ignored GPU test `liquid_sampling_gpu_preserves_data_and_source_edges` runs the composed WESL for these cases.
+Dynamapper filters every liquid source, in every style and whatever Texture Smoothness is (since 2027-01-01): the
+terrain's as the client does, the item water's and the foam's unlike it, because a pool of land and item water would
+otherwise show a border. Before, Enhanced read the bump unfiltered, and each of its texels showed as a diamond of several
+pixels. The snow's bump and environment maps (`sample_ec_bump_environment`), which the client filters as the terrain's
+liquids, are always filtered too.
+
+In our sampler (`ec_liquid_sample`, for land and items) colors and bump data are interpolated as the encoded values,
+wrapped borders of a packed image need explicit taps inside its slot, and unit masks clamp. The ignored GPU test
+`liquid_sampling_gpu_preserves_data_and_source_edges` runs the composed WESL for these cases.
 
 ## Reflection generation and missing vertex normals
 
@@ -284,7 +304,8 @@ With a zero normal `reflect(normalize(view_position), normal)` is `normalize(vie
 [fixed-function generator](https://github.com/wine-mirror/wine/blob/master/dlls/wined3d/glsl_shader.c) and DXVK's
 [vertex shader](https://github.com/doitsujin/dxvk/blob/master/src/d3d9/shaders/d3d9_fixed_function_vert.vert) compute it.
 So the shader takes the XY of the normalized view position at the vertices and interpolates it without normalizing again
-in the fragment. Reflecting about an assumed upward normal per fragment is wrong in direction and interpolation.
+in the fragment, where the third component follows from the unit length. Reflecting about an assumed upward normal per
+fragment is wrong in direction and interpolation.
 
 ## Static terrain materials and native item masks
 

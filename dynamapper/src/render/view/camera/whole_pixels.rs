@@ -8,9 +8,9 @@
 //! transform alone: the follow and the free camera keep moving from the pose they set. Bevy computes the camera's
 //! matrices from the projection, so what draws, culls or picks through them sees the drawn view: the GPU's view, the
 //! frusta, `viewport_to_world`, and the light buffer's camera, which copies the projection. What is placed from the
-//! camera's position by hand adds `DrawnCameraShift`: the player's drawing (mobiles/draw.rs), which keeps the player
-//! where the follow puts it on the screen (not with the free camera, which does not follow it), and the fog's and the
-//! night map's focus.
+//! camera's position by hand adds `DrawnCameraShift`: the player's drawing (mobiles/draw.rs) and that of the effects on
+//! it (effects/requests.rs), which keep the player where the follow puts it on the screen (not with the free camera,
+//! which does not follow it), and the fog's and the night map's focus.
 //!
 //! The perspective camera is drawn as it is, and the export, which owns the camera, is never snapped.
 use super::{follow_pose, orthographic_pixels_per_view_unit, PlayerCamera};
@@ -40,6 +40,12 @@ impl DrawnCameraShift {
     /// The world x and z of a camera at `transform` in its drawn view: the fog's and the night map's focus.
     pub fn drawn_focus(self, transform: &Transform) -> DVec2 {
         transform.translation.xz().as_dvec2() + self.0.as_dvec2()
+    }
+
+    /// How far what is drawn at the player moves: to where the follow puts the player on the screen. The free camera
+    /// does not follow it, so with that one it stays on its place on the ground.
+    pub fn of_player(self, free_camera: bool) -> Vec2 {
+        if free_camera { Vec2::ZERO } else { self.0 }
     }
 }
 

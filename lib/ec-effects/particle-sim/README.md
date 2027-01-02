@@ -4,7 +4,8 @@ CPU simulation and preview rendering of the Ultima Online Enhanced Client partic
 of any engine or GUI. The behaviour follows UOSA.exe (Gamebryo 2.3) as traced in
 [`uosa_chaos.md`](../../../docs/client_research/ghidra-effects/results/uosa_chaos.md) and
 [`uosa_effects.md`](../../../docs/client_research/ghidra-effects/results/uosa_effects.md). Doc
-comments cite the client addresses and the Gamebryo 2.6 SDK sources they rely on.
+comments cite the client addresses and the Gamebryo 2.6 SDK sources they rely on. How Dynamapper draws the effects is in
+[Particle effects](../../../docs/dev_wiki/rendering/PARTICLE_EFFECTS.md).
 
 ## Modules
 
@@ -181,6 +182,15 @@ Most likely to matter on screen: the gravity axis (7), the rotation sign of rota
 - **Impact:** None: no shipped script uses EMITTER.
 - **Verify:** Not needed until data uses it.
 
+**27. The clocks.**
+
+- **We:** An effect's clock and the times taken from it are f64 (`ChaosEffectInstance`, `NifEffectInstance`).
+- **Client:** They are f32. The Chaos clock runs on for the whole session.
+- **Evidence:** `uosa_chaos.md`, "Time source"; `NiTimeController` and `NiPSysData` of the SDK.
+- **Impact:** None for the first hours. After days without a pause, short updates round to nothing in f32 and the
+  client's looping effects stand still.
+- **Verify:** Known from the types. It would take a client that runs for days.
+
 ### Rendering state
 
 **11. Blend factor mapping.**
@@ -234,6 +244,20 @@ Most likely to matter on screen: the gravity axis (7), the rotation sign of rota
 - **Impact:** None: none of the environment maps in the client data (three NIFs carry an
   `NiTextureEffect`) is a cube map.
 - **Verify:** Not needed.
+
+**28. The alpha of a drawable without a base map.**
+
+- **We:** `combine_textures` takes the alpha of the detail map, which is the drawable's picture then.
+- **Client:** Only a base map gives alpha. A drawable without one covers its whole quad by its vertex alpha: a
+  black square around each star, spark or glow. A fault of the effects' files, so it is left out.
+- **Evidence:** `HandleDetailMap` 0x006bf990 (`NiStandardMaterial.cpp:4296`); `uosa_effects.md`,
+  "NiStandardMaterial texture combine".
+- **Impact:** One layer each of eleven NIFs, all drawn SRCALPHA / INVSRCALPHA: `00001004_fireworks04`,
+  `00001005_fireworks05`, `00002317_fountainbubble`, `00002318_fountainbubble_red`, `00005010_cunning`,
+  `00007193_oilflask`, `00009904_curseweapon`, `00012845_bubble_acid`, `00014013_explosion2`,
+  `00014154_sparkle` and `10000164_energyvortex`. Every other drawable without a base map is drawn ONE / ONE or
+  opaque, which reads no alpha; smoke, soot and shadows have a base map.
+- **Verify:** Known from the code and the files.
 
 ### Lighting
 
@@ -355,5 +379,6 @@ Most likely to matter on screen: the gravity axis (7), the rotation sign of rota
   `--raw`. DXT1/DXT5 sources stay BC1/BC3.
 - **Client:** It uploads the decoded texture in its source format.
 - **Evidence:** `lib/udd-conv/src/effects_ec.rs` (`EffectsEcPackOptions::bc7`).
-- **Impact:** Lossy colour unless `--raw` is used.
+- **Impact:** Lossy colour and alpha unless `--raw` is used. Texels with alpha 0 keep it exactly, so the alpha test
+  drops what it drops in the client; some of the faintest texels beside them (alpha up to 42 of 255) turn clear as well.
 - **Verify:** Compare packages built with and without `--raw`.

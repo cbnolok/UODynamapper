@@ -5,11 +5,12 @@ use crate::render::terrain::{
     CHUNK_STORAGE_BLOCKS_DIM, MAP_STORAGE_BLOCK_TILE_DIM, mesh_material::LandCoverMask,
 };
 use crate::render::assets::tile_atlas::{
-    AtlasCells, LandCells, LandSnapshot, TERRAIN_SHADER_FLAG_REVIEWED_LIQUID, TileAtlas,
+    AtlasCells, LandCells, LandSnapshot, Rg16u, TERRAIN_SHADER_FLAG_REVIEWED_LIQUID, TileAtlas,
 };
 use crate::world::caves::{is_buried_floor, CaveMap, CaveStatic, CavesRes, PlayerCave};
+use crate::world::effect_request::{EffectDisplay, EffectFrameArt};
 use crate::world::placed::{PlacedId, PlacedObjects, PlacedObjectsRes, PlacedTile};
-use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit};
+use crate::world::z_view::{PackageLand, ZViewCut, ZViewLimit, average_land_z};
 use crate::render::scene::SceneStateData;
 use crate::world::statics::{LazyStaticsStore, StaticsStoreRes};
 use super::static_chunk_builder::{StaticBuildShared, StaticChunkBuilder, StaticChunkJob};
@@ -22,6 +23,9 @@ use crate::content::{
     MapPlanesRes, TexArtCcPackageRes, TexArtEcPackageRes, TexLandEcPackageRes, TileMetaPackageRes, TexAuxEcPackageRes,
 };
 use crate::prelude::*;
+use crate::render::effects::items::EffectItems;
+use crate::render::effects::world::EffectAnchor;
+use crate::render::mobiles::ground::{LAND_PRIORITY_Z_OFFSET, MOBILE_GROUND_REACH_Z};
 use super::client_grunge::{client_grunge_fades, STATIC_FLAG_CLIENT_GRUNGE, STATIC_FLAG_CLIENT_GRUNGE_FADES};
 use super::item_frames::{
     AnimatedItem, AnimatedItemFrame, ITEM_RECORD_MASK, ItemFrame, StaticAnimation, enhanced_frame_shift,
@@ -36,7 +40,8 @@ use std::sync::Arc;
 use super::static_placement::{
     ART_QUAD_CORNERS, CC_FLAT_QUAD_FORWARD_XZ, CC_TILE_PIXEL_WIDTH, FLAT_QUAD_BILLBOARD, FLAT_QUAD_CC_FLAT,
     FLAT_QUAD_EC_CAMERA, FLAT_QUAD_EC_SURFACE,
-    GROUND_ART_Y_BIAS, GroundQuadBounds, STATIC_BILLBOARD_RIGHT_XZ, StaticBillboardBounds, StaticDepthClass,
+    GROUND_ART_Y_BIAS, GroundQuadBounds, PRIORITY_Z_STEPS_PER_ROW, STATIC_BILLBOARD_RIGHT_XZ, StaticBillboardBounds,
+    StaticDepthClass,
     apply_static_world_anchor_translation, assign_sprite_tie_levels, cc_ground_diamond, cc_static_tile_renders_flat,
     cc_static_uses_flat_geometry, cc_surface_like_flat_quad_center_offsets, cell_depth_anchor, depth_class_y_bias,
     ec_static_camera_quad, floor_tile,
@@ -45,16 +50,18 @@ use super::static_placement::{
     surface_like_static_world_anchor,
 };
 use super::static_source::{
-    KrStaticPackages, KrStaticSources, StaticArtSourceState, StaticLandStyle, StaticSurfaceLikeResolutionCache,
-    StaticVisualKind, classic_static_visual_kind, drawn_tile_data, land_grade_flag, resolve_effective_art_source,
-    static_tile_renders_wet, static_visual_kind, static_visual_renders_wet, surface_like_ground_material_payload,
-    valid_texture_repetition,
+    KrStaticPackages, KrStaticSources, STILL_LAVA, SeenThrough, StaticArtSourceState, StaticLandStyle,
+    StaticSurfaceLikeResolutionCache, StaticVisualKind, classic_static_visual_kind, drawn_tile_data, effect_picture,
+    fall_of, is_fall_piece_or_liquid_tile, land_grade_flag, liquid_under_effect, liquid_under_stand_in,
+    resolve_effective_art_source, shown_item, stand_in_light, static_tile_renders_wet, static_visual_kind,
+    static_visual_renders_wet, surface_like_ground_material_payload, valid_texture_repetition,
 };
 use super::static_batches::{
     CLIENT_SHADOW_FLAG_CASTS, CLIENT_SHADOW_FLAG_WALL, GroundTileInstance, RenderStaticChunkBatches,
     RenderStaticInstances, RenderStaticLandInstances, STATIC_FLAG_CAP_MEETS_FLOOR, STATIC_FLAG_COVERED,
-    STATIC_FLAG_FLAT_ART, STATIC_HUE_FLAG_EC_SPRITE, SpriteInstance, StaticBatchBand, StaticChunkBatch, StaticChunkBatchKey, StaticPickTile,
-    SpriteInstanceBits, StaticRenderTile, cave_instance_flags, static_hue_payload, static_sprite_opacity,
+    STATIC_FLAG_FLAT_ART, STATIC_FLAG_LAND_GRADE, STATIC_HUE_FLAG_EC_SPRITE, SpriteInstance, StaticBatchBand,
+    StaticChunkBatch, StaticChunkBatchKey, StaticPickTile, SpriteInstanceBits, StaticRenderTile, cave_instance_flags,
+    static_hue_payload, static_sprite_opacity,
 };
 use super::static_chunk_cache::{
     CachedStaticChunk, CachedStaticChunkStats, PlacedReadCells, StaticAssembly, StaticCut, StaticAtlasRetrySignature,
@@ -62,6 +69,7 @@ use super::static_chunk_cache::{
     should_skip_unchanged_incomplete_static_retry, static_atlas_retry_signature,
 };
 use super::static_cover::{chunk_covers, covered_land_cells, covered_statics};
+use super::static_surface::{BLEND_BY_OWN_ALPHA, SWAMP_PIECE_REACH_Z};
 
 /// Tileart flags that cast no shadow: the client tests 0x10004200 (Surface, Roof and its bit 14, which is EC's
 /// Rotated; our tilemeta keeps EC's 64-bit layout, where bit 14 is the classic ArticleA) and EC adds NoShadow.
@@ -87,6 +95,46 @@ const RADAR_DOT_ROOF_STEP_Z: f32 = 3.0;
 /// How far, in z, drawn liquid may lie from a tile of Classic liquid and still be what the tile lies on
 /// (`lies_on_drawn_liquid`): on the clients' maps the liquid land under such a tile is at most this far off it.
 const DRAWN_LIQUID_REACH_Z: i32 = 1;
+/// The opaque pieces that make up the pools of swamp in the dungeons: its water, whole or mixed with its plants.
+const OPAQUE_SWAMP_PIECES: std::ops::RangeInclusive<u16> = 0x3258..=0x326F;
+/// The pieces of lava without a height, whole or painted with the rock of a shore beside them. Those of a shore are
+/// pictures of their own, not drawn from the liquid of the land.
+const FLAT_LAVA_PIECES: std::ops::RangeInclusive<u16> = 0x12EE..=0x134D;
+/// How far under liquid land the foot of a fall is still of that liquid, in z, and not of a cave below it.
+const SUNK_FOOT_Z: i32 = 8;
+/// The most z between two pieces of a fall that follow each other: a foot and the crest or the wall of the next step
+/// below it, a wall and the piece on top of it. Most steps are 10 z.
+const FALL_STEP_REACH_Z: i32 = 13;
+/// How high the stirred water before a fall stands over the pieces of that fall at most, in z: its own height.
+const STIRRED_WATER_HEIGHT_Z: i32 = 3;
+/// How high the top of a low fall is, in z. Its drops begin a little past the edge of the pool behind it, those of a
+/// higher top at that edge.
+const LOW_TOP_HEIGHT_Z: i32 = 5;
+/// How far over a low top the pool lies at most whose edge it hangs on, in z. A top farther down is a ledge of a cliff,
+/// with rock between it and the pool (map 5 at 317,1701).
+const LOW_TOP_REACH_Z: i32 = LOW_TOP_HEIGHT_Z + 2;
+/// How far the land blends one ground into another, in cells: a mask between the centres of two cells, spread by one
+/// cell more (land/coverage.wesl).
+const LAND_BLEND_REACH: UVec2 = UVec2::splat(2);
+/// How far up the painted walls of a fall reach, in z, to the piece above (udd-conv `stand_in_repair`).
+const FALL_WALL_RISE_Z: i32 = 10;
+/// The least gap between a wall of a fall and the piece above it that another wall closes, in z: over a painted wall,
+/// and over one whose effect plays. Where the drops of two walls lie over each other the water is brighter, in a band
+/// across the whole fall: worse than the faint line of 1 z (map 0 at 6271,1783), better than the bare bar of 2 z.
+const PAINTED_WALL_GAP_Z: i32 = 1;
+const PLAYED_WALL_GAP_Z: i32 = 2;
+/// How far over a wall's foot the piece at the same z in the cell diagonally behind it begins on the screen, in z: that
+/// cell lies 44 pixels higher there, and a z is 4 pixels.
+const CELL_BEHIND_RISE_Z: i16 = 11;
+/// How far above a piece of a fall the pictures of its fall may stand that its effect plays over, in z: in its own row
+/// of cells the wall and the crest above it, in the row before it the piece beside it (`over_fall_pictures`).
+const FALL_PICTURE_ABOVE_Z: i32 = 15;
+const FALL_PICTURE_BESIDE_Z: i32 = 2;
+/// From a cell to those on its left and right on the screen: they lie in its row, neither before it nor behind it.
+const CELLS_BESIDE: [IVec2; 2] = [IVec2::new(-1, 1), IVec2::new(1, -1)];
+/// A painted picture that stands in for an effect fades into the land by its own alpha and is graded as the land is. It
+/// is shaded evenly, as flat art: a foot and a top of its own would show at every step of a fall.
+const STAND_IN_FLAGS: u32 = BLEND_BY_OWN_ALPHA | STATIC_FLAG_LAND_GRADE | STATIC_FLAG_FLAT_ART;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StaticArtCollectPath {
@@ -275,9 +323,9 @@ fn static_local_light_rgba(
 }
 
 /// The local lights at an upright billboard's corners, laid out as main.wesl does: x along the billboard's right, its
-/// top (`local_max_y`) at corner z 0. A card showing flat art (`STATIC_FLAG_FLAT_ART`) takes them at the ground points
-/// its corners show, down the view ray at its base height, so the light runs on across neighbouring floor or roof
-/// tiles as over the flat statics.
+/// top (`local_max_y`) at corner z 0. A card showing the ground diamond of flat Classic art (`flat_art`) takes them at
+/// the ground points its corners show, down the view ray at its base height, so the light runs on across neighbouring
+/// floor or roof tiles as over the flat statics.
 pub(crate) fn static_art_billboard_local_light_corners(
     enabled: bool,
     lights: &super::static_lights::RenderStaticLightInstances,
@@ -409,8 +457,10 @@ pub(super) struct StaticCollectFrameConfig {
     art_source: Option<ClientTextureSource>,
     /// `StaticArtSourceState::land_style`.
     land_style: StaticLandStyle,
-    /// `StaticArtSourceState::effect_items_as_sprites`.
-    effect_items_as_sprites: bool,
+    /// `StaticArtSourceState`'s: how the effects of the statics are drawn, and the art of their frames
+    /// (`collected_effect_picture`).
+    effect_display: EffectDisplay,
+    effect_frames: EffectFrameArt,
     is_dot_mode: bool,
     static_art_local_lights: bool,
     show_hidden_multi_parts: bool,
@@ -441,6 +491,8 @@ struct StaticCollectResources<'a> {
     player_cave: Option<&'a PlayerCave>,
     /// The Kingdom Reborn packages, when the land is Kingdom Reborn's (`StaticLandStyle::KingdomReborn`).
     kingdom_reborn: Option<KrStaticSources<'a>>,
+    /// The effects the statics play (`StaticArtSourceState::effect_items`); none in dot mode.
+    effect_items: Option<&'a EffectItems>,
 }
 
 impl<'a> StaticCollectResources<'a> {
@@ -475,6 +527,8 @@ struct StaticTileRenderInfo<'a> {
     world_z: f32,
     depth_class: StaticDepthClass,
     is_wet_flags: u32,
+    /// The light the art's colour is multiplied by (`stand_in_light`).
+    light: [f32; 3],
     base_world_y: f32,
     client_shadow_flags: u32,
     /// The tile's height in UO z units above the client's ground below it (`client_shadow_ground_z`).
@@ -501,6 +555,8 @@ struct StaticChunkBuildState {
     ground_pages: Vec<ArtPageKey>,
     /// The animated items met so far, by record; `None` for one whose statics stay still (`resolve_animated_item`).
     animated_items: BTreeMap<u32, Option<Arc<AnimatedItem>>>,
+    /// The statics that play an effect, each with its cut (`emit_effect_anchor`).
+    effect_anchors: Vec<(EffectAnchor, StaticCut)>,
     stats: CachedStaticChunkStats,
     /// The land the roofs under KR's cut are counted from (`ZViewCut::roof_layer`), and the client shadow's ground: the
     /// map package's, which every cell has whether or not its land is loaded.
@@ -588,6 +644,7 @@ fn shared_resources<'a>(shared: &'a StaticBuildShared, land: &'a dyn LandCells) 
         caves: shared.caves.as_deref(),
         player_cave: shared.player_cave.as_deref(),
         kingdom_reborn: shared.kingdom_reborn.as_ref().map(|kr| kr.sources()),
+        effect_items: shared.effect_items.as_deref(),
     }
 }
 
@@ -602,7 +659,8 @@ fn static_chunk_cache_config(
         dot_mode: frame.is_dot_mode,
         art_source: frame.art_source,
         land_style: frame.land_style,
-        effect_items_as_sprites: frame.effect_items_as_sprites,
+        effect_display: frame.effect_display,
+        effect_frames: frame.effect_frames,
         art_pages,
         static_art_local_light_signature,
         show_hidden_multi_parts: frame.show_hidden_multi_parts,
@@ -764,6 +822,7 @@ fn collect_visible_static_chunks_slow(
     };
     cache.assembled_picks.iter_mut().for_each(HashMap::clear);
     let mut animated_items = HashMap::new();
+    cache.effect_anchors.clear();
 
     for chunk_key in visible_chunk_keys.iter().copied() {
         if !reuse_cached_static_chunk(cache, chunk_key, visible_tick) {
@@ -775,6 +834,8 @@ fn collect_visible_static_chunks_slow(
 
         slow_stats.absorb_cached_chunk(chunk);
         animated_items.extend(chunk.animated_items.iter().map(|item| (item.record, item.clone())));
+        cache.effect_anchors.extend(chunk.effect_anchors.iter().filter(|(_, cut)| !cut.hides(&frame.z_view))
+            .map(|&(anchor, _)| anchor));
         covered_land_cells(&chunk.covers.land, &chunk.cuts, &frame.z_view, land_cells);
         append_cached_static_chunk_outputs(
             chunk_key,
@@ -840,9 +901,25 @@ pub(super) fn build_static_chunk(
                     resources.tilemeta_package_for_art(frame.art_source),
                 ));
             }
+            let block_placed = placed_in((gx, gy));
+            // The statics of the blocks around this one, but for the one past its last corner: they hold the cells
+            // before, behind and beside the pieces of a fall at its ends (`stands_in_liquid`, `walls_up_to_next_piece`,
+            // `over_fall_pictures`) and those around a swamp tile (`joins_a_swamp_pool`). Their placed tiles are not
+            // read (`chunk_placed_cells`).
+            let mut statics_beside = Vec::new();
+            if statics_store.block_tiles(gx, gy).unwrap_or_default().iter().map(|tile| tile.graphic)
+                .chain(block_placed.iter().map(|tile| tile.graphic)).any(is_fall_piece_or_liquid_tile) {
+                let (left, above) = (gx.checked_sub(1), gy.checked_sub(1));
+                let (right, below) = (Some(gx + 1), Some(gy + 1));
+                let around = [(left, Some(gy)), (Some(gx), above), (left, above), (right, Some(gy)), (Some(gx), below),
+                    (right, above), (left, below)];
+                for (nx, ny) in around.into_iter().filter_map(|(x, y)| x.zip(y)) {
+                    statics_beside.extend(statics_store.block_tiles(nx, ny).unwrap_or_default().iter()
+                        .map(|tile| static_cell_tile(nx, ny, *tile)));
+                }
+            }
             // A block whose statics cannot be read still draws its placed tiles.
             let tiles = statics_store.block_tiles(gx, gy).unwrap_or_default();
-            let block_placed = placed_in((gx, gy));
 
             build.stats.source_tiles += tiles.len() + block_placed.len();
             let block_surface_tops = client_shadow_surface_tops(
@@ -861,23 +938,55 @@ pub(super) fn build_static_chunk(
                 .chain(block_placed.iter().filter(|tile| tile.part.is_none()).map(placed_tile));
             for (render_tile, owner) in ordered {
                 let block_statics = || tiles.iter().map(|tile| static_cell_tile(gx, gy, *tile));
-                // The liquid below shows instead of a map static of liquid (`lies_on_drawn_liquid`).
-                if owner.is_none() && is_effect_liquid_tile(render_tile.graphic, frame, resources, surface_resolution_cache)
-                    && lies_on_drawn_liquid(render_tile, block_statics(), frame, resources, surface_resolution_cache,
-                        &mut build) {
+                let nearby_statics = || block_statics().chain(statics_beside.iter().copied());
+                let nearby_tiles = || nearby_statics().chain(block_placed.iter().map(|tile| placed_render_tile(tile)));
+                // Few statics are a piece of a fall or a tile of liquid: the others need not be asked for their liquid.
+                let piece = Some(render_tile).filter(|tile| is_fall_piece_or_liquid_tile(tile.graphic));
+                let liquid_over_top = piece.and_then(|piece| liquid_over_top(piece, nearby_tiles, frame, resources,
+                    surface_resolution_cache, &mut build));
+                let over_pictures = piece.and_then(|piece| over_fall_pictures(piece, nearby_tiles, frame, resources,
+                    surface_resolution_cache));
+                // Before any static is left out for the liquid it lies on: its effect plays over that liquid.
+                emit_effect_anchor(render_tile, liquid_over_top, over_pictures, frame, resources,
+                    surface_resolution_cache, &mut build);
+                // The liquid below shows instead of a map static of liquid (`lies_on_drawn_liquid`), and that above
+                // instead of the foot of a fall just under it.
+                if owner.is_none()
+                    && ((is_effect_liquid_tile(render_tile, frame, resources, surface_resolution_cache)
+                            || is_pictured_liquid_tile(render_tile, frame, resources, surface_resolution_cache)
+                                && !joins_a_swamp_pool(render_tile, nearby_statics()))
+                        && lies_on_drawn_liquid(render_tile, block_statics(), frame, resources,
+                            surface_resolution_cache, &mut build)
+                        || piece.is_some_and(|foot|
+                            is_sunk_foot(foot, frame, resources, surface_resolution_cache, &mut build))) {
                     continue;
                 }
-                emit_static_render_tile_on_surfaces(
-                    render_tile,
-                    owner,
-                    &[&block_surface_tops, &neighbour_surface_tops],
-                    frame,
-                    resources,
-                    sprite_atlas,
-                    ground_atlas,
-                    surface_resolution_cache,
-                    &mut build,
-                );
+                let liquid = piece.and_then(|piece| still_liquid_under(piece, nearby_tiles, frame, resources,
+                    surface_resolution_cache, &mut build));
+                let [wall_top, played_wall_top] = piece.map_or([None; 2], |piece| walls_up_to_next_piece(piece,
+                    nearby_tiles(), frame, resources, surface_resolution_cache));
+                if let Some(wall_top) = played_wall_top {
+                    emit_effect_anchor(wall_top, None, over_pictures, frame, resources, surface_resolution_cache,
+                        &mut build);
+                }
+                let first_pick = build.pick_tiles.len();
+                for drawn in liquid.into_iter().chain(liquid_over_top).chain([render_tile]).chain(wall_top) {
+                    emit_static_render_tile_on_surfaces(
+                        drawn,
+                        owner,
+                        &[&block_surface_tops, &neighbour_surface_tops],
+                        frame,
+                        resources,
+                        sprite_atlas,
+                        ground_atlas,
+                        surface_resolution_cache,
+                        &mut build,
+                    );
+                }
+                // The liquid is picked as the static it lies under: the map has no other there.
+                for pick in &mut build.pick_tiles[first_pick..] {
+                    pick.tile.graphic = render_tile.graphic;
+                }
             }
         }
     }
@@ -904,7 +1013,7 @@ pub(super) fn build_static_chunk(
 }
 
 /// The cells along each side of a chunk of scale 1.
-const CHUNK_CELLS_DIM: u32 = CHUNK_STORAGE_BLOCKS_DIM * MAP_STORAGE_BLOCK_TILE_DIM;
+pub(super) const CHUNK_CELLS_DIM: u32 = CHUNK_STORAGE_BLOCKS_DIM * MAP_STORAGE_BLOCK_TILE_DIM;
 
 /// The cells whose placed tiles the chunk `key` reads (`PlacedObjects::tiles_in`): its own with the strip one block
 /// wide west of them, and the strip north of its own, whose Surface and Bridge tops the statics on its edges stand on
@@ -927,6 +1036,17 @@ fn chunk_placed_tiles(placed: &PlacedObjects, key: StaticChunkBatchKey, show_hid
         .filter(|tile| tile.shown(show_hidden_parts)).collect()
 }
 
+/// The cells of the drawn land the build of the chunk `key` may read: its own and those within `LAND_BLEND_REACH` of
+/// them. A tile of liquid reads as far as other land blends into its own (`is_amid_liquid_land`), and the effect of a
+/// fall's piece the corners of the cells beside it, up to two cells past its own (`effect_place`). A ground patch reads
+/// its neighbours' land (`apply_boundary_coverage`), a Classic dry diamond the cells east and south
+/// (`cc_static_uses_flat_geometry`).
+fn chunk_land_cells(key: StaticChunkBatchKey) -> AtlasCells {
+    let first = UVec2::new(key.gx, key.gy) * CHUNK_CELLS_DIM;
+    let last = (UVec2::new(key.gx, key.gy) + key.scale) * CHUNK_CELLS_DIM - UVec2::ONE;
+    AtlasCells::new(first.saturating_sub(LAND_BLEND_REACH), last + LAND_BLEND_REACH)
+}
+
 /// The build of the chunk `key` for the cache's `generation`, with copies of the cells of `tile_atlas` it reads, its
 /// placed tiles (`placed`) and the land of its map (`map_planes`).
 fn static_chunk_job(
@@ -938,18 +1058,13 @@ fn static_chunk_job(
     placed: &PlacedObjects,
     map_planes: Option<&MapPlanesRes>,
 ) -> StaticChunkJob {
-    let (xs, ys) = (key.gx * CHUNK_CELLS_DIM..(key.gx + key.scale) * CHUNK_CELLS_DIM,
-        key.gy * CHUNK_CELLS_DIM..(key.gy + key.scale) * CHUNK_CELLS_DIM);
-    // Its cells and the cells around them: a ground patch reads its neighbours' land (`apply_boundary_coverage`), a
-    // Classic dry diamond the cells east and south (`cc_static_uses_flat_geometry`).
-    let cells = AtlasCells::new(UVec2::new(xs.start, ys.start).saturating_sub(UVec2::ONE), UVec2::new(xs.end, ys.end));
     StaticChunkJob {
         key,
         generation,
         land_revision: tile_atlas.content_revision,
         frame,
         shared: shared.clone(),
-        land: LandSnapshot::new(tile_atlas, cells),
+        land: LandSnapshot::new(tile_atlas, chunk_land_cells(key)),
         placed: chunk_placed_tiles(placed, key, frame.show_hidden_multi_parts),
         placed_revision: placed.revision(),
         own_land: PackageLand::opened(map_planes, key.map_id),
@@ -1002,80 +1117,685 @@ fn covering_land_z(land_z: Option<i32>, land: &dyn LandCells, x: i32, y: i32) ->
     land_z.filter(|_| !nodraw())
 }
 
-/// `static_visual_kind` of `graphic` in `frame`: `None` without art.
-fn collected_visual_kind(
+/// `static_visual_kind` of `graphic` in `frame`, with the frames of `effect_picture`: `None` without art.
+fn frame_visual_kind(
     frame: StaticCollectFrameConfig,
+    effect_picture: Option<EffectFrameArt>,
     graphic: u16,
     resources: StaticCollectResources<'_>,
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
 ) -> Option<StaticVisualKind> {
-    Some(static_visual_kind(frame.art_source?, frame.land_style, frame.effect_items_as_sprites, graphic,
+    Some(static_visual_kind(frame.art_source?, frame.land_style, effect_picture, graphic,
         resources.tilemeta_package(), resources.tex_art_cc_package(), resources.tex_art_ec_package(),
         resources.tex_land_ec_package(), resources.kingdom_reborn, surface_resolution_cache))
 }
 
-/// Whether a static of `graphic` is a whole tile of liquid that stands in for an effect: an item the Enhanced Client
-/// shows by an effect alone (`effect_items_as_sprites`) whose Classic art is Wet and of a tile's size, also where an
-/// Enhanced picture is drawn for it. The other effect items (a lone bubble, a waterfall) leave the liquid below them in
-/// view.
+/// `effect_picture` of `tile` in `frame`.
+fn collected_effect_picture(
+    tile: StaticRenderTile,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+) -> Option<EffectFrameArt> {
+    effect_picture(frame.effect_display, frame.effect_frames, resources.effect_items, tile.graphic, tile.hue)
+}
+
+/// How `tile` is drawn in `frame`: `None` without art.
+fn collected_visual_kind(
+    frame: StaticCollectFrameConfig,
+    tile: StaticRenderTile,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> Option<StaticVisualKind> {
+    let effect_picture = collected_effect_picture(tile, frame, resources);
+    frame_visual_kind(frame, effect_picture, tile.graphic, resources, surface_resolution_cache)
+}
+
+/// Whether `tile` is a whole tile of liquid that stands in for an effect (`stands_in_for_effect`): an item the Enhanced
+/// Client shows by an effect alone drawn from its Classic art, Wet and of a tile's size. The other effect items (a lone
+/// bubble, a waterfall) leave the liquid below them in view, and so does a painted picture, which blends into it
+/// (`BLEND_BY_OWN_ALPHA`).
 fn is_effect_liquid_tile(
-    graphic: u16,
+    tile: StaticRenderTile,
     frame: StaticCollectFrameConfig,
     resources: StaticCollectResources<'_>,
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
 ) -> bool {
-    let classic_tile = resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc))
-        .and_then(|package| package.item_tile(u32::from(graphic)));
-    if !frame.effect_items_as_sprites || !cc_static_tile_renders_flat(classic_tile) {
+    if collected_effect_picture(tile, frame, resources).is_none() || !is_classic_liquid_tile(tile.graphic, resources) {
         return false;
     }
+    let drawn = collected_visual_kind(frame, tile, resources, surface_resolution_cache);
+    matches!(drawn, Some(StaticVisualKind::CcRegular { .. }))
+        && stands_in_for_effect(tile, drawn, frame, resources, surface_resolution_cache)
+}
+
+/// Whether the Classic art of `graphic` is a whole tile of liquid: Wet and of a tile's size.
+fn is_classic_liquid_tile(graphic: u16, resources: StaticCollectResources<'_>) -> bool {
+    let classic_tile = resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc))
+        .and_then(|package| package.item_tile(u32::from(graphic)));
     let StaticVisualKind::CcRegular { art_id, .. } = classic_static_visual_kind(graphic, classic_tile) else {
         return false;
     };
-    let tile_sized = resources.tex_art_cc_package().and_then(|art| art.present_slot(art_id)).is_some_and(|slot|
-        slot.logical_width() == CC_TILE_PIXEL_WIDTH && slot.logical_height() == CC_TILE_PIXEL_WIDTH);
-    let drawn = collected_visual_kind(frame, graphic, resources, surface_resolution_cache);
-    tile_sized && stands_in_for_effect(graphic, drawn, frame, resources, surface_resolution_cache)
+    cc_static_tile_renders_flat(classic_tile)
+        && resources.tex_art_cc_package().and_then(|art| art.present_slot(art_id)).is_some_and(|slot|
+            slot.logical_width() == CC_TILE_PIXEL_WIDTH && slot.logical_height() == CC_TILE_PIXEL_WIDTH)
 }
 
-/// Whether `drawn`, how a static of `graphic` is drawn, is the picture that stands in for the effect the Enhanced
-/// Client shows alone (`effect_items_as_sprites`), an Enhanced one or the Classic art: without that setting the static
-/// is drawn another way.
-fn stands_in_for_effect(
-    graphic: u16,
-    drawn: Option<StaticVisualKind>,
+/// Whether `tile` is a whole tile of liquid drawn from an Enhanced picture of its own, laid on the ground
+/// (Rotated): the swamp 0x3241 and 0x3236, and the further frames of the whole tiles of swamp. The items drawn from the
+/// land's liquid are none, nor those the water shader draws, which are the stains of blood too.
+fn is_pictured_liquid_tile(
+    tile: StaticRenderTile,
     frame: StaticCollectFrameConfig,
     resources: StaticCollectResources<'_>,
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
 ) -> bool {
-    let own_art = StaticCollectFrameConfig { effect_items_as_sprites: false, ..frame };
-    frame.effect_items_as_sprites
-        && matches!(drawn, Some(StaticVisualKind::CcRegular { .. } | StaticVisualKind::EffectStandIn { .. }))
-        && collected_visual_kind(own_art, graphic, resources, surface_resolution_cache) != drawn
+    let graphic = tile.graphic;
+    let enhanced = resources.tilemeta_package();
+    if !ec_static_camera_quad(enhanced.and_then(|package| package.item_tile(graphic.into())))
+        || !is_classic_liquid_tile(graphic, resources) {
+        return false;
+    }
+    let drawn = collected_visual_kind(frame, tile, resources, surface_resolution_cache);
+    let (package, _) = drawn_tile_data(drawn, graphic, enhanced, None, resources.kingdom_reborn);
+    matches!(drawn, Some(StaticVisualKind::EcSurface { .. } | StaticVisualKind::EcRegular { .. }))
+        && !package.is_some_and(|package| package.uses_water_shader(graphic.into()))
 }
 
-/// Whether the style draws liquid on the cell of `tile` at its height (within `DRAWN_LIQUID_REACH_Z`): Enhanced or
-/// Kingdom Reborn liquid land, or a static drawn from that land's liquid among `statics`, those of the tile's block. A
-/// tile of Classic liquid (`is_effect_liquid_tile`) is left out there: it would show as a diamond of another colour on
-/// the seamless liquid, where the client shows its effect over that liquid. Elsewhere it is the pool, and is drawn.
-fn lies_on_drawn_liquid(
+/// Whether an opaque piece of swamp lies on one of the four sides of `tile`, near enough in z to close up with it
+/// (`SWAMP_PIECE_REACH_Z`), among the `statics` of its block and of the blocks beside it: the two are parts of one
+/// pool, which would have a hole without the tile.
+fn joins_a_swamp_pool(tile: StaticRenderTile, mut statics: impl Iterator<Item = StaticRenderTile>) -> bool {
+    statics.any(|other| OPAQUE_SWAMP_PIECES.contains(&other.graphic)
+        && (other.z - tile.z).abs() <= SWAMP_PIECE_REACH_Z
+        && (other.world_x - tile.world_x).abs() + (other.world_z - tile.world_z).abs() == 1.0)
+}
+
+/// Whether the effect of `tile` plays, over the frames it shows or in their place.
+fn plays_effect(tile: StaticRenderTile, resources: StaticCollectResources<'_>) -> bool {
+    resources.effect_items.is_some_and(|effects| effects.draws(tile.graphic, tile.hue))
+}
+
+/// Whether `tile` plays its effect in place of its frames. What lies under and around a static goes by its frames
+/// where they show, so that they look the same with the effect over them.
+fn plays_effect_alone(
     tile: StaticRenderTile,
-    mut statics: impl Iterator<Item = StaticRenderTile>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+) -> bool {
+    !frame.effect_display.shows_frames() && plays_effect(tile, resources)
+}
+
+/// What `tile` is seen through to, and how, when it plays its effect or shows a painted picture in its place
+/// (`liquid_under_effect`, `liquid_under_stand_in`).
+fn seen_through_to(
+    tile: StaticRenderTile,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> Option<(u16, SeenThrough)> {
+    if plays_effect_alone(tile, frame, resources) {
+        return liquid_under_effect(tile.graphic);
+    }
+    liquid_under_stand_in(tile.graphic).filter(|_|
+        matches!(collected_visual_kind(frame, tile, resources, surface_resolution_cache),
+            Some(StaticVisualKind::EffectStandIn { .. })))
+}
+
+/// The static of still liquid drawn under `tile`: that which it is seen through to (`seen_through_to`). The ripples of
+/// a pool have it wherever the style draws no liquid. The foot of a fall and the stirred water before it have it unless
+/// the way ahead is open and dry (`stands_in_liquid`), and on liquid land that other land is blended into; their
+/// effects have none over a pool up to `STIRRED_WATER_HEIGHT_Z` below them. The top of a fall has that of the pool it
+/// falls into (`liquid_before_top_z`). `statics` gives those of the tile's block and, for a fall's pieces, of the
+/// blocks beside it.
+fn still_liquid_under<Statics: Iterator<Item = StaticRenderTile>>(
+    tile: StaticRenderTile,
+    statics: impl Fn() -> Statics,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> Option<StaticRenderTile> {
+    let (liquid, kind) = seen_through_to(tile, frame, resources, surface_resolution_cache)?;
+    if lies_on_liquid_static(tile, statics(), frame, resources, surface_resolution_cache) {
+        return None;
+    }
+    let is_on_liquid_land = lies_on_liquid_land(tile, resources, build);
+    // Still liquid takes the dye of the tile, which the land's liquid has not: it would show on it as a strip of
+    // another colour (map 1 at 6332,468).
+    let is_dyed_on_liquid_land = tile.hue != 0 && liquid_land_z(tile, resources, build).is_some();
+    // The foam and the last drops of a fall lie on a pool a little below its foot. Still liquid at the height of the
+    // foot would hide those drops and the rocks there, and end over the shore in a hard corner (map 5 at 506,1776).
+    let sunk = StaticRenderTile { z: tile.z - (STIRRED_WATER_HEIGHT_Z - DRAWN_LIQUID_REACH_Z) as i16, ..tile };
+    let z = match kind {
+        SeenThrough::Ripples | SeenThrough::Crest(_) if is_on_liquid_land => None,
+        SeenThrough::Ripples => Some(tile.z),
+        SeenThrough::Crest(way) =>
+            liquid_before_top_z(tile, way, statics(), frame, resources, surface_resolution_cache, build),
+        _ if is_dyed_on_liquid_land => None,
+        // The rock blended into the land is a dark hole in the foam of a waterfall's foot. In that of a lava fall it
+        // glows, and still lava would end in a hard corner on the rock beside it (map 2 at 862,509).
+        _ if is_on_liquid_land =>
+            (liquid != STILL_LAVA && !is_amid_liquid_land(tile, resources, build)).then_some(tile.z),
+        _ if plays_effect_alone(tile, frame, resources)
+            && lies_on_drawn_liquid(sunk, statics(), frame, resources, surface_resolution_cache, build) => None,
+        SeenThrough::Foot(way) | SeenThrough::StirredWater(way) =>
+            stands_in_liquid(tile, way, statics, frame, resources, surface_resolution_cache, build).then_some(tile.z),
+    };
+    z.map(|z| StaticRenderTile { graphic: liquid, z, ..tile })
+}
+
+/// Whether `tile`, the foot of a fall that faces `way` or the stirred water before it, stands in its liquid: it does
+/// unless the way ahead is open and dry, on a ledge or on dry land, where still liquid would show as a dark diamond.
+/// The liquid runs on where there is liquid ahead, a piece of a lava shore too (map 0 at 6667,129), or where the next
+/// step of the fall begins, ahead or down from the tile's own cell; and water stays where something stands ahead that
+/// holds it in, as the wall of a basin does. Before a lava foot that is a boulder and no basin: still lava showed there
+/// at night as a dark patch in the bright foot (map 2 at 972,489). Stirred water is itself the water ahead of the fall
+/// behind it. The next step of a fall whose effects play counts only where the liquid runs on at its height, over the
+/// top of the step (map 2 at 1762,39) or in the step's own pool: the rock shows through those effects, and still water
+/// above the next step would end in a hard corner on the cliff (map 5 at 939,483).
+fn stands_in_liquid<Statics: Iterator<Item = StaticRenderTile>>(
+    tile: StaticRenderTile,
+    way: IVec2,
+    statics: impl Fn() -> Statics,
     frame: StaticCollectFrameConfig,
     resources: StaticCollectResources<'_>,
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
     build: &mut StaticChunkBuildState,
 ) -> bool {
-    let at_its_height = |z: i16| (i32::from(z) - i32::from(tile.z)).abs() <= DRAWN_LIQUID_REACH_Z;
+    let beside = |step: IVec2| StaticRenderTile {
+        world_x: tile.world_x + step.x as f32,
+        world_z: tile.world_z + step.y as f32,
+        ..tile
+    };
+    let is_on = |cell: StaticRenderTile, other: &StaticRenderTile|
+        (other.world_x, other.world_z) == (cell.world_x, cell.world_z);
+    let is_piece_within = |other: &StaticRenderTile, down_to: i32| fall_of(other.graphic).is_some()
+        && (-DRAWN_LIQUID_REACH_Z..=down_to).contains(&(i32::from(tile.z) - i32::from(other.z)));
+    let tilemeta = resources.tilemeta_package();
+    let top_z = |other: &StaticRenderTile| other.z
+        + tilemeta.and_then(|meta| meta.item_tile(other.graphic.into())).map_or(0, |meta| i16::from(meta.height));
+    let rises = |other: &StaticRenderTile| other.z <= tile.z && top_z(other) > tile.z;
+    let plays = plays_effect_alone(tile, frame, resources);
+    let is_next_step = |other: &StaticRenderTile| if plays {
+        let liquid_z = if liquid_under_stand_in(other.graphic).is_some() { other.z } else { top_z(other) };
+        fall_of(other.graphic).is_some() && is_at_height_of(tile, liquid_z.into())
+    } else {
+        is_piece_within(other, FALL_STEP_REACH_Z)
+    };
+    let is_lava = |other: &StaticRenderTile|
+        FLAT_LAVA_PIECES.contains(&other.graphic) && is_at_height_of(tile, other.z.into());
+    let is_wall = |graphic| fall_of(graphic).is_some_and(|fall| fall.walls.contains(&graphic));
+    let (ahead, behind) = (beside(way), beside(-way));
+    let liquid = liquid_under_stand_in(tile.graphic);
+    let is_stirred = matches!(liquid, Some((_, SeenThrough::StirredWater(_))));
+    let is_water = !matches!(liquid, Some((STILL_LAVA, _)));
+    statics().any(|other| is_on(ahead, &other)
+                && (is_next_step(&other) || is_water && rises(&other) || is_lava(&other))
+            || is_on(tile, &other) && is_next_step(&other) && is_wall(other.graphic)
+            || is_stirred && is_on(behind, &other) && is_piece_within(&other, STIRRED_WATER_HEIGHT_Z))
+        || [Some(ahead), is_stirred.then_some(behind)].into_iter().flatten().any(|cell|
+            lies_on_drawn_liquid(cell, statics(), frame, resources, surface_resolution_cache, build))
+}
+
+/// The height of the pool that `tile`, the top of a fall that faces `way`, falls into without a wall, as in a canal or
+/// between two tiers (map 3 at 383,1943, map 2 at 577,454), though not above `tile`. None where that pool lies lower: a
+/// longer fall begins there.
+fn liquid_before_top_z(
+    tile: StaticRenderTile,
+    way: IVec2,
+    statics: impl Iterator<Item = StaticRenderTile>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> Option<i16> {
+    let heights = -DRAWN_LIQUID_REACH_Z..=STIRRED_WATER_HEIGHT_Z;
+    pool_z(tile, way, heights, statics, frame, resources, surface_resolution_cache, build).map(|z| z.min(tile.z))
+}
+
+/// The still liquid over the top of a low fall `tile` whose effect plays: the pool behind it runs on, at its own
+/// height, under the drops, which begin past its edge (`LOW_TOP_HEIGHT_Z`). Without it the ground of the cell lies bare
+/// in a strip across the whole fall (map 2 at 577,454, map 1 at 1320,531). None where the cell's own land or another
+/// static on it is that pool, or where the pool has a wall to its edge, over which the drops fall (map 1 at 3701,2216).
+fn liquid_over_top<Statics: Iterator<Item = StaticRenderTile>>(
+    tile: StaticRenderTile,
+    statics: impl Fn() -> Statics,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> Option<StaticRenderTile> {
+    use uocf::enhanced::tileart::TaeFlag;
+    let (graphic, SeenThrough::Crest(way)) = seen_through_to(tile, frame, resources, surface_resolution_cache)? else {
+        return None;
+    };
+    let tilemeta = resources.tilemeta_package()?;
+    let meta = |tile: StaticRenderTile| tilemeta.item_tile(tile.graphic.into());
+    if i32::from(meta(tile)?.height) > LOW_TOP_HEIGHT_Z {
+        return None;
+    }
+    let heights = DRAWN_LIQUID_REACH_Z + 1..=LOW_TOP_REACH_Z;
+    let z = pool_z(tile, -way, heights, statics(), frame, resources, surface_resolution_cache, build)?;
+    let behind = (tile.world_x - way.x as f32, tile.world_z - way.y as f32);
+    let is_walled = statics().any(|other| (other.world_x, other.world_z) == behind && (tile.z..=z).contains(&other.z)
+        && meta(other).is_some_and(|meta| meta.flags & TaeFlag::Wall.bits() != 0));
+    let liquid = StaticRenderTile { graphic, z, ..tile };
+    (!is_walled && !lies_on_drawn_liquid(liquid, statics(), frame, resources, surface_resolution_cache, build))
+        .then_some(liquid)
+}
+
+/// The height of the pool on the cell `step` from that of `tile`, the highest within these `heights` over `tile`: of
+/// its drawn liquid, or of the foot or the stirred water of a fall there, which stand in theirs.
+fn pool_z(
+    tile: StaticRenderTile,
+    step: IVec2,
+    heights: std::ops::RangeInclusive<i32>,
+    statics: impl Iterator<Item = StaticRenderTile>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> Option<i16> {
+    let (world_x, world_z) = (tile.world_x + step.x as f32, tile.world_z + step.y as f32);
+    let is_within = |z: i32| heights.contains(&(z - i32::from(tile.z)));
+    let land_z = liquid_land_z(StaticRenderTile { world_x, world_z, ..tile }, resources, build);
+    statics
+        .filter(|&other| (other.world_x, other.world_z) == (world_x, world_z)
+            && is_within(other.z.into())
+            && (liquid_under_stand_in(other.graphic).is_some() || lies_on_liquid_static(other, std::iter::once(other),
+                frame, resources, surface_resolution_cache)))
+        .map(|other| other.z)
+        .chain(land_z.filter(|&z| is_within(z)).map(|z| z as i16))
+        .max()
+}
+
+/// The wall of a fall `tile` once more, on top of itself, where the next piece of the fall above it begins higher than
+/// the wall reaches, in its cell or, on the screen, in the cell behind it: the walls are painted for steps of
+/// `FALL_WALL_RISE_Z`, and the maps have some a little higher, across which a dark line showed (map 5 at 929,469, map 0
+/// at 6271,1783). It ends right under that piece, so that where nothing stands above a wall, no water rises over the
+/// rock. Given as the wall whose picture shows and the one whose effect plays, over a higher gap (`PLAYED_WALL_GAP_Z`).
+fn walls_up_to_next_piece(
+    tile: StaticRenderTile,
+    statics: impl Iterator<Item = StaticRenderTile>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> [Option<StaticRenderTile>; 2] {
+    let Some(fall) = fall_of(tile.graphic).filter(|fall| fall.walls.contains(&tile.graphic)) else {
+        return [None; 2];
+    };
+    let next_z = statics.filter(|other| fall.pieces.contains(&other.graphic)).filter_map(|other| {
+        let is_on = |x: f32, z: f32| (other.world_x, other.world_z) == (x, z);
+        if is_on(tile.world_x, tile.world_z) {
+            (other.z > tile.z).then_some(other.z)
+        } else if is_on(tile.world_x - 1.0, tile.world_z - 1.0) {
+            (other.z >= tile.z).then_some(other.z + CELL_BEHIND_RISE_Z)
+        } else {
+            None
+        }
+    }).min();
+    let Some(next_z) = next_z else { return [None; 2] };
+    let wall_over = |least_gap: i32| (FALL_WALL_RISE_Z + least_gap..=FALL_STEP_REACH_Z)
+        .contains(&(i32::from(next_z) - i32::from(tile.z)))
+        .then(|| StaticRenderTile { z: next_z - FALL_WALL_RISE_Z as i16, ..tile });
+    let played = wall_over(PLAYED_WALL_GAP_Z).filter(|_| plays_effect(tile, resources));
+    if plays_effect_alone(tile, frame, resources) {
+        return [played; 2];
+    }
+    let is_painted = matches!(collected_visual_kind(frame, tile, resources, surface_resolution_cache),
+        Some(StaticVisualKind::EffectStandIn { .. }));
+    [wall_over(PAINTED_WALL_GAP_Z).filter(|_| is_painted), played]
+}
+
+/// Whether `tile` is the foot of a fall, or the water before it, on a cell whose liquid land hides it: its four corners
+/// all lie just above it, so that only the spikes of its painted spray would stand out of that liquid, or it rises from
+/// the foot so steeply that it faces away from the viewer, and the foot lies behind it (map 5 at 903,535). Of a foot
+/// that plays its effect the still liquid is left out so; for the effect itself see `effect_place`.
+fn is_sunk_foot(
+    tile: StaticRenderTile,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> bool {
+    if liquid_under_stand_in(tile.graphic).is_none()
+        || seen_through_to(tile, frame, resources, surface_resolution_cache).is_none()
+        || liquid_land_z(tile, resources, build).is_none() {
+        return false;
+    }
+    let Some(corners) = land_corners_z(cell_of(tile), resources, build) else { return false };
+    (DRAWN_LIQUID_REACH_Z + 1..=SUNK_FOOT_Z).contains(&(lowest_z(corners) - i32::from(tile.z)))
+        || lies_behind_slope(tile, corners)
+}
+
+/// Whether the land of its cell, whose corners are at `corners` (`land_corners_z`), rises so steeply from `tile` toward
+/// the viewer that it faces away.
+fn lies_behind_slope(tile: StaticRenderTile, corners: [i32; 4]) -> bool {
+    let [_, _, nearest, _] = corners;
+    let lowest = lowest_z(corners);
+    nearest - lowest >= CELL_BEHIND_RISE_Z.into() && is_at_height_of(tile, lowest)
+}
+
+fn lowest_z(corners: [i32; 4]) -> i32 {
+    let [own, others @ ..] = corners;
+    others.into_iter().fold(own, i32::min)
+}
+
+fn cell_of(tile: StaticRenderTile) -> UVec2 {
+    UVec2::new(tile.world_x as u32, tile.world_z as u32)
+}
+
+/// The z of the corners of the land of `cell`: its own, then those east, south-east and south, or its own for one that
+/// is not held.
+fn land_corners_z(
+    cell: UVec2,
+    resources: StaticCollectResources<'_>,
+    build: &mut StaticChunkBuildState,
+) -> Option<[i32; 4]> {
+    build.read_land(AtlasCells::new(cell, cell + UVec2::ONE));
+    let corner_z = |corner: UVec2| {
+        let UVec2 { x, y } = cell + corner;
+        resources.land.read_cell(x, y).map(|land| i32::from(land.land_z()))
+    };
+    let own = corner_z(UVec2::ZERO)?;
+    Some([UVec2::ZERO, UVec2::X, UVec2::ONE, UVec2::Y].map(|corner| corner_z(corner).unwrap_or(own)))
+}
+
+/// Whether `drawn`, how `tile` is drawn, is the picture that stands in for the effect the Enhanced Client shows alone
+/// (`collected_effect_picture`), an Enhanced one or the Classic art: without it the static would be drawn another way.
+/// The Classic art of an item that has a picture of its own beside its effect stands in for none.
+fn stands_in_for_effect(
+    tile: StaticRenderTile,
+    drawn: Option<StaticVisualKind>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> bool {
+    let mut kind = |picture| frame_visual_kind(frame, picture, tile.graphic, resources, surface_resolution_cache);
+    collected_effect_picture(tile, frame, resources).is_some()
+        && matches!(drawn, Some(StaticVisualKind::CcRegular { .. } | StaticVisualKind::EffectStandIn { .. }))
+        && kind(None) != kind(Some(EffectFrameArt::Enhanced))
+}
+
+/// Whether the style draws liquid on the cell of `tile` at its height: Enhanced or Kingdom Reborn liquid land
+/// (`lies_on_liquid_land`), or a static drawn from that land's liquid among `statics` (`lies_on_liquid_static`). A
+/// whole tile of liquid is left out there: it would show as a diamond of another colour on the seamless liquid, where
+/// the client shows its effect over that liquid (`is_effect_liquid_tile`) or the tile itself
+/// (`is_pictured_liquid_tile`). Elsewhere it is the pool, and is drawn.
+fn lies_on_drawn_liquid(
+    tile: StaticRenderTile,
+    statics: impl Iterator<Item = StaticRenderTile>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> bool {
+    lies_on_liquid_land(tile, resources, build)
+        || lies_on_liquid_static(tile, statics, frame, resources, surface_resolution_cache)
+}
+
+/// Whether `other_z` is the height of `tile`, within `DRAWN_LIQUID_REACH_Z`.
+fn is_at_height_of(tile: StaticRenderTile, other_z: i32) -> bool {
+    (other_z - i32::from(tile.z)).abs() <= DRAWN_LIQUID_REACH_Z
+}
+
+/// Whether one of the `statics` on the cell of `tile`, at its height, is drawn from the liquid of the Enhanced or
+/// Kingdom Reborn land.
+fn lies_on_liquid_static(
+    tile: StaticRenderTile,
+    mut statics: impl Iterator<Item = StaticRenderTile>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> bool {
+    statics.any(|other| (other.world_x, other.world_z) == (tile.world_x, tile.world_z)
+        && is_at_height_of(tile, other.z.into())
+        && matches!(collected_visual_kind(frame, other, resources, surface_resolution_cache),
+            Some(StaticVisualKind::TexLandEc { resolution }) if resolution.liquid_payload.is_some()))
+}
+
+/// Whether the land of the cell of `tile` is drawn as Enhanced or Kingdom Reborn liquid, at its height.
+fn lies_on_liquid_land(
+    tile: StaticRenderTile,
+    resources: StaticCollectResources<'_>,
+    build: &mut StaticChunkBuildState,
+) -> bool {
+    liquid_land_z(tile, resources, build).is_some_and(|land_z| is_at_height_of(tile, land_z))
+}
+
+/// Whether the land of the cells around that of `tile` is liquid too, as far as the land blends one ground into
+/// another. Where one is not, its rock or sand lies in the liquid of the cell, and shows through the stirred water of a
+/// fall (map 5 at 1175,1069).
+fn is_amid_liquid_land(
+    tile: StaticRenderTile,
+    resources: StaticCollectResources<'_>,
+    build: &mut StaticChunkBuildState,
+) -> bool {
+    let cell = UVec2::new(tile.world_x as u32, tile.world_z as u32);
+    let around = AtlasCells::new(cell.saturating_sub(LAND_BLEND_REACH), cell + LAND_BLEND_REACH);
+    build.read_land(around);
+    (around.min.y..=around.max.y).all(|y| (around.min.x..=around.max.x).all(|x|
+        resources.land.read_cell(x, y).is_some_and(is_liquid_land)))
+}
+
+/// Whether the style draws the land `land` as Enhanced or Kingdom Reborn liquid.
+fn is_liquid_land(land: Rg16u) -> bool {
+    land.terrain_flags() & TERRAIN_SHADER_FLAG_REVIEWED_LIQUID != 0
+}
+
+/// The height of the land of the cell of `tile`, if the style draws it as Enhanced or Kingdom Reborn liquid.
+fn liquid_land_z(
+    tile: StaticRenderTile,
+    resources: StaticCollectResources<'_>,
+    build: &mut StaticChunkBuildState,
+) -> Option<i32> {
     let cell = UVec2::new(tile.world_x as u32, tile.world_z as u32);
     // The land's arriving or changing rebuilds the chunk.
     build.read_land(AtlasCells::new(cell, cell));
-    let on_liquid_land = resources.land.read_cell(cell.x, cell.y).is_some_and(|land|
-        land.terrain_flags() & TERRAIN_SHADER_FLAG_REVIEWED_LIQUID != 0 && at_its_height(land.land_z()));
-    on_liquid_land || statics.any(|other| (other.world_x, other.world_z) == (tile.world_x, tile.world_z)
-        && at_its_height(other.z)
-        && matches!(collected_visual_kind(frame, other.graphic, resources, surface_resolution_cache),
-            Some(StaticVisualKind::TexLandEc { resolution }) if resolution.liquid_payload.is_some()))
+    let land = resources.land.read_cell(cell.x, cell.y)?;
+    is_liquid_land(land).then(|| land.land_z().into())
+}
+
+/// How a static that stands in the world is seen, its picture aside: what goes for its effect too.
+struct StaticView<'a> {
+    /// The tile data of the art it is drawn from, and their package (`drawn_tile_data`).
+    tilemeta_package: Option<&'a udd_assets::tilemeta::TileMetaPackage>,
+    tilemeta: Option<&'a udd_assets::tilemeta::TileMetaItemTile>,
+    cut: StaticCut,
+    /// `cave_instance_flags`.
+    cave_flags: u32,
+}
+
+/// The `StaticView` of `tile`, drawn as `visual_kind`; `None` for a NoDraw static and for one a cave hides.
+fn resolve_static_view<'a>(
+    tile: StaticRenderTile,
+    visual_kind: Option<StaticVisualKind>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'a>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) -> Option<StaticView<'a>> {
+    let (tilemeta_package, tilemeta) =
+        drawn_tile_data(visual_kind, tile.graphic, resources.tilemeta_package(),
+            resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc)), resources.kingdom_reborn);
+    if visual_kind.is_some() && tilemeta.is_some_and(|meta| meta.is_nodraw()) {
+        return None;
+    }
+    let (cell_x, cell_y) = (tile.world_x as i32, tile.world_z as i32);
+    let flags = tilemeta.map_or(0, |meta| meta.flags);
+    // What the caves do to the static follows from its cell's caves alone, with or without caves: their arriving or
+    // changing there rebuilds the chunk. The player's cave reads the cells next to it too, but a change of it changes
+    // them with it (`PlayerCave::changed_blocks`).
+    build.read_caves(cell_x, cell_y);
+    // In the player's cave, and outside it (caves.rs): the cave's statics are drawn whole, whatever the z-view limit.
+    let player_cave = resources.player_cave.map(|cave| {
+        let land_z = || build.own_land.land_z(None, frame.map_id, cell_x, cell_y);
+        cave.static_view(cell_x, cell_y, tile.z, flags, tilemeta.map_or(0, |meta| meta.height), land_z)
+    });
+    // Above the player's floor, with the z-view limit on, the static is left out when the chunk is assembled, and
+    // picking skips it too (`StaticCut`). A roof under KR's cut reads its own cell's land.
+    let own_land_z = (flags & uocf::enhanced::tileart::TaeFlag::Roof.bits() != 0)
+        .then(|| build.own_land.averaged_land_z(None, frame.map_id, cell_x, cell_y))
+        .flatten();
+    // Over a cave drawn over the map, and in it (caves.rs).
+    let cave = player_cave.unwrap_or_else(|| resources.caves.map_or(CaveStatic::Outside, |caves|
+        caves.static_view(cell_x, cell_y, tile.z)));
+    if cave == CaveStatic::Hidden {
+        return None;
+    }
+    // Outside the caves, a cave's floor under its cell's land, where that land is drawn, is covered, as the Classic
+    // client draws a cell's land after the floors under it: its art, standing upright at one depth, would show through
+    // the lower part of a steep land, as teeth along a cave mouth's black opening.
+    let mut covering_land_z = || {
+        // The NoDraw test reads the drawn land: its arriving or changing rebuilds the chunk.
+        if let (Ok(x), Ok(y)) = (u32::try_from(cell_x), u32::try_from(cell_y)) {
+            build.read_land(AtlasCells::new(UVec2::new(x, y), UVec2::new(x, y)));
+        }
+        covering_land_z(build.own_land.land_z(None, frame.map_id, cell_x, cell_y),
+            resources.land, cell_x, cell_y)
+    };
+    // Read only for a floor, as a read of the drawn land rebuilds the chunk when that land changes.
+    let mut covering = None;
+    let buried = player_cave.is_none() && cave == CaveStatic::Outside
+        && is_buried_floor(flags, tilemeta.map_or(0, |meta| meta.height), tile.z, || {
+            covering = covering_land_z();
+            covering
+        });
+    let buried_by_land_z = covering.filter(|_| buried);
+    let stands_in_for_effect =
+        stands_in_for_effect(tile, visual_kind, frame, resources, surface_resolution_cache);
+    let cut = StaticCut {
+        flags,
+        z: tile.z,
+        own_land_z,
+        uncut: player_cave == Some(CaveStatic::Lifted),
+        x: cell_x,
+        y: cell_y,
+        buried_by_land_z,
+        stands_in_for_effect,
+    };
+    Some(StaticView { tilemeta_package, tilemeta, cut, cave_flags: cave_instance_flags(cave, player_cave.is_some()) })
+}
+
+/// Adds the anchor of the effect that `tile` plays, if it plays one (`EffectItems::draws`) that is seen there
+/// (`effect_place`). The effect of the top of a fall plays over the `liquid_over_top` too, and that of any piece over
+/// the pictures up to the priority z `over_pictures` (`over_fall_pictures`). The Enhanced Client leaves the effect of a
+/// HoverOver item out with its picture.
+fn emit_effect_anchor(
+    tile: StaticRenderTile,
+    liquid_over_top: Option<StaticRenderTile>,
+    over_pictures: Option<f32>,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+    build: &mut StaticChunkBuildState,
+) {
+    if !plays_effect(tile, resources) {
+        return;
+    }
+    let visual_kind = collected_visual_kind(frame, tile, resources, surface_resolution_cache);
+    let Some(view) = resolve_static_view(tile, visual_kind, frame, resources, surface_resolution_cache, build)
+        .filter(|view| view.cut.flags & uocf::enhanced::tileart::TaeFlag::HoverOver.bits() == 0)
+    else {
+        return;
+    };
+    let Some((priority_z, ground_z)) = effect_place(tile, view.tilemeta, resources, build) else { return };
+    let priority_z = liquid_over_top.map_or(priority_z, |liquid|
+        priority_z.max(resolve_priority_z_units(liquid.z, view.tilemeta)));
+    let priority_z = over_pictures.map_or(priority_z, |over_pictures| priority_z.max(over_pictures));
+    let anchor = EffectAnchor {
+        graphic: tile.graphic,
+        hue: tile.hue,
+        cell: [tile.world_x as u16, tile.world_z as u16],
+        base_world_y: f32::from(tile.z) * frame.height_scale,
+        depth_anchor: apply_static_world_anchor_translation(tile.world_x, tile.world_z).into(),
+        priority_z,
+        ground_world_y: ground_z as f32 * frame.height_scale,
+        cave_flags: view.cave_flags,
+    };
+    build.effect_anchors.push((anchor, view.cut));
+}
+
+/// The priority z, counted from its own row, that the effect of `piece` needs to play over the pictures of its fall
+/// around it, where both show: a fall is a stack of pieces, and the picture of the one above hides the top of the water
+/// below it, in a dark band, and that of the crest beside it, one row nearer, the edge of its drops. No picture of the
+/// row before it counts where another static stands before the piece, or the drops would lie over a rock on the crest
+/// (map 5 at 501,1775). `None` for the foot of a fall, whose foam would lie on the rocks before it, and for what is no
+/// fall: their effects play over their own picture alone.
+fn over_fall_pictures<Statics: Iterator<Item = StaticRenderTile>>(
+    piece: StaticRenderTile,
+    nearby_statics: impl Fn() -> Statics,
+    frame: StaticCollectFrameConfig,
+    resources: StaticCollectResources<'_>,
+    surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
+) -> Option<f32> {
+    let fall = fall_of(piece.graphic).filter(|fall| piece.graphic <= *fall.walls.end())?;
+    if !frame.effect_display.shows_frames() || !plays_effect(piece, resources) {
+        return None;
+    }
+    let mut tile_data = |tile: StaticRenderTile| {
+        let kind = collected_visual_kind(frame, tile, resources, surface_resolution_cache);
+        let cc_art = resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc));
+        drawn_tile_data(kind, tile.graphic, resources.tilemeta_package(), cc_art, resources.kingdom_reborn).1
+    };
+    let steps_to = |other: &StaticRenderTile|
+        ((other.world_x - piece.world_x) as i32, (other.world_z - piece.world_z) as i32);
+    let rise_of = |other: &StaticRenderTile| i32::from(other.z) - i32::from(piece.z);
+    let height = tile_data(piece).map_or(0, |tile| i32::from(tile.height));
+    let is_covered = nearby_statics().filter(|other| !fall.pieces.contains(&other.graphic)
+        && matches!(steps_to(other), (0, 0) | (1, 0) | (0, 1)) && (1..height).contains(&rise_of(other)))
+        .any(|other| tile_data(other).is_some_and(|tile| tile.height != 0 && !tile.is_nodraw()));
+    nearby_statics().filter(|other| fall.pieces.contains(&other.graphic)).filter_map(|other| {
+        let (row, reach) = match steps_to(&other) {
+            (0, 0) | (1, -1) | (-1, 1) => (0.0, FALL_PICTURE_ABOVE_Z),
+            (1, 0) | (0, 1) if !is_covered => (1.0, FALL_PICTURE_BESIDE_Z),
+            _ => return None,
+        };
+        (rise_of(&other) <= reach).then(|| resolve_priority_z_units(other.z, tile_data(other))
+            + row * PRIORITY_Z_STEPS_PER_ROW as f32)
+    }).reduce(f32::max)
+}
+
+/// The priority z of the effect of `tile` and the z of the ground it spreads over: those of its picture, or of the land
+/// of its cell where the item stands in it. A cell's land has one priority z, that of its middle, and the piece of a
+/// fall lies before the cliff of its own cell, however far up that reaches, and before the cliffs beside it, which it
+/// reaches over. An item that lies under its land altogether is hidden with its effect, but for the foot of a fall just
+/// under its liquid, whose foam lies on that liquid in the client too. Land that rises a little toward the viewer, up
+/// to `MOBILE_GROUND_REACH_Z`, stays under the effect as it does under a mobile. `None` for a foot in liquid behind the
+/// slope of its own cell, where the client strews the foam across the open water.
+fn effect_place(
+    tile: StaticRenderTile,
+    tilemeta: Option<&udd_assets::tilemeta::TileMetaItemTile>,
+    resources: StaticCollectResources<'_>,
+    build: &mut StaticChunkBuildState,
+) -> Option<(f32, i32)> {
+    let (priority_z, z, cell) = (resolve_priority_z_units(tile.z, tilemeta), i32::from(tile.z), cell_of(tile));
+    let Some(corners) = land_corners_z(cell, resources, build) else {
+        return Some((priority_z, z));
+    };
+    let is_foot_in_liquid =
+        liquid_under_stand_in(tile.graphic).is_some() && liquid_land_z(tile, resources, build).is_some();
+    if is_foot_in_liquid && lies_behind_slope(tile, corners) {
+        return None;
+    }
+    let reach = if is_foot_in_liquid { SUNK_FOOT_Z } else { tilemeta.map_or(0, |tile| i32::from(tile.height)) };
+    let lowest = lowest_z(corners);
+    if lowest > z + reach {
+        return Some((priority_z, z));
+    }
+    let land_priority_z =
+        |[top, right, bottom, left]: [i32; 4]| average_land_z(top, right, bottom, left) + LAND_PRIORITY_Z_OFFSET;
+    let mut priority_z = priority_z.max(land_priority_z(corners) as f32);
+    if fall_of(tile.graphic).is_some() {
+        for beside in CELLS_BESIDE.iter().filter_map(|step| cell.checked_add_signed(*step)) {
+            let land = land_corners_z(beside, resources, build).filter(|land| lowest_z(*land) <= z + reach);
+            priority_z = land.map_or(priority_z, |land| priority_z.max(land_priority_z(land) as f32));
+        }
+    }
+    let [_, _, bottom, _] = corners;
+    let ground_z = z.max(lowest);
+    let ground_z = if bottom <= ground_z + MOBILE_GROUND_REACH_Z { ground_z.max(bottom) } else { ground_z };
+    Some((priority_z, ground_z))
 }
 
 /// Emits `render_tile`, of the placed object `owner` if any, standing over the ground at `ground_z`.
@@ -1091,10 +1811,13 @@ fn emit_static_render_tile(
     surface_resolution_cache: &mut StaticSurfaceLikeResolutionCache,
     build: &mut StaticChunkBuildState,
 ) {
+    // Whatever item's picture it shows, it is picked as itself.
+    let picked_tile = render_tile;
+    let render_tile = StaticRenderTile { graphic: shown_item(render_tile.graphic, frame.art_source), ..render_tile };
     let enhanced_package = resources.tilemeta_package();
     let graphic = u32::from(render_tile.graphic);
     let enhanced_tilemeta = enhanced_package.and_then(|meta| meta.item_tile(graphic));
-    let visual_kind = collected_visual_kind(frame, render_tile.graphic, resources, surface_resolution_cache);
+    let visual_kind = collected_visual_kind(frame, render_tile, resources, surface_resolution_cache);
     // In dot mode a liquid keeps its art and material, as at street level; another static is a radar dot, or is not
     // drawn when it has none (`radar_dot_color`).
     let liquid = |kind: &StaticVisualKind| (enhanced_tilemeta.is_some_and(|meta| meta.is_wet())
@@ -1118,72 +1841,16 @@ fn emit_static_render_tile(
     } else {
         None
     };
-    // From here on the static is drawn by the tile data of the art it is drawn from (`drawn_tile_data`).
-    let (tilemeta_package, tilemeta) =
-        drawn_tile_data(visual_kind, render_tile.graphic, enhanced_package,
-            resources.tilemeta_package_for_art(Some(ClientTextureSource::Cc)), resources.kingdom_reborn);
-    if visual_kind.is_some() && tilemeta.is_some_and(|meta| meta.is_nodraw()) {
+    let Some(view) = resolve_static_view(render_tile, visual_kind, frame, resources, surface_resolution_cache, build)
+    else {
         return;
-    }
-    let (cell_x, cell_y) = (render_tile.world_x as i32, render_tile.world_z as i32);
-    let flags = tilemeta.map_or(0, |meta| meta.flags);
-    // What the caves do to the static follows from its cell's caves alone, with or without caves: their arriving or
-    // changing there rebuilds the chunk. The player's cave reads the cells next to it too, but a change of it changes
-    // them with it (`PlayerCave::changed_blocks`).
-    build.read_caves(cell_x, cell_y);
-    // In the player's cave, and outside it (caves.rs): the cave's statics are drawn whole, whatever the z-view limit.
-    let player_cave = resources.player_cave.map(|cave| {
-        let land_z = || build.own_land.land_z(None, frame.map_id, cell_x, cell_y);
-        cave.static_view(cell_x, cell_y, render_tile.z, flags, tilemeta.map_or(0, |meta| meta.height), land_z)
-    });
-    // Above the player's floor, with the z-view limit on, the static is left out when the chunk is assembled, and
-    // picking skips it too (`StaticCut`). A roof under KR's cut reads its own cell's land.
-    let own_land_z = (flags & uocf::enhanced::tileart::TaeFlag::Roof.bits() != 0)
-        .then(|| build.own_land.averaged_land_z(None, frame.map_id, cell_x, cell_y))
-        .flatten();
-    // Over a cave drawn over the map, and in it (caves.rs).
-    let cave = player_cave.unwrap_or_else(|| resources.caves.map_or(CaveStatic::Outside, |caves|
-        caves.static_view(cell_x, cell_y, render_tile.z)));
-    if cave == CaveStatic::Hidden {
-        return;
-    }
-    // Outside the caves, a cave's floor under its cell's land, where that land is drawn, is covered, as the Classic
-    // client draws a cell's land after the floors under it: its art, standing upright at one depth, would show through
-    // the lower part of a steep land, as teeth along a cave mouth's black opening.
-    let mut covering_land_z = || {
-        // The NoDraw test reads the drawn land: its arriving or changing rebuilds the chunk.
-        if let (Ok(x), Ok(y)) = (u32::try_from(cell_x), u32::try_from(cell_y)) {
-            build.read_land(AtlasCells::new(UVec2::new(x, y), UVec2::new(x, y)));
-        }
-        covering_land_z(build.own_land.land_z(None, frame.map_id, cell_x, cell_y),
-            resources.land, cell_x, cell_y)
     };
-    // Read only for a floor, as a read of the drawn land rebuilds the chunk when that land changes.
-    let mut covering = None;
-    let buried = player_cave.is_none() && cave == CaveStatic::Outside
-        && is_buried_floor(flags, tilemeta.map_or(0, |meta| meta.height), render_tile.z, || {
-            covering = covering_land_z();
-            covering
-        });
-    let buried_by_land_z = covering.filter(|_| buried);
-    let cut = StaticCut {
-        flags,
-        z: render_tile.z,
-        own_land_z,
-        uncut: player_cave == Some(CaveStatic::Lifted),
-        x: cell_x,
-        y: cell_y,
-        buried_by_land_z,
-    };
-    let cave_flags = cave_instance_flags(cave, player_cave.is_some());
+    let StaticView { tilemeta_package, tilemeta, cut, cave_flags } = view;
+    let flags = cut.flags;
     // A static drawn from the Kingdom Reborn packages renders wet by its Kingdom Reborn material.
     let renders_wet = visual_kind.map_or_else(|| static_tile_renders_wet(tilemeta, tilemeta_package,
         u32::from(render_tile.graphic), frame.art_source), |kind|
         static_visual_renders_wet(kind, tilemeta, tilemeta_package, u32::from(render_tile.graphic)));
-    // The effect it stands in for casts no shadow: neither the KR client's, a copy of its own picture of the item and
-    // not of this one, nor a projected one (art/projected_shadow.wesl reads the same flags).
-    let casts_shadow =
-        !stands_in_for_effect(render_tile.graphic, visual_kind, frame, resources, surface_resolution_cache);
     let info = StaticTileRenderInfo {
         tile: render_tile,
         tilemeta,
@@ -1196,9 +1863,13 @@ fn emit_static_render_tile(
             | wall_cap_meets_floor_flag(flags, render_tile.z, tilemeta.map_or(0, |meta| meta.height), farther_floor_at)
             | visual_kind.map_or(0, |kind| land_grade_flag(kind, render_tile.graphic, flags, enhanced_package,
                 enhanced_tilemeta, resources.tex_art_ec_package(), resources.tex_land_ec_package(),
-                surface_resolution_cache)),
+                surface_resolution_cache))
+            | if matches!(visual_kind, Some(StaticVisualKind::EffectStandIn { .. })) { STAND_IN_FLAGS } else { 0 },
+        light: stand_in_light(visual_kind, frame.land_style, render_tile.graphic),
         base_world_y: (render_tile.z as f32) * frame.height_scale,
-        client_shadow_flags: if casts_shadow { client_shadow_flags(tilemeta) } else { 0 },
+        // The effect it stands in for casts no shadow: neither the KR client's, a copy of its own picture of the item
+        // and not of this one, nor a projected one (art/projected_shadow.wesl reads the same flags).
+        client_shadow_flags: if cut.stands_in_for_effect { 0 } else { client_shadow_flags(tilemeta) },
         client_shadow_height: (i32::from(render_tile.z) - ground_z) as f32,
         client_grunge_flags: client_grunge_flags(tilemeta_package, render_tile.graphic, flags),
     };
@@ -1223,7 +1894,7 @@ fn emit_static_render_tile(
     // Every instance has its pick tile and its cut, the dots' too.
     if before != (build.sprite_instances.len(), build.ground_instances.len()) {
         let index = build.pick_tiles.len();
-        build.pick_tiles.push(StaticPickTile { tile: render_tile, is_wet: info.is_wet_flags & 1 != 0, owner });
+        build.pick_tiles.push(StaticPickTile { tile: picked_tile, is_wet: info.is_wet_flags & 1 != 0, owner });
         build.cuts.push(cut);
         build.heights.push(tilemeta.map_or(0, |meta| meta.height));
         if before.0 < build.sprite_instances.len() {
@@ -1620,8 +2291,7 @@ fn resolve_animated_item(
             }
             StaticVisualKind::EffectStandIn { .. } => StaticVisualKind::EffectStandIn { slot: slot(item)? },
             // The item plays the Enhanced art of its frames, also of one that is an effect item where it is placed.
-            _ => collected_visual_kind(StaticCollectFrameConfig { effect_items_as_sprites: false, ..frame }, graphic,
-                resources, surface_resolution_cache)?,
+            _ => frame_visual_kind(frame, None, graphic, resources, surface_resolution_cache)?,
         };
         if std::mem::discriminant(&kind) != std::mem::discriminant(&visual_kind) || kind.is_kingdom_reborn() {
             return None;
@@ -1895,7 +2565,8 @@ fn emit_billboard_static_instance(
         art_stats: resolved.stats,
         client_grunge_anchor: client_grunge_anchor(info.tile),
         local_light_corners,
-        color_rgba: [1.0, 1.0, 1.0, static_sprite_opacity(info.tilemeta, resolved.legacy_art && !ec_surface)],
+        color_rgba: [info.light[0], info.light[1], info.light[2],
+            static_sprite_opacity(info.tilemeta, resolved.legacy_art && !ec_surface)],
     });
 }
 
@@ -2019,6 +2690,7 @@ fn finish_rebuilt_static_chunk(
         sprite_pages: build.sprite_pages,
         ground_pages: build.ground_pages,
         animated_items,
+        effect_anchors: build.effect_anchors,
         stats: build.stats,
         last_visible_tick: visible_tick,
         land_cells: build.land_cells,
@@ -2287,6 +2959,7 @@ pub fn sys_collect_visible_statics(
         cache.assembled_page_count = None;
         cache.last_assembly = None;
         cache.animated_items.set(HashMap::new());
+        cache.effect_anchors.clear();
         debug_state.last = None;
         return;
     }
@@ -2307,11 +2980,13 @@ pub fn sys_collect_visible_statics(
     // The old arbitrary value was roughly 1 unit = 0.1 world units.
     // The land shader uses the same calibrated UO_Z_TO_WORLD_SCALE.
     let height_scale = UO_Z_TO_WORLD_SCALE;
+    let effect_items = source_state.effect_items.as_ref().filter(|_| !is_dot_mode);
     let frame = StaticCollectFrameConfig {
         map_id,
         art_source,
         land_style: source_state.land_style,
-        effect_items_as_sprites: source_state.effect_items_as_sprites,
+        effect_display: if is_dot_mode { EffectDisplay::Frames } else { source_state.effect_display() },
+        effect_frames: source_state.effect_frames,
         is_dot_mode,
         static_art_local_lights: settings.world_rendering.enable_static_art_local_lights,
         show_hidden_multi_parts: settings.world_rendering.show_hidden_multi_parts,
@@ -2335,6 +3010,7 @@ pub fn sys_collect_visible_statics(
         tilemeta: tilemeta_res.as_deref().cloned(),
         tex_aux_ec: tex_aux_ec_res.as_deref().cloned(),
         kingdom_reborn: kr_packages.shared().filter(|_| frame.land_style == StaticLandStyle::KingdomReborn),
+        effect_items: effect_items.cloned(),
         static_lights: builder.lights(static_art_local_light_signature, &static_lights),
         terrain: builder.terrain(terrain_bases.as_deref()),
         caves: active_caves,
@@ -2383,6 +3059,7 @@ pub fn sys_collect_visible_statics(
     clear_static_collect_outputs(sprite_output, ground_output, batches);
     if statics_store.is_none() {
         cache.animated_items.set(HashMap::new());
+        cache.effect_anchors.clear();
         land_cover.set_if_neq(LandCoverMask::default());
         return;
     }
@@ -2703,16 +3380,27 @@ pub(crate) mod tests {
 
     const TEST_PAGE_SIZE: u32 = 256;
 
+    /// What `static_visual_kind` shows for an effect: nothing where that plays, or its frames of either art.
+    const EFFECT_PICTURES: [Option<EffectFrameArt>; 3] = [None, CLASSIC_FRAMES, PAINTED_FRAMES];
+    const CLASSIC_FRAMES: Option<EffectFrameArt> = Some(EffectFrameArt::Classic);
+    const PAINTED_FRAMES: Option<EffectFrameArt> = Some(EffectFrameArt::Enhanced);
+
     /// The frame of a view of map 0 drawn with the art and the land of `source`.
     fn frame_config(source: ClientTextureSource) -> StaticCollectFrameConfig {
         let land_style = match source {
             ClientTextureSource::Cc => StaticLandStyle::Classic,
             ClientTextureSource::Ec => StaticLandStyle::Enhanced,
         };
-        StaticCollectFrameConfig { map_id: 0, art_source: Some(source), land_style, effect_items_as_sprites: false,
-            is_dot_mode: false, static_art_local_lights: false, show_hidden_multi_parts: false,
+        StaticCollectFrameConfig { map_id: 0, art_source: Some(source), land_style,
+            effect_display: EffectDisplay::Particles, effect_frames: EffectFrameArt::Enhanced, is_dot_mode: false,
+            static_art_local_lights: false, show_hidden_multi_parts: false,
             height_scale: crate::world::coords::UO_Z_TO_WORLD_SCALE, statics_revision: 0, z_view: ZViewCut::NONE,
             caves_revision: 0, terrain_sources_revision: 0 }
+    }
+
+    /// A static of `graphic` without a hue, on the map's first cell.
+    fn tile_of(graphic: u16) -> StaticRenderTile {
+        StaticRenderTile { graphic, world_x: 0.0, world_z: 0.0, z: 0, hue: 0 }
     }
 
     /// The chunk of a static of each of the `graphics`, on one cell, drawn with the Classic art `art`.
@@ -2720,7 +3408,7 @@ pub(crate) mod tests {
         let land = TileAtlas::new(Default::default(), 0);
         let resources = StaticCollectResources { tex_art_cc: Some(art), tex_art_ec: None, tex_land_ec: None,
             tilemeta: Some(tilemeta), tex_aux_ec: None, static_lights: &Default::default(), land: &land, terrain: None,
-            caves: None, player_cave: None, kingdom_reborn: None };
+            caves: None, player_cave: None, kingdom_reborn: None, effect_items: None };
         chunk_of(graphics, ClientTextureSource::Cc, resources, TEST_PAGE_SIZE)
     }
 
@@ -2806,22 +3494,27 @@ pub(crate) mod tests {
 
     /// Items the Enhanced Client shows by an effect alone are drawn as the painted pictures that stand in for the
     /// effect, for all their frames or for none, and play them though that client keeps the items still; without the
-    /// pictures, or by `STAND_INS_KEPT_CLASSIC`, as their Classic art; without the setting as their own blank art.
+    /// pictures as their Classic art; without the setting as their own art. So is a frame the map places by itself,
+    /// which that client draws from its own picture. An own picture that only backs the effect counts as none.
     #[test]
     fn an_effect_item_shows_and_plays_its_stand_ins_or_its_classic_art() {
-        use udd_assets::tex_art_ec::{BLANK_WORLD_ART_TEXTURE, TEX_ART_EC_ITEM_SLOTS};
+        use udd_assets::tex_art_ec::{BLANK_WORLD_ART_TEXTURE, EFFECT_BACKING_WORLD_ART_TEXTURES,
+            TEX_ART_EC_ITEM_SLOTS};
+        const MOONGATE: u16 = 0x0F6C;
         const LAVA_FALL: u16 = 0x1A47;
         const FIRE: u16 = 0x19AB;
         const WATERFALL: u16 = 0x34F3;
         const TORCH: u16 = 0x0A12;
-        const EFFECT_ITEMS: [u16; 3] = [FIRE, LAVA_FALL, WATERFALL];
+        const EFFECT_ITEMS: [u16; 4] = [MOONGATE, FIRE, LAVA_FALL, WATERFALL];
         const BLANK_SIZE: [u16; 2] = [8, 8];
         const CLASSIC_SIZE: [u16; 2] = [44, 60];
         let frames = |item: u16| [item, item + 1];
-        let pictured: Vec<u16> = [TORCH, FIRE, LAVA_FALL, WATERFALL].into_iter().flat_map(frames).collect();
+        let pictured: Vec<u16> = [TORCH, MOONGATE, FIRE, LAVA_FALL, WATERFALL].into_iter().flat_map(frames).collect();
         let classic_art = classic_art_package(&pictured.iter().map(|&item| (item, CLASSIC_SIZE)).collect::<Vec<_>>());
+        const PLACED_FRAME: u16 = WATERFALL + 1;
         let sprites: Vec<(u16, u32, [u16; 2])> = pictured.iter().map(|&item| match item {
-            _ if frames(TORCH).contains(&item) => (item, item.into(), CLASSIC_SIZE),
+            _ if item == PLACED_FRAME || frames(TORCH).contains(&item) => (item, item.into(), CLASSIC_SIZE),
+            _ if frames(MOONGATE).contains(&item) => (item, EFFECT_BACKING_WORLD_ART_TEXTURES[0], CLASSIC_SIZE),
             _ => (item, BLANK_WORLD_ART_TEXTURE, BLANK_SIZE),
         }).collect();
         // The frames of the lava fall have one size, but records two texels apart.
@@ -2834,37 +3527,74 @@ pub(crate) mod tests {
         for item in EFFECT_ITEMS {
             items[usize::from(item)].flags = TILE_FLAG_ANIMATION;
         }
-        let played = [TORCH, FIRE, LAVA_FALL, WATERFALL].map(|item| (item, frames(item)));
+        let played = [TORCH, MOONGATE, FIRE, LAVA_FALL, WATERFALL].map(|item| (item, frames(item)));
         let played = played.each_ref().map(|(item, frames)| (*item, frames.as_slice()));
         let animations = item_animations(&played, &played, &[]);
         let tilemeta = TileMetaPackageRes::new(Arc::new(
             animated_tilemeta_package(&items, None, &animations, &EFFECT_ITEMS))).unwrap();
 
-        let kind = |source, land_style, on, art: &TexArtEcPackageRes, graphic| static_visual_kind(source, land_style,
-            on, graphic, Some(&tilemeta.0), Some(&classic_art.0), Some(&art.0), None, None, &mut Default::default());
-        let enhanced = |on, art, graphic| kind(ClientTextureSource::Ec, StaticLandStyle::Enhanced, on, art, graphic);
+        let kind = |source, land_style, picture, art: &TexArtEcPackageRes, graphic| static_visual_kind(source,
+            land_style, picture, graphic, Some(&tilemeta.0), Some(&classic_art.0), Some(&art.0), None, None,
+            &mut Default::default());
+        let enhanced = |picture, art, graphic|
+            kind(ClientTextureSource::Ec, StaticLandStyle::Enhanced, picture, art, graphic);
         let classic = |graphic: u16| classic_static_visual_kind(graphic, tilemeta.0.item_tile(graphic.into()));
-        assert_eq!(enhanced(true, &art, LAVA_FALL), StaticVisualKind::EffectStandIn { slot: TEX_ART_EC_ITEM_SLOTS });
-        assert_eq!(enhanced(true, &art, FIRE), classic(FIRE), "no picture");
-        assert_eq!(enhanced(true, &art, WATERFALL), classic(WATERFALL), "kept by the policy");
+        let painted = StaticVisualKind::EffectStandIn { slot: TEX_ART_EC_ITEM_SLOTS };
+        assert_eq!(enhanced(PAINTED_FRAMES, &art, LAVA_FALL), painted);
+        for item in [FIRE, MOONGATE] {
+            assert_eq!(enhanced(PAINTED_FRAMES, &art, item), classic(item), "{item:#x} has no picture");
+        }
+        for (item, place) in [(WATERFALL, 2), (PLACED_FRAME, 3)] {
+            assert_eq!(enhanced(PAINTED_FRAMES, &art, item), StaticVisualKind::EffectStandIn {
+                slot: TEX_ART_EC_ITEM_SLOTS + place }, "{item:#x}");
+        }
+        assert_eq!(enhanced(None, &art, PLACED_FRAME), StaticVisualKind::EcRegular { art_id: PLACED_FRAME.into() });
+        assert_eq!(enhanced(CLASSIC_FRAMES, &art, PLACED_FRAME), classic(PLACED_FRAME));
         for item in EFFECT_ITEMS {
-            assert_eq!(enhanced(true, &bare_art, item), classic(item), "a package without the pictures");
-            assert_eq!(enhanced(false, &art, item), StaticVisualKind::EcRegular { art_id: item.into() });
-            for on in [false, true] {
-                assert_eq!(kind(ClientTextureSource::Cc, StaticLandStyle::Classic, on, &art, item), classic(item));
+            assert_eq!(enhanced(PAINTED_FRAMES, &bare_art, item), classic(item), "a package without the pictures");
+            assert_eq!(enhanced(CLASSIC_FRAMES, &art, item), classic(item));
+            assert_eq!(enhanced(None, &art, item), StaticVisualKind::EcRegular { art_id: item.into() });
+            for picture in EFFECT_PICTURES {
+                assert_eq!(kind(ClientTextureSource::Cc, StaticLandStyle::Classic, picture, &art, item), classic(item));
             }
         }
-        assert_eq!(enhanced(true, &art, TORCH), StaticVisualKind::EcRegular { art_id: TORCH.into() });
+        for picture in EFFECT_PICTURES {
+            assert_eq!(enhanced(picture, &art, TORCH), StaticVisualKind::EcRegular { art_id: TORCH.into() });
+        }
+
+        // The frames of a requested effect.
+        let requested = |item, art: &TexArtEcPackageRes| painted_effect_pictures(&frames(item).map(u32::from), &art.0);
+        assert_eq!(requested(LAVA_FALL, &art), Some(vec![TEX_ART_EC_ITEM_SLOTS, TEX_ART_EC_ITEM_SLOTS + 1]));
+        assert_eq!(requested(TORCH, &bare_art), Some(frames(TORCH).map(u32::from).to_vec()), "their own pictures");
+        for item in [FIRE, MOONGATE] {
+            assert_eq!(requested(item, &art), None, "{item:#x} has no picture");
+        }
+        assert_eq!(requested(WATERFALL, &bare_art), None, "only one of its frames has a picture");
 
         let land = TileAtlas::new(Default::default(), 0);
         let resources = StaticCollectResources { tex_art_cc: Some(&classic_art), tex_art_ec: Some(&art),
             tex_land_ec: None, tilemeta: Some(&tilemeta), tex_aux_ec: None, static_lights: &Default::default(),
-            land: &land, terrain: None, caves: None, player_cave: None, kingdom_reborn: None };
-        let chunk = |graphic, on| chunk_in(&[graphic], StaticCollectFrameConfig { effect_items_as_sprites: on,
+            land: &land, terrain: None, caves: None, player_cave: None, kingdom_reborn: None, effect_items: None };
+        let chunk = |graphic, effect_display| chunk_in(&[graphic], StaticCollectFrameConfig { effect_display,
             ..frame_config(ClientTextureSource::Ec) }, resources, TEST_PAGE_SIZE);
-        let shown = chunk(LAVA_FALL, true);
+        let shown = chunk(LAVA_FALL, EffectDisplay::Frames);
         let [instance] = shown.sprite_instances[..] else { panic!("one static, one instance") };
         assert_eq!(instance.bits().client_shadow_flags, 0, "an effect casts no shadow");
+        assert_eq!(instance.is_wet_flags & STAND_IN_FLAGS, STAND_IN_FLAGS, "it blends into the land");
+        // Its light over Kingdom Reborn land is its own, that of a Classic picture is not.
+        let light = |graphic, land_style| {
+            let frame = StaticCollectFrameConfig { effect_display: EffectDisplay::Frames, land_style,
+                ..frame_config(ClientTextureSource::Ec) };
+            let [red, green, blue, _] =
+                chunk_in(&[graphic], frame, resources, TEST_PAGE_SIZE).sprite_instances[0].color_rgba;
+            [red, green, blue]
+        };
+        const AS_PAINTED: [f32; 3] = [1.0; 3];
+        for item in [LAVA_FALL, WATERFALL] {
+            assert_ne!(light(item, StaticLandStyle::KingdomReborn), AS_PAINTED, "{item:#x}");
+            assert_eq!(light(item, StaticLandStyle::Enhanced), AS_PAINTED, "{item:#x}");
+        }
+        assert_eq!(light(FIRE, StaticLandStyle::KingdomReborn), AS_PAINTED);
         let [fall] = &shown.animated_items[..] else { panic!("it plays its frames") };
         assert_eq!(instance.layer & !ART_LAYER_MASK, item_record_bits(fall.record));
         let first_page = sprites.len() as u32;
@@ -2876,12 +3606,14 @@ pub(crate) mod tests {
                 "no frame hops");
         }
         assert_eq!(fall.frames.len(), frames(LAVA_FALL).len());
-        for item in [FIRE, WATERFALL] {
-            let [ref played] = chunk(item, true).animated_items[..] else { panic!("{item:#x} plays its frames") };
+        for item in [FIRE, MOONGATE] {
+            let [ref played] = chunk(item, EffectDisplay::Frames).animated_items[..] else {
+                panic!("{item:#x} plays its frames")
+            };
             assert!(played.frames.iter().all(|frame| matches!(frame.page, ArtPageKey::Classic(_))), "{item:#x}");
         }
         for item in EFFECT_ITEMS {
-            assert!(chunk(item, false).animated_items.is_empty(), "{item:#x} stays blank");
+            assert!(chunk(item, EffectDisplay::Particles).animated_items.is_empty(), "{item:#x} stays still");
         }
 
         // Far out, where the other statics are radar dots, a liquid keeps its picture.
@@ -2889,11 +3621,51 @@ pub(crate) mod tests {
             items[usize::from(LAVA_FALL)].flags = TILE_FLAG_ANIMATION | flags;
             let tilemeta = TileMetaPackageRes::new(Arc::new(
                 animated_tilemeta_package(&items, None, &animations, &EFFECT_ITEMS))).unwrap();
-            let frame = StaticCollectFrameConfig { effect_items_as_sprites: true, is_dot_mode: true,
+            let frame = StaticCollectFrameConfig { effect_display: EffectDisplay::Frames, is_dot_mode: true,
                 ..frame_config(ClientTextureSource::Ec) };
             let far = chunk_in(&[LAVA_FALL], frame,
                 StaticCollectResources { tilemeta: Some(&tilemeta), ..resources }, TEST_PAGE_SIZE);
             assert_eq!(far.sprite_pages, pages, "{flags:#x}");
+        }
+    }
+
+    /// With the Classic frames, an item that is animated beside its effect in the Enhanced art shows its Classic art,
+    /// and still covers the floor and casts its shadow; one whose picture stands still there keeps it, and so does an
+    /// animated one without an effect, or with one that the Enhanced Client leaves out.
+    #[test]
+    fn an_item_animated_beside_its_effect_has_classic_frames_too() {
+        use udd_assets::tilemeta::TILEMETA_ITEM_EC_ART_FLAG_ANIMATED;
+        const BRAZIER: u16 = 1;
+        const ROCKS: u16 = 2;
+        const WATER_WHEEL: u16 = 3;
+        const SPARKLE: u16 = 4;
+        const PICTURED: [u16; 4] = [BRAZIER, ROCKS, WATER_WHEEL, SPARKLE];
+        const HOVER_OVER: u64 = uocf::enhanced::tileart::TaeFlag::HoverOver.bits();
+        const SIZE: [u16; 2] = [44, 60];
+        let tilemeta = {
+            let items = (0..).take(PICTURED.len() + 1).map(|tile_id| udd_assets::tilemeta::TileMetaItemTile { tile_id,
+                ec_art_flags: if tile_id == u32::from(ROCKS) { 0 } else { TILEMETA_ITEM_EC_ART_FLAG_ANIMATED },
+                flags: if tile_id == u32::from(SPARKLE) { HOVER_OVER } else { 0 },
+                ..Zeroable::zeroed() }).collect::<Vec<_>>();
+            animated_tilemeta_package(&items, None, &Default::default(), &[BRAZIER, ROCKS, SPARKLE])
+        };
+        let tilemeta = TileMetaPackageRes::new(Arc::new(tilemeta)).unwrap();
+        let classic_art = classic_art_package(&PICTURED.map(|item| (item, SIZE)));
+        let art = enhanced_art_package(&PICTURED.map(|item| (item, item.into(), SIZE)), &[]);
+        let land = TileAtlas::new(Default::default(), 0);
+        let resources = StaticCollectResources { tex_art_cc: Some(&classic_art), tex_art_ec: Some(&art),
+            tex_land_ec: None, tilemeta: Some(&tilemeta), tex_aux_ec: None, static_lights: &Default::default(),
+            land: &land, terrain: None, caves: None, player_cave: None, kingdom_reborn: None, effect_items: None };
+        for item in PICTURED {
+            for effect_frames in EffectFrameArt::ALL {
+                let frame = StaticCollectFrameConfig { effect_display: EffectDisplay::Frames, effect_frames,
+                    ..frame_config(ClientTextureSource::Ec) };
+                let cache = &mut StaticSurfaceLikeResolutionCache::default();
+                let drawn = collected_visual_kind(frame, tile_of(item), resources, cache);
+                let is_classic = matches!(drawn, Some(StaticVisualKind::CcRegular { .. }));
+                assert_eq!(is_classic, item == BRAZIER && effect_frames == EffectFrameArt::Classic, "{item}");
+                assert!(!stands_in_for_effect(tile_of(item), drawn, frame, resources, cache), "{item}");
+            }
         }
     }
 
@@ -2944,7 +3716,7 @@ pub(crate) mod tests {
         let resources = StaticCollectResources { tex_art_cc: Some(&classic_art), tex_art_ec: Some(&art),
             tex_land_ec: Some(&land_art), tilemeta: Some(&tilemeta), tex_aux_ec: None,
             static_lights: &Default::default(), land: &land, terrain: None, caves: None, player_cave: None,
-            kingdom_reborn: None };
+            kingdom_reborn: None, effect_items: None };
         let page_size = art.0.atlas_width().max(land_art.0.atlas_width()).max(classic_art.0.atlas_width());
         let chunk = |graphic| chunk_of(&[graphic], ClientTextureSource::Ec, resources, page_size);
         let played = |graphic| {
@@ -2980,9 +3752,112 @@ pub(crate) mod tests {
         }
     }
 
-    /// With `effect_items_as_sprites`, the items the Enhanced Client shows by an effect alone are drawn as the painted
-    /// pictures that stand in for it, where the package has them, or from their Classic art, as in Classic art mode,
-    /// and play their frames; every other item is drawn as without it.
+    /// The swamp tile 0x3236 shows the picture of 0x3241 in Enhanced art, and is picked as itself; in Classic art, and
+    /// its further frames, each its own.
+    #[test]
+    fn the_teal_swamp_tile_shows_the_picture_of_the_other_in_enhanced_art() {
+        const TEAL: u16 = 0x3236;
+        const SWAMP: u16 = 0x3241;
+        const TILE_SIZE: [u16; 2] = [44, 44];
+        let sprites = [TEAL, TEAL + 1, SWAMP].map(|item| (item, item.into(), TILE_SIZE));
+        let art = enhanced_art_package(&sprites, &[]);
+        let classic_art = classic_art_package(&sprites.map(|(item, _, size)| (item, size)));
+        let items = (0..=u32::from(SWAMP))
+            .map(|tile_id| udd_assets::tilemeta::TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
+            .collect::<Vec<_>>();
+        let tilemeta = TileMetaPackageRes::new(Arc::new(
+            animated_tilemeta_package(&items, None, &Default::default(), &[]))).unwrap();
+        let land = TileAtlas::new(Default::default(), 0);
+        let resources = StaticCollectResources { tex_art_cc: Some(&classic_art), tex_art_ec: Some(&art),
+            tex_land_ec: None, tilemeta: Some(&tilemeta), tex_aux_ec: None, static_lights: &Default::default(),
+            land: &land, terrain: None, caves: None, player_cave: None, kingdom_reborn: None, effect_items: None };
+        for (item, source, shown) in [(TEAL, ClientTextureSource::Ec, SWAMP), (SWAMP, ClientTextureSource::Ec, SWAMP),
+            (TEAL + 1, ClientTextureSource::Ec, TEAL + 1), (TEAL, ClientTextureSource::Cc, TEAL)] {
+            let chunk = chunk_of(&[item], source, resources, TEST_PAGE_SIZE);
+            let [pick] = &chunk.pick_tiles[..] else { panic!("{item:#x}: one static, one pick") };
+            assert_eq!(pick.tile.graphic, item);
+            // Each picture is on the page of its place in `sprites`.
+            let page = sprites.iter().position(|&(sprite, ..)| sprite == shown).unwrap() as u32;
+            let expected = match source {
+                ClientTextureSource::Ec => ArtPageKey::Enhanced(page),
+                ClientTextureSource::Cc => ArtPageKey::Classic(page),
+            };
+            assert_eq!(chunk.sprite_pages, [expected], "{item:#x} {source:?}");
+        }
+    }
+
+    /// Why 0x3236 alone, of the swamp tiles 0x3236-0x323F, shows the picture of 0x3241 (`shown_item`): the Enhanced
+    /// records give each a picture of its own, and Kingdom Reborn's give the first the picture of 0x3241, laid out
+    /// alike, but the others, its further frames, those of the further frames of 0x3241.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_kingdom_reborn_gives_one_teal_swamp_tile_the_picture_of_the_other() {
+        const TEAL: u32 = 0x3236;
+        const SWAMP: u32 = 0x3241;
+        const FRAMES: u32 = 10;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let enhanced = udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
+        let kr = enhanced.kr_tilemeta().unwrap().expect("the Kingdom Reborn tile data");
+        // The texture a record draws, and how often it repeats.
+        let picture = |package: &udd_assets::tilemeta::TileMetaPackage, item: u32| package.item_texture_refs(item)
+            .iter().find(|texture_ref| texture_ref.is_world_art() && texture_ref.is_primary_selected())
+            .map(|texture_ref| (texture_ref.texture_id, texture_ref.texture_stretch, texture_ref.uv_set))
+            .expect("a picture");
+        for frame in 0..FRAMES {
+            assert_ne!(picture(&enhanced, TEAL + frame).0, picture(&enhanced, SWAMP).0, "frame {frame}");
+            assert_eq!(picture(&kr, TEAL + frame), picture(&kr, SWAMP + frame), "frame {frame}");
+            assert_eq!(picture(&kr, TEAL + frame) == picture(&kr, SWAMP), frame == 0, "frame {frame}");
+        }
+        assert_eq!(picture(&kr, TEAL), picture(&enhanced, SWAMP));
+    }
+
+    /// Shown as frames, no item with an effect is left with an Enhanced picture that shows nothing by itself, blank or
+    /// too faint: `enhanced_art_is_blank` knows all of those. An item the client hides may be blank.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_effect_items_show_a_picture_without_their_effect() {
+        const RGBA_BYTES: usize = 4;
+        const ALPHA: usize = 3;
+        const OPAQUE_ALPHA: u8 = 128;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let classic_art = udd_assets::tex_art_cc::TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap();
+        let art = udd_assets::tex_art_ec::TexArtEcPackage::load(root.join("tex_art_ec.uddp")).unwrap();
+        let land_art = udd_assets::tex_land_ec::TexLandEcPackage::load(root.join("tex_land_ec.uddp")).unwrap();
+        let tilemeta = udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
+        let has_effect = |graphic: u16| tilemeta.tileart_records().parse(graphic.into())
+            .is_some_and(|record| record.is_ok_and(|record| !record.effects.is_empty()));
+        let hidden = |graphic: u16| tilemeta.item_tile(graphic.into())
+            .is_some_and(|tile| tile.flags & uocf::enhanced::tileart::TaeFlag::HoverOver.bits() != 0);
+        let mut pages = HashMap::new();
+        let mut has_opaque_texel = |slot: u32| {
+            let slot = art.present_slot(slot).expect("a picture");
+            let page_width = art.pages()[slot.page_index as usize].used_width as usize;
+            let page = pages.entry(slot.page_index).or_insert_with(|| art.read_page_rgba(slot.page_index).unwrap());
+            page.chunks_exact(page_width * RGBA_BYTES).skip(slot.y.into()).take(slot.height.into())
+                .flat_map(|row| row.chunks_exact(RGBA_BYTES).skip(slot.x.into()).take(slot.width.into()))
+                .any(|texel| texel[ALPHA] >= OPAQUE_ALPHA)
+        };
+        let mut cache = StaticSurfaceLikeResolutionCache::default();
+        for frame_art in EffectFrameArt::ALL {
+            let nothing_shown: Vec<u16> = (0..=u16::MAX).filter(|&graphic| has_effect(graphic) && !hidden(graphic))
+                .filter(|&graphic| {
+                    match static_visual_kind(ClientTextureSource::Ec, StaticLandStyle::Enhanced, Some(frame_art),
+                        graphic, Some(&tilemeta), Some(&classic_art), Some(&art), Some(&land_art), None, &mut cache) {
+                        StaticVisualKind::EcRegular { art_id: slot } | StaticVisualKind::EcSurface { art_id: slot }
+                            | StaticVisualKind::EffectStandIn { slot } => !has_opaque_texel(slot),
+                        _ => false,
+                    }
+                }).collect();
+            assert!(nothing_shown.is_empty(), "{frame_art:?}: {nothing_shown:x?}");
+        }
+    }
+
+    /// Shown as frames, the items the Enhanced Client shows by an effect alone are drawn as the painted pictures that
+    /// stand in for it, where the package has them, or from their Classic art, as in Classic art mode, and play their
+    /// frames. With the Classic frames they are all drawn from that art, and so are the items that are animated beside
+    /// their effect. Every other item is drawn as itself.
     #[test]
     #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
     fn canonical_items_an_effect_alone_shows_take_sprites() {
@@ -2990,15 +3865,17 @@ pub(crate) mod tests {
         const LAVA_FALL: u16 = 0x1A47;
         const FIRE: u16 = 0x19AB;
         const FIELD_OF_FIRE: u16 = 0x398C;
+        /// Its own picture only backs its effect.
+        const MOONGATE: u16 = 0x0F6C;
         const SWAMP: u16 = 0x3213;
         /// Its blank art is an item surface.
         const LAVA_BUBBLE: u16 = 0x3459;
         /// Blank in the Enhanced Client, a land liquid in Kingdom Reborn.
         const LAVA: u16 = 0x343B;
         const RIPPLES: u16 = 0x34D1;
-        /// The items whose Classic art is a whole tile of liquid: swamp, lava and ripples.
-        const EFFECT_LIQUID_TILES: [u16; 10] =
-            [0x2B5C, 0x320D, SWAMP, 0x321A, 0x3220, 0x3226, LAVA, 0x3447, RIPPLES, 0x352D];
+        /// The items whose Classic art is a whole tile of liquid, swamp, lava and ripples, but for those with a painted
+        /// picture, which blends into the liquid below it.
+        const EFFECT_LIQUID_TILES: [u16; 8] = [0x2B5C, 0x320D, 0x321A, 0x3220, 0x3226, LAVA, 0x3447, RIPPLES];
         /// Water the Enhanced styles draw as they draw their water land.
         const WATER: u16 = 0x179A;
         /// Blank without an effect: half a tree, a sail, a frame of the fire, a light source.
@@ -3007,13 +3884,18 @@ pub(crate) mod tests {
         const HOVER_OVER_SPARKLE: u16 = 0x5683;
         /// Its effect burns on a picture.
         const WALL_TORCH: u16 = 0x0A07;
-        const EFFECT_ITEMS: usize = 143;
+        /// With their frames, which have pictures of their own that the map also places.
+        const EFFECT_ITEMS: usize = 309;
+        /// Animated beside their effects.
+        const ITEMS_BESIDE_EFFECTS: usize = 49;
+        /// A tile of swamp with an Enhanced picture of its own (`is_pictured_liquid_tile`), in the pool below.
+        const PICTURED_SWAMP: u16 = 0x3236;
         /// The chunk at 2112,96 of Ilshenar, with a part of the dungeon pool of 0x3220 and 0x3226 on dry land.
         const POOL_MAP: u32 = 2;
         const POOL_MAP_CELLS: UVec2 = UVec2::new(2304, 1600);
         const POOL_CHUNK: StaticChunkBatchKey = StaticChunkBatchKey { map_id: POOL_MAP, gx: 66, gy: 3, scale: 1 };
         const POOL_Z: i16 = -32;
-        const POOL_TILES: usize = 19;
+        const POOL_TILES: usize = 20;
         let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
             .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
         let classic_art = TexArtCcPackageRes(Arc::new(
@@ -3031,23 +3913,23 @@ pub(crate) mod tests {
             udd_assets::AtlasCacheOptions::disabled()).unwrap().expect("the Kingdom Reborn land"));
         let kr = KrStaticSources { tilemeta: &kr_tilemeta, art: &kr_art, land: &kr_land };
 
-        let changed = |source, land_style| {
+        let changed = |source, land_style, frame_art| {
             let mut cache = StaticSurfaceLikeResolutionCache::default();
             (0..=u16::MAX).filter(|&graphic| {
-                let mut kind = |effect_items_as_sprites| static_visual_kind(source, land_style, effect_items_as_sprites,
-                    graphic, Some(&tilemeta.0), Some(&classic_art.0), Some(&art.0), Some(&land_art.0),
+                let mut kind = |effect_picture| static_visual_kind(source, land_style, effect_picture, graphic,
+                    Some(&tilemeta.0), Some(&classic_art.0), Some(&art.0), Some(&land_art.0),
                     (land_style == StaticLandStyle::KingdomReborn).then_some(kr), &mut cache);
-                let (own, shown) = (kind(false), kind(true));
+                let (own, shown) = (kind(None), kind(Some(frame_art)));
                 if own != shown {
                     match shown {
-                        StaticVisualKind::EffectStandIn { slot } =>
+                        StaticVisualKind::EffectStandIn { slot } if frame_art == EffectFrameArt::Enhanced =>
                             assert_eq!(art.0.effect_stand_in(graphic.into()), Some(slot), "{graphic:#x}"),
                         _ => assert_eq!(shown,
                             classic_static_visual_kind(graphic, tilemeta.0.item_tile(graphic.into()))),
                     }
                 } else if let StaticVisualKind::EcRegular { .. } | StaticVisualKind::EcSurface { .. } = own
                     && own.is_kingdom_reborn() {
-                    // `StaticSurfaceLikeResolutionCache::effect_shows_item` relies on it.
+                    // `StaticVisualKind::is_enhanced_item_art` relies on it.
                     let (package, slot) = kr.art_slot(Some(&art.0), graphic.into()).expect("drawn from it");
                     let record = kr_tilemeta.tileart_records().parse(graphic.into()).expect("drawn by it").unwrap();
                     assert!(!enhanced_art_is_blank(package, slot.art_id) || record.effects.is_empty(), "{graphic:#x}");
@@ -3055,42 +3937,51 @@ pub(crate) mod tests {
                 own != shown
             }).collect::<Vec<_>>()
         };
-        let items = changed(ClientTextureSource::Ec, StaticLandStyle::Enhanced);
-        assert_eq!(items.len(), EFFECT_ITEMS);
-        for item in [WATERFALL, LAVA_FALL, FIRE, FIELD_OF_FIRE, SWAMP, LAVA_BUBBLE, LAVA] {
+        let items = changed(ClientTextureSource::Ec, StaticLandStyle::Enhanced, EffectFrameArt::Enhanced);
+        assert_eq!(items.len(), EFFECT_ITEMS, "or does the package have no stand-ins?");
+        for item in [WATERFALL, LAVA_FALL, FIRE, FIELD_OF_FIRE, MOONGATE, SWAMP, LAVA_BUBBLE, LAVA] {
             assert!(items.contains(&item), "{item:#x}");
         }
         for item in NOTHING_TO_SHOW.into_iter().chain([HOVER_OVER_SPARKLE, WALL_TORCH]) {
             assert!(!items.contains(&item), "{item:#x}");
         }
-        assert_eq!(changed(ClientTextureSource::Ec, StaticLandStyle::Classic), items);
-        let over_kr_land: Vec<u16> = items.iter().copied().filter(|&item| item != LAVA).collect();
-        assert_eq!(changed(ClientTextureSource::Ec, StaticLandStyle::KingdomReborn), over_kr_land);
-        for land_style in [StaticLandStyle::Classic, StaticLandStyle::Enhanced, StaticLandStyle::KingdomReborn] {
-            assert!(changed(ClientTextureSource::Cc, land_style).is_empty(), "{land_style:?}");
+        // The Classic frames change these too: braziers, wall torches, fountains, forges.
+        let classic_items = changed(ClientTextureSource::Ec, StaticLandStyle::Enhanced, EffectFrameArt::Classic);
+        assert!(items.iter().all(|item| classic_items.contains(item)));
+        let beside_effects: Vec<u16> = classic_items.iter().copied().filter(|item| !items.contains(item)).collect();
+        assert_eq!(beside_effects.len(), ITEMS_BESIDE_EFFECTS, "{beside_effects:x?}");
+        assert!(beside_effects.contains(&WALL_TORCH));
+        for (frame_art, items) in [(EffectFrameArt::Enhanced, &items), (EffectFrameArt::Classic, &classic_items)] {
+            assert_eq!(changed(ClientTextureSource::Ec, StaticLandStyle::Classic, frame_art), *items);
+            let over_kr_land: Vec<u16> = items.iter().copied().filter(|&item| item != LAVA).collect();
+            assert_eq!(changed(ClientTextureSource::Ec, StaticLandStyle::KingdomReborn, frame_art), over_kr_land);
+            for land_style in [StaticLandStyle::Classic, StaticLandStyle::Enhanced, StaticLandStyle::KingdomReborn] {
+                assert!(changed(ClientTextureSource::Cc, land_style, frame_art).is_empty(), "{land_style:?}");
+            }
         }
 
         let land = TileAtlas::new(Default::default(), 0);
         let resources = StaticCollectResources { tex_art_cc: Some(&classic_art), tex_art_ec: Some(&art),
             tex_land_ec: Some(&land_art), tilemeta: Some(&tilemeta), tex_aux_ec: None,
             static_lights: &Default::default(), land: &land, terrain: None, caves: None, player_cave: None,
-            kingdom_reborn: None };
+            kingdom_reborn: None, effect_items: None };
         let page_size = art.0.atlas_width().max(land_art.0.atlas_width()).max(classic_art.0.atlas_width());
-        let chunk = |graphic, source, effect_items_as_sprites| chunk_in(&[graphic],
-            StaticCollectFrameConfig { effect_items_as_sprites, ..frame_config(source) }, resources, page_size);
+        let chunk = |graphic, source, effect_frames| chunk_in(&[graphic], StaticCollectFrameConfig {
+            effect_display: EffectDisplay::Frames, effect_frames, ..frame_config(source) }, resources, page_size);
         // Every frame of an item is a picture that stands in for its effect, or none is.
         for &item in &items {
-            let kind = static_visual_kind(ClientTextureSource::Ec, StaticLandStyle::Enhanced, true, item,
+            let kind = static_visual_kind(ClientTextureSource::Ec, StaticLandStyle::Enhanced, PAINTED_FRAMES, item,
                 Some(&tilemeta.0), Some(&classic_art.0), Some(&art.0), Some(&land_art.0), None,
                 &mut Default::default());
             if !matches!(kind, StaticVisualKind::EffectStandIn { .. }) { continue; }
-            let shown = chunk(item, ClientTextureSource::Ec, true);
+            let shown = chunk(item, ClientTextureSource::Ec, EffectFrameArt::Enhanced);
             let page_of = |item: u32| {
                 let slot = art.0.effect_stand_in(item).and_then(|slot| art.0.present_slot(slot)).expect("a picture");
                 ArtPageKey::Enhanced(slot.page_index)
             };
             let [instance] = shown.sprite_instances[..] else { panic!("{item:#x}: one static, one instance") };
             assert_eq!(instance.bits().client_shadow_flags, 0, "{item:#x}");
+            assert_eq!(instance.is_wet_flags & STAND_IN_FLAGS, STAND_IN_FLAGS, "{item:#x}");
             assert_eq!(shown.sprite_pages, [page_of(item.into())], "{item:#x}");
             let frames = static_animation(kind, item, false, tilemeta.0.item_tile(item.into()), Some(&tilemeta.0))
                 .map_or(&[][..], |animation| animation.frames);
@@ -3104,16 +3995,18 @@ pub(crate) mod tests {
                 assert!(refs.iter().all(|r| r.item_index != DYE_MASK_STAGE), "{frame:#x}");
             }
         }
-        let classic_in_every_package = [WATERFALL, FIRE, FIELD_OF_FIRE].into_iter()
-            .chain(art.0.effect_stand_in(LAVA_FALL.into()).is_none().then_some(LAVA_FALL));
-        for item in classic_in_every_package {
-            let shown = chunk(item, ClientTextureSource::Ec, true);
-            let classic = chunk(item, ClientTextureSource::Cc, false);
+        let as_classic = [FIRE, FIELD_OF_FIRE, MOONGATE].map(|item| (item, EffectFrameArt::Enhanced, true));
+        let classic_frames = [(FIRE, true), (LAVA_FALL, true), (WATERFALL, true), (WALL_TORCH, false)]
+            .map(|(item, stands_in)| (item, EffectFrameArt::Classic, stands_in));
+        for (item, frame_art, stands_in) in as_classic.into_iter().chain(classic_frames) {
+            let shown = chunk(item, ClientTextureSource::Ec, frame_art);
+            let classic = chunk(item, ClientTextureSource::Cc, frame_art);
             // But for the shadow: an effect casts none.
-            let [instance] = classic.sprite_instances[..] else { panic!("{item:#x}: one static, one instance") };
-            let unshadowed = SpriteInstance { packed: SpriteInstanceBits { client_shadow_flags: 0, ..instance.bits() }
-                .pack(), ..instance };
-            assert_eq!(shown.sprite_instances, [unshadowed], "{item:#x}");
+            let [mut expected] = classic.sprite_instances[..] else { panic!("{item:#x}: one static, one instance") };
+            if stands_in {
+                expected.packed = SpriteInstanceBits { client_shadow_flags: 0, ..expected.bits() }.pack();
+            }
+            assert_eq!(shown.sprite_instances, [expected], "{item:#x}");
             assert_eq!(shown.sprite_pages, classic.sprite_pages, "{item:#x}");
             assert_eq!(shown.animated_items, classic.animated_items, "{item:#x}");
             assert_eq!(shown.animated_items.len(), 1, "{item:#x} plays its Classic frames");
@@ -3121,17 +4014,23 @@ pub(crate) mod tests {
         // The whole tiles of liquid among them, and what they lie on: the Enhanced water of a static at their height.
         let liquid_tiles = |frame: StaticCollectFrameConfig, resources| {
             let mut cache = StaticSurfaceLikeResolutionCache::default();
-            (0..=u16::MAX).filter(|&graphic| is_effect_liquid_tile(graphic, frame, resources, &mut cache))
+            (0..=u16::MAX).filter(|&graphic| is_effect_liquid_tile(tile_of(graphic), frame, resources, &mut cache))
                 .collect::<Vec<_>>()
         };
-        let enhanced = StaticCollectFrameConfig { effect_items_as_sprites: true,
+        let enhanced = StaticCollectFrameConfig { effect_display: EffectDisplay::Frames,
             ..frame_config(ClientTextureSource::Ec) };
         assert_eq!(liquid_tiles(enhanced, resources), EFFECT_LIQUID_TILES);
+        // Their Classic pictures are whole tiles too.
+        let classic_frames = StaticCollectFrameConfig { effect_frames: EffectFrameArt::Classic, ..enhanced };
+        let classic_tiles = liquid_tiles(classic_frames, resources);
+        assert!(EFFECT_LIQUID_TILES.iter().all(|item| classic_tiles.contains(item)));
+        assert!(classic_tiles.iter().all(|item| items.contains(item)), "{classic_tiles:x?}");
+        assert!(EFFECT_LIQUID_TILES.into_iter().all(|item| liquid_under_effect(item).is_some()));
         let over_kr_land: Vec<u16> = EFFECT_LIQUID_TILES.into_iter().filter(|&item| item != LAVA).collect();
         assert_eq!(liquid_tiles(StaticCollectFrameConfig { land_style: StaticLandStyle::KingdomReborn, ..enhanced },
             StaticCollectResources { kingdom_reborn: Some(kr), ..resources }), over_kr_land);
         assert!(liquid_tiles(frame_config(ClientTextureSource::Ec), resources).is_empty());
-        assert!(liquid_tiles(StaticCollectFrameConfig { effect_items_as_sprites: true,
+        assert!(liquid_tiles(StaticCollectFrameConfig { effect_display: EffectDisplay::Frames,
             ..frame_config(ClientTextureSource::Cc) }, resources).is_empty());
         let ripples = StaticRenderTile { graphic: RIPPLES, world_x: 21.0, world_z: 34.0, z: 5, hue: 0 };
         let lies_on = |statics: &[StaticRenderTile]| lies_on_drawn_liquid(ripples, statics.iter().copied(), enhanced,
@@ -3147,7 +4046,7 @@ pub(crate) mod tests {
         let shared = StaticBuildShared { tex_art_cc: Some(classic_art.clone()), tex_art_ec: Some(art.clone()),
             tex_land_ec: Some(land_art.clone()), tilemeta: Some(tilemeta.clone()), tex_aux_ec: None,
             kingdom_reborn: None, static_lights: Default::default(), terrain: None, caves: None, player_cave: None,
-            art_pages: (pages, pages) };
+            effect_items: None, art_pages: (pages, pages) };
         let mut statics = LazyStaticsStore::new(&root.join("statics2.uddp"), POOL_MAP, POOL_MAP_CELLS.x,
             POOL_MAP_CELLS.y).unwrap();
         let mut pool_tiles = |land_flags| {
@@ -3162,7 +4061,8 @@ pub(crate) mod tests {
             let chunk = build_static_chunk(POOL_CHUNK, enhanced, &shared, &land, &[],
                 PackageLand::default(), &mut statics, &mut Default::default());
             assert_eq!(chunk.sprite_instances.len(), chunk.sprite_pick_indices.len());
-            let is_pool = |tile: &&StaticPickTile| EFFECT_LIQUID_TILES.contains(&tile.tile.graphic);
+            let is_pool = |tile: &&StaticPickTile| EFFECT_LIQUID_TILES.contains(&tile.tile.graphic)
+                || tile.tile.graphic == PICTURED_SWAMP;
             (chunk.pick_tiles.iter().filter(is_pool).count(), chunk.pick_tiles.len())
         };
         let (dry_pool, dry_statics) = pool_tiles(0);
@@ -3174,7 +4074,8 @@ pub(crate) mod tests {
         for animation in tilemeta.0.item_animations().enhanced_animations() {
             let Ok(graphic) = u16::try_from(animation.tile_id) else { continue; };
             if items.binary_search(&graphic).is_err() {
-                let [own, shown] = [false, true].map(|on| chunk(graphic, ClientTextureSource::Ec, on));
+                let own = chunk_in(&[graphic], frame_config(ClientTextureSource::Ec), resources, page_size);
+                let shown = chunk(graphic, ClientTextureSource::Ec, EffectFrameArt::Enhanced);
                 assert_eq!(own.animated_items, shown.animated_items, "{graphic:#x}");
                 playing += own.animated_items.len();
             }
@@ -3499,7 +4400,7 @@ pub(crate) mod tests {
             land(LAND_SOURCE_CC_ATLAS, true, 0), liquid]);
         let resources = StaticCollectResources { tex_art_cc: None, tex_art_ec: None, tex_land_ec: None, tilemeta: None,
             tex_aux_ec: None, static_lights: &Default::default(), land: &atlas, terrain: None, caves: None,
-            player_cave: None, kingdom_reborn: None };
+            player_cave: None, kingdom_reborn: None, effect_items: None };
         let mut build = StaticChunkBuildState::default();
         let mut lies_on = |x: f32, y: f32, z: i16| {
             let tile = StaticRenderTile { graphic: 0x3213, world_x: x, world_z: y, z, hue: 0 };
@@ -3512,6 +4413,853 @@ pub(crate) mod tests {
         assert!(!lies_on(1.0, 0.0, LAND_Z), "dry land");
         assert!(!lies_on(0.0, 1.0, LAND_Z), "Classic water");
         assert_eq!(build.land_cells, Some(AtlasCells::new(UVec2::ZERO, UVec2::ONE)));
+    }
+
+    /// Over Kingdom Reborn land the pictures painted for Enhanced liquid, the falls and the bursts, are darkened to its
+    /// own; the bubbles, as the client has them, are not.
+    #[test]
+    fn stand_ins_painted_for_enhanced_liquid_match_that_of_kingdom_reborn_land() {
+        const UNLIT: [f32; 3] = [1.0; 3];
+        const LAST_FRAME: u16 = 3;
+        let light = |graphic, land_style| stand_in_light(Some(StaticVisualKind::EffectStandIn { slot: 0 }), land_style,
+            graphic);
+        let over_kr = |graphic| light(graphic, StaticLandStyle::KingdomReborn);
+        for (fall, burst) in [(0x34F3, 0x352D), (0x1A4C, 0x1A71)] {
+            assert_ne!(over_kr(fall), UNLIT, "{fall:#x}");
+            assert_eq!((over_kr(burst), over_kr(burst + LAST_FRAME)), (over_kr(fall), over_kr(fall)), "{burst:#x}");
+            assert_eq!(light(fall, StaticLandStyle::Enhanced), UNLIT, "{fall:#x}");
+        }
+        for bubbles in [0x1A75, 0x322C, 0x3459] {
+            assert_eq!(over_kr(bubbles), UNLIT, "{bubbles:#x}");
+        }
+    }
+
+    const RIPPLES: u16 = 0x3213;
+    const LOW_CREST: u16 = 0x34ED;
+    const CREST: u16 = 0x34F3;
+    const WALL: u16 = 0x34F9;
+    const FOOT: u16 = 0x34FF;
+    const STIRRED: u16 = 0x3505;
+    const CREST_FACING_Y: u16 = 0x350B;
+    const FOOT_FACING_Y: u16 = 0x351D;
+    const STIRRED_FACING_Y: u16 = 0x3523;
+    const LAVA_FOOT: u16 = 0x1A3B;
+    const LAVA_FOOT_FACING_Y: u16 = 0x1A69;
+    /// Its picture is a whole tile of water.
+    const WHIRLPOOL: u16 = 0x34B5;
+    /// The items the tests of the stand-ins and of the effects place.
+    const EFFECT_ITEMS: [u16; 12] = [LAVA_FOOT, LAVA_FOOT_FACING_Y, RIPPLES, WHIRLPOOL, LOW_CREST, CREST, WALL, FOOT,
+        STIRRED, CREST_FACING_Y, FOOT_FACING_Y, STIRRED_FACING_Y];
+    const CREST_HEIGHT: i8 = 10;
+    /// A piece of lava painted with a shore.
+    const LAVA_SHORE: u16 = 0x1330;
+    /// The wall of a basin and its height.
+    const BASIN_WALL: u16 = 0x01E9;
+    const BASIN_WALL_HEIGHT: i8 = 3;
+
+    fn still_liquid_of(item: u16) -> u16 {
+        liquid_under_effect(item).expect("it is seen through").0
+    }
+
+    /// The packages of `EFFECT_ITEMS` and of the still liquids under them.
+    fn stand_in_packages() -> StaticBuildShared {
+        const SIZE: [u16; 2] = [44, 44];
+        let mut sprites = EFFECT_ITEMS.map(|item| (item, udd_assets::tex_art_ec::BLANK_WORLD_ART_TEXTURE, [8, 8]))
+            .to_vec();
+        sprites.extend([RIPPLES, FOOT, LAVA_FOOT].map(still_liquid_of).map(|item| (item, item.into(), SIZE)));
+        let art = enhanced_art_package(&sprites, &EFFECT_ITEMS.map(|item| (item, SIZE, [0; 2])));
+        let classic_art = classic_art_package(&sprites.iter().map(|&(item, ..)| (item, SIZE)).collect::<Vec<_>>());
+        let height = |tile_id: u32| match tile_id as u16 {
+            BASIN_WALL => BASIN_WALL_HEIGHT,
+            LOW_CREST | CREST_FACING_Y => LOW_TOP_HEIGHT_Z as i8,
+            CREST => CREST_HEIGHT,
+            _ => 0,
+        };
+        let wall = uocf::enhanced::tileart::TaeFlag::Wall.bits();
+        let flags = |tile_id: u32| if tile_id == u32::from(BASIN_WALL) { wall } else { 0 };
+        let items = (0..=u32::from(STIRRED_FACING_Y)).map(|tile_id| udd_assets::tilemeta::TileMetaItemTile {
+            tile_id, height: height(tile_id), flags: flags(tile_id), ..Zeroable::zeroed() }).collect::<Vec<_>>();
+        let tilemeta = animated_tilemeta_package(&items, None, &Default::default(), &EFFECT_ITEMS);
+        let pages = ArtPageGeometry { page_sizes: [UVec2::splat(TEST_PAGE_SIZE); 2] };
+        StaticBuildShared { tex_art_cc: Some(classic_art), tex_art_ec: Some(art), tex_land_ec: None,
+            tilemeta: Some(TileMetaPackageRes::new(Arc::new(tilemeta)).unwrap()), tex_aux_ec: None,
+            kingdom_reborn: None, static_lights: Default::default(), terrain: None, caves: None, player_cave: None,
+            effect_items: None, art_pages: (pages, pages) }
+    }
+
+    /// The effects of `graphics`, each of one part.
+    fn effects_of(graphics: &[u16]) -> Arc<EffectItems> {
+        let part = crate::render::effects::items::ItemPart { variant: 0, offset: Vec2::ZERO };
+        Arc::new(EffectItems::of(graphics.iter().map(|&graphic| (graphic, vec![part]))))
+    }
+
+    /// An item that an effect shows gives up its painted stand-in for an effect that draws something lasting, and only
+    /// for that: not in dot mode, nor where frames show beside the effects.
+    #[test]
+    fn an_item_keeps_its_picture_unless_its_effect_lasts() {
+        let shared = StaticBuildShared { effect_items: Some(effects_of(&[CREST])), ..stand_in_packages() };
+        let land = LandSnapshot::new(&TileAtlas::new(Default::default(), 0), AtlasCells::new(UVec2::ZERO, UVec2::ZERO));
+        let frame = frame_config(ClientTextureSource::Ec);
+        let shown = |graphic, hue, frame, shared: &StaticBuildShared| {
+            let tile = StaticRenderTile { graphic, world_x: 21.0, world_z: 34.0, z: 5, hue };
+            let kind = collected_visual_kind(frame, tile, shared_resources(shared, &land), &mut Default::default());
+            matches!(kind, Some(StaticVisualKind::EffectStandIn { .. }))
+        };
+        assert!(!shown(CREST, 0, frame, &shared));
+        assert!(shown(WALL, 0, frame, &shared), "its effect draws nothing that lasts");
+        let both = StaticCollectFrameConfig { effect_display: EffectDisplay::Both, ..frame };
+        assert!(shown(CREST, 0, both, &shared), "under its effect");
+        let frames = StaticCollectFrameConfig { effect_display: EffectDisplay::Frames, ..frame };
+        assert!(shown(CREST, 0, frames, &stand_in_packages()), "as in dot mode");
+    }
+
+    /// The effect of a static is there when the static is: under the z-view's cut, by the caves and by its tile flags;
+    /// but it plays also over the drawn liquid that its item is left out for.
+    #[test]
+    fn an_anchor_goes_with_its_static() {
+        use crate::render::assets::tile_atlas::{AtlasParams, LAND_SOURCE_EC_ATLAS, Rg16u};
+        use uocf::enhanced::tileart::TaeFlag;
+        const LAMP: u16 = 1;
+        const NODRAW: u16 = 2;
+        const HOVER_OVER: u16 = 3;
+        const SWAMP: u16 = 4;
+        const Z: i16 = 5;
+        const CELL: [u16; 2] = [3, 4];
+        const LAND_ID: u16 = 3;
+        const CAVE_FLOOR_Z: i32 = -40;
+        struct NoLand;
+        impl crate::world::caves::CaveCells for NoLand {
+            fn land_z(&self, _: i32, _: i32) -> Option<i32> { None }
+            fn surface_tops(&self, _: i32, _: i32) -> &[i32] { &[] }
+        }
+        let sprites = [LAMP, NODRAW, HOVER_OVER, SWAMP].map(|item| (item, item.into(), [44, 44]));
+        let items = [0, 0, TaeFlag::NoDraw.bits(), TaeFlag::HoverOver.bits(), TILE_FLAG_WET | EC_CAMERA_QUAD_FLAG];
+        let items = (0..).zip(items).map(|(tile_id, flags)| udd_assets::tilemeta::TileMetaItemTile { tile_id, flags,
+            ..Zeroable::zeroed() }).collect::<Vec<_>>();
+        let pages = ArtPageGeometry { page_sizes: [UVec2::splat(TEST_PAGE_SIZE); 2] };
+        let mut shared = StaticBuildShared {
+            tex_art_cc: Some(classic_art_package(&sprites.map(|(item, _, size)| (item, size)))),
+            tex_art_ec: Some(enhanced_art_package(&sprites, &[])), tex_land_ec: None,
+            tilemeta: Some(TileMetaPackageRes::new(Arc::new(tilemeta_package(&items, None))).unwrap()),
+            tex_aux_ec: None, kingdom_reborn: None, static_lights: Default::default(), terrain: None, caves: None,
+            player_cave: None, effect_items: Some(effects_of(&[LAMP, NODRAW, HOVER_OVER, SWAMP])),
+            art_pages: (pages, pages) };
+        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(CHUNK_CELLS_DIM), max_layers: 1,
+            world_pages_x: 1, ..Default::default() }, 1);
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        let liquid = Rg16u::pack(LAND_ID, Z, LAND_SOURCE_EC_ATLAS as u16, false, TERRAIN_SHADER_FLAG_REVIEWED_LIQUID);
+        atlas.cpu_mirror[layer as usize] = Some(vec![liquid; (CHUNK_CELLS_DIM * CHUNK_CELLS_DIM) as usize]);
+        let land = LandSnapshot::new(&atlas, AtlasCells::new(UVec2::ZERO, UVec2::splat(CHUNK_CELLS_DIM - 1)));
+        let chunk = |graphic, shared: &StaticBuildShared| {
+            let key = StaticChunkBatchKey { map_id: 0, gx: 0, gy: 0, scale: 1 };
+            let tile = uocf::classic::statics::StaticTile { graphic, x_offset: CELL[0] as u8, y_offset: CELL[1] as u8,
+                z: Z, hue: 0 };
+            build_static_chunk(key, frame_config(ClientTextureSource::Ec), shared, &land, &[], PackageLand::default(),
+                &mut crate::world::statics::tests::store_of_statics(&[tile]), &mut Default::default())
+        };
+
+        let lamp = chunk(LAMP, &shared);
+        let [(anchor, cut)] = lamp.effect_anchors[..] else { panic!("one effect") };
+        assert_eq!((anchor.graphic, anchor.cell, lamp.pick_tiles.len()), (LAMP, CELL, 1));
+        assert_eq!(anchor.base_world_y, f32::from(Z) * UO_Z_TO_WORLD_SCALE);
+        let [sprite] = lamp.sprite_instances[..] else { panic!("one sprite") };
+        assert_eq!((anchor.depth_anchor, anchor.priority_z), ([sprite.tile_x, sprite.tile_y], sprite.priority_z_units));
+        for max_z in [i32::from(Z), i32::from(Z) + 1] {
+            let view = ZViewCut { max_z, ..ZViewCut::NONE };
+            assert_eq!(cut.hides(&view), lamp.cuts[0].hides(&view));
+            assert_eq!(cut.hides(&view), max_z == i32::from(Z));
+        }
+
+        for left_out in [NODRAW, HOVER_OVER] {
+            assert!(chunk(left_out, &shared).effect_anchors.is_empty(), "{left_out}");
+        }
+        let swamp = chunk(SWAMP, &shared);
+        assert_eq!((swamp.effect_anchors.len(), swamp.pick_tiles.len()), (1, 0), "over liquid land");
+        let floor = HashMap::from([((CELL[0].into(), CELL[1].into()), CAVE_FLOOR_Z)]);
+        shared.caves = Some(Arc::new(CaveMap::new(&floor, &NoLand)));
+        let hidden = chunk(LAMP, &shared);
+        assert_eq!((hidden.effect_anchors.len(), hidden.pick_tiles.len()), (0, 0), "over a cave");
+    }
+
+    /// The piece of a fall lies over the cliff of its own cell, and a foot just under its liquid on that liquid. An
+    /// item over its land and one wholly under it keep their own places, land that rises little toward the viewer
+    /// stays under the effect, and a foot behind the slope of its cell plays none.
+    #[test]
+    fn an_effect_lies_over_the_slope_of_its_cell() {
+        use crate::render::assets::tile_atlas::{LAND_SOURCE_EC_ATLAS, Rg16u};
+        const LAND_ID: u16 = 3;
+        const TORCH: u16 = 0x0A07;
+        /// The cell the item stands on.
+        const CELL: UVec2 = UVec2::ONE;
+        /// The z of that cell and of those east, south and south-east of it, that of all others, and whether they are
+        /// liquid.
+        #[derive(Debug)]
+        struct Land([[i16; 2]; 2], i16, bool);
+        impl LandCells for Land {
+            fn read_cell(&self, x: u32, y: u32) -> Option<Rg16u> {
+                let corner = UVec2::new(x, y).checked_sub(CELL).filter(|corner| corner.max_element() <= 1);
+                let z = corner.map_or(self.1, |corner| self.0[corner.y as usize][corner.x as usize]);
+                let liquid = if self.2 { TERRAIN_SHADER_FLAG_REVIEWED_LIQUID } else { 0 };
+                Some(Rg16u::pack(LAND_ID, z, LAND_SOURCE_EC_ATLAS as u16, false, liquid))
+            }
+        }
+        const CLIFF: Land = Land([[40, 40], [-5, -5]], -5, false);
+        const CLIFF_PRIORITY_Z: f32 = 15.0;
+        const LEVEL: Land = Land([[40, 40], [40, 40]], 40, false);
+        const LEVEL_PRIORITY_Z: f32 = 38.0;
+        const POOL: Land = Land([[40, 40], [40, 40]], 40, true);
+        const RISING_POOL: Land = Land([[40, 40], [40, 40 + CELL_BEHIND_RISE_Z]], 40, true);
+        const LOWEST_FOOT_Z: i16 = 40 - SUNK_FOOT_Z as i16;
+        const LOW_BANK: Land = Land([[40, 40], [40, 40 + MOBILE_GROUND_REACH_Z as i16]], 40, false);
+        const HIGH_BANK: Land = Land([[40, 40], [40, 41 + MOBILE_GROUND_REACH_Z as i16]], 40, false);
+        const BETWEEN_CLIFFS: Land = Land([[-5, -5], [-5, -5]], 40, false);
+        const BETWEEN_PLATEAUS: Land = Land([[-5, 40], [40, -5]], 40, false);
+        let shared = stand_in_packages();
+        let place = |graphic, z, land: &Land| {
+            let tile = StaticRenderTile { graphic, world_x: CELL.x as f32, world_z: CELL.y as f32, z, hue: 0 };
+            let mut build = StaticChunkBuildState::default();
+            (effect_place(tile, None, shared_resources(&shared, land), &mut build), build.land_cells)
+        };
+        for (graphic, land, z, expected) in [
+            (WALL, CLIFF, -5, Some((CLIFF_PRIORITY_Z, -5))),
+            (WALL, CLIFF, 14, Some((CLIFF_PRIORITY_Z, 14))),
+            (WALL, CLIFF, 30, Some((30.0, 30))),
+            (WALL, CLIFF, -6, Some((-6.0, -6))),
+            (WALL, LEVEL, 39, Some((39.0, 39))),
+            (WALL, LEVEL, 40, Some((40.0, 40))),
+            (WALL, LOW_BANK, 40, Some((40.0, 40 + MOBILE_GROUND_REACH_Z))),
+            (WALL, HIGH_BANK, 40, Some((40.0, 40))),
+            (FOOT, LEVEL, 39, Some((39.0, 39))),
+            (FOOT, POOL, 39, Some((39.0, 40))),
+            (FOOT, POOL, LOWEST_FOOT_Z, Some((LEVEL_PRIORITY_Z, 40))),
+            (FOOT, POOL, LOWEST_FOOT_Z - 1, Some((f32::from(LOWEST_FOOT_Z - 1), i32::from(LOWEST_FOOT_Z - 1)))),
+            (FOOT, RISING_POOL, 40, None),
+            (WALL, RISING_POOL, 40, Some((40.0, 40))),
+            (WALL, BETWEEN_CLIFFS, -5, Some((LEVEL_PRIORITY_Z, -5))),
+            (WALL, BETWEEN_PLATEAUS, -5, Some((-5.0, -5))),
+            (TORCH, BETWEEN_CLIFFS, -5, Some((-5.0, -5))),
+        ] {
+            assert_eq!(place(graphic, z, &land).0, expected, "{graphic:#x} at {z} on {land:?}");
+        }
+        let (_, read) = place(TORCH, -5, &BETWEEN_CLIFFS);
+        assert_eq!(read, Some(AtlasCells::new(CELL, CELL + UVec2::ONE)));
+        let (_, read) = place(WALL, -5, &BETWEEN_CLIFFS);
+        assert_eq!(read, Some(AtlasCells::new(UVec2::ZERO, CELL + UVec2::splat(2))));
+    }
+
+    /// The items play their effects in Enhanced art alone, and not with `EffectDisplay::Frames`.
+    #[test]
+    fn classic_art_draws_no_effects() {
+        let mut settings = crate::settings::bundled_settings().world_rendering;
+        let mut plays = |present: bool, source, display, loaded: bool| {
+            let effects = effects_of(&[CREST]);
+            let ready = || loaded.then(|| effects.clone());
+            settings.effect_display = display;
+            played_effects(present.then_some(&effects), settings.effect_style(source).display, ready).is_some()
+        };
+        let enhanced = Some(ClientTextureSource::Ec);
+        for display in [EffectDisplay::Particles, EffectDisplay::Both] {
+            assert!(!plays(false, enhanced, display, false), "not loaded yet");
+            assert!(plays(false, enhanced, display, true));
+            assert!(plays(true, enhanced, display, false), "the pass is not ready for a moment");
+        }
+        for present in [false, true] {
+            assert!(!plays(present, enhanced, EffectDisplay::Frames, true));
+            assert!(!plays(present, Some(ClientTextureSource::Cc), EffectDisplay::Both, true));
+            assert!(!plays(present, None, EffectDisplay::Both, true));
+        }
+    }
+
+    /// The chunk of the placed `tiles` (graphic, cell, z), each its own object (`owner_of`), over `land` and the
+    /// statics of `store`.
+    fn chunk_of_placed(tiles: &[(u16, [u16; 2], i16)], source: ClientTextureSource, effect_display: EffectDisplay,
+        shared: &StaticBuildShared, land: &LandSnapshot, store: &mut LazyStaticsStore) -> CachedStaticChunk {
+        let frame = StaticCollectFrameConfig { effect_display, ..frame_config(source) };
+        chunk_of_placed_in(tiles, frame, shared, land, store)
+    }
+
+    fn chunk_of_placed_in(tiles: &[(u16, [u16; 2], i16)], frame: StaticCollectFrameConfig, shared: &StaticBuildShared,
+        land: &LandSnapshot, store: &mut LazyStaticsStore) -> CachedStaticChunk {
+        let key = StaticChunkBatchKey { map_id: 0, gx: 0, gy: 0, scale: 1 };
+        let placed: Vec<_> = tiles.iter().enumerate().map(|(index, &(graphic, [x, y], z))|
+            PlacedTile { owner: owner_of(index), x, y, z, graphic, hue: 0, part: None }).collect();
+        build_static_chunk(key, frame, shared, land, &placed, PackageLand::default(), store, &mut Default::default())
+    }
+
+    fn owner_of(index: usize) -> PlacedId {
+        PlacedId::new(index as u64 + 1).unwrap()
+    }
+
+    /// Under a picture that stands in for an effect and is seen through, and under the effect itself, still liquid is
+    /// drawn where the style draws none on the cell, and is picked as that item; not under an item that shows neither,
+    /// nor in Classic art. Liquid land near other land has some of that land in it. The foot of a fall and stirred
+    /// water with no fall behind it have none where the way ahead is open and dry, nor has the foot of a lava fall
+    /// before a rise; just under liquid land a foot is not drawn. Under the effect of a foot there is none over the
+    /// next step of the fall, and under that of a top there is the pool it falls into.
+    #[test]
+    fn still_liquid_lies_under_what_is_seen_through_where_none_is_drawn() {
+        use crate::render::assets::tile_atlas::{AtlasParams, LAND_SOURCE_EC_ATLAS, Rg16u};
+        use uocf::classic::maps::statics::StaticTile;
+        const LAND_ID: u16 = 3;
+        const PAGE_CELLS: u32 = 64;
+        /// The land is dry between these columns.
+        const DRY_XS: std::ops::Range<u16> = 14..28;
+        /// The land falls between this row and the next, by `FALL_Z`.
+        const FALL_Y: u16 = 40;
+        const FALL_Z: i16 = 6;
+        /// Between this row and the next it rises, so that it faces away from the viewer.
+        const RISE_Y: u16 = 50;
+        let shared = stand_in_packages();
+        let with_effects = StaticBuildShared { effect_items: Some(effects_of(&EFFECT_ITEMS)), ..stand_in_packages() };
+        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(PAGE_CELLS), max_layers: 1,
+            world_pages_x: 1, ..Default::default() }, 1);
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        atlas.cpu_mirror[layer as usize] = Some((0..PAGE_CELLS * PAGE_CELLS).map(|cell| {
+            let is_dry = DRY_XS.contains(&((cell % PAGE_CELLS) as u16));
+            let flags = if is_dry { 0 } else { TERRAIN_SHADER_FLAG_REVIEWED_LIQUID };
+            let z = match cell / PAGE_CELLS {
+                y if y > RISE_Y.into() => CELL_BEHIND_RISE_Z - FALL_Z,
+                y if y > FALL_Y.into() => -FALL_Z,
+                _ => 0,
+            };
+            Rg16u::pack(LAND_ID, z, LAND_SOURCE_EC_ATLAS as u16, false, flags)
+        }).collect());
+        let land = LandSnapshot::new(&atlas, AtlasCells::new(UVec2::ZERO, UVec2::splat(PAGE_CELLS - 1)));
+        // Crests of the map, just outside a block at both its ends.
+        const BLOCK_START: u16 = 16;
+        const BLOCK_END: u16 = BLOCK_START + MAP_STORAGE_BLOCK_TILE_DIM as u16 - 1;
+        const CREST_Y: u16 = 18;
+        let mut store = crate::world::statics::tests::store_of_statics(&[BLOCK_START - 1, BLOCK_END + 1].map(|x|
+            StaticTile { graphic: CREST, x_offset: x as u8, y_offset: CREST_Y as u8, z: -10, hue: 0 }));
+        // The items drawn for the first of the placed `tiles`, each with the item it is picked as.
+        let mut drawn = |tiles: &[(u16, [u16; 2], i16)], source, effect_display, shared: &StaticBuildShared| {
+            let chunk = chunk_of_placed(tiles, source, effect_display, shared, &land, &mut store);
+            chunk.sprite_instances.iter().zip(&chunk.sprite_pick_indices)
+                .map(|(instance, &index)| (instance.material_item_id, &chunk.pick_tiles[index]))
+                .filter(|(_, pick)| pick.owner == Some(owner_of(0)))
+                .map(|(item, pick)| (item, pick.tile.graphic)).collect::<Vec<_>>()
+        };
+        let pool = |item: u16| [still_liquid_of(item), item].map(|drawn| (u32::from(drawn), item)).to_vec();
+        const Y: u16 = 9;
+        let near_dry_x = DRY_XS.start - LAND_BLEND_REACH.x as u16;
+        let [amid_liquid, near_dry_land, on_dry_land] = [9, near_dry_x, 25].map(|x| [x, Y]);
+        let dry_ripples = [(RIPPLES, on_dry_land, 0)];
+        assert_eq!(drawn(&dry_ripples, ClientTextureSource::Ec, EffectDisplay::Particles, &shared).len(), 1);
+        assert_eq!(drawn(&dry_ripples, ClientTextureSource::Cc, EffectDisplay::Frames, &shared).len(), 1);
+
+        const X: u16 = 20;
+        for (tiles, has_liquid, place) in [
+            (&[(RIPPLES, on_dry_land, 0)][..], true, "on dry land"),
+            (&[(RIPPLES, amid_liquid, 0)], false, "on liquid land"),
+            (&[(RIPPLES, near_dry_land, 0)], false, "on liquid land near other land"),
+            (&[(STIRRED, amid_liquid, 0)], false, "on liquid land"),
+            (&[(STIRRED, near_dry_land, 0)], true, "on liquid land near other land"),
+            (&[(FOOT, near_dry_land, 0)], true, "on liquid land near other land"),
+            (&[(STIRRED, [X, Y], 0)], false, "alone"),
+            (&[(STIRRED, [X, Y], 0), (FOOT, [X - 1, Y], 0)], true, "before a foot"),
+            (&[(STIRRED, [X, Y], 2), (CREST, [X - 1, Y], 0)], true, "before a crest"),
+            (&[(STIRRED, [X, Y], 9), (WALL, [X - 1, Y], 0)], false, "high before a wall"),
+            (&[(STIRRED, [X, Y], 0), (BASIN_WALL, [X + 1, Y], 0)], true, "before the wall of a basin"),
+            (&[(STIRRED, [BLOCK_START, CREST_Y], -10)], true, "before a crest in another block"),
+            (&[(FOOT, [X, Y], 0)], false, "alone"),
+            (&[(FOOT, [X, Y], 0), (FOOT, [X, Y + 1], 0)], false, "in a row of feet"),
+            (&[(FOOT, [X, Y], 0), (CREST, [X - 1, Y], 0)], false, "before its own crest"),
+            (&[(FOOT, [DRY_XS.end - 1, Y], 0)], true, "before liquid land"),
+            (&[(FOOT, [X, Y], 0), (STIRRED, [X + 1, Y], 0)], true, "with water ahead"),
+            (&[(FOOT, [X, Y], 10), (CREST, [X + 1, Y], 0)], true, "over the next crest"),
+            (&[(FOOT, [X, Y], 20), (CREST, [X + 1, Y], 0)], false, "far over a crest"),
+            (&[(FOOT, [X, Y], 12), (WALL, [X, Y], 0)], true, "over the next wall in its cell"),
+            (&[(FOOT, [X, Y], 5), (CREST, [X, Y], 0)], false, "over a crest in its cell"),
+            (&[(FOOT, [X, Y], 0), (BASIN_WALL, [X + 1, Y], 0)], true, "before the wall of a basin"),
+            (&[(FOOT, [X, Y], 0), (BASIN_WALL, [X + 1, Y], -i16::from(BASIN_WALL_HEIGHT))], false, "over a wall"),
+            (&[(FOOT, [BLOCK_END, Y], 0)], false, "at the end of a block"),
+            (&[(FOOT, [BLOCK_END, CREST_Y], 0)], true, "over the next crest, in another block"),
+            (&[(FOOT_FACING_Y, [X, Y], 0), (STIRRED_FACING_Y, [X, Y + 1], 0)], true, "facing the other way"),
+            (&[(FOOT_FACING_Y, [X, Y], 0), (STIRRED, [X + 1, Y], 0)], false, "facing the other way, beside water"),
+            (&[(LAVA_FOOT, [X, Y], 0)], false, "alone"),
+            (&[(LAVA_FOOT, near_dry_land, 0)], false, "on liquid land near other land"),
+            (&[(LAVA_FOOT, [DRY_XS.end - 1, Y], 0)], true, "before liquid land"),
+            (&[(LAVA_FOOT, [X, Y], 0), (LAVA_SHORE, [X + 1, Y], 0)], true, "before a lava shore"),
+            (&[(LAVA_FOOT, [X, Y], 2), (LAVA_SHORE, [X + 1, Y], 0)], false, "over a lava shore"),
+            (&[(LAVA_FOOT_FACING_Y, [X, Y], 0), (LAVA_SHORE, [X, Y + 1], 0)], true, "facing the other way"),
+            // Boulders rise before a foot at map 2, 972,489 and 972,493.
+            (&[(LAVA_FOOT, [X, Y], 0), (BASIN_WALL, [X + 1, Y], 0)], false, "before a rise"),
+        ] {
+            let item = tiles[0].0;
+            let expected = if has_liquid { pool(item) } else { vec![(item.into(), item)] };
+            // The effects over the pictures change none of them.
+            for (display, shared) in [(EffectDisplay::Frames, &shared), (EffectDisplay::Both, &with_effects)] {
+                let drawn = drawn(tiles, ClientTextureSource::Ec, display, shared);
+                assert_eq!(drawn, expected, "{item:#x} {place}, {display:?}");
+            }
+        }
+
+        const LOWEST: i16 = -(DRAWN_LIQUID_REACH_Z as i16);
+        const HIGHEST: i16 = STIRRED_WATER_HEIGHT_Z as i16;
+        let after_near = [near_dry_x + 1, Y];
+        for (tiles, has_liquid, place) in [
+            (&[(RIPPLES, on_dry_land, 0)][..], true, "on dry land"),
+            (&[(RIPPLES, amid_liquid, 0)], false, "on liquid land"),
+            (&[(WHIRLPOOL, on_dry_land, 0)], true, "on dry land"),
+            (&[(WHIRLPOOL, amid_liquid, 0)], false, "on liquid land"),
+            (&[(STIRRED, [X, Y], 0), (FOOT, [X - 1, Y], 0)], true, "before a foot"),
+            (&[(FOOT, near_dry_land, 0)], true, "on liquid land near other land"),
+            (&[(FOOT, near_dry_land, HIGHEST), (STIRRED, after_near, HIGHEST)], false, "just over liquid land"),
+            (&[(FOOT, near_dry_land, HIGHEST + 1), (STIRRED, after_near, HIGHEST + 1)], true, "over liquid land"),
+            (&[(FOOT, [X, Y], 0)], false, "alone"),
+            (&[(FOOT, [X, Y], 0), (STIRRED, [X + 1, Y], 0)], true, "with water ahead"),
+            (&[(FOOT, [X, Y], 0), (BASIN_WALL, [X + 1, Y], 0)], true, "before the wall of a basin"),
+            (&[(FOOT, [X, Y], CREST_HEIGHT.into()), (CREST, [X + 1, Y], 0)], true, "at the top of the next crest"),
+            (&[(FOOT, [X, Y], 12), (CREST, [X + 1, Y], 0)], false, "over the next crest"),
+            (&[(FOOT, [X, Y], 12), (WALL, [X, Y], 0)], false, "over the next wall in its cell"),
+            (&[(CREST, [X, Y], 0)], false, "alone"),
+            (&[(CREST, [X, Y], 0), (WALL, [X + 1, Y], 0)], false, "before the wall of a longer fall"),
+            (&[(CREST, [X, Y], 0), (STIRRED, [X + 1, Y], 0)], true, "before stirred water"),
+            (&[(CREST, [X, Y], 0), (STIRRED, [X, Y + 1], 0)], false, "beside stirred water"),
+            (&[(CREST, [DRY_XS.end - 1, Y], 0)], true, "before liquid land"),
+            (&[(CREST, amid_liquid, 0)], false, "on liquid land"),
+        ] {
+            let item = tiles[0].0;
+            let expected = if has_liquid { pool(item) } else { vec![(item.into(), item)] };
+            let drawn = drawn(tiles, ClientTextureSource::Ec, EffectDisplay::Particles, &with_effects);
+            assert_eq!(drawn, expected, "{item:#x} {place}");
+        }
+        // The water under a top is that of the pool it falls into.
+        for (z, expected) in [(LOWEST - 1, None), (LOWEST, Some(LOWEST)), (HIGHEST, Some(0)), (HIGHEST + 1, None)] {
+            let crest = StaticRenderTile { graphic: CREST, world_x: X.into(), world_z: Y.into(), z: 0, hue: 0 };
+            let pool = StaticRenderTile { graphic: STIRRED, world_x: crest.world_x + 1.0, z, ..crest };
+            let liquid = still_liquid_under(crest, || std::iter::once(pool), frame_config(ClientTextureSource::Ec),
+                shared_resources(&with_effects, &land), &mut Default::default(), &mut Default::default());
+            assert_eq!(liquid.map(|liquid| liquid.z), expected, "a pool at {z}");
+        }
+
+        let resources = shared_resources(&shared, &land);
+        let frame = StaticCollectFrameConfig { effect_display: EffectDisplay::Frames,
+            ..frame_config(ClientTextureSource::Ec) };
+        // On liquid land still water would show the dye of the foot (map 1 at 6332,468), which that land has not.
+        const DYE: u16 = 5;
+        let still_liquid = |hue, [x, y]: [u16; 2]| still_liquid_under(
+            StaticRenderTile { graphic: FOOT, world_x: x.into(), world_z: y.into(), z: 0, hue },
+            std::iter::empty, frame, resources, &mut Default::default(), &mut Default::default())
+            .map(|liquid| (liquid.graphic, liquid.hue));
+        let before_liquid_land = [DRY_XS.end - 1, Y];
+        for (hue, cell, expected) in [
+            (0, near_dry_land, Some(0)),
+            (DYE, near_dry_land, None),
+            (0, before_liquid_land, Some(0)),
+            (DYE, before_liquid_land, Some(DYE)),
+        ] {
+            assert_eq!(still_liquid(hue, cell), expected.map(|dye| (still_liquid_of(FOOT), dye)), "{hue} {cell:?}");
+        }
+        let sunk = |x: u16, y: u16, z| is_sunk_foot(
+            StaticRenderTile { graphic: FOOT, world_x: x.into(), world_z: y.into(), z, hue: 0 }, frame,
+            resources, &mut Default::default(), &mut Default::default());
+        assert!(sunk(0, 0, -2) && sunk(0, 0, -(SUNK_FOOT_Z as i16)));
+        assert!(!sunk(0, 0, -(DRAWN_LIQUID_REACH_Z as i16)), "drawn at the height of the liquid");
+        assert!(!sunk(0, 0, -(SUNK_FOOT_Z as i16) - 1), "far below");
+        assert!(!sunk(DRY_XS.start, 0, -2), "dry land");
+        assert!(!sunk(0, FALL_Y, -FALL_Z), "where the liquid falls to it");
+        assert!(sunk(0, RISE_Y, -FALL_Z), "behind rising liquid");
+        assert!(!sunk(DRY_XS.start, RISE_Y, -FALL_Z), "behind dry land");
+        assert!(!sunk(0, RISE_Y, -FALL_Z - SUNK_FOOT_Z as i16 - 1), "far below rising liquid");
+    }
+
+    /// Enhanced land at z 0 on a square of `side` cells, liquid on those `is_liquid` takes.
+    fn land_with_liquid(side: u32, is_liquid: impl Fn(u32, u32) -> bool) -> TileAtlas {
+        use crate::render::assets::tile_atlas::{AtlasParams, LAND_SOURCE_EC_ATLAS, Rg16u};
+        const LAND_ID: u16 = 3;
+        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(side), max_layers: 1, world_pages_x: 1,
+            ..Default::default() }, 1);
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        atlas.cpu_mirror[layer as usize] = Some((0..side * side).map(|cell| {
+            let flags = if is_liquid(cell % side, cell / side) { TERRAIN_SHADER_FLAG_REVIEWED_LIQUID } else { 0 };
+            Rg16u::pack(LAND_ID, 0, LAND_SOURCE_EC_ATLAS as u16, false, flags)
+        }).collect());
+        atlas
+    }
+
+    /// The pool behind the top of a low fall runs on over it at its own height, under its effect, unless it lies too
+    /// far over or under that top, has a wall to its edge or is the cell's own land. The top has the still liquid of
+    /// the pool it falls into too.
+    #[test]
+    fn the_pool_behind_a_low_fall_runs_on_over_its_top() {
+        const DRY_X: u16 = 14;
+        const X: u16 = 20;
+        const Y: u16 = 9;
+        const TOP: i16 = LOW_TOP_HEIGHT_Z as i16;
+        const HIGHEST: i16 = LOW_TOP_REACH_Z as i16;
+        const LOWEST: i16 = DRAWN_LIQUID_REACH_Z as i16 + 1;
+        const BEHIND: [u16; 2] = [X - 1, Y];
+        let with_effects = StaticBuildShared { effect_items: Some(effects_of(&EFFECT_ITEMS)), ..stand_in_packages() };
+        let atlas = land_with_liquid(CHUNK_CELLS_DIM, |x, _| x < DRY_X.into());
+        let land = LandSnapshot::new(&atlas, AtlasCells::new(UVec2::ZERO, UVec2::splat(CHUNK_CELLS_DIM - 1)));
+        let mut store = crate::world::statics::tests::store_of_statics(&[]);
+        // The heights of the still liquid drawn for the first of the placed `tiles`, and the priority z of its effect
+        // over its own z.
+        let mut drawn = |tiles: &[(u16, [u16; 2], i16)], shared: &StaticBuildShared| {
+            let display = if shared.effect_items.is_none() { EffectDisplay::Frames } else { EffectDisplay::Particles };
+            let chunk = chunk_of_placed(tiles, ClientTextureSource::Ec, display, shared, &land, &mut store);
+            let liquids = chunk.sprite_instances.iter().zip(&chunk.sprite_pick_indices)
+                .filter(|&(instance, &index)| chunk.pick_tiles[index].owner == Some(owner_of(0))
+                    && instance.material_item_id != u32::from(tiles[0].0))
+                .map(|(_, &index)| chunk.pick_tiles[index].tile.z).collect::<Vec<_>>();
+            let (_, [x, y], z) = tiles[0];
+            let priority_z = chunk.effect_anchors.iter().find(|(anchor, _)| anchor.cell == [x, y])
+                .map(|(anchor, _)| anchor.priority_z - resolve_priority_z_units(z, None));
+            (liquids, priority_z)
+        };
+        // Of an item with a height, over its z.
+        const ITEM_PRIORITY_Z: i16 = 1;
+        for (tiles, liquids, place) in [
+            (&[(LOW_CREST, [X, Y], 0)][..], &[][..], "alone"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP)], &[TOP], "before stirred water"),
+            (&[(LOW_CREST, [X, Y], 0), (FOOT, BEHIND, TOP)], &[TOP], "before the foot of another fall"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP), (STIRRED, [X + 1, Y], 0)], &[0, TOP],
+                "between two pools"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, HIGHEST)], &[HIGHEST], "under a pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, HIGHEST + 1)], &[], "far under a pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, LOWEST)], &[LOWEST], "over a pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, LOWEST - 1)], &[], "far over a pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, LOWEST), (FOOT, BEHIND, TOP)], &[TOP], "before two pools"),
+            (&[(CREST, [X, Y], 0), (STIRRED, BEHIND, TOP)], &[], "high, before stirred water"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP), (BASIN_WALL, BEHIND, 0)], &[], "before a walled pool"),
+            (&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP), (BASIN_WALL, BEHIND, -1)], &[TOP], "over a wall"),
+            (&[(LOW_CREST, [X, Y], 0), (LOW_CREST, BEHIND, TOP)], &[], "under another top"),
+            (&[(CREST_FACING_Y, [X, Y], 0), (STIRRED_FACING_Y, [X, Y - 1], TOP)], &[TOP], "facing the other way"),
+            (&[(CREST_FACING_Y, [X, Y], 0), (STIRRED, BEHIND, TOP)], &[], "facing the other way, beside a pool"),
+            (&[(LOW_CREST, [DRY_X, Y], -TOP)], &[0], "before liquid land"),
+        ] {
+            let highest = liquids.iter().fold(tiles[0].2, |z, &liquid| z.max(liquid)) - tiles[0].2;
+            let expected = (liquids.to_vec(), Some(f32::from(highest + ITEM_PRIORITY_Z)));
+            assert_eq!(drawn(tiles, &with_effects), expected, "a fall's top {place}");
+        }
+        let (liquids, _) = drawn(&[(LOW_CREST, [DRY_X - 1, Y], -TOP)], &with_effects);
+        assert!(liquids.is_empty(), "in liquid land as high as its top");
+        let picture = drawn(&[(LOW_CREST, [X, Y], 0), (STIRRED, BEHIND, TOP)], &stand_in_packages());
+        assert_eq!(picture, (vec![], None), "its picture covers the cell");
+    }
+
+    /// The copy of the land that a chunk is built from holds all that its statics read: those on its edges are drawn as
+    /// they are over the whole land.
+    #[test]
+    fn a_chunk_reads_no_land_outside_its_copy() {
+        const CHUNK: u32 = 1;
+        const FIRST: u16 = CHUNK_CELLS_DIM as u16;
+        const LAST: u16 = 2 * CHUNK_CELLS_DIM as u16 - 1;
+        const LAND_CELLS: u32 = 3 * CHUNK_CELLS_DIM;
+        let effect_items = Some(effects_of(&EFFECT_ITEMS));
+        let shared = Arc::new(StaticBuildShared { effect_items, ..stand_in_packages() });
+        let atlas = land_with_liquid(LAND_CELLS, |_, _| true);
+        let key = StaticChunkBatchKey { map_id: 0, gx: CHUNK, gy: CHUNK, scale: 1 };
+        let frame = frame_config(ClientTextureSource::Ec);
+        let copied = static_chunk_job(key, 0, frame, &shared, &atlas, &PlacedObjects::default(), None).land;
+        let whole = LandSnapshot::new(&atlas, AtlasCells::new(UVec2::ZERO, UVec2::splat(LAND_CELLS - 1)));
+        for graphic in [CREST, FOOT, RIPPLES] {
+            for [x, y] in [[FIRST, FIRST], [LAST, FIRST], [FIRST, LAST], [LAST, LAST]] {
+                let tile = PlacedTile { owner: owner_of(0), x, y, z: 0, graphic, hue: 0, part: None };
+                let [on_copy, on_whole] = [&copied, &whole].map(|land| build_static_chunk(key, frame, &shared, land,
+                    &[tile], PackageLand::default(), &mut crate::world::statics::tests::store_of_statics(&[]),
+                    &mut Default::default()));
+                let place = format!("{graphic:#x} at {x},{y}");
+                let read = on_copy.land_cells.unwrap();
+                let held = chunk_land_cells(key);
+                assert!(held.contains(read.min) && held.contains(read.max), "{place} reads {read:?} of {held:?}");
+                assert_eq!(on_copy.sprite_instances.len(), on_whole.sprite_instances.len(), "{place}");
+            }
+        }
+    }
+
+    /// Where the next piece of a fall stands a little higher over a wall than the wall reaches, in its cell or in the
+    /// one diagonally behind it, the wall is drawn once more right under that piece; where nothing of the fall stands
+    /// over it, no water rises over the rock.
+    #[test]
+    fn a_wall_reaches_up_to_the_piece_above_it() {
+        const CELL: [u16; 2] = [20, 9];
+        const BESIDE: [u16; 2] = [21, 9];
+        const BEHIND: [u16; 2] = [19, 8];
+        const RISE: i16 = FALL_WALL_RISE_Z as i16;
+        const REACH: i16 = FALL_STEP_REACH_Z as i16;
+        let shared = stand_in_packages();
+        let land = LandSnapshot::new(&TileAtlas::new(Default::default(), 1), AtlasCells::new(UVec2::ZERO, UVec2::ONE));
+        // A wall of the map at the last corner of a block.
+        const CORNER: u16 = MAP_STORAGE_BLOCK_TILE_DIM as u16 - 1;
+        let mut store = crate::world::statics::tests::store_of_statics(&[uocf::classic::maps::statics::StaticTile {
+            graphic: WALL, x_offset: CORNER as u8, y_offset: CORNER as u8, z: 0, hue: 0 }]);
+        // The heights of the walls drawn for a wall placed on `cell` at 0 among the `others`.
+        let mut drawn = |cell, others: &[(u16, [u16; 2], i16)], source| -> Vec<i16> {
+            let tiles: Vec<_> = std::iter::once((WALL, cell, 0)).chain(others.iter().copied()).collect();
+            let chunk = chunk_of_placed(&tiles, source, EffectDisplay::Frames, &shared, &land, &mut store);
+            chunk.pick_tiles.iter().filter(|pick| pick.owner == Some(owner_of(0)))
+                .inspect(|pick| assert_eq!(pick.tile.graphic, WALL)).map(|pick| pick.tile.z).collect()
+        };
+        for (others, source, expected, place) in [
+            (&[][..], ClientTextureSource::Ec, &[0][..], "alone"),
+            (&[(CREST, CELL, RISE)], ClientTextureSource::Ec, &[0], "right under a crest"),
+            (&[(CREST, CELL, RISE + 1)], ClientTextureSource::Ec, &[0, 1], "1 z under a crest"),
+            (&[(FOOT, CELL, REACH)], ClientTextureSource::Ec, &[0, REACH - RISE], "under a foot"),
+            (&[(WALL, CELL, REACH)], ClientTextureSource::Ec, &[0, REACH - RISE], "under a wall"),
+            (&[(CREST, CELL, REACH + 1)], ClientTextureSource::Ec, &[0], "far under a crest"),
+            (&[(WALL, CELL, RISE), (CREST, CELL, REACH)], ClientTextureSource::Ec, &[0], "under the next wall"),
+            (&[(CREST, BESIDE, REACH)], ClientTextureSource::Ec, &[0], "beside a crest"),
+            (&[(WALL, BEHIND, 0)], ClientTextureSource::Ec, &[0, CELL_BEHIND_RISE_Z - RISE], "before a wall"),
+            (&[(WALL, BEHIND, 0), (CREST, CELL, RISE)], ClientTextureSource::Ec, &[0], "before a wall, under a crest"),
+            (&[(WALL, BEHIND, -1)], ClientTextureSource::Ec, &[0], "before a lower wall"),
+            (&[(WALL, BEHIND, REACH)], ClientTextureSource::Ec, &[0], "before a wall far above it"),
+            (&[(CREST_FACING_Y, CELL, REACH)], ClientTextureSource::Ec, &[0], "under a crest facing the other way"),
+            (&[(CREST, CELL, REACH)], ClientTextureSource::Cc, &[0], "in Classic art"),
+        ] {
+            assert_eq!(drawn(CELL, others, source), expected, "{place}");
+        }
+        assert_eq!(drawn([CORNER + 1; 2], &[], ClientTextureSource::Ec), [0, CELL_BEHIND_RISE_Z - RISE],
+            "before a wall in another block");
+
+        // The gap that another effect closes is higher than the one another picture does, also where both show.
+        let with_effects = StaticBuildShared { effect_items: Some(effects_of(&[WALL])), ..stand_in_packages() };
+        for (crest_z, played, pictures) in [(RISE + 1, &[0_i16][..], &[0, 1][..]), (RISE + 2, &[0, 2], &[0, 2]),
+            (REACH + 1, &[0], &[0])] {
+            for (effect_display, effect_frames, pictures) in [
+                (EffectDisplay::Particles, EffectFrameArt::Enhanced, None),
+                (EffectDisplay::Both, EffectFrameArt::Enhanced, Some(pictures)),
+                (EffectDisplay::Both, EffectFrameArt::Classic, Some(&[0][..])),
+            ] {
+                let frame = StaticCollectFrameConfig { effect_display, effect_frames,
+                    ..frame_config(ClientTextureSource::Ec) };
+                let chunk = chunk_of_placed_in(&[(WALL, CELL, 0), (CREST, CELL, crest_z)], frame, &with_effects, &land,
+                    &mut store);
+                let place = format!("under a crest at {crest_z}, {effect_display:?} {effect_frames:?}");
+                let anchors: Vec<_> = chunk.effect_anchors.iter().filter(|(anchor, _)| anchor.graphic == WALL
+                    && anchor.cell == CELL).map(|(anchor, _)| anchor.base_world_y).collect();
+                let played: Vec<_> = played.iter().map(|&z| f32::from(z) * UO_Z_TO_WORLD_SCALE).collect();
+                assert_eq!(anchors, played, "the effects {place}");
+                if let Some(pictures) = pictures {
+                    let drawn: Vec<_> = chunk.pick_tiles.iter().filter(|pick| pick.owner == Some(owner_of(0)))
+                        .map(|pick| pick.tile.z).collect();
+                    assert_eq!(drawn, pictures, "the pictures {place}");
+                }
+            }
+        }
+    }
+
+    /// Where the frames show too, the effect of a crest or a wall plays over the pictures of its fall right above and
+    /// beside it, in blocks beside its own too. It plays over none of the row before it past a static that stands
+    /// there, and that of a foot over none at all.
+    #[test]
+    fn an_effect_plays_over_the_pictures_of_its_fall() {
+        use crate::world::statics::tests::store_of_statics;
+        use uocf::classic::statics::StaticTile;
+        const X: u16 = 20;
+        const Y: u16 = 9;
+        const CELL: [u16; 2] = [X, Y];
+        const RIGHT: [u16; 2] = [X + 1, Y - 1];
+        const LEFT: [u16; 2] = [X - 1, Y + 1];
+        const BEFORE: [[u16; 2]; 2] = [[X + 1, Y], [X, Y + 1]];
+        const BEHIND: [u16; 2] = [X - 1, Y];
+        const TWO_ROWS_BEFORE: [u16; 2] = [X + 1, Y + 1];
+        const ROW: f32 = PRIORITY_Z_STEPS_PER_ROW as f32;
+        const RISE: i16 = FALL_WALL_RISE_Z as i16;
+        const ABOVE: i16 = FALL_PICTURE_ABOVE_Z as i16;
+        const BESIDE: i16 = FALL_PICTURE_BESIDE_Z as i16;
+        // The crest has a height, which is one step of the priority z, and the wall has none.
+        const OWN_CREST: f32 = 1.0;
+        const OWN_WALL: f32 = 0.0;
+        let shared = StaticBuildShared { effect_items: Some(effects_of(&EFFECT_ITEMS)), ..stand_in_packages() };
+        let land = LandSnapshot::new(&TileAtlas::new(Default::default(), 1), AtlasCells::new(UVec2::ZERO, UVec2::ONE));
+        // Crests of the map, each at a corner of its block, and the cell beside it in the block across that corner.
+        const CORNERS: [([u16; 2], [u16; 2]); 2] = [([8, 7], [7, 8]), ([15, 16], [16, 15])];
+        let mut store = store_of_statics(&CORNERS.map(|([x, y], _)|
+            StaticTile { graphic: CREST, x_offset: x as u8, y_offset: y as u8, z: RISE, hue: 0 }));
+        // The priority z of each effect of the first of the placed `tiles`.
+        let mut priorities = |tiles: &[(u16, [u16; 2], i16)], effect_display| -> Vec<f32> {
+            let chunk = chunk_of_placed(tiles, ClientTextureSource::Ec, effect_display, &shared, &land, &mut store);
+            let (graphic, cell, _) = tiles[0];
+            chunk.effect_anchors.iter().filter(|(anchor, _)| (anchor.graphic, anchor.cell) == (graphic, cell))
+                .map(|(anchor, _)| anchor.priority_z).collect()
+        };
+        for (place, tiles, expected) in [
+            ("alone", &[(CREST, CELL, 0)][..], OWN_CREST),
+            ("under a crest", &[(WALL, CELL, 0), (CREST, CELL, RISE)], f32::from(RISE) + OWN_CREST),
+            ("under the highest crest", &[(WALL, CELL, 0), (CREST, CELL, ABOVE)], f32::from(ABOVE) + OWN_CREST),
+            ("far under a crest", &[(WALL, CELL, 0), (CREST, CELL, ABOVE + 1)], OWN_WALL),
+            ("between two walls", &[(CREST, CELL, 0), (WALL, LEFT, RISE), (WALL, RIGHT, RISE - 1)], f32::from(RISE)),
+            ("beside a crest", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0)], ROW + OWN_CREST),
+            ("on its other side", &[(CREST, CELL, 0), (CREST, BEFORE[1], BESIDE)], ROW + f32::from(BESIDE) + OWN_CREST),
+            ("beside a higher one", &[(CREST, CELL, 0), (CREST, BEFORE[1], BESIDE + 1)], OWN_CREST),
+            ("before a crest", &[(CREST, CELL, 0), (CREST, BEHIND, 0)], OWN_CREST),
+            ("two rows behind a crest", &[(CREST, CELL, 0), (CREST, TWO_ROWS_BEFORE, 0)], OWN_CREST),
+            ("beside another fall", &[(CREST, CELL, 0), (CREST_FACING_Y, BEFORE[0], 0)], OWN_CREST),
+            ("with a rock on it", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0), (BASIN_WALL, CELL, 1)], OWN_CREST),
+            ("behind a rock", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0), (BASIN_WALL, BEFORE[1], 1)], OWN_CREST),
+            ("over a rock", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0), (BASIN_WALL, CELL, 0)], ROW + OWN_CREST),
+            ("under a rock", &[(CREST, CELL, 0), (CREST, BEFORE[0], 0), (BASIN_WALL, CELL, CREST_HEIGHT.into())],
+                ROW + OWN_CREST),
+            ("a foot under a wall", &[(FOOT, CELL, 0), (WALL, CELL, RISE)], 0.0),
+        ] {
+            assert_eq!(priorities(tiles, EffectDisplay::Both), [expected], "{place}");
+            let own = if tiles[0].0 == CREST { OWN_CREST } else { 0.0 };
+            assert_eq!(priorities(tiles, EffectDisplay::Particles), [own], "{place}, without the frames");
+        }
+        for (_, beside) in CORNERS {
+            assert_eq!(priorities(&[(WALL, beside, 0)], EffectDisplay::Both), [f32::from(RISE) + OWN_CREST],
+                "beside a crest of another block");
+        }
+        let gap = &[(WALL, CELL, 0), (CREST, CELL, RISE + PLAYED_WALL_GAP_Z as i16)];
+        assert_eq!(priorities(gap, EffectDisplay::Both), [f32::from(gap[1].2) + OWN_CREST; 2], "with a wall more");
+    }
+
+    /// A whole tile of swamp of the map drawn from its own Enhanced picture is left out on drawn liquid at its height,
+    /// however the effects are drawn. It stays on dry land, in Classic art, as a placed
+    /// item, and where a piece of a swamp pool lies on one of its four sides, in another block too.
+    #[test]
+    fn a_pictured_swamp_tile_is_left_out_on_drawn_liquid_unless_it_joins_a_pool() {
+        use crate::render::assets::tile_atlas::{AtlasParams, LAND_SOURCE_EC_ATLAS, Rg16u};
+        use crate::world::statics::tests::{store_of_chunks, store_of_statics};
+        use uocf::classic::statics::StaticTile;
+        const SWAMP: u16 = 0x3241;
+        const POOL_PIECE: u16 = 0x326A;
+        const TILE_SIZE: [u16; 2] = [44, 44];
+        const LAND_ID: u16 = 3;
+        const PAGE_CELLS: u32 = 64;
+        const DRY_FROM_X: u8 = 28;
+        const REACH_Z: i16 = DRAWN_LIQUID_REACH_Z as i16;
+        /// The first cell of a block, on liquid land: the cells west and north of it are in others.
+        const X: u8 = 16;
+        const Y: u8 = 24;
+        let sprites = [SWAMP, POOL_PIECE].map(|item| (item, item.into(), TILE_SIZE));
+        let mut items = (0..=u32::from(POOL_PIECE))
+            .map(|tile_id| udd_assets::tilemeta::TileMetaItemTile { tile_id, ..Zeroable::zeroed() })
+            .collect::<Vec<_>>();
+        items[usize::from(SWAMP)].flags = TILE_FLAG_WET | EC_CAMERA_QUAD_FLAG;
+        let pages = ArtPageGeometry { page_sizes: [UVec2::splat(TEST_PAGE_SIZE); 2] };
+        let shared = StaticBuildShared {
+            tex_art_cc: Some(classic_art_package(&sprites.map(|(item, _, size)| (item, size)))),
+            tex_art_ec: Some(enhanced_art_package(&sprites, &[])), tex_land_ec: None,
+            tilemeta: Some(TileMetaPackageRes::new(Arc::new(tilemeta_package(&items, None))).unwrap()),
+            tex_aux_ec: None, kingdom_reborn: None, static_lights: Default::default(), terrain: None, caves: None,
+            player_cave: None, effect_items: None, art_pages: (pages, pages) };
+        let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(PAGE_CELLS), max_layers: 1,
+            world_pages_x: 1, ..Default::default() }, 1);
+        let (layer, _) = atlas.ensure_layer_for_page(IVec2::ZERO);
+        atlas.cpu_mirror[layer as usize] = Some((0..PAGE_CELLS * PAGE_CELLS).map(|cell| {
+            let is_dry = cell % PAGE_CELLS >= DRY_FROM_X.into();
+            let flags = if is_dry { 0 } else { TERRAIN_SHADER_FLAG_REVIEWED_LIQUID };
+            Rg16u::pack(LAND_ID, 0, LAND_SOURCE_EC_ATLAS as u16, false, flags)
+        }).collect());
+        let land = LandSnapshot::new(&atlas, AtlasCells::new(UVec2::ZERO, UVec2::splat(PAGE_CELLS - 1)));
+        // Whether the chunk draws a swamp tile, of the map's `statics` or `placed`.
+        let draws_it = |frame, placed: &[PlacedTile], mut statics: LazyStaticsStore| {
+            let key = StaticChunkBatchKey { map_id: 0, gx: 0, gy: 0, scale: 1 };
+            let chunk = build_static_chunk(key, frame, &shared, &land, placed, PackageLand::default(), &mut statics,
+                &mut Default::default());
+            chunk.pick_tiles.iter().any(|pick| pick.tile.graphic == SWAMP)
+        };
+        // The same with the `tiles` (graphic, cell, z) as the map's.
+        let is_drawn = |tiles: &[(u16, [u8; 2], i16)], frame| {
+            let tiles: Vec<_> = tiles.iter().map(|&(graphic, [x_offset, y_offset], z)|
+                StaticTile { graphic, x_offset, y_offset, z, hue: 0 }).collect();
+            draws_it(frame, &[], store_of_statics(&tiles))
+        };
+        let enhanced = frame_config(ClientTextureSource::Ec);
+        for effect_display in EffectDisplay::ALL {
+            let frame = StaticCollectFrameConfig { effect_display, ..enhanced };
+            for (tiles, expected, place) in [
+                (&[(SWAMP, [X, Y], 0)][..], false, "alone"),
+                (&[(SWAMP, [X, Y], REACH_Z)], false, "just over the liquid"),
+                (&[(SWAMP, [X, Y], REACH_Z + 1)], true, "over the liquid"),
+                (&[(SWAMP, [DRY_FROM_X, Y], 0)], true, "on dry land"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y], 0)], true, "with a pool east of it"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X, Y + 1], 0)], true, "with a pool south of it"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X - 1, Y], 0)], true, "with a pool west of it"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X, Y - 1], 0)], true, "with a pool north of it"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y + 1], 0)], false, "with a pool at its corner"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y], 1)], true, "with a pool 1 z higher"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y], -1)], true, "with a pool 1 z lower"),
+                (&[(SWAMP, [X, Y], 0), (POOL_PIECE, [X + 1, Y], 2)], false, "with a pool 2 z higher"),
+                (&[(SWAMP, [0, 0], 0)], false, "at the map's corner"),
+            ] {
+                assert_eq!(is_drawn(tiles, frame), expected, "{place}, {effect_display:?}");
+            }
+        }
+        assert!(is_drawn(&[(SWAMP, [X, Y], 0)], frame_config(ClientTextureSource::Cc)));
+        let placed = PlacedTile { owner: crate::world::placed::PlacedId::new(1).unwrap(), x: X.into(), y: Y.into(), z: 0,
+            graphic: SWAMP, hue: 0, part: None };
+        assert!(draws_it(enhanced, &[placed], store_of_chunks(1)));
+    }
+
+    /// Of the canonical items and maps: the tiles of liquid with an Enhanced picture of their own, and where one of the
+    /// map is left out on liquid land and where it stays.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_swamp_tiles_are_left_out_on_liquid_land_but_in_a_pool() {
+        use crate::render::assets::tile_atlas::{AtlasParams, LAND_SOURCE_EC_ATLAS, Rg16u};
+        const SWAMP: u16 = 0x3241;
+        const TEAL_SWAMP: u16 = 0x3236;
+        const BLOOD: u16 = 0x1CD9;
+        /// The map of a static, how many cells it has, the static, its cell and z, and whether it is drawn on liquid.
+        const PLACES: [(u32, [u32; 2], u16, [u32; 2], i16, bool); 7] = [
+            (4, [1448, 1448], SWAMP, [269, 1125], 10, false),
+            (0, [7168, 4096], TEAL_SWAMP, [5190, 697], 0, true),
+            (1, [7168, 4096], TEAL_SWAMP, [5190, 697], 0, true),
+            (5, [1280, 4096], SWAMP, [1023, 1017], -42, true),
+            (5, [1280, 4096], SWAMP, [1105, 3138], -43, true),
+            (2, [2304, 1600], BLOOD, [1724, 1223], -1, true),
+            (4, [1448, 1448], SWAMP, [270, 1126], 10, false),
+        ];
+        const LAND_ID: u16 = 3;
+        const PAGE_CELLS: u32 = 512;
+        const PAGES_X: u32 = 16;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let classic_art = TexArtCcPackageRes(Arc::new(
+            udd_assets::tex_art_cc::TexArtCcPackage::load(root.join("tex_art_cc.uddp")).unwrap()));
+        let art = TexArtEcPackageRes(Arc::new(
+            udd_assets::tex_art_ec::TexArtEcPackage::load(root.join("tex_art_ec.uddp")).unwrap()));
+        let land_art = TexLandEcPackageRes(Arc::new(
+            udd_assets::tex_land_ec::TexLandEcPackage::load(root.join("tex_land_ec.uddp")).unwrap()));
+        let tilemeta = TileMetaPackageRes::new(Arc::new(
+            udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap())).unwrap();
+        let page_size = art.0.atlas_width().max(land_art.0.atlas_width()).max(classic_art.0.atlas_width());
+        let pages = ArtPageGeometry { page_sizes: [UVec2::splat(page_size); 2] };
+        let shared = StaticBuildShared { tex_art_cc: Some(classic_art), tex_art_ec: Some(art),
+            tex_land_ec: Some(land_art), tilemeta: Some(tilemeta), tex_aux_ec: None, kingdom_reborn: None,
+            static_lights: Default::default(), terrain: None, caves: None, player_cave: None,
+            effect_items: None, art_pages: (pages, pages) };
+        for (map_id, [width, height], graphic, [x, y], z, drawn_on_liquid) in PLACES {
+            let mut statics = LazyStaticsStore::new(&root.join(format!("statics{map_id}.uddp")), map_id, width,
+                height).unwrap();
+            let mut atlas = TileAtlas::new(AtlasParams { page_texels: UVec2::splat(PAGE_CELLS), max_layers: 1,
+                world_pages_x: PAGES_X, ..Default::default() }, 1);
+            let (layer, _) = atlas.ensure_layer_for_page(IVec2::new(x as i32, y as i32) / PAGE_CELLS as i32);
+            atlas.cpu_mirror[layer as usize] = Some(vec![Rg16u::pack(LAND_ID, z, LAND_SOURCE_EC_ATLAS as u16, false,
+                TERRAIN_SHADER_FLAG_REVIEWED_LIQUID); (PAGE_CELLS * PAGE_CELLS) as usize]);
+            let cell = UVec2::new(x, y);
+            let land = LandSnapshot::new(&atlas, AtlasCells::new(cell, cell));
+            let key = StaticChunkBatchKey { map_id, gx: x / CHUNK_CELLS_DIM, gy: y / CHUNK_CELLS_DIM, scale: 1 };
+            for effect_display in EffectDisplay::ALL {
+                let mut is_drawn = |source| {
+                    let frame = StaticCollectFrameConfig { map_id, effect_display, ..frame_config(source) };
+                    let chunk = build_static_chunk(key, frame, &shared, &land, &[], PackageLand::default(),
+                        &mut statics, &mut Default::default());
+                    chunk.pick_tiles.iter().any(|pick| pick.tile.graphic == graphic
+                        && (pick.tile.world_x, pick.tile.world_z, pick.tile.z) == (x as f32, y as f32, z))
+                };
+                assert!(is_drawn(ClientTextureSource::Cc), "{graphic:#x} at {x},{y} on map {map_id}: no such static");
+                assert_eq!(is_drawn(ClientTextureSource::Ec), drawn_on_liquid, "{graphic:#x} at {x},{y} on map {map_id}");
+            }
+        }
+        let land = TileAtlas::new(Default::default(), 0);
+        let land = LandSnapshot::new(&land, AtlasCells::new(UVec2::ZERO, UVec2::ZERO));
+        let resources = shared_resources(&shared, &land);
+        // But for the blank ones, whole tiles of swamp alone: these two, their further frames and those of the others.
+        for effect_display in EffectDisplay::ALL {
+            let frame = StaticCollectFrameConfig { effect_display, ..frame_config(ClientTextureSource::Ec) };
+            let mut cache = StaticSurfaceLikeResolutionCache::default();
+            let tiles: Vec<_> = (0..=u16::MAX)
+                .filter(|&graphic| is_pictured_liquid_tile(tile_of(graphic), frame, resources, &mut cache)
+                    && !enhanced_art_is_blank(resources.tex_art_ec_package().unwrap(), graphic.into()))
+                .collect();
+            assert!(tiles.iter().all(|tile| SWAMP_TILES.contains(tile)), "{effect_display:?}: {tiles:x?}");
+            assert!([TEAL_SWAMP, SWAMP].iter().all(|tile| tiles.contains(tile)), "{effect_display:?}");
+        }
     }
 
     #[test]
@@ -3647,6 +5395,49 @@ pub(crate) mod tests {
         let classic = classic_static_visual_kind(GRASS, None);
         assert_eq!(classic.kingdom_reborn(), classic);
         assert!(!classic.is_kingdom_reborn());
+    }
+
+    /// The still water and lava under the stand-ins draw the liquid of the land and nothing else, the Enhanced and the
+    /// Kingdom Reborn, and lie under the foot of a fall; the water lies over a floor at its height.
+    #[test]
+    #[ignore = "requires current canonical packages in DYNAMAPPER_TEST_PACKAGES"]
+    fn canonical_still_liquid_is_that_of_the_land_and_lies_under_the_foot() {
+        const PAVER: u32 = 0x0524;
+        /// The feet of a waterfall and of a lava fall, and the land of their liquid.
+        const FEET: [(u16, u32); 2] = [(FOOT, 0x00A8), (LAVA_FOOT, 0x01F4)];
+        /// The position of the picture that an item lays over the land's liquid, as the crust of the lava 0x3296.
+        const OVERLAY_POSITION: u8 = 3;
+        let root = std::path::PathBuf::from(std::env::var_os("DYNAMAPPER_TEST_PACKAGES")
+            .expect("set DYNAMAPPER_TEST_PACKAGES to the matching current package directory"));
+        let ec = udd_assets::tex_art_ec::TexArtEcPackage::load(root.join("tex_art_ec.uddp")).unwrap();
+        let land = udd_assets::tex_land_ec::TexLandEcPackage::load(root.join("tex_land_ec.uddp")).unwrap();
+        let meta = udd_assets::tilemeta::TileMetaPackage::load(root.join("tilemeta.uddp")).unwrap();
+        let kr_meta = meta.kr_tilemeta().unwrap().expect("the Kingdom Reborn tile data");
+        let kr_art = Arc::new(ec.kr_overlay(udd_assets::AtlasCacheOptions::disabled()).unwrap()
+            .expect("the Kingdom Reborn art"));
+        let kr_land = Arc::new(land.kr_land(udd_container::UddpReaderOptions::disabled(),
+            udd_assets::AtlasCacheOptions::disabled()).unwrap().expect("the Kingdom Reborn land"));
+        let kr = KrStaticSources { tilemeta: &kr_meta, art: &kr_art, land: &kr_land };
+        for (style, kr) in [(StaticLandStyle::Enhanced, None), (StaticLandStyle::KingdomReborn, Some(kr))] {
+            let mut cache = StaticSurfaceLikeResolutionCache::default();
+            let mut kind = |graphic| static_visual_kind(ClientTextureSource::Ec, style, PAINTED_FRAMES, graphic,
+                Some(&meta), None, Some(&ec), Some(&land), kr, &mut cache);
+            for (foot, liquid) in FEET {
+                let still = kind(still_liquid_of(foot));
+                assert!(matches!(still, StaticVisualKind::TexLandEc { resolution }
+                    if resolution.liquid_payload == Some(liquid)), "{foot:#x} {style:?} {still:?}");
+            }
+        }
+        for meta in [&meta, &kr_meta] {
+            assert!(FEET.iter().flat_map(|&(foot, _)| meta.item_texture_refs(still_liquid_of(foot).into()))
+                .all(|texture| texture.item_index != OVERLAY_POSITION));
+        }
+        let priority_z = |graphic: u32| resolve_priority_z_units(0, meta.item_tile(graphic));
+        // Of an upright sprite and a flat tile of the same priority the sprite is in front.
+        for (foot, _) in FEET {
+            assert!(priority_z(still_liquid_of(foot).into()) <= priority_z(foot.into()), "{foot:#x}");
+        }
+        assert!(priority_z(still_liquid_of(FOOT).into()) > priority_z(PAVER));
     }
 
     /// Under the Kingdom Reborn land the statics that continue it are drawn from the Kingdom Reborn packages, and the
@@ -4018,6 +5809,25 @@ pub(crate) mod tests {
         assert_eq!(static_sprite_opacity(Some(&tile(TaeFlag::Wet.bits())), true), 1.0);
         assert_eq!(static_sprite_opacity(Some(&tile(TaeFlag::Transparent.bits())), true), 1.0);
         assert_eq!(static_sprite_opacity(None, true), 1.0);
+    }
+
+    /// The cursor's inspector lists every static of a cell and says which of the map's are not drawn.
+    #[test]
+    fn a_map_static_is_drawn_if_the_chunk_in_view_of_its_cell_has_it() {
+        const SWAMP: u16 = 0x3241;
+        let key = StaticChunkBatchKey { map_id: 0, gx: 1, gy: 2, scale: 1 };
+        let tile = StaticRenderTile { graphic: SWAMP, world_x: CHUNK_CELLS_DIM as f32,
+            world_z: (2 * CHUNK_CELLS_DIM) as f32, z: 0, hue: 0 };
+        let mut cache = StaticChunkRenderCache::default();
+        cache.chunks.insert(key, CachedStaticChunk {
+            pick_tiles: vec![StaticPickTile { tile, is_wet: false, owner: None }], ..Default::default() });
+        assert!(!cache.draws_map_static(tile), "out of view");
+        cache.last_visible_chunk_keys = vec![key];
+        assert!(cache.draws_map_static(tile));
+        assert!(!cache.draws_map_static(StaticRenderTile { z: 1, ..tile }), "left out");
+        assert!(!cache.draws_map_static(StaticRenderTile { world_x: 0.0, ..tile }), "in another chunk");
+        cache.chunks.get_mut(&key).unwrap().pick_tiles[0].owner = Some(owner_of(0));
+        assert!(!cache.draws_map_static(tile), "a placed item alike");
     }
 
     #[test]
@@ -4409,7 +6219,8 @@ pub(crate) mod tests {
             dot_mode: false,
             art_source: Some(ClientTextureSource::Cc),
             land_style: StaticLandStyle::Unknown,
-            effect_items_as_sprites: false,
+            effect_display: EffectDisplay::Frames,
+            effect_frames: EffectFrameArt::Enhanced,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             statics_revision: 0,
@@ -4425,7 +6236,8 @@ pub(crate) mod tests {
             dot_mode: false,
             art_source: Some(ClientTextureSource::Cc),
             land_style: StaticLandStyle::Unknown,
-            effect_items_as_sprites: false,
+            effect_display: EffectDisplay::Frames,
+            effect_frames: EffectFrameArt::Enhanced,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             statics_revision: 1,
@@ -4436,10 +6248,13 @@ pub(crate) mod tests {
         cache.insert_built(key, CachedStaticChunk::default(), (atlas.content_revision, 0, 0),
             (&atlas, &caves, &placed), 2);
         assert!(cache.is_current(&key));
-        let effect_items_as_sprites = |on| static_chunk_cache_config(
-            StaticCollectFrameConfig { effect_items_as_sprites: on, ..frame_config(ClientTextureSource::Ec) }, None,
+        let config = |effect_display, effect_frames| static_chunk_cache_config(
+            StaticCollectFrameConfig { effect_display, effect_frames, ..frame_config(ClientTextureSource::Ec) }, None,
             Default::default());
-        assert_ne!(effect_items_as_sprites(false), effect_items_as_sprites(true));
+        let configs = EffectDisplay::ALL.map(|display| EffectFrameArt::ALL.map(|art| config(display, art))).concat();
+        for (index, config) in configs.iter().enumerate() {
+            assert!(!configs[..index].contains(config), "each choice of how the effects are drawn builds them again");
+        }
         // Under another art, it goes at once.
         assert!(cache.sync_config(StaticChunkCacheConfig {
             art_pages: Default::default(),
@@ -4447,7 +6262,8 @@ pub(crate) mod tests {
             dot_mode: false,
             art_source: Some(ClientTextureSource::Ec),
             land_style: StaticLandStyle::Unknown,
-            effect_items_as_sprites: false,
+            effect_display: EffectDisplay::Frames,
+            effect_frames: EffectFrameArt::Enhanced,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             statics_revision: 1,
@@ -4465,7 +6281,8 @@ pub(crate) mod tests {
             dot_mode: false,
             art_source: Some(ClientTextureSource::Cc),
             land_style: StaticLandStyle::Unknown,
-            effect_items_as_sprites: false,
+            effect_display: EffectDisplay::Frames,
+            effect_frames: EffectFrameArt::Enhanced,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             statics_revision: 0,
@@ -4485,7 +6302,8 @@ pub(crate) mod tests {
             dot_mode: false,
             art_source: Some(ClientTextureSource::Cc),
             land_style: StaticLandStyle::Unknown,
-            effect_items_as_sprites: false,
+            effect_display: EffectDisplay::Frames,
+            effect_frames: EffectFrameArt::Enhanced,
             static_art_local_light_signature: None,
             show_hidden_multi_parts: false,
             statics_revision: 0,
@@ -4504,7 +6322,8 @@ pub(crate) mod tests {
             dot_mode: false,
             art_source: Some(ClientTextureSource::Cc),
             land_style: StaticLandStyle::Unknown,
-            effect_items_as_sprites: false,
+            effect_display: EffectDisplay::Frames,
+            effect_frames: EffectFrameArt::Enhanced,
             static_art_local_light_signature: Some(0),
             show_hidden_multi_parts: false,
             statics_revision: 0,
@@ -4523,7 +6342,8 @@ pub(crate) mod tests {
             dot_mode: false,
             art_source: Some(ClientTextureSource::Cc),
             land_style: StaticLandStyle::Unknown,
-            effect_items_as_sprites: false,
+            effect_display: EffectDisplay::Frames,
+            effect_frames: EffectFrameArt::Enhanced,
             static_art_local_light_signature: Some(1),
             show_hidden_multi_parts: false,
             statics_revision: 0,
@@ -4971,7 +6791,7 @@ pub(crate) mod tests {
             tex_land_ec: None,
             tilemeta: Some(TileMetaPackageRes::new(Arc::new(tilemeta_package(&items, None))).unwrap()),
             tex_aux_ec: None, kingdom_reborn: None, static_lights: Default::default(), terrain: None, caves: None,
-            player_cave: None, art_pages: (pages, pages) };
+            player_cave: None, effect_items: None, art_pages: (pages, pages) };
         let mut placed = placed_store();
         let first = placed.place(placed_item(CELL.0, CELL.1, 1)).unwrap();
         let second = placed.place(placed_item(CELL.0, CELL.1, 2)).unwrap();
@@ -5009,7 +6829,7 @@ pub(crate) mod tests {
             tex_land_ec: None,
             tilemeta: Some(TileMetaPackageRes::new(Arc::new(tilemeta_package(&items, None))).unwrap()),
             tex_aux_ec: None, kingdom_reborn: None, static_lights: Default::default(), terrain: None, caves: None,
-            player_cave: None, art_pages: (pages, pages) };
+            player_cave: None, effect_items: None, art_pages: (pages, pages) };
         let parts = vec![MultiPart { item_id: 0, x: 0, y: 0, z: 0, drawn: true },
             MultiPart { item_id: 0, x: 0, y: 0, z: 0, drawn: false }];
         let mut placed = store_of_map_with(PLACED_TEST_MAP_CELLS, 1, Some(definitions(parts)));

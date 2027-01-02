@@ -8,9 +8,10 @@
 //! see-through, at least `LIGHT_COVER_MIN_RISE` above the static or the top of the cell's land. Walls are never under
 //! cover, as their faces show outside. A cover that a static of the cell holds up, reaching from below to its z, is not
 //! a ceiling but part of a pile: the blocks of a stone foundation under the stairs or pavers laid on it, a floor on the
-//! wall it rests on, a crate stack. The chunk keeps each static's covers and the covers of its cells' land (`chunk_covers`),
-//! and its assembly marks the statics and the land cells whose cover the z-view's cut draws (`covered_statics`,
-//! `covered_land_cells`), so a roof the cut hides covers nothing.
+//! wall it rests on, a crate stack. Nor is the picture that stands in for an effect: the lava bubble 0x3459 is a Surface
+//! in the Enhanced tile data, and left a dark tile on the lava under it (map 2, 979,493). The chunk keeps each static's
+//! covers and the covers of its cells' land (`chunk_covers`), and its assembly marks the statics and the land cells whose
+//! cover the z-view's cut draws (`covered_statics`, `covered_land_cells`), so a roof the cut hides covers nothing.
 
 use crate::render::lighting::light_cover::{covers_as_floor, CoverStatic};
 use crate::world::z_view::{ZViewCut, NO_Z_VIEW_LIMIT};
@@ -55,6 +56,9 @@ pub(super) fn chunk_covers(cuts: &[StaticCut], heights: &[i8], mut land_z: impl 
         let mut cell_land_z: Option<Option<i16>> = None;
         for &cover in cell {
             let cut = &cuts[cover as usize];
+            if cut.stands_in_for_effect {
+                continue;
+            }
             let item = CoverStatic { flags: cut.flags, z: cut.z };
             let mut under = cell.iter().copied().filter(|&covered| cuts[covered as usize].flags & TaeFlag::Wall.bits() == 0
                 && covers_as_floor(&item, cuts[covered as usize].z, NO_Z_VIEW_LIMIT)).peekable();
@@ -196,6 +200,17 @@ mod tests {
             (16, 10, ITEM, 20, 5),
         ];
         assert_eq!(covered_land(&statics, 0, &ZViewCut::NONE), [(10, 10), (11, 10)]);
+    }
+
+    #[test]
+    fn the_picture_that_stands_in_for_an_effect_covers_nothing() {
+        // The lava bubble 0x3459, 30 z over the lava and over a floor.
+        let statics = [(979, 493, FLOOR, 0, 0), (979, 493, FLOOR, 30, 0)];
+        let (mut cuts, covers) = covers_over_land(&statics, Some(0));
+        assert_eq!((covers.statics.len(), covers.land), (1, vec![1]));
+        cuts[1].stands_in_for_effect = true;
+        let covers = chunk_covers(&cuts, &[0; 2], |_, _| Some(0));
+        assert_eq!((covers.statics, covers.land), (vec![], vec![]));
     }
 
     #[test]

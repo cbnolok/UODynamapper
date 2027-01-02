@@ -10,6 +10,7 @@ line here in the same commit.
 - [STYLE_RULES](../dev_wiki/rendering/STYLE_RULES.md): what each render style must do, with source, code and test. Check here first.
 - [LAND_TEXTURES_AND_TRANSITIONS](../dev_wiki/rendering/LAND_TEXTURES_AND_TRANSITIONS.md): which source draws a land id, what stands in for a missing one, which cells never blend.
 - [DEPTH_SCALE_AND_KR_CLIENT](../dev_wiki/rendering/DEPTH_SCALE_AND_KR_CLIENT.md): what is drawn in front of what, how ties are settled, how the KR client differs.
+- [PARTICLE_EFFECTS](../dev_wiki/rendering/PARTICLE_EFFECTS.md): which particle effects play and when, how they get into the frame, what they cost.
 - [CLIENT_NIGHT_LIGHTING_AND_SHADOWS](../dev_wiki/rendering/CLIENT_NIGHT_LIGHTING_AND_SHADOWS.md): how the clients make the night, light sprites, static shadows, sun and roof cover, and how we do.
 - [EC_WORLD_SPACE_UV_EVIDENCE_MAP](../dev_wiki/rendering/EC_WORLD_SPACE_UV_EVIDENCE_MAP.md): where an Enhanced texture's coordinates and role come from, and what counts as evidence.
 - [shader_settings_audit](shader_settings_audit.md): which preset settings do nothing, or only under a condition, and how to measure one.
@@ -34,6 +35,7 @@ line here in the same commit.
 - [tex_art_ec_trimming](../dev_wiki/rendering/tex_art_ec_trimming.md): how the packer trims Enhanced art and where the trim is kept.
 - [static_height_calibration](static_height_calibration.md): how z and source pixels become screen pixels.
 - [art_alpha_passes](art_alpha_passes.md): how sprites with soft edges are drawn in two passes, and why edges keep their colour.
+- [effect_item_pictures](effect_item_pictures.md): what the falls, fires and swamps that the Enhanced Client shows by effects look like here, with the places and reasons behind each rule.
 - [classic_static_translucency](classic_static_translucency.md): how strongly the Classic Client draws translucent art.
 - [ec_hue_palette_conversion](ec_hue_palette_conversion.md): how the Enhanced Client hues a sprite, and which item shaders its data uses.
 - [static_light_visibility](static_light_visibility.md): why a placed light does not show.
@@ -88,5 +90,5 @@ line here in the same commit.
 - [2026-11-01-classic-map-writers](proposals/2026-11-01-classic-map-writers.md): how the Classic map, statics and dif files are laid out, and what our writers keep.
 - [2026-11-01-mobile-anim-codec](proposals/2026-11-01-mobile-anim-codec.md): what each way of storing animations costs. Read before trying another codec.
 - [2026-11-01-web-map-export](proposals/2026-11-01-web-map-export.md): how a facet becomes a Leaflet tile pyramid, and why neighbouring frames match.
-- [2026-12-23-effects-storage-format](proposals/2026-12-23-effects-storage-format.md): what drawing the Enhanced particle effects needs, and whether their format must change.
+- [2026-12-23-effects-storage-format](proposals/2026-12-23-effects-storage-format.md): why the particle effects keep their storage format, and what would reopen that.
 - [fsr-upscaling](proposals/fsr-upscaling/README.md): the FSR 1.0 land sampler, kept but not wired.

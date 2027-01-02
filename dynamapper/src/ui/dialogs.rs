@@ -1,3 +1,4 @@
+pub mod effects;
 pub mod keybindings_help;
 pub mod gump;
 pub mod image_background;
@@ -18,12 +19,15 @@ use crate::prelude::*;
 use crate::util_lib::tracked_plugin::*;
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
+use effects::EffectsDialogPlugin;
 use gump::GumpDialogPlugin;
 use keybindings_help::KeybindingsHelpPlugin;
 use shading::{ShadingUiPlugin, ShadingUiState};
 use preferences::PreferencesDialogPlugin;
 use teleport::TeleportPlugin;
 use world_scene::{WorldScenePlugin, WorldSceneUiState};
+
+const HEX_RADIX: u32 = 16;
 
 pub struct DialogsPlugin {
     pub registered_by: &'static str,
@@ -50,6 +54,9 @@ impl Plugin for DialogsPlugin {
                 registered_by: "DialogsPlugin",
             },
             WorldScenePlugin {
+                registered_by: "DialogsPlugin",
+            },
+            EffectsDialogPlugin {
                 registered_by: "DialogsPlugin",
             },
         ))
@@ -92,6 +99,11 @@ fn sys_sync_egui_context_scale_factor(
         log_system_add_update::<DialogsPlugin>(fname!());
         ctx.set_zoom_factor(target_scale);
     }
+}
+
+/// The digits of a hexadecimal number written with its prefix, as in 0x36D4; `None` without one.
+fn hex_digits(text: &str) -> Option<&str> {
+    text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))
 }
 
 /// Standard helper to get the egui context for the primary UI camera.

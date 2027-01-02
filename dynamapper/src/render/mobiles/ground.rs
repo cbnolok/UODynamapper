@@ -85,7 +85,7 @@ const MOBILE_GROUND_STANDING_DEPTH: i32 = (1 << GROUND_STANDING_BITS) - 2;
 /// `LAND_PRIORITY_Z_OFFSET`, of the land's average z): the surfaces drawn over a static standing on their cell at a
 /// lower priority z.
 pub(super) const FLOOR_PRIORITY_Z_OFFSET: i32 = -1;
-const LAND_PRIORITY_Z_OFFSET: i32 = -2;
+pub(crate) const LAND_PRIORITY_Z_OFFSET: i32 = -2;
 /// The land code of a cell whose land is not drawn, and where a cell's floors sit in its code (`ground_cell_code`).
 const GROUND_LAND_HIDDEN: u32 = 3;
 const GROUND_FLOOR_SHIFT: usize = 2;

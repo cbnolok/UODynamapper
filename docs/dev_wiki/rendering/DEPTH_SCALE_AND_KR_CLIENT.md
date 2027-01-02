@@ -49,7 +49,12 @@ L = row + (priority z + tie level / PRIORITY_TIE_LEVELS_PER_Z) / PRIORITY_Z_STEP
 - **The row** is x + y of the point: an upright sprite's anchor (CC art anchors at (1, 1), EC art at (0.5, 1.5), so both
   add 2). The land, the flat quads, the ground art and the projected shadows take their cell's anchor, the cell's corner
   + (1, 1) (`CELL_DEPTH_ANCHOR`). The authored EC camera quads (`flat_quad` 3, such as the EC cobblestones) stand as
-  cards at the EC art's anchor.
+  cards at the EC art's anchor (`sprite_depth_anchor`).
+- **In a turned view** (the free camera) x and y no longer weigh alike, and two anchors of one row part. Turned toward
+  the x axis, the EC anchor lies behind (1, 1): until 2026-12-25 the land of its own cell covered the Enhanced art
+  there, steps, rocks and cobblestones, and the crests and feet of the falls. Such a view orders that art, its client
+  shadow and its moved wall cap at its cell's anchor (`upright_depth_anchor`). Turned toward the y axis the EC anchor
+  lies nearer than the cell's, and stays, as in the isometric view.
 - **The tie level** is 0 for the land, the flat quads (`flat_quad` 1 and 2) and the ground art. Upright sprites take
   1..8: 1 + 2 × min(rank, 3) + (x mod 2), with rank the sprite's place among the statics of its cell and priority z
   (`assign_sprite_tie_levels`). The x parity separates equal statics of neighbouring cells in one row, whichever chunk

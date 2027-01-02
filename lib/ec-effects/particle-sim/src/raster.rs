@@ -15,8 +15,8 @@ use crate::nif::desc::{
     CompareFunction, CullMode, MipFilter, TexelFilter, TextureAddressing, TextureApplyMode, TextureFilter, TextureSlot,
 };
 use crate::render::{
-    AlphaTest, BlendFactor, BlendState, CameraFrame, DepthState, QUAD_INDICES, QuadVertex, RenderFrame,
-    SceneLighting, SortKey, TRIANGLE_VERTICES, combine_textures, expand_mesh_draw, expand_mesh_env_uvs,
+    AlphaTest, BlendFactor, BlendState, CameraFrame, DepthState, Drawable, MeshDraw, QUAD_INDICES, QuadVertex,
+    RenderFrame, SceneLighting, SortKey, TRIANGLE_VERTICES, combine_textures, expand_mesh_draw, expand_mesh_env_uvs,
     expand_mesh_stage_uvs, expand_sprite,
 };
 
@@ -576,11 +576,9 @@ impl Canvas {
     }
 
     /// Draws the drawables of several effects as the client's effect render group (group 7) does with its
-    /// alpha accumulator (`NiAlphaAccumulator`, `uosa_effects.md`, "Draw order"): first the unsorted drawables
-    /// ([`SortKey::sorted`] false) in scene order (item by item, each frame's mesh draws and batches by their
-    /// scene order), then the sorted ones far to near by the depth of their bound centre along the camera
-    /// direction. The client sorts with an unstable quicksort (`NiBackToFrontAccumulator.cpp:111`); here equal
-    /// depths keep the scene order.
+    /// alpha accumulator (`NiAlphaAccumulator`, `uosa_effects.md`, "Draw order"): in the order of
+    /// [`SortKey::draw_order`] along the camera direction, equal ones in scene order (item by item, each frame's by
+    /// [`RenderFrame::scene_order`]).
     ///
     /// Each triangle has every texture stage and the environment map sampled and combined ([`combine_textures`]),
     /// then alpha test, face culling, depth test and write against the canvas depth buffer, and blending. Textures
@@ -607,10 +605,8 @@ impl Canvas {
                 GroupItem::Custom { sort, draw } => entries.push((*sort, Work::Custom(*draw))),
             }
         }
-        let (mut sorted, unsorted): (Vec<_>, Vec<_>) = entries.into_iter().partition(|(sort, _)| sort.sorted);
-        let direction = view.camera.direction;
-        sorted.sort_by(|(a, _), (b, _)| b.center.dot(direction).total_cmp(&a.center.dot(direction)));
-        for (_, work) in unsorted.into_iter().chain(sorted) {
+        entries.sort_by(|(a, _), (b, _)| a.draw_order(b, view.camera.direction));
+        for (_, work) in entries {
             match work {
                 Work::Triangles { triangles, samplers, env } => {
                     for first in (0..triangles.vertices.len()).step_by(TRIANGLE_VERTICES) {
@@ -648,10 +644,8 @@ impl Canvas {
         let corners = &draw.vertices[first..first + TRIANGLE_VERTICES];
         let screen = [0, 1, 2].map(|k| view.to_screen(corners[k].position));
         let Some(triangle) = ScreenTriangle::new(screen) else { return };
-        match draw.cull {
-            CullMode::Back if !triangle.front() => return,
-            CullMode::Front if triangle.front() => return,
-            _ => {}
+        if !draw.cull.draws(triangle.front()) {
+            return;
         }
         // The rasterizer is orthographic and affine: texture coordinates change at a constant rate per triangle,
         // so each stage has one level of detail.
@@ -798,106 +792,109 @@ struct Triangles {
     depth: Option<DepthTest>,
 }
 
-/// The draws of a frame as triangle lists with their sort keys, in scene order (sorted, stable, by the scene
-/// order: batches without a [`crate::render::BatchState`] keep the frame order).
+/// The draws of a frame as triangle lists with their sort keys, in scene order ([`RenderFrame::scene_order`]).
 fn scene_triangles(frame: &RenderFrame, camera: &CameraFrame, options: &SceneDrawOptions) -> Vec<(SortKey, Triangles)> {
-    let mut out = Vec::new();
-    if options.meshes {
-        for draw in &frame.mesh_draws {
-            let mut vertices = Vec::new();
-            expand_mesh_draw(draw, &options.lighting, &mut vertices);
-            let stages = draw
+    let mut order = Vec::new();
+    frame.scene_order(&mut order);
+    let triangles = |drawable| match drawable {
+        Drawable::Mesh(index) => {
+            options.meshes.then(|| mesh_triangles(&frame.mesh_draws[index], camera, &options.lighting))
+        }
+        Drawable::Batch(index) => options.sprites.then(|| batch_triangles(frame, index, camera)),
+    };
+    order.into_iter().filter_map(|drawable| Some((frame.sort_key(drawable), triangles(drawable)?))).collect()
+}
+
+fn mesh_triangles(draw: &MeshDraw, camera: &CameraFrame, lighting: &SceneLighting) -> Triangles {
+    let mut vertices = Vec::new();
+    expand_mesh_draw(draw, lighting, &mut vertices);
+    let stages = draw
+        .textures
+        .iter()
+        .map(|stage| {
+            let mut uvs = Vec::with_capacity(vertices.len());
+            expand_mesh_stage_uvs(draw, stage, &mut uvs);
+            Stage {
+                slot: stage.slot,
+                texture: stage.texture.clone(),
+                uvs,
+                addressing: stage.addressing,
+                filter: stage.filter,
+            }
+        })
+        .collect();
+    let env = draw.env_map.as_ref().and_then(|env| {
+        let mut uvs = Vec::with_capacity(vertices.len());
+        expand_mesh_env_uvs(draw, camera.position, &mut uvs);
+        (uvs.len() == vertices.len()).then(|| Stage {
+            slot: TextureSlot::Base,
+            texture: env.texture.clone(),
+            uvs,
+            addressing: env.addressing,
+            filter: env.filter,
+        })
+    });
+    Triangles {
+        vertices,
+        stages,
+        env,
+        apply_mode: draw.apply_mode,
+        blend: draw.blend.unwrap_or(OPAQUE_BLEND),
+        alpha_test: draw.alpha_test,
+        cull: draw.cull,
+        depth: DepthTest::of(draw.depth, draw.depth_function),
+    }
+}
+
+/// The quads of batch `index`.
+fn batch_triangles(frame: &RenderFrame, index: usize, camera: &CameraFrame) -> Triangles {
+    let batch = &frame.batches[index];
+    let mut vertices = Vec::new();
+    for sprite in &frame.sprites[batch.sprites.clone()] {
+        let quad = expand_sprite(batch.kind, sprite, camera);
+        vertices.extend(QUAD_INDICES.iter().map(|&corner| quad[corner as usize]));
+    }
+    match frame.batch_state(index) {
+        Some(state) => Triangles {
+            stages: state
                 .textures
                 .iter()
-                .map(|stage| {
-                    let mut uvs = Vec::with_capacity(vertices.len());
-                    expand_mesh_stage_uvs(draw, stage, &mut uvs);
-                    Stage {
-                        slot: stage.slot,
-                        texture: stage.texture.clone(),
-                        uvs,
-                        addressing: stage.addressing,
-                        filter: stage.filter,
-                    }
+                .map(|stage| Stage {
+                    slot: stage.slot,
+                    texture: stage.texture.clone(),
+                    uvs: vertices.iter().map(|vertex| stage.uv_transform.apply(vertex.uv)).collect(),
+                    addressing: stage.addressing,
+                    filter: stage.filter,
                 })
-                .collect();
-            let env = draw.env_map.as_ref().and_then(|env| {
-                let mut uvs = Vec::with_capacity(vertices.len());
-                expand_mesh_env_uvs(draw, camera.position, &mut uvs);
-                (uvs.len() == vertices.len()).then(|| Stage {
+                .collect(),
+            vertices,
+            env: None,
+            apply_mode: state.apply_mode,
+            blend: batch.blend,
+            alpha_test: state.alpha_test,
+            cull: CullMode::None,
+            depth: DepthTest::of(batch.depth, state.depth_function),
+        },
+        None => Triangles {
+            stages: (!batch.texture.is_empty())
+                .then(|| Stage {
                     slot: TextureSlot::Base,
-                    texture: env.texture.clone(),
-                    uvs,
-                    addressing: env.addressing,
-                    filter: env.filter,
+                    texture: batch.texture.clone(),
+                    uvs: vertices.iter().map(|vertex| vertex.uv).collect(),
+                    addressing: SPRITE_ADDRESSING,
+                    filter: SPRITE_FILTER,
                 })
-            });
-            let triangles = Triangles {
-                vertices,
-                stages,
-                env,
-                apply_mode: draw.apply_mode,
-                blend: draw.blend.unwrap_or(OPAQUE_BLEND),
-                alpha_test: draw.alpha_test,
-                cull: draw.cull,
-                depth: DepthTest::of(draw.depth, draw.depth_function),
-            };
-            out.push((draw.order, draw.sort, triangles));
-        }
+                .into_iter()
+                .collect(),
+            vertices,
+            env: None,
+            apply_mode: TextureApplyMode::Modulate,
+            blend: batch.blend,
+            alpha_test: None,
+            cull: CullMode::None,
+            depth: DepthTest::of(batch.depth, SPRITE_DEPTH_FUNCTION),
+        },
     }
-    if options.sprites {
-        for (index, batch) in frame.batches.iter().enumerate() {
-            let mut vertices = Vec::new();
-            for sprite in &frame.sprites[batch.sprites.clone()] {
-                let quad = expand_sprite(batch.kind, sprite, camera);
-                vertices.extend(QUAD_INDICES.iter().map(|&corner| quad[corner as usize]));
-            }
-            let triangles = match frame.batch_state(index) {
-                Some(state) => Triangles {
-                    stages: state
-                        .textures
-                        .iter()
-                        .map(|stage| Stage {
-                            slot: stage.slot,
-                            texture: stage.texture.clone(),
-                            uvs: vertices.iter().map(|vertex| stage.uv_transform.apply(vertex.uv)).collect(),
-                            addressing: stage.addressing,
-                            filter: stage.filter,
-                        })
-                        .collect(),
-                    vertices,
-                    env: None,
-                    apply_mode: state.apply_mode,
-                    blend: batch.blend,
-                    alpha_test: state.alpha_test,
-                    cull: CullMode::None,
-                    depth: DepthTest::of(batch.depth, state.depth_function),
-                },
-                None => Triangles {
-                    stages: (!batch.texture.is_empty())
-                        .then(|| Stage {
-                            slot: TextureSlot::Base,
-                            texture: batch.texture.clone(),
-                            uvs: vertices.iter().map(|vertex| vertex.uv).collect(),
-                            addressing: SPRITE_ADDRESSING,
-                            filter: SPRITE_FILTER,
-                        })
-                        .into_iter()
-                        .collect(),
-                    vertices,
-                    env: None,
-                    apply_mode: TextureApplyMode::Modulate,
-                    blend: batch.blend,
-                    alpha_test: None,
-                    cull: CullMode::None,
-                    depth: DepthTest::of(batch.depth, SPRITE_DEPTH_FUNCTION),
-                },
-            };
-            out.push((frame.batch_state(index).map_or(0, |state| state.order), batch.sort, triangles));
-        }
-    }
-    out.sort_by_key(|(order, _, _)| *order);
-    out.into_iter().map(|(_, sort, triangles)| (sort, triangles)).collect()
 }
 
 /// The factor of a blend function for one source and destination colour.

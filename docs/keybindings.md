@@ -10,6 +10,7 @@ Keys marked `*` [can be changed](#change-a-key). Keys do nothing while you type 
 | `F2` * | Options: art sources, animation, cameras, what is drawn |
 | `F3` * | Shading Controls: render style, light, colour, terrain |
 | `F4` * | World Scene: time of day, light level, player look and height, scene folder |
+| `F5` * | Effects: play spells and effects on the player, a mobile or a place |
 | `Ctrl + G` | Teleport to coordinates |
 | `Ctrl + U` | Open Gump: view gumps, dress a paperdoll |
 | `Esc` | Close the windows, except Shading Controls (`F3` again) |
@@ -57,7 +58,7 @@ Switch it on in F2 → Graphics → World & Input → **Free Camera Mode**. The 
 
 1. Close the program.
 2. Open `cache/settings/keybindings.toml` if it exists, else `assets/settings/keybindings.toml`.
-3. Change the key names, for example `run = "KeyR"`. Names are those of the [Bevy `KeyCode` list](https://docs.rs/bevy/latest/bevy/input/keyboard/enum.KeyCode.html): `KeyR`, `F5`, `Digit1`, `PageUp`.
+3. Change the key names, for example `run = "KeyR"`. Names are those of the [Bevy `KeyCode` list](https://docs.rs/bevy/latest/bevy/input/keyboard/enum.KeyCode.html): `KeyR`, `F6`, `Digit1`, `PageUp`.
 4. Start the program again.
 
 | Setting | Default |
@@ -66,5 +67,6 @@ Switch it on in F2 → Graphics → World & Input → **Free Camera Mode**. The 
 | `user_settings` (Options) | `F2` |
 | `shader_settings` (Shading Controls) | `F3` |
 | `world_scene` | `F4` |
+| `effects` | `F5` |
 | `increase_z`, `decrease_z` | `PageUp`, `PageDown` |
 | `run` | `ShiftLeft` |

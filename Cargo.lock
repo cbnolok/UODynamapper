@@ -2871,6 +2871,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "color-eyre",
+ "effect-player",
  "indexmap 2.14.2",
  "knuffel",
  "log",
@@ -2878,6 +2879,7 @@ dependencies = [
  "nohash-hasher",
  "paris",
  "parking_lot",
+ "particle-sim",
  "serde",
  "serde_json",
  "spin_sleep",
@@ -2921,6 +2923,20 @@ dependencies = [
  "image",
  "particle-sim",
  "serde_json",
+ "uocf",
+ "workspace-hack",
+]
+
+[[package]]
+name = "effect-player"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "color-eyre",
+ "dds",
+ "particle-sim",
+ "udd-assets",
+ "udd-container",
  "uocf",
  "workspace-hack",
 ]
@@ -7273,6 +7289,7 @@ dependencies = [
  "byteorder",
  "color-eyre",
  "dds",
+ "effect-player",
  "eframe",
  "egui",
  "egui_extras",

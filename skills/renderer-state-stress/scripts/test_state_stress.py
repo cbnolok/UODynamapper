@@ -66,6 +66,45 @@ class Arguments(unittest.TestCase):
         args = ss.parser().parse_args(['idle', 'x', '--binary', 'b'])
         self.assertEqual((args.stop[0], args.away[0], args.zoom), ('minoc-mine', 'luna', 1.0))
         self.assertGreater(len(ss.parser().parse_args(['tour', 'x', '--binary', 'b']).stops), 2)
+        scene = ss.parser().parse_args(['scene', 'x', '--binary', 'b', '--scene', 's', '--edited', 'e',
+                                        '--stop', 'luna'])
+        self.assertEqual((scene.stop[0], scene.cycles, scene.zoom), ('luna', 3, 1.0))
+
+
+class Scenes(unittest.TestCase):
+    class Runner:
+        """An app that reads what is saved after some looks at its status, and refuses a folder named `bad`."""
+        def __init__(self, looks):
+            self.launch, self.view, self.looks, self.ready = self, self, looks, 0
+
+        def capture(self):
+            return 'the view'
+
+        def wait_ready(self, capture):
+            self.ready += 1
+
+        def request(self, command):
+            if command['command'] == 'load_scene':
+                return {'maps': [{'map': 0, 'error': 'line 1'} if command['path'].endswith('bad') else {'map': 0}]}
+            self.looks -= 1
+            return {'placed': {'revision': int(self.looks < 0)}}
+
+    def test_a_saved_scene_is_waited_for(self):
+        with tempfile.TemporaryDirectory(dir=ss.vh.SCRATCH_ROOT) as name:
+            edited, live = Path(name) / 'edited', Path(name) / 'live'
+            for folder in (edited, live):
+                folder.mkdir()
+            (edited / 'map1.kdl').write_text('new')
+            (edited / 'README').write_text('not a map file')
+            runner = self.Runner(3)
+            ss.save_scene(runner, edited, live)
+            self.assertEqual([path.name for path in live.iterdir()], ['map1.kdl'])
+            self.assertEqual((runner.looks, runner.ready), (-1, 1))
+
+    def test_a_scene_with_a_refused_file_ends_the_run(self):
+        ss.load_scene(self.Runner(0), Path('good'))
+        with self.assertRaises(ss.vh.HarnessError):
+            ss.load_scene(self.Runner(0), Path('bad'))
 
 
 if __name__ == '__main__':

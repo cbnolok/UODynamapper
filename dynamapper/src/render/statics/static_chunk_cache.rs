@@ -5,9 +5,11 @@
 use crate::settings::ClientTextureSource;
 use crate::render::assets::tile_atlas::{AtlasCells, TileAtlas};
 use crate::world::caves::CavesRes;
+use crate::world::effect_request::{EffectDisplay, EffectFrameArt};
 use crate::world::placed::PlacedObjects;
 use crate::world::z_view::ZViewCut;
 use crate::render::assets::art::{ArtPageGeometry, ArtPageKey, GroundArtPageAtlas, SpriteArtPageAtlas};
+use crate::render::effects::world::EffectAnchor;
 use bevy::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,8 +17,9 @@ use super::item_frames::{AnimatedItem, AnimatedItemsInView};
 use super::static_source::StaticLandStyle;
 use super::static_batch_bounds::StaticBandBounds;
 use super::static_batches::{
-    GroundTileInstance, RenderStaticChunkBatches, SpriteInstance, StaticChunkBatchKey, StaticPickTile,
+    GroundTileInstance, RenderStaticChunkBatches, SpriteInstance, StaticChunkBatchKey, StaticPickTile, StaticRenderTile,
 };
+use super::statics_collect::CHUNK_CELLS_DIM;
 
 pub(super) const STATIC_CHUNK_CACHE_HYSTERESIS_TICKS: u64 = 30;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,8 +41,9 @@ pub(super) struct StaticChunkCacheConfig {
     pub(super) art_source: Option<ClientTextureSource>,
     /// `StaticArtSourceState::land_style`: a change redraws the statics that continue the land from the other art.
     pub(super) land_style: StaticLandStyle,
-    /// `StaticArtSourceState::effect_items_as_sprites`: a change redraws the items an effect alone shows.
-    pub(super) effect_items_as_sprites: bool,
+    /// `StaticCollectFrameConfig`'s: a change redraws the items that have an effect.
+    pub(super) effect_display: EffectDisplay,
+    pub(super) effect_frames: EffectFrameArt,
     // The art pages' atlas layers are not here: the chunks keep their pages, which assembling them binds to layers.
     /// The sprite and the ground atlases' pages, which the instances are placed on (`ArtPageGeometry`).
     pub(super) art_pages: (ArtPageGeometry, ArtPageGeometry),
@@ -87,7 +91,7 @@ pub(super) struct StaticAssembly {
     pub(super) z_view: ZViewCut,
 }
 
-/// What the z-view's cut (`ZViewCut`) reads of a static, which assembling its chunk tests (`hides`).
+/// What the z-view's cut (`ZViewCut`) reads of a static, which assembling its chunk tests (`hides`), and its covers.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct StaticCut {
     /// The static's tile flags and z.
@@ -103,6 +107,9 @@ pub(super) struct StaticCut {
     /// For a cave's floor buried under its cell's land outside the caves, that land's z: the floor is covered while the
     /// cut draws that land (`max_ground_z`), and shows when the cut leaves the land out (`caves::is_buried_floor`).
     pub(super) buried_by_land_z: Option<i32>,
+    /// The picture that stands in for an effect (`stands_in_for_effect`), which covers nothing, whatever its tile
+    /// flags say (`static_cover::chunk_covers`).
+    pub(super) stands_in_for_effect: bool,
 }
 
 impl StaticCut {
@@ -134,6 +141,8 @@ pub(super) struct CachedStaticChunk {
     pub(super) ground_pages: Vec<ArtPageKey>,
     /// The animated items its sprites' `layer`s name (`item_frames::item_record_bits`), ascending by record.
     pub(super) animated_items: Vec<Arc<AnimatedItem>>,
+    /// Its statics that play an effect, each with what the z-view's cut reads of it.
+    pub(super) effect_anchors: Vec<(EffectAnchor, StaticCut)>,
     pub(super) stats: CachedStaticChunkStats,
     pub(super) last_visible_tick: u64,
     /// The cells of the tile atlas the chunk read (`StaticChunkBuildState::land_cells`).
@@ -167,6 +176,8 @@ pub struct StaticChunkRenderCache {
     pub(super) last_assembly: Option<StaticAssembly>,
     /// The animated items of the chunks in the outputs, whose frames `sys_write_item_frames` keeps current.
     pub(super) animated_items: AnimatedItemsInView,
+    /// The statics that play an effect in the same chunks, less those the z-view's cut hides.
+    pub(crate) effect_anchors: Vec<EffectAnchor>,
     /// The chunk instances in the outputs, by chunk, of the sprites and the ground, where the last assembly left some
     /// out: their order in the batch's output range.
     pub(super) assembled_picks: [HashMap<StaticChunkBatchKey, Vec<u32>>; 2],
@@ -225,6 +236,17 @@ impl StaticChunkRenderCache {
             targets
         })
     }
+
+    /// Whether the chunk in view of its cell draws the map static `tile`: a chunk leaves some out, such as a whole tile
+    /// of swamp on the swamp's land (`statics_collect::lies_on_drawn_liquid`).
+    pub(crate) fn draws_map_static(&self, tile: StaticRenderTile) -> bool {
+        let spans = |first: u32, scale, cell: f32| (first..first + scale).contains(&(cell as u32 / CHUNK_CELLS_DIM));
+        self.last_visible_chunk_keys.iter()
+            .filter(|key| spans(key.gx, key.scale, tile.world_x) && spans(key.gy, key.scale, tile.world_z))
+            .filter_map(|key| self.chunks.get(key))
+            .any(|chunk| chunk.pick_tiles.iter().any(|pick| pick.owner.is_none() && pick.tile == tile))
+    }
+
     pub(super) fn begin_frame(&mut self) -> u64 {
         self.current_tick = self.current_tick.saturating_add(1);
         self.current_tick

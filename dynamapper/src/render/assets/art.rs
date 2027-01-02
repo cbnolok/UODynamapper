@@ -55,7 +55,7 @@ const CLASSIC_ART_STATS_BASE: u32 = 0;
 const CLASSIC_ART_STATS_RECORDS: u32 = 0x14000;
 const ENHANCED_ART_STATS_BASE: u32 = CLASSIC_ART_STATS_BASE + CLASSIC_ART_STATS_RECORDS;
 const ITEM_ART_STATS_RECORDS: u32 = udd_assets::tex_art_ec::TEX_ART_EC_ITEM_SLOTS;
-/// Room for the stand-ins of `tex_art_ec.uddp` (`TexArtEcPackage::effect_stand_in`), 163 in the current client's; one
+/// Room for the stand-ins of `tex_art_ec.uddp` (`TexArtEcPackage::effect_stand_in`), 187 in the current client's; one
 /// past it is drawn without statistics.
 const STAND_IN_ART_STATS_RECORDS: u32 = 0x400;
 const ENHANCED_ART_STATS_RECORDS: u32 = ITEM_ART_STATS_RECORDS + STAND_IN_ART_STATS_RECORDS;

@@ -47,8 +47,6 @@ with flips in uodynamapper-scratch/round-1224/wings/clips (branch `worktree-wf_f
 
 - **VeryFast mobile encoding on DirectX 12:** whether Preferences hides VeryFast on DirectX 12 until a real DirectX 12
   GPU shows whether WARP alone draws its wrong blocks ([Platforms](TODO.md#platforms)).
-- **Animated statics:** whether waterfalls and swamp ripples take their painted Enhanced pictures too
-  ([Placed Objects](TODO.md#placed-objects-animated-statics-multis-items-and-mobiles)).
 - **KR-like water and the draw order:** a KR water texture darker than the reference shots, and the draw order's small
   gaps ([Visual Fidelity](TODO.md#visual-fidelity)).
 - **Classic art:** whether `tex_art_cc` is packed at the slower Fast BC7 profile, 5 MB larger with closer greys

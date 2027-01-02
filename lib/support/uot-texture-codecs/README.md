@@ -5,7 +5,7 @@ Encodes and decodes the block-compressed textures of the project on the CPU. The
 | Module | What it does | Feature |
 |---|---|---|
 | `bc7` | Decodes BC7, whole or one rectangle; cuts rectangles out of block data; describes textures for upload | always |
-| `bc7` (encoder) | Encodes BC7 on several threads, with or without RDO | `bc7-encode` |
+| `bc7` (encoder) | Encodes BC7 on several threads, with or without RDO. `encode_to_bc7_keeping_clear_texels` is for pictures drawn with an alpha test: every texel with alpha 0 decodes to exactly 0, which plain encoding does not promise | `bc7-encode` |
 | `bc1` | Encodes and decodes BC1 with straight colour and one bit of alpha | always |
 | `bc1::rdo` | RDO for BC1 | `bc7-encode` |
 | `premultiplied` | Multiplies colour by alpha before block compression, so that filtered edges do not darken, and back | always |

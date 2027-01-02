@@ -288,6 +288,17 @@ pub enum CullMode {
     None,
 }
 
+impl CullMode {
+    /// Whether a triangle is drawn of which the viewer sees the front, or with `front` false the back.
+    pub fn draws(self, front: bool) -> bool {
+        match self {
+            Self::Back => front,
+            Self::Front => !front,
+            Self::None => true,
+        }
+    }
+}
+
 /// `NiAlphaProperty` (defaults: blending off, SRCALPHA / INVSRCALPHA, testing off, ALWAYS, reference 0).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NifAlpha {
@@ -620,7 +631,7 @@ impl NifTexture {
 pub struct NifParticleSystem {
     /// The particle system node.
     pub node: usize,
-    /// Particles are simulated in world space (the system's own transform is ignored); otherwise in the
+    /// Particles are simulated in world space, of which only the scale is the system's own; otherwise in the
     /// system's local space.
     pub world_space: bool,
     /// Most particles alive at once: the vertex count of `NiPSysData`.

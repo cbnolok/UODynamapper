@@ -21,7 +21,7 @@
 //! the player's ceiling alone; each frame it takes the ceiling while the z-view's cut draws one of them
 //! (`MobileCeilingCache::place`).
 
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use bytemuck::{Pod, Zeroable};
 use crate::content::{MapPlanesRes, TileMetaPackageRes};
 use crate::render::scene::{SceneStateData, VisibleLandChunkTargets};
@@ -53,7 +53,7 @@ pub struct MobileCeiling {
     pub _pad: u32,
 }
 
-/// The ceiling over a mobile, found when what it is found from changes (`sys_update_mobile_ceilings`).
+/// The ceiling over a mobile, found when what it is found from changes (`CeilingFinder::update`).
 #[derive(Component, Clone, Debug, Default)]
 pub struct MobileCeilingCache {
     inputs: Option<MobileCeilingInputs>,
@@ -181,48 +181,48 @@ fn found_ceiling(x: i32, y: i32, z: i32, cells: &impl ZViewCells, mut land_z: im
     Some(FoundCeiling { ceiling, plane_z, own_land_z, over_mobile })
 }
 
-/// Finds the ceiling over each mobile whose cell, z or map changed, or the placed items around whose cell did, or all
-/// when the map data did.
-pub fn sys_update_mobile_ceilings(
-    settings: Res<Settings>,
-    scene_state: Res<SceneStateData>,
-    statics_res: Res<StaticsStoreRes>,
-    tilemeta_res: Option<Res<TileMetaPackageRes>>,
-    placed: Res<PlacedObjectsRes>,
-    map_planes: Option<Res<MapPlanesRes>>,
-    mut mobiles_q: Query<(&Transform, &mut MobileCeilingCache, Option<&MobileOnMap>)>,
-    visible_land: Res<VisibleLandChunkTargets>,
-    mut land: Local<PackageLand>,
-) {
-    let Some(tilemeta) = tilemeta_res else { return };
-    let map_id = scene_state.map_id;
-    let Some(statics_store) = statics_res.0.get(map_id as usize).and_then(Option::as_ref) else { return };
-    land.begin_frame(visible_land.package_chunks(map_id), mobiles_q.iter().count());
-    let data_changed = statics_res.is_changed() || tilemeta.is_changed();
-    let show_hidden_multi_parts = settings.world_rendering.show_hidden_multi_parts;
-    let placed = &placed.0;
-    let statics_revision = statics_res.statics_revision(map_id);
-    for (transform, mut cache, on_map) in &mut mobiles_q {
-        // A mobile of another map is not drawn: its ceiling is found once back on its map.
-        if !MobileOnMap::on(on_map, map_id) {
-            continue;
-        }
-        let (x, y) = mobile_depth_cell(transform.translation.x, transform.translation.z);
+/// What the ceilings over mobiles, and over the effects that play on them, are found in.
+#[derive(SystemParam)]
+pub struct CeilingFinder<'w, 's> {
+    settings: Res<'w, Settings>,
+    scene_state: Res<'w, SceneStateData>,
+    statics_res: Res<'w, StaticsStoreRes>,
+    tilemeta_res: Option<Res<'w, TileMetaPackageRes>>,
+    placed: Res<'w, PlacedObjectsRes>,
+    map_planes: Option<Res<'w, MapPlanesRes>>,
+    visible_land: Res<'w, VisibleLandChunkTargets>,
+    land: Local<'s, PackageLand>,
+}
+
+impl CeilingFinder<'_, '_> {
+    /// Begins a frame in which at most `count` ceilings are looked for.
+    pub fn begin_frame(&mut self, count: usize) {
+        self.land.begin_frame(self.visible_land.package_chunks(self.scene_state.map_id), count);
+    }
+
+    /// Finds the ceiling over what stands at `translation` on the scene's map again, if its cell or z changed since
+    /// `cache` was found, or the placed items around the cell or the map data did.
+    pub fn update(&mut self, cache: &mut MobileCeilingCache, translation: Vec3) {
+        let Some(tilemeta) = &self.tilemeta_res else { return };
+        let map_id = self.scene_state.map_id;
+        let Some(statics_store) = self.statics_res.0.get(map_id as usize).and_then(Option::as_ref) else { return };
+        let show_hidden_multi_parts = self.settings.world_rendering.show_hidden_multi_parts;
+        let placed = &self.placed.0;
+        let (x, y) = mobile_depth_cell(translation.x, translation.z);
         let inputs = MobileCeilingInputs { map_id, x: x as i32, y: y as i32,
-            z: scale_bevy_units_to_uo_z(transform.translation.y).round() as i32, show_hidden_multi_parts,
-            statics_revision };
+            z: scale_bevy_units_to_uo_z(translation.y).round() as i32, show_hidden_multi_parts,
+            statics_revision: self.statics_res.statics_revision(map_id) };
         // The revisions of one map's log alone compare: a change of map changes the inputs.
         let placed_changed = cache.placed_revision != placed.revision() && placed.changed_after(map_id,
             cache.placed_revision, region_cells((inputs.x, inputs.y), Z_VIEW_REGION_RADIUS));
+        cache.placed_revision = placed.revision();
+        let data_changed = self.statics_res.is_changed() || tilemeta.is_changed();
         if !data_changed && !placed_changed && cache.inputs == Some(inputs) {
-            if cache.placed_revision != placed.revision() {
-                cache.bypass_change_detection().placed_revision = placed.revision();
-            }
-            continue;
+            return;
         }
         let read = |radius| ZViewRegion::read(&mut statics_store.lock(), tilemeta.for_world_analyses(),
             placed, show_hidden_multi_parts, map_id, (inputs.x, inputs.y), radius);
-        let land_z = |x, y| land.averaged_land_z(map_planes.as_deref(), map_id, x, y);
+        let land_z = |x, y| self.land.averaged_land_z(self.map_planes.as_deref(), map_id, x, y);
         let mut region = read(MOBILE_CEILING_PROBE_RADIUS);
         // A roof on the next cell is followed to its lowest z over the player's region, to weigh against the roof
         // on the mobile's own cell too.
@@ -232,7 +232,21 @@ pub fn sys_update_mobile_ceilings(
         }
         cache.found = found_ceiling(inputs.x, inputs.y, inputs.z, &region, land_z);
         cache.inputs = Some(inputs);
-        cache.placed_revision = placed.revision();
+    }
+}
+
+/// Keeps the ceilings over the mobiles. A mobile of another map is not drawn: its ceiling is found once back on its
+/// map.
+pub fn sys_update_mobile_ceilings(
+    mut finder: CeilingFinder,
+    mut mobiles_q: Query<(&Transform, &mut MobileCeilingCache, Option<&MobileOnMap>)>,
+) {
+    finder.begin_frame(mobiles_q.iter().count());
+    let map_id = finder.scene_state.map_id;
+    for (transform, mut cache, on_map) in &mut mobiles_q {
+        if MobileOnMap::on(on_map, map_id) {
+            finder.update(&mut cache, transform.translation);
+        }
     }
 }
 

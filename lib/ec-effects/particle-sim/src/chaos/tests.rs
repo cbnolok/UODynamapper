@@ -605,6 +605,30 @@ fn a_seed_replays_the_same_effect() {
 }
 
 #[test]
+fn an_effect_moves_the_same_after_days() {
+    const AGEING_UPDATES: usize = 40;
+    /// More than an hour, whose seconds are exact in f32.
+    const LONG_MS: u32 = 4_096_000;
+    /// An update at 144 frames per second, and as many as fill two seconds and a part of the emission interval.
+    const UPDATE_MS: u32 = 7;
+    const UPDATES: usize = 300;
+    let text = one_sequence("type = point\nlifetime = 1\nemitRate = 4\ninitial velocity = XYZ(1, 2, 3)");
+    let positions = |ageing_ms: u32| {
+        let mut effect = instance(&text);
+        run(&mut effect, true, 0.0, AGEING_UPDATES, ageing_ms, &NodeTransform::default());
+        for _ in 0..UPDATES {
+            effect.update(UPDATE_MS, &NodeTransform::default());
+        }
+        particles(&effect).iter().map(|particle| particle.position).collect::<Vec<_>>()
+    };
+    let (young, old) = (positions(SECOND_MS), positions(LONG_MS));
+    assert_eq!((young.len(), old.len()), (4, 4));
+    for (young, old) in young.iter().zip(&old) {
+        assert!((*young - *old).length() < EPSILON, "{young:?} {old:?}");
+    }
+}
+
+#[test]
 fn spawn_uses_node_rotation_and_scale() {
     let mut effect = instance(&one_sequence(
         "type = point\nlifetime = 10\nchaosLocation = XYZ(1, 0, 0)\ninitial velocity = XYZ(1, 0, 0)\ninitial scale = 1",

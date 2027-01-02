@@ -19,7 +19,8 @@ agents by itself ([shared-machine-runs](../shared-machine-runs/SKILL.md)).
 | map switching, per-map buffers, atlases, caches; "wrong after a teleport"; memory grows | `tour` | 6 min |
 | background loading, chunk builds, page requests; "sometimes wrong after two quick teleports" | `race`, then `race --case small-map` | 4 min each |
 | eviction, caches with a timeout; "wrong after a minute"; "hitch while standing still" | `idle` | 4 min |
-| I don't know | all of them, in this order | 18 min |
+| the placed objects, scene files, what plays or draws them; "still there after the scene was unloaded" | `scene`, with a scene of yours | 3 min |
+| I don't know | the first three, in this order | 18 min |
 
 For another question use another tool: walking hitches, [renderer-profiling](../renderer-profiling/SKILL.md); a
 movement to look at, [renderer-scripted-capture](../renderer-scripted-capture/SKILL.md); a picture that is wrong in a
@@ -82,6 +83,21 @@ minoc-mine-idled against minoc-mine-before: equal, 0 pixels differ by more than 
 
 The app drops what nobody read for 60 s. `anonymous` should fall a little, no frame should show the work, and the
 picture must stay.
+
+### scene
+
+```sh
+python3 -I -B $SS scene mine --scene FOLDER --edited FOLDER2 --stop x,y,z,map --binary NEW_DYNAMAPPER --out $OUT
+```
+
+Write two scene folders ([docs/scene_files.md](../../docs/scene_files.md)): `FOLDER`, and `FOLDER2` with the same
+files, some rows changed. Put what you test near the stop, within the view. Each round loads the first, saves the files
+of the second over it, and unloads it; the items and effects move meanwhile, and stand still for the pictures.
+
+- Effects show their frames and their particles together (`--effect-display both`), so both are tested.
+- `effects` counts the placed effects that play near the view (`status.effects.placed`). After `unloaded` it must be 0.
+- `edited` is compared with a fresh launch that loads `FOLDER2`, `unloaded` with the view before the first loading.
+- The memory reads as in `tour`.
 
 ## When something is FOUND
 

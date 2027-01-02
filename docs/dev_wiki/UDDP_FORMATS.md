@@ -772,7 +772,11 @@ An image is cut twice before it is packed: first to the window its `tileart.uop`
 
 `metadata/sprite_geometry.json` gives, for every slot in use, the source texture and the scales, windows and offsets of its `tileart.uop` record.
 
-**Stand-ins for effects.** The Enhanced client shows some items, such as waterfalls, by a particle effect alone: their texture is blank. `Texture.uop` still holds a painted picture for many of them. Slots from 0x10000 on hold those pictures, so that Dynamapper can draw them without effects. Their entry in `sprite_geometry.json` has `stands_in_for`, the item it is for; `TexArtEcPackage::effect_stand_in(id)` finds the slot. An animated item has a picture for each of its frames, or none at all. The module documentation of `lib/udd-conv/src/textures/effect_stand_ins.rs` says how they are chosen.
+**Stand-ins for effects.** The Enhanced client shows some items, such as waterfalls, by a particle effect alone: their texture is blank. `Texture.uop` still holds a painted picture for many of them. Slots from 0x10000 on hold those pictures, so that Dynamapper can draw them as animation frames, without effects (187 in the current client's, 170 pictures on two pages of their own). Their entry in `sprite_geometry.json` has `stands_in_for`, the item it is for; `TexArtEcPackage::effect_stand_in(id)` finds the slot. An animated item has a picture for each of its frames, or none at all.
+
+They are not the client's pixels: `pack-ec-textures` repairs the waterfalls, lava falls, bursts and swamp ripples so that they join and blend into the land ([Render style rules](rendering/STYLE_RULES.md), section 1). Only the bubbles stay as they came. To show another repair, pack again. Two ids with the same picture share its place on the page, but none shares that of an item: three parts of a lava fall (0x1A2D, 0x1A32, 0x1A43) and the later frames of others have a repaired stand-in beside the client's picture in the item's own slot.
+
+How they are chosen and placed is in the module documentation of `lib/udd-conv/src/textures/effect_stand_ins.rs`, how they are repaired in `stand_in_repair.rs` beside it.
 
 ### 7.4 `tex_land_cc.uddp`
 
@@ -1000,21 +1004,23 @@ Missing and failed systems have no payload. A Chaos system depends on its textur
 | `source` | 0 none, 1 TGA, 2 DDS, 3 pixels inside a NIF, 4 a `.nif` texture file |
 
 - DXT1 and DXT5 sources stay as BC1 and BC3 when their size is a multiple of 4.
-- Other sources decode to RGBA8, and become BC7 when their size is a multiple of 4, unless `--raw` is given.
+- Other sources decode to RGBA8, and become BC7 when their size is a multiple of 4, unless `--raw` is given. A texel with alpha 0 still has alpha 0 after the decode (`encode_to_bc7_keeping_clear_texels`): many effects add their whole colour wherever alpha is not exactly 0, and the texels under alpha 0 are not black.
 - Sources are decoded, and mip levels made, exactly as the client's engine does it. The rules are in the comments of the decoders in `lib/udd-conv/src/effects_ec.rs` and in `lib/ec-effects/particle-sim/src/mips.rs`.
 
 ### 10.5 What the package leaves to the reader
 
-The package holds what a reader cannot work out. The rest is left out on purpose, because stored values would go wrong without a warning when the simulator is corrected ([the study](../agent_notes/proposals/2026-12-23-effects-storage-format.md)). A reader has to work out for itself:
+The package holds what a reader cannot work out. The rest is left out on purpose: storing it would save less than 0.5 ms per effect in the median, and stored values would go wrong without a warning when the simulator is corrected ([the study](../agent_notes/proposals/2026-12-23-effects-storage-format.md), sections 2 and 4).
 
+[`effect-player`](../../lib/ec-effects/effect-player/README.md) does this work for Dynamapper, and the effect inspector uses its rules. What it works out, and what another reader would have to:
+
+- **which systems an entry plays**: walk over its nodes, which can choose by the object's hue, by the detail level, at random or in turns. Nodes without a system and systems without a payload play nothing, and a placed item leaves out nodes with attach mode 2 (projectiles only);
 - **a running effect at first sight**: simulate about 7 s before the first frame, or a fountain starts empty. An effect that a packet starts begins at zero instead;
-- **the extent on screen**, for culling: the box of the current frame. The box of the 7 s is only good as a loading margin;
-- **whether it draws nothing**: from the frames of the 7 s;
-- **the size of the sprite buffer**: from the sprite count of each frame, which varies;
+- **the extent on screen**, for culling: the box of the frames seen so far. A later frame of an effect with random numbers can still leave the box of the 7 s;
+- **whether it draws nothing**: no triangle in any frame of the 7 s;
+- **the size of the buffers**: from each frame, as the number of sprites varies;
 - **whether all copies look the same**: a NIF without particle systems draws no random numbers;
-- **placed effects that never play**: nodes with attach mode 2 (projectiles only), nodes without a system, and systems without a payload;
-- **the texture arrays**: group the textures by size, format and mip count from `textures.bin`;
-- **the hue**, for the few hued effects: from `hues.uddp`.
+- **the texture arrays**: the textures are stored one by one. `effect-player` lays them into six arrays, one for each format and size of a layer, where a smaller texture repeats until it fills its layer;
+- **the hue**, for the few hued effects: the colours are in `hues.uddp`; a node only says that its system takes the hue of its object.
 
 Whether an effect ends is stored: node flag 1 is clear.
 

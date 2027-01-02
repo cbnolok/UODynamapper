@@ -14,6 +14,7 @@ use crate::ui::dialogs::shading::switch_render_preset;
 use crate::render::view::camera::{RenderZoom, MAX_ZOOM, MIN_ZOOM};
 use crate::render::statics::static_source::StaticArtSourceState;
 use crate::world::caves::{CaveSurroundings, CaveView};
+use crate::world::effect_request::{EffectDisplay, EffectFrameArt};
 use crate::render::mobiles::in_between::MobileInBetweenFrames;
 use crate::render::mobiles::upscales::MobileUpscale;
 use crate::render::mobiles::sharpening::MobileOutlineWidth;
@@ -53,7 +54,8 @@ pub(super) enum ControlSetting {
     WholePixelCamera(bool),
     EnableStatics(bool),
     AnimateStaticItems(bool),
-    EffectItemsAsSprites(bool),
+    EffectDisplay(EffectDisplay),
+    EffectFrames(EffectFrameArt),
     EnableStaticLights(bool),
     ShowHiddenMultiParts(bool),
     /// Preferences, texture: graphics.toml.
@@ -152,7 +154,8 @@ impl ControlSettings<'_> {
         match setting {
             S::HidePlayer(_) | S::PlayerBody(_) | S::PlayerMountBody(_)
             | S::ShowOnlyPlayerFloor(_) | S::PlayerFloorBuildingOnly(_) | S::ClipMobilesUnderRoofs(_) | S::Caves(_)
-            | S::CaveSurroundings(_) | S::EnableStatics(_) | S::AnimateStaticItems(_) | S::EffectItemsAsSprites(_)
+            | S::CaveSurroundings(_) | S::EnableStatics(_) | S::AnimateStaticItems(_)
+            | S::EffectDisplay(_) | S::EffectFrames(_)
             | S::MobileInBetweenFrames(_) | S::MobileUpscale(_) | S::MobileOutlineWidth(_) | S::MobileBc7Quality(_)
             | S::MobileStop(_) | S::MobileWalkPace(_) | S::WholePixelCamera(_) | S::EnableStaticLights(_)
             | S::ShowHiddenMultiParts(_) | S::CcTerrainTransitions(_) | S::EcTerrainTransitions(_) => {
@@ -182,7 +185,8 @@ impl ControlSettings<'_> {
                     S::WholePixelCamera(value) => world.whole_pixel_camera = value,
                     S::EnableStatics(value) => world.enable_statics = value,
                     S::AnimateStaticItems(value) => world.animate_static_items = value,
-                    S::EffectItemsAsSprites(value) => world.effect_items_as_sprites = value,
+                    S::EffectDisplay(value) => world.effect_display = value,
+                    S::EffectFrames(value) => world.effect_frames = value,
                     S::EnableStaticLights(value) => world.enable_static_lights = value,
                     S::ShowHiddenMultiParts(value) => world.show_hidden_multi_parts = value,
                     S::CcTerrainTransitions(value) => graphics.cc_terrain_transitions = value,
@@ -260,7 +264,8 @@ impl ControlSettings<'_> {
             ControlSetting::WholePixelCamera(value) => world.whole_pixel_camera != value,
             ControlSetting::EnableStatics(value) => world.enable_statics != value,
             ControlSetting::AnimateStaticItems(value) => world.animate_static_items != value,
-            ControlSetting::EffectItemsAsSprites(value) => world.effect_items_as_sprites != value,
+            ControlSetting::EffectDisplay(value) => world.effect_display != value,
+            ControlSetting::EffectFrames(value) => world.effect_frames != value,
             ControlSetting::EnableStaticLights(value) => world.enable_static_lights != value,
             ControlSetting::ShowHiddenMultiParts(value) => world.show_hidden_multi_parts != value,
             ControlSetting::CcTerrainTransitions(value) => graphics.cc_terrain_transitions != value,
@@ -284,7 +289,7 @@ impl ControlSettings<'_> {
                 "clip_mobiles_under_roofs": world.clip_mobiles_under_roofs, "caves": world.caves,
                 "cave_surroundings": world.cave_surroundings, "enable_statics": world.enable_statics,
                 "animate_static_items": world.animate_static_items,
-                "effect_items_as_sprites": world.effect_items_as_sprites,
+                "effect_display": world.effect_display, "effect_frames": world.effect_frames,
                 "mobile_in_between_frames": world.mobile_in_between_frames, "mobile_upscale": world.mobile_upscale,
                 "mobile_outline_width": world.mobile_outline_width, "mobile_bc7_quality": world.mobile_bc7_quality,
                 "mobile_stop": world.mobile_stop,
@@ -323,8 +328,16 @@ mod tests {
             ControlSetting::ClipMobilesUnderRoofs(false));
         assert_eq!(ControlSetting::parse("animate_static_items", json!(false)).unwrap(),
             ControlSetting::AnimateStaticItems(false));
-        assert_eq!(ControlSetting::parse("effect_items_as_sprites", json!(false)).unwrap(),
-            ControlSetting::EffectItemsAsSprites(false));
+        for (value, display) in [("frames", EffectDisplay::Frames), ("particles", EffectDisplay::Particles),
+            ("both", EffectDisplay::Both)] {
+            assert_eq!(ControlSetting::parse("effect_display", json!(value)).unwrap(),
+                ControlSetting::EffectDisplay(display));
+        }
+        assert_eq!(ControlSetting::parse("effect_frames", json!("classic")).unwrap(),
+            ControlSetting::EffectFrames(EffectFrameArt::Classic));
+        assert!(ControlSetting::parse("effect_display", json!(true)).is_err());
+        let old_key = ControlSetting::parse("effect_items_as_sprites", json!(false));
+        assert!(old_key.unwrap_err().contains("unknown variant"));
         assert_eq!(ControlSetting::parse("caves", json!("drawn_over_map")).unwrap(),
             ControlSetting::Caves(CaveView::DrawnOverMap));
         assert_eq!(ControlSetting::parse("cave_surroundings", json!("black")).unwrap(),

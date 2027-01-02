@@ -11,6 +11,11 @@
   state_stress.py idle LABEL --binary BIN [--style S] [--zoom Z] [--stop NAME] [--away NAME]
       Stands still past the idle eviction, then goes away as long and comes back: the picture must be equal all three
       times; prints what the eviction gave back and the longest frame while it ran.
+  state_stress.py scene LABEL --binary BIN --scene DIR --edited DIR --stop NAME [--style S] [--zoom Z] [--cycles N]
+                     [--effect-display frames|particles|both]
+      Loads a scene folder (docs/scene_files.md) at the stop, saves the map files of --edited over it while it plays,
+      and unloads it, N times. The view with the edited scene must equal a fresh launch's, and the view after the
+      unloading the one before the loading; prints the longest frame and the memory of each step.
   state_stress.py stops                          the known stops
 
 Also: --tree CHECKOUT (whose shaders and settings the build runs with), --out DIR, --time T, --replace. A stop is a
@@ -59,6 +64,13 @@ DEFAULT_GAPS = (0.0, 0.1, 0.3, 0.6)
 # The app drops what has been unread for IDLE_WORLD_DATA_TIMEOUT, 60 s, and looks every 5 s (world.rs).
 IDLE_SECONDS = 75
 IDLE_POLL_SECONDS = 5
+# How long a scene is watched after each step: past the longest effect of a row, 255 ticks of 50 ms.
+SCENE_SECONDS = 14
+# How long a saved map file may take to show in status.placed.
+SAVED_SECONDS = 10
+SAVED_POLL_SECONDS = 0.1
+MAP_FILES = 'map[0-5].kdl'
+EFFECT_DISPLAYS = ('frames', 'particles', 'both')
 # Two pictures are equal when at most this share of the pixels differs by more than this many levels, as the harness
 # judges its fixtures.
 PIXEL_LEVELS = 4
@@ -159,11 +171,12 @@ class Report:
 
 
 @contextlib.contextmanager
-def session(args, report, folder, name, where, zoom):
-    """A launch at a place, ready; gives the runner of scripted_capture.py. What the app logged as an error is found."""
+def session(args, report, folder, name, where, zoom, **world):
+    """A launch at a place, ready, with the settings `world` of world_rendering; gives the runner of
+    scripted_capture.py. What the app logged as an error is found."""
     plan = {'start': list(where), 'zoom': zoom, 'style': args.style, 'time': args.time, 'art': None, 'land': None,
             'camera': 'orthographic', 'window': list(vh.DEFAULT_WINDOW), 'inspect': False, 'steps': [],
-            'settings': {'world_rendering': {'show_only_player_floor': True}}}
+            'settings': {'world_rendering': {'show_only_player_floor': True} | world}}
     launch = sc.open_launch(args.out, f'{args.label}-{name}', plan['window'], args.binary, args.tree, args.packages,
                             sc.View(plan).capture(), virtual=True)
     runner = sc.Runner(launch, plan, folder, virtual=True)
@@ -273,14 +286,7 @@ def command_tour(args, report, folder):
                     report.found(f'round {number}, {stop}: a frame of {longest} ms')
                 if number == args.cycles:
                     picture(runner, f'{stop}-toured')
-    grew = growth(rows)
-    if grew is None:
-        print('memory growth: needs --cycles 3 or more')
-    else:
-        report.row('grew from round 2 to the last, the mean over the stops, MiB: ' + memory_text(grew), growth=grew)
-        for name, value in grew.items():
-            if name != 'file' and value > GROWTH_MIB:
-                report.found(f'{name} memory grew by {value} MiB a stop: run more --cycles to see whether it goes on')
+    report_growth(report, growth(rows))
     for stop, where in stops.items():
         with session(args, report, folder, f'fresh-{stop}', where, args.zoom) as runner:
             picture(runner, f'{stop}-fresh')
@@ -334,11 +340,90 @@ def command_idle(args, report, folder):
         same_picture(report, folder, name, f'{stop}-before')
 
 
+def load_scene(runner, folder):
+    """Loads the scene folder and waits until its view is complete."""
+    maps = runner.launch.request({'command': 'load_scene', 'path': str(folder.resolve())})['maps']
+    refused = [entry for entry in maps if 'error' in entry]
+    if refused:
+        raise vh.HarnessError(f'{folder}: {refused}')
+    runner.launch.wait_ready(runner.view.capture())
+
+
+def save_scene(runner, edited, folder):
+    """Saves the map files of `edited` over those of the loaded `folder` and waits until the app has read them."""
+    revision = lambda: runner.launch.request({'command': 'status'})['placed']['revision']
+    before, deadline = revision(), time.monotonic() + SAVED_SECONDS
+    for path in sorted(edited.glob(MAP_FILES)):
+        shutil.copyfile(path, folder / path.name)
+    while revision() == before:
+        if time.monotonic() > deadline:
+            raise vh.HarnessError(f'the app has not read the files of {edited} saved over {folder}')
+        time.sleep(SAVED_POLL_SECONDS)
+    runner.launch.wait_ready(runner.view.capture())
+
+
+def animate(runner, on):
+    """The animated items and the placed effects: they move, or stand still for a picture."""
+    runner.launch.request({'command': 'set', 'key': 'animate_static_items', 'value': on})
+
+
+def command_scene(args, report, folder):
+    _, where = args.stop
+    live = folder / 'scene'
+    rows = []
+    with session(args, report, folder, 'scene', where, args.zoom, effect_display=args.effect_display) as runner:
+        pid = app_pid(runner.launch)
+        picture(runner, 'before')
+        steps = {
+            'loaded': lambda: load_scene(runner, live),
+            'edited': lambda: save_scene(runner, args.edited, live),
+            'unloaded': lambda: runner.launch.request({'command': 'unload_scene'}),
+        }
+        animate(runner, True)
+        print('round step        effects  longest frame ms  memory, MiB')
+        for number in range(1, args.cycles + 1):
+            shutil.copytree(args.scene, live, dirs_exist_ok=True)
+            for step, change in steps.items():
+                frames = runner.launch.control.FrameTimes(runner.launch.socket)
+                change()
+                longest = max([stand(runner, SCENE_SECONDS), *frames.read()])
+                status = runner.launch.request({'command': 'status'})
+                effects = (status.get('effects') or {}).get('placed', 0)
+                row = {'round': number, 'stop': step, 'effects': effects, 'longest_ms': longest, 'memory': memory(pid)}
+                rows.append(row)
+                report.row(f'{number:5} {step:10} {effects:8}  {longest:16.1f}  {memory_text(row["memory"])}', **row)
+                if number > 1 and longest > HITCH_MS:
+                    report.found(f'round {number}, {step}: a frame of {longest} ms')
+                if step == 'unloaded' and (left := status['placed']['objects'] or effects):
+                    report.found(f'round {number}: {left} objects or effects are left of the unloaded scene')
+                if number == args.cycles and step != 'loaded':
+                    animate(runner, False)
+                    picture(runner, step)
+                    animate(runner, True)
+    report_growth(report, growth(rows))
+    with session(args, report, folder, 'fresh', where, args.zoom, effect_display=args.effect_display) as runner:
+        load_scene(runner, args.edited)
+        picture(runner, 'edited-fresh')
+    same_picture(report, folder, 'edited', 'edited-fresh')
+    same_picture(report, folder, 'unloaded', 'before')
+
+
+def report_growth(report, grew):
+    if grew is None:
+        print('memory growth: needs --cycles 3 or more')
+        return
+    report.row('grew from round 2 to the last, the mean over the stops, MiB: ' + memory_text(grew), growth=grew)
+    for name, value in grew.items():
+        if name != 'file' and value > GROWTH_MIB:
+            report.found(f'{name} memory grew by {value} MiB a stop: run more --cycles to see whether it goes on')
+
+
 def parser():
     top = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = top.add_subparsers(dest='command', required=True)
     commands.add_parser('stops')
-    for name, run in (('tour', command_tour), ('race', command_race), ('idle', command_idle)):
+    for name, run in (('tour', command_tour), ('race', command_race), ('idle', command_idle),
+                      ('scene', command_scene)):
         command = commands.add_parser(name)
         command.set_defaults(run=run)
         command.add_argument('label')
@@ -351,8 +436,14 @@ def parser():
         command.add_argument('--replace', action='store_true')
         if name != 'race':
             command.add_argument('--zoom', type=float, default=1.0)
-        if name == 'tour':
+        if name in ('tour', 'scene'):
             command.add_argument('--cycles', type=int, default=3)
+        if name == 'scene':
+            command.add_argument('--scene', type=Path, required=True)
+            command.add_argument('--edited', type=Path, required=True)
+            command.add_argument('--stop', type=parse_stop, required=True)
+            command.add_argument('--effect-display', choices=EFFECT_DISPLAYS, default='both')
+        if name == 'tour':
             command.add_argument('--stops', type=parse_stop, nargs='+', default=[(s, STOPS[s]) for s in DEFAULT_TOUR])
         if name == 'race':
             command.add_argument('--case', choices=RACES, default='land')

@@ -344,6 +344,21 @@ impl TexArtCcPackage {
         Ok(bytes.as_chunks().0.iter().map(|word| u32::from_le_bytes(*word)).collect())
     }
 
+    /// The grey mask of `slot`, one of this package's (`read_page_grey_masks`); `None` for one without a mask.
+    pub fn read_grey_mask(&self, slot: &TexArtCcSlotRecord) -> eyre::Result<Option<Vec<u32>>> {
+        let words = slot.grey_mask_words() as usize;
+        if words == 0 {
+            return Ok(None);
+        }
+        let start: u32 = self.slots.iter()
+            .filter(|before| before.is_present() && before.page_index == slot.page_index)
+            .take_while(|before| before.art_id != slot.art_id)
+            .map(|before| before.grey_mask_words())
+            .sum();
+        let page_masks = self.read_page_grey_masks(slot.page_index)?;
+        Ok(Some(page_masks[start as usize..][..words].to_vec()))
+    }
+
     pub fn present_slot(&self, art_id: u32) -> Option<&TexArtCcSlotRecord> {
         self.slots
             .get(art_id as usize)
@@ -559,6 +574,8 @@ mod tests {
         let masked = package(&slots, Some(&words));
         assert_eq!(masked.read_page_grey_masks(0).unwrap(), words);
         assert!(masked.read_page_grey_masks(1).unwrap().is_empty());
+        let own_masks = slots.map(|slot| masked.read_grey_mask(&slot).unwrap());
+        assert_eq!(own_masks, [Some(words[..2].to_vec()), None, Some(words[2..].to_vec()), None, None]);
         assert!(package(&slots, Some(&words[1..])).read_page_grey_masks(0).is_err());
         assert!(package(&slots, None).read_page_grey_masks(0).is_err());
         assert!(package(&slots[1..2], None).read_page_grey_masks(0).unwrap().is_empty());

@@ -36,7 +36,7 @@ use particle_sim::{
 };
 use uocf::enhanced::effect_definition::{
     EffectDefinition, ParticleEffect, PropertyFlagEffect, PropertyFlagMode, PARTICLE_ATTACH_PROJECTILE_ONLY,
-    RANDOM_WEIGHT_TOTAL,
+    PROPERTY_FLAG_OBJECT_HUE, RANDOM_WEIGHT_TOTAL,
 };
 use uocf::enhanced::hues::{hues_atlas_hash, HUES_UOP_NAME};
 use uocf::uop_container::package::{LoadMode, UopPackage};
@@ -103,10 +103,6 @@ const CONTACT_SHEET_GAP_COLOR: image::Rgba<u8> = image::Rgba([40, 40, 48, 255]);
 /// Number of frames of an exported sequence or contact sheet by default.
 pub const DEFAULT_EXPORT_FRAMES: usize = 12;
 pub const MAX_EXPORT_FRAMES: usize = 240;
-
-/// `PropertyFlagEffect::property` that keys the cases by the object hue (`UOObject::GetHue`, vtable +0x58;
-/// `uosa_effects.md`, "12 PropertyFlag").
-const PROPERTY_FLAG_OBJECT_HUE: u32 = 7;
 
 /// The loop flag the preview gives the particles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

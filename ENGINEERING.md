@@ -19,6 +19,7 @@ UODynamapper is a 2D client/dynamic map renderer for Ultima Online, emulating Cl
 - `dynamapper/`: the Bevy application. `src/` is split into `app`, `settings`, `content`, `world`, `input`, `render`, `ui`, `export` and `diagnostics`; shaders, runtime specs and default settings are in `assets/`.
 - `lib/uocf/`: readers and writers of the original client files.
 - `lib/udd-container/`, `lib/udd-assets/`, `lib/udd-conv/`: the `.uddp` container, the readers of each package, and the packers.
+- `lib/ec-effects/`: the Enhanced Client's particle effects, free of any engine. `particle-sim` is the source of truth for how an effect looks; `effect-player` says what an entry of `effects_ec.uddp` plays and lays it out for the GPU.
 - `lib/support/`: shared plumbing, such as texture codecs, GPU compute and GUI helpers.
 - `tools/`: command-line and GUI tools. `docs/`: see [Documentation](#documentation). `skills/`: procedures for agents.
 

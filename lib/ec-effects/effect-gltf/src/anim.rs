@@ -48,7 +48,7 @@ pub struct LocalTransform {
 
 /// The scaled time of a controller at effect time `t`.
 pub fn scaled_time(timing: &ControllerTiming, t: f32) -> f32 {
-    ControllerClock::default().scaled_time(timing, timing.cycle, timing.range(), t)
+    ControllerClock::default().scaled_time(timing, timing.cycle, f64::from(t))
 }
 
 /// Whether a controller runs at all: active and owned by a scene node.

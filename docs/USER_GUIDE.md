@@ -49,6 +49,7 @@ Below them, **Move the Map in Whole Pixels** (on by default) sets how the flat v
 | F2 | [Options](#options-f2) | art sources, speed, animation, cameras, what is drawn |
 | F3 | [Shading Controls](#shading-controls-f3) | the render style and its light, colour and terrain settings |
 | F4 | [World Scene](#world-scene-f4) | time of day, light level, the player's look and height, scene files |
+| F5 | [Effects](#effects-f5) | play spells and effects |
 | Ctrl+G | Teleport | go to coordinates |
 | Ctrl+U | [Open Gump](#gumps-and-paperdoll-ctrlu) | view a gump, or dress a paperdoll |
 
@@ -85,7 +86,18 @@ What a game server or a player would change:
 - **Time and light:** morning, afternoon, night or cave, and the light level from 0 (full day) to 30 (dark). Buttons set the usual levels for day, night and dungeon.
 - **Player:** hidden, a marker, or a human on foot or on a horse. For another body, such as a creature, set `player_body` and `player_mount_body` in `core.toml` ([where](#settings-and-files)), with `hide_player = false`.
 - **Height:** the player's z, to look at the floors of a building or at a cave under a town. **Show Only the Player's Floor** hides what is above.
-- **Scene folder:** places your own items, houses, boats, creatures and lights over the map from text files. See [Scene files](scene_files.md).
+- **Scene folder:** places your own items, houses, boats, creatures, lights and effects over the map from text files. See [Scene files](scene_files.md).
+
+### Effects (F5)
+
+Plays the game's spells and effects, to see how they look. It needs `effects_ec.uddp` for the particles; the Classic frames show without it.
+
+- **Spells** lists the spells by name, **Effects** the items that have particles, **Particle Effects** those that a game server can name.
+- **Target:** the player, a place on the ground or a creature placed by a scene. For the last two, click on it in the map.
+- **Repeat every** plays it again and again. **Clear** takes away what the window has played.
+- **All fields** sets what a game server sends: the duration, hue, speed and blending.
+
+If you see frames instead of particles, press **Show Particle Effects** in the window, or change **Show Effects As** in [Options](#floors-caves-and-items).
 
 ### Gumps and paperdoll (Ctrl+U)
 
@@ -140,9 +152,10 @@ The clients show a few frames per step. These choices, in F2 → Graphics → Wo
 - **Show Only the Player's Floor** removes the roof and the floors above you. **Only the Player's Building** keeps the roofs of the buildings around.
 - **Clip Mobiles Under Roofs** (default on) hides the parts of a creature standing under a roof or an upper floor that rise above it, such as a daemon's wing tips over the ridge; under a porch's roof its legs stay. A creature at the edge of a roof, below an eave or on a porch's front row, is not clipped: the roof covers what lies behind it. The Classic clients do not clip: turn it off to see them as there. Nothing is clipped while that roof is hidden or with Render Static Items off, and the hidden parts still cast their shadows.
 - **Caves** can stay hidden until you enter, as in the clients, or be drawn over the map, connected to their mouths. To see a cave from inside, turn on **Show Only the Player's Floor**; **Around the Player's Cave** then dims or blackens what lies outside.
-- **Render Static Items** draws everything that stands on the land. **Animate Them** plays torches, fountains and the like.
-- **Sprites Instead of Particle Effects** concerns Enhanced art. The Enhanced Client draws fires, waterfalls and lava falls only as particle effects, which Dynamapper does not draw yet. With this on (default) they show a picture instead; off, most of them show nothing.
+- **Render Static Items** draws everything that stands on the land. **Animate Them** plays torches, fountains and the like, and moves the particle effects.
 - **Render Static Light Decals** draws the glow of lamps, fires and windows.
+- **Show Effects As** concerns Enhanced art: how fires, waterfalls, moongates, spells and the like are drawn. **Animation Frames** (default) shows pictures that follow each other, as in the Classic client. **Particle Effects** shows the particles of the Enhanced Client, and frames where it has none. **Both** shows the particles over the frames. Classic art always shows frames.
+- **Effect Frames** picks the pictures of those frames. **Enhanced** (default) takes the painted ones of the Enhanced Client where it has them, as for waterfalls, lava falls, torches and arrows, else the Classic ones. **Classic** always takes the Classic ones.
 
 ## Packages
 
@@ -161,7 +174,7 @@ Dynamapper reads converted packages (`.uddp` files), not the client's own files.
 | `hues.uddp`, `world_lights.uddp` | dyed items, Classic light shapes |
 | `multis.uddp` | houses and boats of [scene files](scene_files.md) |
 | `gumps_cc.uddp`, `gumps_ec.uddp`, `paperdoll_ec.uddp` | the gump and paperdoll window |
-| `effects_ec.uddp` | Enhanced particle effects; the program does not read them yet |
+| `effects_ec.uddp` | Enhanced particle effects |
 
 ## Settings and files
 
@@ -193,6 +206,7 @@ A mistake in a file under `assets/` stops the program with a message that names 
 
 | Table | Changes | Applies |
 |---|---|---|
+| `effects/Spells.kdl` | what each spell of the [Effects](#effects-f5) window shows | at the next start |
 | `land/LandRoutes.kdl` | which land or item is drawn for another, and the season profiles | when saved |
 | `land/LandTextureVariation.kdl` | which ground materials have their repetition broken up | at the next start |
 | `lights/LightScale.kdl` | the size of the light of chosen items | at the next start |

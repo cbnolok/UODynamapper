@@ -26,6 +26,7 @@ The `uot-*` crates in `lib/support/` know nothing of the packages or of the rend
 | [`lib/udd-conv/`](../../lib/udd-conv/README.md) | The packers: client files to `.uddp` packages |
 | [`lib/ec-effects/gamebryo-nif/`](../../lib/ec-effects/gamebryo-nif/README.md) | Reads and writes Gamebryo NIF files, the 3D scenes of the Enhanced Client's effects |
 | [`lib/ec-effects/particle-sim/`](../../lib/ec-effects/particle-sim/README.md) | Simulates the Enhanced Client's particle effects on the CPU, for any engine |
+| [`lib/ec-effects/effect-player/`](../../lib/ec-effects/effect-player/README.md) | Prepares what the entries of `effects_ec.uddp` play for a renderer: simulations, triangles, texture arrays. No engine or GPU code |
 | `lib/ec-effects/effect-gltf/` | Exports effects and NIF scenes as glTF (`.glb`) |
 | `lib/support/uot-error-box/` | Shows errors in a message box when a Windows program has no console |
 | `lib/support/uot-gpu-compute/` | GPU compute on plain wgpu: frame interpolation (RIFE), upscaling (SPAN), BC1 and BC7 encoding, stride measuring |
@@ -77,4 +78,5 @@ How the desktop launchers load the shared runtime library, and what an ABI chang
 - [Engineering guide](../../ENGINEERING.md): conventions and build commands.
 - [Asset pipeline](ASSET_PIPELINE.md): how client data becomes packages.
 - [UDDP formats](UDDP_FORMATS.md): what is inside each package.
+- [Particle effects](rendering/PARTICLE_EFFECTS.md): which effects are drawn and when, how they are blended and ordered, and what they cost.
 - [Render style rules](rendering/STYLE_RULES.md): what each of the four styles must do. Read it before a change to the renderer.

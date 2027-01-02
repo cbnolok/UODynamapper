@@ -62,6 +62,10 @@ Choices that matter:
   looks like the game's, show it: `player = { body = 9 }` (the daemon) walks 2.5 cells a second. Hold `ShiftLeft`
   too to run.
 - **Keys.** `KeyW` north (y - 1), `KeyS` south, `KeyA` west (x - 1), `KeyD` east; two at once for a diagonal.
+- **Spells and other requested effects.** `{ effects = [ { spell = 18, target = { mobile = 0 } } ] }` plays them; with
+  `hold_secs` they stand still at that age, for a `capture`. To record one from its start, give the `effects` to the
+  `record` step. Add `effect_display = "particles"` (or `"both"`) to `[settings.world_rendering]`: else their frames
+  show.
 - **Water, fog and animated items** stand still, so two builds can be compared. To record torches, fountains and Classic
   waterfalls playing their frames, add `[settings.world_rendering]` with `animate_static_items = true` at the end of the
   plan.
@@ -147,11 +151,11 @@ camera snapped to whole pixels makes) and writes `name.mkv` at 120 fps. `name.js
 | `drawn_frame_ms` | the build's frames: mean, spread, longest | spread small against the mean: each frame moves as far as it lasts |
 
 Only the walk slows. What runs on the clock (the player's limbs, which slow to a third at most, other mobiles, the
-idle stance, `animate_static_items`) plays up to 8 times fast in the clip: use slow motion for the world moving under
-the camera, not for animation. Two builds' clips start on the same frame, but the camera can stand up to a pixel apart
-later on, as each frame moves by its own length: compare them side by side, not pixel by pixel. `slow_motion` is a
-whole 2 to 10 (the walker's speed goes down to 0.1), fps a multiple of it, and vsync stays off. A 960 x 600 box makes
-75 to 110 MB a second of clip, and a launch with two such recordings takes about 4 minutes.
+idle stance, requested effects, `animate_static_items`) plays up to 8 times fast in the clip: use slow motion for the
+world moving under the camera, not for animation. Two builds' clips start on the same frame, but the camera can stand up
+to a pixel apart later on, as each frame moves by its own length: compare them side by side, not pixel by pixel.
+`slow_motion` is a whole 2 to 10 (the walker's speed goes down to 0.1), fps a multiple of it, and vsync stays off. A
+960 x 600 box makes 75 to 110 MB a second of clip, and a launch with two such recordings takes about 4 minutes.
 
 ## 4. Make something the user can judge
 

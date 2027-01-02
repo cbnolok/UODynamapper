@@ -22,6 +22,7 @@ udd-assets = { path = "../lib/udd-assets", features = ["bc7-encode"] }
 udd-container = { path = "../lib/udd-container" }
 uocf = { path = "../lib/uocf" }
 uot-kdl = { path = "../lib/support/uot-kdl" }
+effect-player = { path = "../lib/ec-effects/effect-player" }
 # Its default features but picking: Bevy's picking is off (neither `ui_picking` nor `custom_cursor` below). #, "immutable_ctx"
 bevy_egui = { version = "0.43", default-features = false, features = ["manage_clipboard", "open_url", "default_fonts", "render", "bevy_ui"] }
 bytemuck = { version = "1.*", default-features = false, features = ["derive", "aarch64_simd", "avx512_simd"] }
@@ -252,6 +253,11 @@ features = [
   #"pan_camera",         # Enables the pan camera from bevy_camera_controller
   #"ghost_nodes",        # Experimental support for nodes that are ignored for UI layouting
 ]
+
+[dev-dependencies]
+# The particle effects drawn by the renderer against the pictures of the simulator's rasterizer.
+effect-player = { path = "../lib/ec-effects/effect-player", features = ["test-package"] }
+particle-sim = { path = "../lib/ec-effects/particle-sim", default-features = false }
 
 [features]
 gpu-profiling = ["dep:wgpu-profiler"]

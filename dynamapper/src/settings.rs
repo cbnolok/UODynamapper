@@ -7,6 +7,7 @@ use crate::export::ExportJob;
 use crate::ui::dialogs::image_background::ImageBackground;
 use crate::ui::dialogs::paperdoll_ec::EnhancedPaperdoll;
 use crate::render::view::camera::RenderZoom;
+use crate::world::effect_request::{EffectDisplay, EffectFrameArt, EffectStyle};
 use crate::world::player::Player;
 use crate::prelude::*;
 use crate::util_lib::tracked_plugin::set_plugin_log_toggles;
@@ -39,6 +40,8 @@ pub struct SectKeybindings {
     pub shader_settings: KeyCode,
     /// Toggles the World Scene window: the time of day, light level, player look and z.
     pub world_scene: KeyCode,
+    /// Toggles the Effects window, which plays spells and other effects.
+    pub effects: KeyCode,
     pub user_settings: KeyCode,
     pub keybindings_help: KeyCode,
     pub increase_z: KeyCode,
@@ -141,12 +144,17 @@ pub struct SectWorld {
 pub struct SectWorldRendering {
     pub enable_statics: bool,
     /// The torches, fountains and other animated items among the statics play their frames, as in the clients
-    /// (render/statics/item_frames.rs); off, each shows its own picture.
+    /// (render/statics/item_frames.rs), and the particle effects move; off, each item shows its own picture, and the
+    /// effects stand still.
     pub animate_static_items: bool,
-    /// In Enhanced and Kingdom Reborn art, the items the Enhanced Client shows by a particle effect alone (fires,
-    /// waterfalls, lava falls) show their Classic art (render/statics/static_source.rs, `static_visual_kind`); off,
-    /// their Enhanced art, blank for most, as no particle effects are drawn.
-    pub effect_items_as_sprites: bool,
+    /// How fires, waterfalls, moongates, spells and the other effects are drawn in Enhanced and Kingdom Reborn art: as
+    /// animation frames (`frames`, the default), as the particle effects of the Enhanced Client (`particles`), where an
+    /// effect without particles still shows its frames, or as the particles over the frames (`both`). An effect
+    /// without an item has particles alone, and shows them with every value. Classic art has the frames alone.
+    pub effect_display: EffectDisplay,
+    /// Which pictures those frames are in Enhanced and Kingdom Reborn art: the painted ones that `tex_art_ec.uddp`
+    /// holds (`enhanced`, the default), or the Classic one where there is none, or always the Classic ones (`classic`).
+    pub effect_frames: EffectFrameArt,
     pub enable_static_lights: bool,
     pub enable_static_art_local_lights: bool,
     /// Also draws the multi parts the client never draws (classic parts without the visible
@@ -203,6 +211,13 @@ pub struct SectWorldRendering {
     pub land_streaming: SectLandStreaming,
     pub diagnostics: SectWorldRenderingDiagnostics,
     pub shader_simplification: SectWorldRenderingShaderSimplification,
+}
+
+impl SectWorldRendering {
+    /// What the look of the effects depends on over the art of `art_source`, `None` for no art.
+    pub(crate) fn effect_style(&self, art_source: Option<ClientTextureSource>) -> EffectStyle {
+        EffectStyle::new(art_source == Some(ClientTextureSource::Ec), self.effect_display, self.effect_frames)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -606,6 +621,27 @@ fn gumps_and_paperdoll_of_preset(preset: &str) -> GumpClient {
     }
 }
 
+/// The keys of world_rendering.toml that choose how the effects are drawn, now and in older files.
+const EFFECT_DISPLAY_KEY: &str = "effect_display";
+const EFFECT_ITEMS_AS_SPRITES_KEY: &str = "effect_items_as_sprites";
+
+/// A cached world_rendering.toml written when one checkbox chose between sprites and particle effects: `effect_display`
+/// takes its place, with frames for the sprites.
+///
+/// Returns the migrated text, or `None` when the file has the new key, lacks the old one, has no bool in it or is not
+/// valid TOML (the lenient load reports the last two).
+fn migrate_cached_effect_display(contents: &str) -> Option<String> {
+    let mut table: toml::Table = toml::from_str(contents).ok()?;
+    if table.contains_key(EFFECT_DISPLAY_KEY) {
+        return None;
+    }
+    let as_sprites = table.get(EFFECT_ITEMS_AS_SPRITES_KEY)?.as_bool()?;
+    table.remove(EFFECT_ITEMS_AS_SPRITES_KEY);
+    let display = if as_sprites { EffectDisplay::Frames } else { EffectDisplay::Particles };
+    table.insert(EFFECT_DISPLAY_KEY.to_string(), toml::Value::try_from(display).ok()?);
+    toml::to_string(&table).ok()
+}
+
 /// The bundled settings alone, without any cache copy: a complete `Settings` for tests.
 #[cfg(test)]
 pub(crate) fn bundled_settings() -> Settings {
@@ -658,7 +694,8 @@ pub fn load_from_files() -> eyre::Result<Settings> {
         );
     }
     let keybindings: SectKeybindings = load_user_settings(KEYBINDINGS_CONFIG_FILE)?;
-    let world_rendering: SectWorldRendering = load_user_settings(WORLD_RENDERING_CONFIG_FILE)?;
+    let world_rendering: SectWorldRendering =
+        load_user_settings_migrated(WORLD_RENDERING_CONFIG_FILE, migrate_cached_effect_display)?;
 
     let settings = Settings {
         core: core_data.core,
@@ -1449,8 +1486,8 @@ mod tests {
     fn bundled_settings_reject_missing_keys() {
         let error = parse_strict::<SectWorldRendering>(
             WORLD_RENDERING_CONFIG_FILE,
-            "enable_statics = true\nanimate_static_items = true\neffect_items_as_sprites = true\n\
-             enable_static_lights = true\n",
+            "enable_statics = true\nanimate_static_items = true\neffect_display = \"frames\"\n\
+             effect_frames = \"enhanced\"\nenable_static_lights = true\n",
         )
         .err().expect("missing keys")
         .to_string();
@@ -1609,7 +1646,8 @@ mod tests {
 
         assert!(settings.enable_statics);
         assert!(settings.animate_static_items);
-        assert!(settings.effect_items_as_sprites);
+        assert_eq!(settings.effect_display, EffectDisplay::Frames);
+        assert_eq!(settings.effect_frames, EffectFrameArt::Enhanced);
         assert!(settings.enable_static_lights);
         assert!(!settings.enable_static_art_local_lights);
         assert!(!settings.show_hidden_multi_parts);
@@ -1667,27 +1705,66 @@ mod tests {
         assert!(!load.value.clip_mobiles_under_roofs);
     }
 
-    /// A cache copy written before the items animated, or before the sprites that stand in for effects, loads with them
-    /// on, and turning them off round-trips.
+    /// A cache copy written before the items animated loads with it on, one from before the effects with their Enhanced
+    /// frames, and another choice round-trips.
     #[test]
-    fn world_rendering_cache_without_item_animation_or_effect_sprites_loads_them_on() {
+    fn world_rendering_cache_without_item_animation_or_effects_loads_the_defaults() {
         let bundled: SectWorldRendering =
             parse_strict(WORLD_RENDERING_CONFIG_FILE, BUNDLED_WORLD_RENDERING).expect("bundled");
         let older = BUNDLED_WORLD_RENDERING
             .lines()
-            .filter(|line| !line.starts_with("animate_static_items") && !line.starts_with("effect_items_as_sprites"))
+            .filter(|line| !line.starts_with("animate_static_items") && !line.starts_with("effect_"))
             .collect::<Vec<_>>()
             .join("\n");
         let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &older, &bundled).expect("lenient load");
-        assert!(load.value.animate_static_items && load.value.effect_items_as_sprites);
+        assert!(load.value.animate_static_items);
+        assert_eq!(load.value.effect_display, EffectDisplay::Frames);
+        assert_eq!(load.value.effect_frames, EffectFrameArt::Enhanced);
 
         let mut picked = bundled.clone();
         picked.animate_static_items = false;
-        picked.effect_items_as_sprites = false;
+        picked.effect_display = EffectDisplay::Both;
+        picked.effect_frames = EffectFrameArt::Classic;
         let written = toml::to_string_pretty(&picked).expect("serialize");
+        assert!(written.contains("effect_display = \"both\"\neffect_frames = \"classic\"\n"), "{written}");
         let load = parse_app_state(WORLD_RENDERING_CONFIG_FILE, &written, &bundled).expect("lenient load");
         assert!(load.warnings.is_empty(), "{:?}", load.warnings);
-        assert!(!load.value.animate_static_items && !load.value.effect_items_as_sprites);
+        assert!(!load.value.animate_static_items);
+        assert_eq!(load.value.effect_display, EffectDisplay::Both);
+        assert_eq!(load.value.effect_frames, EffectFrameArt::Classic);
+    }
+
+    /// A cache copy with the checkbox that chose between sprites and particle effects keeps that choice.
+    #[test]
+    fn world_rendering_cache_with_the_effect_checkbox_keeps_its_choice() {
+        let bundled: SectWorldRendering =
+            parse_strict(WORLD_RENDERING_CONFIG_FILE, BUNDLED_WORLD_RENDERING).expect("bundled");
+        let without_keys = BUNDLED_WORLD_RENDERING.lines().filter(|line| !line.starts_with("effect_"));
+        let without_keys = without_keys.collect::<Vec<_>>().join("\n");
+        let older = |value: &str| format!("effect_items_as_sprites = {value}\n{without_keys}");
+        let load = |contents: &str| parse_app_state(WORLD_RENDERING_CONFIG_FILE, contents, &bundled).expect("lenient");
+        for (as_sprites, display) in [("true", EffectDisplay::Frames), ("false", EffectDisplay::Particles)] {
+            let contents = older(as_sprites);
+            let migrated = migrate_cached_effect_display(&contents).expect("migrated");
+            // The file stays as it is until the next save, and gives the same at each start.
+            assert_eq!(migrate_cached_effect_display(&contents), Some(migrated.clone()));
+            assert_eq!(migrate_cached_effect_display(&migrated), None);
+            assert!(!migrated.contains("effect_items_as_sprites") && migrated.contains("[land_streaming]"));
+            let settings = load(&migrated).value;
+            assert_eq!((settings.effect_display, settings.effect_frames), (display, EffectFrameArt::Enhanced));
+        }
+
+        // The new key wins, and the reader drops the old one with a warning.
+        let both_keys = format!("effect_display = \"both\"\n{}", older("true"));
+        assert_eq!(migrate_cached_effect_display(&both_keys), None);
+        let both_keys = load(&both_keys);
+        assert_eq!(both_keys.value.effect_display, EffectDisplay::Both);
+        assert!(both_keys.warnings.iter().any(|warning| warning.contains("effect_items_as_sprites")),
+            "{:?}", both_keys.warnings);
+
+        for unmigrated in [BUNDLED_WORLD_RENDERING, &without_keys, &older("\"yes\""), "not toml = "] {
+            assert_eq!(migrate_cached_effect_display(unmigrated), None);
+        }
     }
 
     /// A cache copy written before the cave view existed loads with the caves hidden, and drawing them round-trips.

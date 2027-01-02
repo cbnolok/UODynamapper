@@ -161,7 +161,8 @@ fn sample_tile_albedo_grad(uv: vec2<f32>, tile: TileUniform, dx: vec2<f32>, dy: 
             "shaders/world/land/transitions.wesl",
         ));
         shaders.set_shader(shader_id(0), Shader::from_wesl(r#"
-import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_sample, ec_liquid_reflection_uv, ec_liquid_original_view};
+import package::shaders::world::ec_liquid::{EcLiquidSlot, ec_liquid_sample, ec_liquid_reflection_uv,
+    ec_liquid_original_view, ec_liquid_environment_uv, sample_ec_liquid};
 import package::shaders::world::ec_item_surface::apply_ec_item_surface;
 import package::shaders::world::ec_item_liquid::apply_ec_item_liquid;
 import package::shaders::world::ec_item_water::sample_ec_item_water;
@@ -181,6 +182,7 @@ import package::shaders::world::projection::camera_relative_world_to_clip;
 @group(0) @binding(4) var item_lookup: texture_2d<u32>;
 struct ProjectionInput { origin: vec4<f32>, offset: vec4<f32>, }
 @group(0) @binding(6) var<storage, read> projection_inputs: array<ProjectionInput>;
+@group(0) @binding(7) var land_lookup: texture_2d<u32>;
 fn bank_result(world: vec3<f32>, current: TileUniform, liquid_material: u32, liquid_coverage: f32) -> vec4<f32> {
     let bank = ec_liquid_bank(world, current, liquid_material, liquid_coverage);
     return vec4<f32>(bank.weight, floor(world.xz) + vec2<f32>(bank.offset), 0.0);
@@ -242,11 +244,11 @@ fn main() {
     samples[32] = vec4<f32>(ec_liquid_reflection_uv(ec_liquid_original_view(vec3<f32>(0.0, 1.0, 0.0))), 0.0, 0.0);
     let lit = vec4<f32>(0.4, 0.3, 0.2, 0.8);
     samples[33] = apply_ec_item_liquid(lit, atlas, item_lookup, linear_sampler, 0u,
-        vec2<f32>(0.5), vec2<f32>(0.0), 0.0, false, true, vec2<f32>(0.0));
+        vec2<f32>(0.5), vec2<f32>(0.0), 0.0, false, vec2<f32>(0.0));
     samples[34] = apply_ec_item_liquid(lit, atlas, item_lookup, linear_sampler, 1u,
-        vec2<f32>(0.5), vec2<f32>(0.0), 0.0, false, true, vec2<f32>(0.0));
+        vec2<f32>(0.5), vec2<f32>(0.0), 0.0, false, vec2<f32>(0.0));
     samples[35] = apply_ec_item_liquid(lit, atlas, item_lookup, linear_sampler, 2u,
-        vec2<f32>(0.5), vec2<f32>(0.0), 0.0, false, true, vec2<f32>(0.0));
+        vec2<f32>(0.5), vec2<f32>(0.0), 0.0, false, vec2<f32>(0.0));
     samples[36] = vec4<f32>(ec_item_quad_screen(vec2<f32>(0.0)), 0.0, 1.0);
     samples[37] = vec4<f32>(ec_item_quad_screen(vec2<f32>(1.0, 0.0)), 0.0, 1.0);
     samples[38] = vec4<f32>(ec_item_quad_screen(vec2<f32>(0.0, 1.0)), 0.0, 1.0);
@@ -334,15 +336,35 @@ fn main() {
         let graph = select(min(index, 8u), 9u, index == 10u);
         samples[100u + index] = sample_ec_item_water(atlas, surface_lookup, linear_sampler,
             vec4<u32>(7u + graph * 8u, 16u, 0u, 0u), vec2<f32>(0.75, 0.25),
-            vec2<f32>(0.25, 0.75), vec2<f32>(0.0, 1.0), 0.25, index == 9u, false, 0.5, 0.0);
+            vec2<f32>(0.25, 0.75), vec2<f32>(0.0, 1.0), 0.25, index == 9u, 0.5, 0.0);
     }
     for (var index = 0u; index < 6u; index++) {
         let input = projection_inputs[index];
         samples[111u + index] = camera_relative_world_to_clip(input.origin.xyz, input.offset.xyz) * input.offset.w;
     }
+    // The environment's coordinate: the constant 1 times the reflection's part along the sight.
+    samples[117] = vec4<f32>(ec_liquid_environment_uv(vec2<f32>(0.0), 1.0),
+        ec_liquid_environment_uv(vec2<f32>(0.6, 0.0), 1.0));
+    samples[118] = vec4<f32>(ec_liquid_environment_uv(vec2<f32>(0.0, -0.6), 2.5),
+        ec_liquid_environment_uv(vec2<f32>(1.0, 0.0), 1.0));
+    // The item water of graph 0, then the land's liquids of techniques 0, 1 and 2, off the reflection's centre.
+    let off_centre = vec2<f32>(0.8, 0.0);
+    samples[119] = sample_ec_item_water(atlas, surface_lookup, linear_sampler, vec4<u32>(7u, 16u, 0u, 0u),
+        vec2<f32>(0.75, 0.25), vec2<f32>(0.25, 0.75), off_centre, 0.0, false, 1.0, 0.0);
+    // Their bump falls between two texels. Land id 3 has none.
+    let between_texels = vec2<f32>(0.375, 0.75);
+    for (var land_id = 0u; land_id < 4u; land_id++) {
+        samples[120u + land_id] = sample_ec_liquid(atlas, land_lookup, linear_sampler, land_id,
+            between_texels, vec2<f32>(0.1, 0.3), off_centre, 0.0, false, 0.0);
+    }
+    // The calm water of both, whose pixel spans several texels of the bump.
+    samples[124] = sample_ec_liquid(atlas, land_lookup, linear_sampler, 0u,
+        between_texels, vec2<f32>(0.1, 0.3), off_centre, 0.0, false, 4.0);
+    samples[125] = sample_ec_item_water(atlas, surface_lookup, linear_sampler, vec4<u32>(7u, 16u, 0u, 0u),
+        vec2<f32>(0.75, 0.25), vec2<f32>(0.25, 0.75), off_centre, 0.0, false, 1.0, 4.0);
     // The centre falls on a transparent texel, but the footprint covers part of its opaque neighbours.
-    samples[117] = apply_ec_item_liquid(lit, atlas, item_lookup, linear_sampler, 0u,
-        vec2<f32>(0.75), vec2<f32>(0.0), 0.0, false, true, vec2<f32>(1.0));
+    samples[126] = apply_ec_item_liquid(lit, atlas, item_lookup, linear_sampler, 0u,
+        vec2<f32>(0.75), vec2<f32>(0.0), 0.0, false, vec2<f32>(1.0));
 }
 "#, "shaders/test/liquid_sampling_gpu.wesl"));
         let wgsl = shaders.get(0, shader_id(0), &[]).unwrap();
@@ -378,13 +400,21 @@ fn main() {
         // The lookups are a power of two wide, as the shaders address them (ec_liquid.wesl `ec_lookup_record`).
         const SURFACE_LOOKUP_WIDTH: u32 = 128;
         const ITEM_LOOKUP_WIDTH: u32 = 8;
-        let lookup = device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width: SURFACE_LOOKUP_WIDTH, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        const LOOKUP_RECORD_BYTES: u32 = 16;
+        let lookup_view = |width: u32, records: &[u8]| {
+            let height = records.len() as u32 / (width * LOOKUP_RECORD_BYTES);
+            let lookup = device.create_texture(&wgpu::TextureDescriptor {
+                label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(lookup.as_image_copy(), records, wgpu::TexelCopyBufferLayout {
+                offset: 0, bytes_per_row: Some(width * LOOKUP_RECORD_BYTES), rows_per_image: Some(height),
+            }, lookup.size());
+            lookup.create_view(&wgpu::TextureViewDescriptor::default())
+        };
         let mut records = vec![[0u32; 4], [2, 2, 2, 0], [1.0f32.to_bits(), 0, 0, 0],
             [2, 2, 2, 0], [1.0f32.to_bits(), 0, 0, 0], [0; 4], [0; 4]];
         for graph in 0..10 {
@@ -401,25 +431,26 @@ fn main() {
             ]);
         }
         records.resize(SURFACE_LOOKUP_WIDTH as usize, [0; 4]);
-        queue.write_texture(lookup.as_image_copy(), bytemuck::cast_slice(&records), wgpu::TexelCopyBufferLayout {
-            offset: 0, bytes_per_row: Some(SURFACE_LOOKUP_WIDTH * 16), rows_per_image: Some(1),
-        }, lookup.size());
-        let lookup_view = lookup.create_view(&wgpu::TextureViewDescriptor::default());
-        let item_lookup = device.create_texture(&wgpu::TextureDescriptor {
-            label: None, size: wgpu::Extent3d { width: ITEM_LOOKUP_WIDTH, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let surface_view = lookup_view(SURFACE_LOOKUP_WIDTH, bytemuck::cast_slice(&records));
         let params = [1.0f32.to_bits(), 0, 0, 0];
         let mut records = vec![[2u32, 2, 2, 1], params, [2, 2, 2, 2], params, [2, 2, 2, 0], params];
         records.resize(ITEM_LOOKUP_WIDTH as usize, [0; 4]);
-        queue.write_texture(item_lookup.as_image_copy(), bytemuck::cast_slice(&records), wgpu::TexelCopyBufferLayout {
-            offset: 0, bytes_per_row: Some(ITEM_LOOKUP_WIDTH * 16), rows_per_image: Some(1),
-        }, item_lookup.size());
-        let item_view = item_lookup.create_view(&wgpu::TextureViewDescriptor::default());
-        let result_size = 118 * 16;
+        let item_view = lookup_view(ITEM_LOOKUP_WIDTH, bytemuck::cast_slice(&records));
+        // Land ids 0 to 2: the liquid of that technique, its bump and its surface both the guarded texels of layer 1.
+        // Id 3: that of technique 1 without a bump.
+        let land_records = super::LAND_PAGE_LOOKUP_TILE_CAPACITY * super::LAND_PAGE_LOOKUP_ROLE_COUNT;
+        let mut records = vec![0u8; (land_records * LOOKUP_RECORD_BYTES) as usize];
+        // Layer 1, repeated every world unit (8.8 fixed point), at texel (1, 1), 2 by 2.
+        let slot = [(256 << 16) | 1, 1, 1, (2 << 16) | 2];
+        for (land_id, technique, bump) in [(0, 0, slot), (1, 1, slot), (2, 2, slot), (3, 1, [0; 4])] {
+            for (role, values) in [(super::LAND_PAGE_LOOKUP_ROLE_NORMAL, bump),
+                (super::LAND_PAGE_LOOKUP_ROLE_ANIMATED, slot),
+                (super::LAND_PAGE_LOOKUP_ROLE_LIQUID_PARAMS, [technique, 0, 0, super::LIQUID_PARAMS_FROM_SOURCE])] {
+                super::write_land_lookup_entry(&mut records, land_id, role, values);
+            }
+        }
+        let land_view = lookup_view(super::LAND_PAGE_LOOKUP_WIDTH, &records);
+        let result_size = 127 * 16;
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None, size: result_size, mapped_at_creation: false,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
@@ -471,10 +502,11 @@ fn main() {
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lookup_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&surface_view) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&item_view) },
                 wgpu::BindGroupEntry { binding: 5, resource: projection_view.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 6, resource: projection_vertices.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&land_view) },
             ],
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -495,6 +527,9 @@ fn main() {
         receiver.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
         let mapped = readback.slice(..).get_mapped_range().unwrap();
         let actual: &[[f32; 4]] = bytemuck::cast_slice(&mapped);
+        // The liquids' samples, whose taps fall between the texels: the hardware weighs those in steps of 1/256.
+        const FILTERED_LIQUIDS: [std::ops::Range<usize>; 2] = [100..111, 119..126];
+        const HARDWARE_FILTER_TOLERANCE: f32 = 1.0 / 256.0;
         let normalized = pixels.map(|pixel| pixel.map(|channel| f32::from(channel) / 255.0));
         let mean = |values: &[[f32; 4]]| std::array::from_fn::<_, 4, _>(|channel| {
             values.iter().map(|pixel| pixel[channel]).sum::<f32>() / values.len() as f32
@@ -563,22 +598,50 @@ fn main() {
             [0.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0],
             [0.5, 0.5, 0.25, 1.0], [0.5, 0.5, 0.25, 1.0],
             [0.735155, 0.140875, 0.0, 1.0], [0.324845, 0.359125, 0.0, 1.0]];
-        let water_base = |surface: usize, alpha: f32| [normalized[surface][0] * 0.5,
-            normalized[surface][1] * 0.5, normalized[surface][2] * 0.5, alpha];
-        let base = water_base(0, normalized[1][3]);
+        // The bilinear tap at `uv` of the 2 by 2 texels, repeated: every liquid's environment is filtered.
+        let tap = |uv: [f32; 2]| {
+            let at = uv.map(|coordinate| (coordinate * 2.0 - 0.5).rem_euclid(2.0));
+            let [column, row] = at.map(|texel| texel as usize % 2);
+            let [across, down] = at.map(f32::fract);
+            std::array::from_fn::<_, 4, _>(|channel| {
+                let of_row = |row: usize| normalized[row * 2 + column][channel] * (1.0 - across)
+                    + normalized[row * 2 + 1 - column][channel] * across;
+                of_row(row) * (1.0 - down) + of_row(1 - row) * down
+            })
+        };
+        // The environment at `uv`, moved by `bump`'s red and green.
+        let environment = |uv: [f32; 2], bump: [f32; 4]| tap([uv[0] + bump[0], uv[1] + bump[1]]);
+        // An item water lit by half, with the alpha of its bump. The reflection of length 1, (0, 1), reads (0, 0 - 1).
+        let water_base = |uv: [f32; 2], bump: [f32; 4]| {
+            let surface = environment(uv, bump);
+            [surface[0] * 0.5, surface[1] * 0.5, surface[2] * 0.5, bump[3]]
+        };
+        let reflected = [0.0, -1.0];
+        let base = water_base(reflected, normalized[1]);
         let overlay = normalized[2];
         let multiply = std::array::from_fn(|channel| if channel == 3 { overlay[3] } else { base[channel] * overlay[channel] });
         let blend = std::array::from_fn(|channel| if channel == 3 { base[3] } else { base[channel] * (1.0 - overlay[3]) + overlay[channel] * overlay[3] });
         let add = std::array::from_fn(|channel| if channel == 3 { overlay[3] } else { (base[channel] + overlay[channel]).min(1.0) });
         expected.extend([decode(base), decode(multiply), decode(blend), decode(add),
-            decode(water_base(3, normalized[2][3])), decode(water_base(2, normalized[1][3])),
-            decode(water_base(2, normalized[1][3])), decode(water_base(1, normalized[1][3])),
-            decode(base), decode(water_base(0, normalized[0][3]))]);
-        expected.push(decode(std::array::from_fn(|channel| if channel == 3 { normalized[0][3] }
-            else { normalized[0][channel] * normalized[0][channel] * 0.5 })));
+            decode(water_base(reflected, normalized[2])), decode(water_base([0.75, 0.25], normalized[1])),
+            decode(water_base([0.75, 0.25], normalized[1])), decode(water_base([0.25, 0.75], normalized[1])),
+            decode(base), decode(water_base(reflected, normalized[0]))]);
+        // Graph 9 reads a quarter of the image: its bump and its overlay, which do not repeat, clamp at the edge.
+        let windowed = water_base(reflected, quarter);
+        expected.push(decode(std::array::from_fn(|channel| if channel == 3 { quarter[3] }
+            else { windowed[channel] * quarter[channel] })));
         expected.extend([[1.0, 1.0, 1.0, 32768.0], [-1.0, -1.0, -1.0, 32768.0],
             [4.25, -7.5, 16.75, 1.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 32768.0],
             [33.0, 33.0, 0.001 * 32768.0, 32768.0]]);
+        expected.extend([[0.0, 1.0, 0.6, 0.8], [0.0, 1.04, 1.0, 0.0]]);
+        // Off the centre, at (0.8, 0), the reflection's part along the sight is 0.6.
+        let off_centre = [0.8, 0.6];
+        let item_water = |surface: [f32; 4]| decode([surface[0], surface[1], surface[2], normalized[1][3]]);
+        let bump = tap([0.375, 0.75]);
+        // The calm water reads its environment at the reflection's centre, (0, 1): the corner of the four texels.
+        let calm = mean(&normalized);
+        expected.extend([item_water(environment(off_centre, normalized[1])), environment(off_centre, bump),
+            environment([0.375, 0.75], bump), environment([0.1, 0.7], bump), bump, calm, item_water(calm)]);
         // Cursor geometry must keep matching the production bank shader. The
         // synthetic atlas above deliberately includes missing and Classic cells.
         use crate::render::picking::terrain_cursor::{bank_vertex, TerrainSample};
@@ -601,16 +664,52 @@ fn main() {
         }
         assert_eq!(actual.len(), expected.len() + 1);
         let wide_mask_alpha = (normalized[0][3] + 3.0 * (normalized[1][3] + normalized[2][3])) / 16.0;
-        assert!((actual[117][3] - wide_mask_alpha).abs() < 0.001, "wide shoreline coverage");
+        assert!((actual[expected.len()][3] - wide_mask_alpha).abs() < 0.001, "wide shoreline coverage");
         for (sample, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+            let tolerance = if FILTERED_LIQUIDS.iter().any(|samples| samples.contains(&sample)) {
+                HARDWARE_FILTER_TOLERANCE
+            } else {
+                0.001
+            };
             for channel in 0..4 {
-                assert!((actual[channel] - expected[channel]).abs() < 0.001,
+                assert!((actual[channel] - expected[channel]).abs() < tolerance,
                     "sample {sample} channel {channel}: {} != {}", actual[channel], expected[channel]);
             }
         }
         drop(mapped);
         readback.unmap();
     });
+}
+
+// The liquids are filtered whatever Texture Smoothness is (ec_liquid.wesl `sample_ec_liquid`): no shader that draws one
+// hands it the setting, and their own shaders do not read it. Nor does the function that draws the snow's glints.
+#[test]
+fn the_liquids_and_the_snows_glints_take_no_texture_smoothness() {
+    const LAND: &str = include_str!("../../../../assets/shaders/world/land/main.wesl");
+    const ART: &str = include_str!("../../../../assets/shaders/world/art/main.wesl");
+    const GROUND: &str = include_str!("../../../../assets/shaders/world/art/ground.wesl");
+    const LAND_SAMPLING: &str = include_str!("../../../../assets/shaders/world/land/sampling.wesl");
+    let smoothness = ["enable_linear_filtering", "LAND_LINEAR_FILTERING"];
+    let (_, glints) = LAND_SAMPLING.split_once("fn sample_ec_bump_environment(").expect("the snow's glints");
+    let (glints, _) = glints.split_once("\n}\n").expect("the end of the function");
+    for setting in smoothness {
+        assert!(!glints.contains(setting), "{glints}");
+    }
+    for (source, call) in [(LAND, "sample_ec_liquid("), (ART, "sample_ec_item_water("), (GROUND, "sample_ec_liquid("),
+        (GROUND, "apply_ec_item_liquid(")] {
+        let start = source.find(call).unwrap_or_else(|| panic!("no call of `{call}`"));
+        let (arguments, _) = source[start..].split_once(';').expect("the end of the call");
+        for setting in smoothness {
+            assert!(!arguments.contains(setting), "{arguments}");
+        }
+    }
+    for source in [include_str!("../../../../assets/shaders/world/ec_liquid.wesl"),
+        include_str!("../../../../assets/shaders/world/ec_item_liquid.wesl"),
+        include_str!("../../../../assets/shaders/world/ec_item_water.wesl")] {
+        for setting in smoothness {
+            assert!(!source.contains(setting), "a liquid's shader reads `{setting}`");
+        }
+    }
 }
 
 // The calm water's bump mean, made once a bump when its atlas is packed (liquid_bump_mean.rs), is the mean the shader

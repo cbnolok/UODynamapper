@@ -13,6 +13,9 @@ use udd_assets::{tex_art_ec::TexArtEcPackage, tilemeta::{EcMaterialStableRole, T
 
 const BLEND_ENABLED: u32 = 1 << 1;
 const NEIGHBOR_SHIFT: u32 = 2;
+/// The flags (`SpriteInstance::is_wet_flags`) that blend a picture with what is behind it by its own alpha alone: as
+/// a patch of ground with all its neighbours, which fades at none of its sides.
+pub(super) const BLEND_BY_OWN_ALPHA: u32 = BLEND_ENABLED | (u8::MAX as u32) << NEIGHBOR_SHIFT;
 const OFFSETS: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
 /// Tiledata Wall flag. With `TILE_FLAG_SURFACE`, `TILE_FLAG_DOOR` and `TILE_FLAG_TRANSPARENT` it marks the statics
 /// that close a patch's side (`CLOSING_STATIC_FLAGS`): walls (with their posts, windows and door frames) and surfaces
@@ -33,6 +36,18 @@ const CLOSING_STATIC_FLAGS: u64 = TILE_FLAG_WALL | TILE_FLAG_SURFACE | TILE_FLAG
 /// foundation often sits a step above the street it meets.
 const CLOSING_STATIC_Z_REACH: i16 = 2;
 type MaterialKey = (u32, u32);
+/// The two pictures the pieces of a swamp start from: its water (Swamp_Water_A) in the whole pieces, such as 0x326A,
+/// and its plants (Swamp_Type1_A) in those that mix the two, such as 0x3258, and in the ragged ones, such as 0x3270.
+const SWAMP_WATER_TEXTURE: u32 = 2000700;
+const SWAMP_PLANTS_TEXTURE: u32 = 2000480;
+/// The key of every piece of a swamp (`source_key`): that of its water, repeated every 5 cells. The clients lay the
+/// pieces side by side as one closed pool. Under a key for each picture the two kinds faded into each other, and the
+/// floor of the cave showed between them (map 1 at 5181,729).
+const SWAMP_KEY: MaterialKey = (SWAMP_WATER_TEXTURE, 5.0f32.to_bits());
+/// How far apart in z two pieces of a swamp side by side are still one pool (`same_ground`,
+/// `statics_collect::joins_a_swamp_pool`): the maps' pools have pieces 1 z off the others (map 0 at 1207,2292 and
+/// 1151,2280).
+pub(super) const SWAMP_PIECE_REACH_Z: i16 = 1;
 type SurfaceCell = (u32, u32, i16, MaterialKey);
 
 /// The Z spans (bottom, top) of the walls, surfaces, doors and edge fixtures (`CLOSING_STATIC_FLAGS`) of each cell
@@ -68,6 +83,7 @@ fn source_key(tile: &TileMetaItemTile, refs: &[TileMetaItemTextureRef]) -> Optio
     let base = refs.iter().find(|r| r.block_index == 0 && r.is_primary_selected() && r.is_world_art())?;
     if base.stable_role() != EcMaterialStableRole::Base || base.uv_set != 1
         || !base.texture_stretch.is_finite() || base.texture_stretch <= 0.0 { return None; }
+    if matches!(base.texture_id, SWAMP_WATER_TEXTURE | SWAMP_PLANTS_TEXTURE) { return Some(SWAMP_KEY); }
     Some((base.texture_id, base.texture_stretch.to_bits()))
 }
 
@@ -90,13 +106,21 @@ fn land_terrain(atlas: &(impl LandCells + ?Sized), terrain: &[Option<EcTerrainPa
     *terrain.get(usize::from(texel.payload()))?
 }
 
+/// Whether the cell (`x`, `y`) has a patch of the ground of `patch` at its height, or of a swamp near it
+/// (`SWAMP_PIECE_REACH_Z`).
+fn same_ground(cells: &HashSet<SurfaceCell>, patch: SurfaceCell, x: u32, y: u32) -> bool {
+    let (_, _, z, key) = patch;
+    let reach = if key == SWAMP_KEY { SWAMP_PIECE_REACH_Z } else { 0 };
+    (z - reach..=z + reach).any(|z| cells.contains(&(x, y, z, key)))
+}
+
 /// `hard_land(x, y)` tells whether the land of the cell (`x`, `y`) meets the patch cell's land with a hard edge.
 fn neighbor_mask(cells: &HashSet<SurfaceCell>, closing: &ClosingStatics, hard_land: impl Fn(u32, u32) -> bool,
     cell: SurfaceCell) -> u32 {
     let mut mask = 0;
     for (bit, (dx, dy)) in OFFSETS.into_iter().enumerate() {
         let (Some(x), Some(y)) = (cell.0.checked_add_signed(dx), cell.1.checked_add_signed(dy)) else { continue; };
-        if cells.contains(&(x, y, cell.2, cell.3)) || closing.closes(x, y, cell.2) || hard_land(x, y) {
+        if same_ground(cells, cell, x, y) || closing.closes(x, y, cell.2) || hard_land(x, y) {
             mask |= 1 << bit;
         }
     }
@@ -265,6 +289,53 @@ mod tests {
         assert_eq!(source_key(&rim, &[crust]), None);
         rim.flags &= !TILE_FLAG_IMPASSABLE;
         assert_eq!(source_key(&rim, &[crust]), Some((2000103, 4.0f32.to_bits())));
+    }
+
+    /// A dungeon pool of the whole pieces of swamp and of those that mix its water with its plants, as at map 1
+    /// 5181,729, with one of the whole Wet tiles among them.
+    #[test]
+    fn the_pieces_of_a_swamp_are_one_ground() {
+        const BACKGROUND_ROTATED: u64 = 0x400000001;
+        const TILE_FLAG_WET: u64 = 0x80;
+        const POOL_Z: i16 = 0;
+        let piece = |texture_id, texture_stretch, flags| {
+            let mut tile = TileMetaItemTile::zeroed();
+            tile.flags = BACKGROUND_ROTATED | TILE_FLAG_SURFACE | flags;
+            (tile, source_key(&tile, &[TileMetaItemTextureRef { texture_id, flags: 2, texture_type: 1,
+                stable_role: EcMaterialStableRole::Base as u8, texture_stretch, uv_set: 1, ..Default::default() }]))
+        };
+        let (_, whole) = piece(SWAMP_WATER_TEXTURE, 5.0, 0);
+        let (_, mixed) = piece(SWAMP_PLANTS_TEXTURE, 4.0, 0);
+        let (whole, mixed) = (whole.unwrap(), mixed.unwrap());
+        // Bits: NW 0, N 1, NE 2, W 3, E 4, SW 5, S 6, SE 7. The whole piece at (1,1), the mixed one east of it.
+        let cells = HashSet::from([(1, 1, POOL_Z, whole), (2, 1, POOL_Z, mixed)]);
+        let sides =
+            |closing: &ClosingStatics, x, key| neighbor_mask(&cells, closing, no_hard_land, (x, 1, POOL_Z, key));
+        assert_eq!(sides(&ClosingStatics::default(), 1, whole), 1 << 4);
+        assert_eq!(sides(&ClosingStatics::default(), 2, mixed), 1 << 3);
+
+        // The Wet tiles 0x3236 and 0x3241 take no soft edge, alone in a pond as at map 2 1522,878 or in a pool, whose
+        // sides they close.
+        let (tile, wet) = piece(SWAMP_WATER_TEXTURE, 5.0, TILE_FLAG_WET);
+        assert_eq!(wet, None);
+        let mut closing = ClosingStatics::default();
+        closing.insert(1, 2, POOL_Z, &tile);
+        assert_eq!(sides(&closing, 1, whole), (1 << 4) | (1 << 6));
+
+        // A piece 1 z off is of the same pool; one farther off is not.
+        for (dz, one_pool) in [(-2, false), (-1, true), (1, true), (2, false)] {
+            let cells = HashSet::from([(1, 1, POOL_Z, whole), (2, 1, POOL_Z + dz, mixed)]);
+            let mask = neighbor_mask(&cells, &ClosingStatics::default(), no_hard_land, (1, 1, POOL_Z, whole));
+            assert_eq!(mask, u32::from(one_pool) << 4, "{dz} z off");
+        }
+
+        // Other grounds keep a key for each picture and repetition, and their exact height.
+        for (texture_id, texture_stretch) in [(2000010, 10.0), (2000090, 8.0)] {
+            let ground = (texture_id, f32::to_bits(texture_stretch));
+            assert_eq!(piece(texture_id, texture_stretch, 0).1, Some(ground));
+            let cells = HashSet::from([(1, 1, POOL_Z, ground), (2, 1, POOL_Z + 1, ground)]);
+            assert_eq!(neighbor_mask(&cells, &ClosingStatics::default(), no_hard_land, (1, 1, POOL_Z, ground)), 0);
+        }
     }
 
     #[test]

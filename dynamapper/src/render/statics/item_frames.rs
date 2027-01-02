@@ -13,7 +13,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bytemuck::{Pod, Zeroable};
-use udd_assets::tex_art_ec::{TexArtEcPackage, BLANK_WORLD_ART_TEXTURE};
+use udd_assets::tex_art_ec::{TexArtEcPackage, BLANK_WORLD_ART_TEXTURE, EFFECT_BACKING_WORLD_ART_TEXTURES};
 use udd_assets::tilemeta::item_animations::{TileMetaClassicItemAnimation, TileMetaEnhancedItemAnimation};
 use udd_assets::tilemeta::{TileMetaItemTile, TileMetaPackage};
 
@@ -205,9 +205,11 @@ pub(crate) fn static_animation<'a>(
     (animation.frames.len() > 1).then_some(animation)
 }
 
-/// Whether the Enhanced art of `item` is the blank picture.
+/// Whether the Enhanced art of `item` shows nothing without its effect: it is the blank picture, or one that only backs
+/// an effect, too faint to see by itself.
 pub(super) fn enhanced_art_is_blank(tex_art_ec: &TexArtEcPackage, item: u32) -> bool {
-    tex_art_ec.sprite_geometry(item).is_some_and(|geometry| geometry.texture_id == BLANK_WORLD_ART_TEXTURE)
+    tex_art_ec.sprite_geometry(item).is_some_and(|geometry| geometry.texture_id == BLANK_WORLD_ART_TEXTURE
+        || EFFECT_BACKING_WORLD_ART_TEXTURES.contains(&geometry.texture_id))
 }
 
 /// Whether an effect alone shows the Enhanced `item`, `blank` telling which pictures are: its own is (the lava fall

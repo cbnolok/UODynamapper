@@ -3486,6 +3486,7 @@ pub fn pack_bc7_rgba(block: &mut [u8; 16], pixels: &[Pixel; 16], flags: u32) {
             lo_init,
             hi_init,
             use_pbit,
+            false,
         )
     };
 
@@ -4061,6 +4062,41 @@ pub fn detect_dp_channel(icov4: &[i32; 10]) -> i32 {
 /// Swaps `dp_chan` with alpha in a local pixel copy so the encoder always sees
 /// alpha as the decorrelated plane.
 pub fn pack_mode4_or_5(block: &mut [u8; 16], pixels: &[Pixel; 16], dp_chan: usize) -> u32 {
+    pack_dual_plane(block, pixels, dp_chan, false)
+}
+
+/// Packs a block that holds clear texels (alpha 0) so that each of them decodes to alpha 0 exactly. Alpha gets a plane
+/// of its own whose low end stays 0 (modes 4 and 5), or shares the colour's line from a low end of alpha 0 (mode 6)
+/// where the clear texels all lie at that end and the block decodes closer.
+pub fn pack_clear_texels(block: &mut [u8; 16], pixels: &[Pixel; 16]) {
+    debug_assert!(pixels.iter().any(|p| p[3] == 0), "a low end of 0 is for clear texels");
+    pack_dual_plane(block, pixels, ALPHA_PLANE, true);
+
+    let mut sums = [0i32; 4];
+    let mut clear_sums = [0i32; 4];
+    let mut clear_count = 0;
+    for p in pixels {
+        let is_clear = i32::from(p[3] == 0);
+        clear_count += is_clear;
+        for c in 0..4 {
+            sums[c] += i32::from(p[c]);
+            clear_sums[c] += i32::from(p[c]) * is_clear;
+        }
+    }
+    let low = clear_sums.map(|sum| sum / clear_count.max(1));
+    let distance = |p: &Pixel| -> i32 { (0..4).map(|c| (i32::from(p[c]) - low[c]).pow(2)).sum() };
+    let high = pixels.iter().max_by_key(|p| distance(p)).unwrap_or(&pixels[0]).map(i32::from);
+    let [tr, tg, tb, ta] = sums.map(|sum| sum as f32);
+    let mut one_line = [0u8; 16];
+    let sse = pack_bc7_mode6_rgba_full(&mut one_line, pixels, tr, tg, tb, ta, low, high, true, true);
+    if sse != u32::MAX && decoded_error(&one_line, pixels) < decoded_error(block, pixels) {
+        *block = one_line;
+    }
+}
+
+/// The work of [`pack_mode4_or_5`]. `low_end_is_0` keeps the least squares fit from moving the low end of the second
+/// plane off 0.
+fn pack_dual_plane(block: &mut [u8; 16], pixels: &[Pixel; 16], dp_chan: usize, low_end_is_0: bool) -> u32 {
     // Rotate pixels so that dp_chan occupies the alpha slot
     let mut rotpx = *pixels;
     if dp_chan != 3 {
@@ -4154,7 +4190,7 @@ pub fn pack_mode4_or_5(block: &mut [u8; 16], pixels: &[Pixel; 16], dp_chan: usiz
         // Alpha weights → LS refine (8-bit endpoints, so just min/max, LS on 1D)
         let a_sse = eval_alpha_weights(px, &mut wa, la, ha, 3, from_8i);
         if let Some((nla, nha)) = ls_fit_1d(16, &wa, &LS_TAB2, px, 3, total[3] as f32) {
-            la = rnd(nla).clamp(0, 255);
+            la = if low_end_is_0 { 0 } else { rnd(nla).clamp(0, 255) };
             ha = rnd(nha).clamp(0, 255);
         }
         let a_sse = a_sse + eval_alpha_weights(px, &mut wa, la, ha, 3, from_8i);
@@ -4217,7 +4253,7 @@ pub fn pack_mode4_or_5(block: &mut [u8; 16], pixels: &[Pixel; 16], dp_chan: usiz
         // 2-bit alpha weights (6-bit endpoints)
         let a_sse = eval_alpha_weights(px, &mut w2, la_i, ha_i, 3, from_6i);
         if let Some((nla, nha)) = ls_fit_1d(16, &w2, &LS_TAB2, px, 3, total[3] as f32) {
-            la = ((rnd(nla).clamp(0, 255) as u32) * 63 + 127) / 255;
+            la = if low_end_is_0 { 0 } else { ((rnd(nla).clamp(0, 255) as u32) * 63 + 127) / 255 };
             ha = ((rnd(nha).clamp(0, 255) as u32) * 63 + 127) / 255;
         }
         let a_sse2 = eval_alpha_weights(px, &mut w2, la as i32, ha as i32, 3, from_6i);
@@ -4269,7 +4305,7 @@ pub fn pack_mode4_or_5(block: &mut [u8; 16], pixels: &[Pixel; 16], dp_chan: usiz
         let rgb_sse = eval_m4_rgb2(px, &mut w2, lr, lg, lb, hr, hg, hb, from_5);
         let a_sse = eval_alpha_weights(px, &mut w3, la_i, ha_i, 7, from_6i);
         if let Some((nla, nha)) = ls_fit_1d(16, &w3, &LS_TAB3, px, 3, total[3] as f32) {
-            la = ((rnd(nla).clamp(0, 255) as u32) * 63 + 127) / 255;
+            la = if low_end_is_0 { 0 } else { ((rnd(nla).clamp(0, 255) as u32) * 63 + 127) / 255 };
             ha = ((rnd(nha).clamp(0, 255) as u32) * 63 + 127) / 255;
         }
         let a_sse2 = eval_alpha_weights(px, &mut w3, la as i32, ha as i32, 7, from_6i);
@@ -4360,6 +4396,8 @@ pub fn determine_unique_pbits_m6(xl: &[f32; 4], xh: &[f32; 4]) -> (u32, u32, [u3
 
 /// Full Mode 6 RGBA encoder with p-bit optimisation.
 /// Runs initial LS, then tries all 4 p-bit combos and keeps the best SSE result.
+/// With `keep_clear` the low end has alpha 0 and only a block whose clear texels (alpha 0) all stand on it is taken:
+/// `u32::MAX` comes back, and `block` stays as it was, when there is none.
 pub fn pack_bc7_mode6_rgba_full(
     block: &mut [u8; 16],
     pixels: &[Pixel; 16],
@@ -4370,13 +4408,14 @@ pub fn pack_bc7_mode6_rgba_full(
     lo_init: [i32; 4],
     hi_init: [i32; 4],
     use_pbit_opt: bool,
+    keep_clear: bool,
 ) -> u32 {
     let mut best_sse = u32::MAX;
-    // Candidates: either all 4 p-bit combos, or just p0=p1=0
-    let p_range: &[(u32, u32)] = if use_pbit_opt {
-        &[(0, 0), (0, 1), (1, 0), (1, 1)]
-    } else {
-        &[(0, 0)]
+    // Candidates: all 4 p-bit combos, those that leave the low end's alpha at 0, or just p0=p1=0
+    let p_range: &[(u32, u32)] = match (use_pbit_opt, keep_clear) {
+        (true, false) => &[(0, 0), (0, 1), (1, 0), (1, 1)],
+        (true, true) => &[(0, 0), (0, 1)],
+        (false, _) => &[(0, 0)],
     };
     let all_px: &[Pixel] = pixels;
     for &(p0, p1) in p_range {
@@ -4404,9 +4443,15 @@ pub fn pack_bc7_mode6_rgba_full(
             fhb = to_7_clamp(hi[2], p1 as i32);
             fha = to_7_clamp(hi[3], p1 as i32);
         }
+        if keep_clear {
+            fla = 0;
+        }
         let sse = eval_m6_rgba(
             pixels, &mut w, flr, flg, flb, fla, p0, fhr, fhg, fhb, fha, p1,
         );
+        if keep_clear && pixels.iter().zip(&w).any(|(p, &w)| p[3] == 0 && w != 0) {
+            continue;
+        }
         if sse < best_sse {
             best_sse = sse;
             encode_mode6(

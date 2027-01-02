@@ -344,6 +344,11 @@ pub(crate) mod tests {
         store_of_chunks_but(side, None)
     }
 
+    /// A store of one package chunk, with these statics.
+    pub(crate) fn store_of_statics(statics: &[StaticTile]) -> LazyStaticsStore {
+        store_of_chunks_but(1, Some((0, bytemuck::cast_slice(statics))))
+    }
+
     /// `store_of_chunks`, but with the bytes of one chunk (its index first) replaced.
     fn store_of_chunks_but(side: u32, replaced: Option<(u32, &[u8])>) -> LazyStaticsStore {
         use udd_container::{AddFileRequest, CompressionFlag, DataType, LookupMode, UddpBuilder};
