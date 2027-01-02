@@ -52,9 +52,9 @@ and the winged lions turn light grey. The choices:
 - **Leave them light grey (dev):** the calculation as approved on 2027-01-01.
 - **Keep white paint white (branch `creature-white-paint`):** a paint without a colour and at least as light as a middle
   grey is evened towards white. The animals look white again without their burnt side. 72 bodies change in more than 1 %
-  of their texels, and the Dread Horn leaves its approved picture (10.3 codes from it instead of 0.9). A little more
-  changes from frame to frame: hiryu dying 0.056 instead of 0.035, ethereal warrior 0.065 instead of 0.051. Grey horse
-  226, wolf 25, serpent 91 and the ice creatures stay as they are.
+  of their texels, and the Dread Horn leaves its approved picture (10.3 codes from it instead of 0.9). White wings
+  flash more in two deaths, about as much as the client's: ethereal warrior 0.072 instead of 0.057, hiryu 0.054 instead
+  of 0.035. Grey horse 226, wolf 25, serpent 91 and the ice creatures stay as they are.
 
 ## Recorded in TODO.md
 

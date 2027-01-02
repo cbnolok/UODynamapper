@@ -36,8 +36,10 @@ The evening compares each patch of skin with how bright that paint usually is on
 - **What ships:** the other actions count 0.05 in the table of brightness, and the body's height comes from the usual
   clips. Mean distance from the approved calculation over 56 bodies: 4.0 codes with all actions alike, 1.1 now; dragon
   10.6 and 3.0. No body is farther from it than before.
-- **Flicker** (99 % change of OKLab lightness of an 8x8 block between frames): over 56 bodies below the client's in
-  every action. The dragon is the exception: walking 0.039 against the client's 0.022, attacking 0.057 against 0.027.
+- **Flicker is no worse than the client's.** A first measure said that the dragon changes more from frame to frame
+  (walking 0.039 against 0.022, in OKLab lightness). It followed only blocks that stay calm in the client's light, so
+  the client's moving glints were left out. Followed in both pictures, the evened frames flash less in all 19 clips
+  measured: dragon walking away 0.029 against 0.039, attacking from behind 0.046 against 0.080.
 
 ## Dropped
 
@@ -62,7 +64,11 @@ The evening compares each patch of skin with how bright that paint usually is on
 - **The wyvern's back ridge** stays olive, and the wings of dragon 1409 turn from orange to brown-orange. The approved
   calculation does the same to the wyvern.
 - **The young rotworm 286** keeps a salmon back.
-- **The dragon** changes a little more from frame to frame than the client's (figures above).
+- **The dragon's back**, seen walking away, turns from salmon to sand in frame 4 of 10.
+- **Metal and shine go with the light:** the titan's shoulder plates look like clay.
+- **Most creatures get darker**, not only less burnt: ogre, skeleton, lich and orc gain little and are harder to see at
+  night. `darken=false` or `light=false` in the table gives one of them its light back.
+- **Riders keep the client's light**, as all people do, and stand out more from their evened mounts.
 - **Creatures of air, fire or glow** have no surface for light to fall on. Those found are left out in the table; new
   client bodies have to be looked at.
 
