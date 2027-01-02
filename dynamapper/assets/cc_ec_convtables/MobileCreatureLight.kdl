@@ -1,10 +1,10 @@
 // Which creatures of the Enhanced Client get the light painted into their frames evened when they are packed (udd-cli
 // pack-ec-mobile-anims, the converter GUI), and how. The client's frames hold a hard light: one side of a creature is
 // burnt to white, the other is dark. The packer gives the burnt parts their colour back, brings the lit and the dark
-// side closer together and darkens bright creatures a little; scales, fur and markings stay. The renderer draws the
-// packed frames as they are, so a change here needs a repack of mobile_anim_ec.uddp. Classic frames are not touched.
-// To pack every frame with the client's light: --no-creature-light, or the "Even painted light" box of the converter
-// GUI turned off.
+// side closer together and darkens bright creatures a little; scales, fur, markings and white paint stay. The renderer
+// draws the packed frames as they are, so a change here needs a repack of mobile_anim_ec.uddp. Classic frames are not
+// touched. To pack every frame with the client's light: --no-creature-light, or the "Even painted light" box of the
+// converter GUI turned off.
 //
 // Syntax (KDL, read strictly: an unknown node, property or value is an error naming its line):
 //
@@ -40,6 +40,9 @@ body 90 light=false // Lava Serpent
 body 165 light=false // Shadow Wisp
 body 261 light=false // Falling Drop
 body 273 light=false // Fetid Essence
+
+// Metal, which the evening turns into clay.
+body 76 light=false // Titan (its shoulder plates)
 
 // Air without a surface that light could fall on.
 body 1432 light=false // Titan Air Whirlwind

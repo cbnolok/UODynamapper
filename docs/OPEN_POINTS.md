@@ -43,19 +43,6 @@ with flips in uodynamapper-scratch/round-1224/wings/clips (branch `worktree-wf_f
 - **A wall rule, not tried:** a part above the roof's height stays only where a wall stands behind it. The pieces over
   open ground would go, and the cut would move to the wall's corner line.
 
-## White Enhanced creatures
-
-Raised 2027-01-02, with the evened light in the Enhanced creature frames
-([ec_creature_light](agent_notes/ec_creature_light.md)). White animals such as the polar bear, the goats, the unicorns
-and the winged lions turn light grey. The choices:
-
-- **Leave them light grey (dev):** the calculation as approved on 2027-01-01.
-- **Keep white paint white (branch `creature-white-paint`):** a paint without a colour and at least as light as a middle
-  grey is evened towards white. The animals look white again without their burnt side. 72 bodies change in more than 1 %
-  of their texels, and the Dread Horn leaves its approved picture (10.3 codes from it instead of 0.9). White wings
-  flash more in two deaths, about as much as the client's: ethereal warrior 0.072 instead of 0.057, hiryu 0.054 instead
-  of 0.035. Grey horse 226, wolf 25, serpent 91 and the ice creatures stay as they are.
-
 ## Recorded in TODO.md
 
 - **VeryFast mobile encoding on DirectX 12:** whether Preferences hides VeryFast on DirectX 12 until a real DirectX 12

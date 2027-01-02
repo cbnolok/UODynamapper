@@ -224,6 +224,23 @@ fn the_height_is_that_of_the_usual_clips() {
 }
 
 #[test]
+fn white_paint_keeps_its_lightness_and_grey_paint_does_not_gain_any() {
+    let lit = |paint: Rgb| round_frame(move |x, y| scaled(paint, (-0.5 * x - 0.4 * y).exp()));
+    let mean = |frame: &CreatureFrame| {
+        let solid = frame.texels().iter().filter(|texel| is_solid(texel));
+        let (sum, count) =
+            solid.fold((0.0, 0), |(sum, count), texel| (sum + lightness(&CodeLight::get().light(texel)), count + 1));
+        sum / count as f32
+    };
+    let [white, grey] = [[0.66, 0.68, 0.7], [0.2, 0.21, 0.22]].map(|paint| {
+        let source = lit(paint);
+        (mean(&source), mean(&evened(vec![source], false, ALL_ON)[0]))
+    });
+    assert!(white.1 >= white.0, "{white:?}");
+    assert!(grey.1 <= grey.0, "{grey:?}");
+}
+
+#[test]
 fn a_body_lit_from_one_side_gets_flatter() {
     let source = round_frame(|x, y| scaled(SKIN, (-0.8 * x - 0.5 * y - 0.5).exp()));
     let result = evened(vec![source.clone()], false, CreatureLightChoice { fill: true, darken: false }).swap_remove(0);

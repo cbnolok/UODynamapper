@@ -59,6 +59,13 @@ const LOOK_UPS: usize = 3;
 const EVENING_STRENGTH: f32 = 0.9;
 /// The farthest it goes, as a logarithm.
 const MAX_EVENING: f32 = 0.8;
+/// Paint without a colour counts as white from the first of these usual brightnesses on, and fully from the second:
+/// 0.35 and 0.6 of the light of white.
+const WHITE_PAINT: [f32; 2] = [-1.05, -0.51];
+/// Between these distances of the largest from the smallest colour share a paint stops being white.
+const WHITE_SPREAD: [f32; 2] = [0.15, 0.25];
+/// The brightness of white paint: 0.9 of white. Its patches are light grey on the mean, for most are in some shade.
+const WHITE_BRIGHTNESS: f32 = -0.105;
 /// What is left of the shade within a patch: full shade hides the pattern once the patch is even.
 const SHADE_LEFT: f32 = 0.4;
 /// Brightest channel from which on evened light bends towards white instead of being cut off.
@@ -281,6 +288,15 @@ impl UsualBrightness {
     }
 }
 
+/// The usual brightness of a paint with these shares of red and green, moved towards white if the paint is white.
+fn white_kept(&[red, green]: &[f32; 2], usual: f32) -> f32 {
+    let blue = 1.0 - red - green;
+    let spread = red.max(green).max(blue) - red.min(green).min(blue);
+    let within = |value: f32, [from, to]: [f32; 2]| ((value - from) / (to - from)).clamp(0.0, 1.0);
+    let white = within(usual, WHITE_PAINT) * (1.0 - within(spread, WHITE_SPREAD));
+    usual + white * (WHITE_BRIGHTNESS - usual).max(0.0)
+}
+
 /// The bin before a position in a table, and how far the position is from it to the next.
 fn between_bins(position: f32, count: usize) -> (usize, f32) {
     let position = position.clamp(0.0, (count - 1) as f32);
@@ -309,7 +325,8 @@ impl Evening {
                     return [0.0; RGB_CHANNELS];
                 }
                 let patch = surface.patch[i];
-                let way = self.usual.of_patch(&surface.shares[i], patch) - patch;
+                let usual = self.usual.of_patch(&surface.shares[i], patch);
+                let way = white_kept(&surface.shares[i], usual) - patch;
                 let goal = patch + EVENING_STRENGTH * way.clamp(-MAX_EVENING, MAX_EVENING);
                 let above = surface.brightness[i] - goal;
                 let taken = if above < 0.0 { (1.0 - SHADE_LEFT) * above } else { above };

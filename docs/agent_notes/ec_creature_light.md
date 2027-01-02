@@ -11,6 +11,8 @@ comments of `lib/udd-conv/src/animation/creature_light/`.
   Classic look of the Enhanced creatures most. The first idea was normal maps.
 - **Approved 2027-01-01:** the evened light is baked into the frames by the packer, for every render style, and shown in
   clips before it replaces the installed package.
+- **Left to us by the user on 2027-01-02, and decided so:** white paint stays white, and the titan keeps the client's
+  light, because the evening turns its metal shoulder plates into clay.
 - **Not approved, only proposed:** a strength per style, which needs a map in the package that leads back to the
   client's light, and soft shade between the limbs from a depth network.
 
@@ -57,15 +59,18 @@ The evening compares each patch of skin with how bright that paint usually is on
 
 ## Known weak spots
 
-- **White creatures turn light grey:** polar bear 213, goats 88 and 209, unicorns 122 and 1407, Dread Horn 257, the
-  winged lions 1553 and 1573. Most of a white body lies in some shade, so its usual brightness is a light grey. A rule
-  for white paint waits for the user's choice ([OPEN_POINTS](../OPEN_POINTS.md#white-enhanced-creatures)).
+- **White creatures needed a rule of their own.** Most of a white body lies in some shade, so its usual brightness is a
+  light grey, and the polar bear 213, the goats 88 and 209, the unicorns 122 and 1407 and the winged lions 1553 and 1573
+  turned grey. A paint without a colour, and at least as light as a middle grey, is now evened towards white. 72 bodies
+  change by it in more than 1 % of their texels. The price: the Dread Horn 257 is 10.3 codes from its approved picture
+  instead of 0.9, and white wings flash more in two deaths, about as much as the client's (ethereal warrior 0.072
+  instead of 0.057, hiryu 0.054 instead of 0.035).
 - **Grey creatures stay as grey as the client paints them:** horse 226, wolf 25, serpent 91.
 - **The wyvern's back ridge** stays olive, and the wings of dragon 1409 turn from orange to brown-orange. The approved
   calculation does the same to the wyvern.
 - **The young rotworm 286** keeps a salmon back.
 - **The dragon's back**, seen walking away, turns from salmon to sand in frame 4 of 10.
-- **Metal and shine go with the light:** the titan's shoulder plates look like clay.
+- **Metal and shine go with the light:** the titan's shoulder plates would look like clay, so it keeps the client's.
 - **Most creatures get darker**, not only less burnt: ogre, skeleton, lich and orc gain little and are harder to see at
   night. `darken=false` or `light=false` in the table gives one of them its light back.
 - **Riders keep the client's light**, as all people do, and stand out more from their evened mounts.
