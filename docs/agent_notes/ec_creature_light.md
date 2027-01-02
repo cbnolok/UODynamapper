@@ -54,8 +54,8 @@ The evening compares each patch of skin with how bright that paint usually is on
   bodies were better on such bodies and worse on real burnt skin.
 - **Less colour for everything.** At equal lightness both clients are as colourful; Enhanced has five times as many
   bright texels (21.6 % against 4.6 %). Evening and the small darkening remove most of that.
-- **Lines between the limbs from brightness or normals.** They look like cracks in the skin. Depth finds the edges: 81 %
-  right with Depth Anything 3 Mono Large, 14 % with brightness.
+- **Lines between the limbs from brightness or normals.** They look like cracks in the skin. Depth finds the edges:
+  on standing frames 81 % right with Depth Anything 3 Mono Large, 14 % with brightness; walking, 74 % and 19 %.
 
 ## Known weak spots
 
@@ -126,8 +126,9 @@ code are in `uodynamapper-scratch/notes/creature-values/`.
 
 ## If a neural model is approved
 
-Only the calculation is approved. This is how ready-made maps would come in, so that one creature can take a model and
-the others stay.
+Only the calculation is approved. The models are run and compared with the skill
+[creature-light-models](../../skills/creature-light-models/SKILL.md). This is how ready-made maps would come in, so that
+one creature can take a model and the others stay.
 
 - **The packer never runs a network.** It reads maps of one byte a texel, `light-ratio`: the logarithm of evened light
   over painted light, in steps of 1/64, 128 being none. Normals and evenly lit colour both come down to it. The packer
@@ -156,5 +157,6 @@ Full packs of 2027-01-02 on 20 threads of the laptop, charger on, nothing else r
 (351 evened bodies, 246,662 frames): 1,144 s with the evening and 233 s without, 914 s of it the evening itself. The
 package is 2,037 MB against 2,046 MB. The renderer does nothing more.
 
-Two Enhanced client folders are in use. The newer one (May 2026) has 75 more bodies and another Orc Brute; 369 bodies
-with 260,352 frames are evened. `udd-cli tool info` tells the packages apart: 994 against 921 bodies with own frames.
+Two Enhanced client folders are in use. The newer one (May 2026) has 75 more bodies and another Orc Brute; 368 bodies
+with 259,562 frames are evened, and the package is 2,241 MB against 2,249 MB with the client's light. `udd-cli tool
+info` tells the packages apart: 994 against 921 bodies with own frames.

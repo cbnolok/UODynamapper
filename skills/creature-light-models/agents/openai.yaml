@@ -1,0 +1,4 @@
+interface:
+  display_name: "Creature Light Models"
+  short_description: "Run and score neural models on creature frames, offline"
+  default_prompt: "Use $creature-light-models to run the depth or normal models on the creature frames and score them against the bodies with a known answer."

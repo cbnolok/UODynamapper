@@ -1,0 +1,13 @@
+{
+ "_": "Settings found on the CPU, one entry per model. prep: see prep.py. args: passed to the network. signs: factors that turn the network's axes into x right, y up, z to the viewer; null = not known, choose.py finds them on the tuning bodies. stretch: factor for x and y before the vector is brought to length 1, for a network whose maps are too flat (found on the tuning bodies). space: how the paint map is stored.",
+ "lotus": {"prep": {"scale": 4, "min_side": 128, "bg": 0.5}, "signs": [-1, 1, 1]},
+ "yoso": {"prep": {"scale": 4, "min_side": 512, "bg": 1.0, "blur": 0.6}, "signs": [-1, 1, 1], "stretch": 1.35},
+ "supermat": {"prep": {"scale": 4, "min_side": 128, "bg": 0.5}, "space": "srgb"},
+ "iid": {"prep": {"scale": 4, "min_side": 128, "bg": 0.5}, "args": {"steps": 4, "seed": 0}, "space": "linear"},
+ "marigold-normals": {"prep": {"scale": 4, "min_side": 128, "bg": 0.5}, "args": {"steps": 4, "seed": 0}, "signs": [1, 1, 1]},
+ "delight": {"prep": {"scale": 4, "min_side": 512, "bg": 1.0}, "space": "srgb"},
+ "marigold-v2-normals": {"prep": {"scale": 4, "min_side": 512, "bg": 0.5}, "signs": null},
+ "marigold-v2-albedo": {"prep": {"scale": 4, "min_side": 512, "bg": 0.5}, "space": "linear"},
+ "normalcrafter": {"prep": {"scale": 4, "min_side": 512, "bg": 1.0}, "signs": [1, 1, 1]},
+ "david": {"prep": {"scale": 4, "min_side": 512, "bg": 0.5}, "signs": [1, 1, 1]}
+}

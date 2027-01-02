@@ -1,0 +1,69 @@
+{
+ "_": "Every file the kit may download, pinned to one revision, with its size and SHA-256. 'to' is the place under the weights folder when it differs from MODEL/path. 'needs' names other entries. Revisions and hashes were read from the Hugging Face API on 2026-12-31, those of da3mono and light-removal on 2027-01-01.",
+ "site": "https://huggingface.co/{repo}/resolve/{rev}/{path}",
+ "models": {
+  "da3mono": {"repo": "depth-anything/DA3MONO-LARGE", "rev": "f465978e618db8cc79c83b8bbf24964857db1875", "licence": "Apache-2.0", "gives": "depth, for the shade between limbs (depth/run.py); not for models/run.py", "files": [
+    {"path":"model.safetensors","bytes":1336734448,"sha256":"7a799a7f95eb8d4c404c2ca8be3dc3276b350a417ddc4420db72ba850cc0e960"},
+    {"path":"config.json","bytes":845,"sha256":"649809acdfe99631293430bfb8bcd85620a1bba47bb4e27689bd204c645a4204"}]},
+  "sd21": {"repo": "sd2-community/stable-diffusion-2-1", "rev": "bb2154823665391b4fb29b0b9cf82a198964ee05", "licence": "CreativeML Open RAIL++-M", "gives": "picture encoder and decoder shared by the models built on Stable Diffusion 2, and two settings files; not a model to choose", "files": [
+    {"path":"vae/diffusion_pytorch_model.fp16.safetensors","bytes":167335342,"sha256":"3e4c08995484ee61270175e9e7a072b66a6e4eeb5f0c266667fe1f45b90daf9a"},
+    {"path":"vae/config.json","bytes":611,"sha256":"d69281aa3f6a0f3c41aaf6778e35464fc6ee8a92e6ac8a8b1eb679f6df6423eb"},
+    {"path":"unet/config.json","bytes":939,"sha256":"dc987e214928b191cb832df4e19c376e862af1e4c4a5f36aac054a53ee251ccf"},
+    {"path":"scheduler/scheduler_config.json","bytes":345,"sha256":"4cd9b9597ca64549df35016ca02bd3450ecbac70ccd8b0465b018be4ba54fe4b"}]},
+  "lotus": {"repo": "jingheya/lotus-normal-d-v1-1", "rev": "1d4d52149432060efabb0827e0a9fe4a0b63e817", "licence": "Apache-2.0 (built on Stable Diffusion 2)", "gives": "normals", "needs": ["sd21"], "files": [
+    {"path":"unet/diffusion_pytorch_model.safetensors","bytes":3470311272,"sha256":"91bf02e9b19d5702e5825ce7ac461ff8b4af5830240b159cfbdae985159b053a"},
+    {"path":"unet/config.json","bytes":1949,"sha256":"32bff3a8c6073eefbfc421f24db7264a543e39136a7c0af32f8b74956e4dbad9"}]},
+  "yoso": {"repo": "Stable-X/yoso-normal-v1-8-1", "rev": "4dd7d000d76febb68254ebe27251c2cb79dc1c2a", "licence": "Apache-2.0 (built on Stable Diffusion 2.1)", "gives": "normals", "needs": ["sd21"], "files": [
+    {"path":"unet/diffusion_pytorch_model.fp16.safetensors","bytes":1731904736,"sha256":"ac542d8fe8e94768c005445c75fd1105b33a1d4064c90b63fb39f4770396bdf1"},
+    {"path":"unet/config.json","bytes":1867,"sha256":"714de17e7a2b8dbe837eb66c9ebb3fc0ddb4168c5add94a06d3f4705d84dfaf6"},
+    {"path":"controlnet/diffusion_pytorch_model.fp16.safetensors","bytes":728496840,"sha256":"21480dc74282a13d663da0afaf4b454d03b469045742560cf3f5e9527cd98361"},
+    {"path":"controlnet/config.json","bytes":1355,"sha256":"08bd0d32f13da08d17a1d181fcd95f88ad210a0aaf4dada791e27c734f2b1388"}]},
+  "supermat": {"repo": "oyiya/SuperMat", "rev": "91ffb8edaf259a1e5bbcbcd53b702ad44d70b709", "licence": "MIT (built on Stable Diffusion 2.1)", "gives": "paint; roughness and metal if asked", "needs": ["sd21"], "files": [
+    {"path":"supermat.pth","bytes":3541172771,"sha256":"21d171726e8170e1ed566985be68ef3c5009d762800926ad85c1f288747b7b29","becomes":{"path":"supermat.fp16.safetensors","bytes":1770546944,"sha256":"8e98244c0953215b411aac19e4bbf7fa0e083ddf51a5fa28caa1c1a763e771f9"}}]},
+  "iid": {"repo": "prs-eth/marigold-iid-lighting-v1-1", "rev": "08c3930bb641abf786ba44ce92547507ebefbc16", "licence": "CreativeML Open RAIL++-M", "gives": "paint, shading and what is left (shine), linear light", "folder": "marigold-iid-lighting", "needs": ["sd21"], "files": [
+    {"path":"unet/diffusion_pytorch_model.fp16.safetensors","bytes":1732019968,"sha256":"8c2e8da73793181f87c9c7a752a939d6f6834104e9854bf1c53c6b37de3594d9"},
+    {"path":"unet/config.json","bytes":1954,"sha256":"9073c69ca6dd9868a6f013501bc7ae876ff97c8e4d48c5ce393029f61d95d6b7"},
+    {"path":"scheduler/scheduler_config.json","bytes":533,"sha256":"506414f187b3d1e96d8b3e121bca0e35158ece49b76b34d22dd756ca6332bd76"}]},
+  "marigold-normals": {"repo": "prs-eth/marigold-normals-v1-1", "rev": "09cfdd258cb281fa006cf1afcd2284376d16687d", "licence": "CreativeML Open RAIL++-M", "gives": "normals", "needs": ["sd21"], "files": [
+    {"path":"unet/diffusion_pytorch_model.fp16.safetensors","bytes":1731927776,"sha256":"e90ff52ea6b56275a633cab0138ef8448fb5cffc9c1f283fb13520233b46d947"},
+    {"path":"unet/config.json","bytes":1813,"sha256":"33797898bbc3da990e861614bb8d132cd950f3fcfabcf2f95feb722a52598e8a"},
+    {"path":"scheduler/scheduler_config.json","bytes":533,"sha256":"506414f187b3d1e96d8b3e121bca0e35158ece49b76b34d22dd756ca6332bd76"}]},
+  "delight": {"repo": "Stable-X/yoso-delight-v0-4-base", "rev": "a06a968fbc59830ad36f2a7256d191bd0c20d3ce", "licence": "Apache-2.0 by its card; no licence file", "gives": "the picture without shine: a step before another network, choose.py cannot score it", "needs": ["sd21"], "files": [
+    {"path":"unet/diffusion_pytorch_model.fp16.safetensors","bytes":1731904736,"sha256":"59c5b39e73fd155e74ad0116356cbf950d61bc318d743f978fc438a5bb09d868"},
+    {"path":"unet/config.json","bytes":1870,"sha256":"b402368e3228b053e0b94a4d56e68bb938072dda85da3ec1234a0d10d1a81e40"},
+    {"path":"controlnet/diffusion_pytorch_model.fp16.safetensors","bytes":728496840,"sha256":"886128392ff7269427e39bf6bc3702c260b5dd85a44ae5a8d9c0d5a02c6ddb84"},
+    {"path":"controlnet/config.json","bytes":1359,"sha256":"8c765cec584f67074cd8cf62b6cc1dca571f26455be96134c4cda003006bf685"}]},
+  "normalcrafter": {"repo": "Yanrui95/NormalCrafter", "rev": "7e24d68d86ae008fe08ef50b4e51cd2fc2c8cf57", "licence": "code MIT, weights Apache-2.0 by their card; built on Stable Video Diffusion, whose own licence may bind", "gives": "normals for a whole walk", "files": [
+    {"path":"unet/diffusion_pytorch_model.safetensors","bytes":3049435868,"sha256":"03095971efc7c439767c3a42d78ded3bc0acb3f51acbfc588c9de76c59bb27cb"},
+    {"path":"unet/config.json","bytes":1028,"sha256":"d35dfa3b19a4c7dcd10a4f72176ebc4e5cd40e463cd16626a13815017e2b6ebc"},
+    {"path":"vae/diffusion_pytorch_model.safetensors","bytes":195531910,"sha256":"d3f871a35fabb1522da6cc7a8507f6c53a503c4d535e820620d4341209536943"},
+    {"path":"vae/config.json","bytes":553,"sha256":"64c66ac3376c18804b6362024e106660129ad8372f7a368a3a638e133c2b149d"},
+    {"path":"image_encoder/model.fp16.safetensors","bytes":1264217240,"sha256":"ae616c24393dd1854372b0639e5541666f7521cbe219669255e865cb7f89466a"},
+    {"path":"image_encoder/config.json","bytes":685,"sha256":"65da4496f116d2b297fe864e0f31242fbc57e26a5d95b93310f2034e1e90d0ec"},
+    {"path":"scheduler/scheduler_config.json","bytes":533,"sha256":"59aa43afc33395efd40fe94c7369c0477b81698f4b65b63e3ae06f26269876d5"},
+    {"path":"feature_extractor/preprocessor_config.json","bytes":518,"sha256":"4db495644e3e5bd8fcac52f70e7fc0b413c911086021acf73ac30e5911166e95"}]},
+  "qwen-image-edit-2509": {"repo": "Qwen/Qwen-Image-Edit-2509", "rev": "d3968ef930e841f4c73640fb8afa3b306a78167e", "licence": "Apache-2.0", "gives": "the large network under Marigold V2; not a model to choose", "files": [
+    {"path":"transformer/diffusion_pytorch_model-00001-of-00005.safetensors","bytes":9973578592,"sha256":"784a8efc4dcea09ba20b534bbe9e5fae3367d929525031a4bd26c5ddb7eb18e5"},
+    {"path":"transformer/diffusion_pytorch_model-00002-of-00005.safetensors","bytes":9987326072,"sha256":"86ce21e5e3bdecfbeaa31aa587c03d0d1af6ab05d79c127149e8217f81e0247f"},
+    {"path":"transformer/diffusion_pytorch_model-00003-of-00005.safetensors","bytes":9987307440,"sha256":"c6a046daa991f3b32c3ae39ff95e6e7220455265fcbbb643e9f556bea8641d02"},
+    {"path":"transformer/diffusion_pytorch_model-00004-of-00005.safetensors","bytes":9930685712,"sha256":"c28bf871d5db0a6397843eca3987e58ba2c3013d287d5d4a1271d68e158ce7e8"},
+    {"path":"transformer/diffusion_pytorch_model-00005-of-00005.safetensors","bytes":982130472,"sha256":"dd2844e5cafb03b16bed9556aa29c15396a787e17c38a0eda7f5a1281497c76a"},
+    {"path":"transformer/diffusion_pytorch_model.safetensors.index.json","bytes":198887,"sha256":"034f003b74493730e1c595b2e23232e99d9e28bcef3b4c10c56d1b53eee4b435"},
+    {"path":"transformer/config.json","bytes":339,"sha256":"247c94f9b923a7d6b6035ca76d27b556bd0efd1a8c7672f31f037644fcce340e"},
+    {"path":"vae/diffusion_pytorch_model.safetensors","bytes":253806966,"sha256":"0c8bc8b758c649abef9ea407b95408389a3b2f610d0d10fcb054fe171d0a8344"},
+    {"path":"vae/config.json","bytes":730,"sha256":"c448160dba5ce79c965cb075ee02e18d1c42eb6424f787e5869790d577b56a65"}]},
+  "marigold-v2-normals": {"repo": "huawei-bayerlab/marigold-v2-0", "rev": "cdf9810fb690886391a63aec012b5f501064fb0d", "folder": "marigold-v2", "licence": "Apache-2.0", "gives": "normals", "needs": ["qwen-image-edit-2509"], "files": [
+    {"path":"normals/trainables.safetensors","bytes":1853909694,"sha256":"b98dfcafa8cf86cf042d8a8e615b8b1a7d7f17c939f1716954c1b57b1b4af15a"},
+    {"path":"qwen_text_embeddings/qwen_edit_2509_qwen_normals_dummy512_prompt_embeds.pt","bytes":2538995,"sha256":"411c502723f2aded4265bd9f3f7032bd9f861a317922628d2aaa82424f436217"},
+    {"path":"qwen_text_embeddings/qwen_edit_2509_qwen_normals_dummy512_prompt_mask.pt","bytes":4329,"sha256":"202dcf62ae9963730237226d8df893b0678338ece99a69ef0c9afa894524cd57"}]},
+  "marigold-v2-albedo": {"repo": "huawei-bayerlab/marigold-v2-0", "rev": "cdf9810fb690886391a63aec012b5f501064fb0d", "folder": "marigold-v2", "licence": "Apache-2.0", "gives": "paint, linear light", "needs": ["qwen-image-edit-2509"], "files": [
+    {"path":"albedo/trainables.safetensors","bytes":1853909694,"sha256":"dd955f940becbadb0cf854f51608ed8febec0636891467c05060bc44129d2503"},
+    {"path":"qwen_text_embeddings/qwen_edit_2509_qwen_albedo_rgb_dummy512_prompt_embeds.pt","bytes":2575339,"sha256":"4a3aafb282ffff7f3b6f20aaa2b58d57f836bbcb5eb58e8ec55904bb45564863"},
+    {"path":"qwen_text_embeddings/qwen_edit_2509_qwen_albedo_rgb_dummy512_prompt_mask.pt","bytes":4893,"sha256":"f03b39976cd4d2a60e4262401c84c9fc324368dec3704d0cd00e9d471aa48df0"}]},
+  "light-removal": {"repo": "dx8152/Qwen-Image-Edit-2509-Light_restoration", "rev": "ec37e0648c491f533456f801ac9aac936af3c3aa", "licence": "Apache-2.0 on its card", "gives": "an add-on for Qwen-Image-Edit-2509 that repaints a picture without its light; no runner in the kit, see HANDOFF.md step 6", "needs": ["qwen-image-edit-2509"], "files": [
+    {"path":"移除光影.safetensors","to":"v1.safetensors","bytes":236117032,"sha256":"93c94175b5f79614bb56323c5ee716bb1a40a62a481d646eefcf7015d6198118"},
+    {"path":"移除光影V2.safetensors","to":"v2.safetensors","bytes":236117040,"sha256":"0abae244ba78da90ca196b44f6de8e2a89ecb28f1d67815efc655bb4ea67131d"}]},
+  "david": {"repo": "https://github.com/microsoft/DAViD", "rev": "20a3eb66f61d0e1caff42489c6775e142179bd46", "licence": "MIT", "gives": "normals of people only", "note": "The authors publish no hash. This one is of the file as downloaded on 2026-12-31.", "files": [
+    {"url":"https://facesyntheticspubwedata.z6.web.core.windows.net/iccv-2025/models/normal-model-vitb16_384.onnx","path":"normal-model-vitb16_384.onnx","bytes":449232211,"sha256":"3d37ecc812b6b50a09c514f3c8c8ad95da5cd6ae9b68c425bc52f1c9cd78c344"}]}
+ }
+}

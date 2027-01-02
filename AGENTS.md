@@ -37,6 +37,7 @@ Project skills live in [`skills/`](skills/). Read the relevant `SKILL.md` before
 - [`world-data-probe`](skills/world-data-probe/SKILL.md): ask the client files what a place of the map holds (land, statics, z, heights, tile flags), how often a graphic is placed, and where a place is that shows a given case, with `uocf-cli facet` instead of a new parser.
 - [`shader-fault-isolation`](skills/shader-fault-isolation/SKILL.md): find which surface, map cell, shader branch or value draws a wrong pixel, with marker colours in a copy of the shaders and a one-change tree as proof, before editing a shader.
 - [`directx12-shader-check`](skills/directx12-shader-check/SKILL.md): compile every entry point of every entry shader with DXC, Microsoft's shader compiler that Direct3D 12 uses on Windows (the Linux build of the release the Windows packages carry), and list the ones it refuses or compiles slowly, before pushing a shader change. It checks the compiler only, not what a device does with the result.
+- [`creature-light-models`](skills/creature-light-models/SKILL.md): run and score neural models on the Enhanced creature frames, offline, on a machine with a Radeon card: shade maps from depth, normal maps, paint maps, a small network of our own. It needs a private archive that only the user can give.
 
 ## Context Preservation
 
